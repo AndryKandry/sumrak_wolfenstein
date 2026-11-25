@@ -47,6 +47,7 @@ async function bundle() {
           textures: 'src/assets/textures.ts',
           ids: 'src/assets/texture-ids.ts',
           world: 'src/sim/world.ts',
+          view: 'src/render/renderer.ts',
         },
         formats: ['es'],
         fileName: (_format, entryName) => `${entryName}.mjs`,
@@ -59,6 +60,7 @@ async function bundle() {
     tex: await load('textures'),
     ids: await load('ids'),
     simWorld: await load('world'),
+    view: await load('view'),
   };
 }
 
@@ -76,7 +78,7 @@ const equal = (label, actual, expected) =>
 const isTrue = (label, cond, detail = '') => report(Boolean(cond), label, detail);
 const hex = (n) => `0x${n.toString(16).padStart(6, '0')}`;
 
-const { engine, tex, ids, simWorld } = await bundle();
+const { engine, tex, ids, simWorld, view } = await bundle();
 const {
   GridMap,
   Camera,
@@ -146,6 +148,25 @@ function corridorNs() {
   const map = mapFromAscii(['#####', '#...#', '#.D.#', '#...#', '#####']);
   const door = map.addDoor(2, 2, 'y', tex.DOOR_TEXTURE);
   return { map, door };
+}
+/** Двор: каменная кладка, металлические панели, дверь в линии стены (для V-секции и кадров). */
+function yardMap() {
+  const map = mapFromAscii([
+    '################',
+    '#..............#',
+    '#...22.........#',
+    '#...22....1111.#',
+    '#........#D#####',
+    '#..............#',
+    '#...111........#',
+    '#..............#',
+    '#.......2222...#',
+    '#..............#',
+    '#..............#',
+    '################',
+  ]);
+  map.addDoor(10, 4, 'x', tex.DOOR_TEXTURE);
+  return map;
 }
 
 const hit = createRayHit();
@@ -895,6 +916,410 @@ function bounds(color) {
 }
 
 // ============================================================================
+console.log('\n== Viewport 3D-вида (V0–V8, ADR-0005) ==');
+{
+  // Контракт viewport (SUMWOLF-29): 3D-вид — прямоугольник кадра, горизонт —
+  // середина вида; проекция от прямоугольника не зависит (вид — окно в той же
+  // проекции, не вторая камера); вне прямоугольника движок не пишет ни пикселя.
+  // Без опции поведение прежнее — полный кадр 320×200 (его закрепляют секции
+  // «Кадр» и «Спрайты» выше); его кадры здесь — эталон для сравнения со сдвигом.
+  const VIEW_3D = view.VIEW_3D;
+  const HORIZON = VIEW_3D.y + VIEW_3D.height / 2;
+  const VIEW_END = VIEW_3D.y + VIEW_3D.height;
+  /** Метка «здесь движок не писал»: цвет, которого сцены не дают (не токен UI). */
+  const SENTINEL = toPixel(0x3366cc);
+  const viewRc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, textures: wallTex, spriteTextures: spriteTex, viewport: VIEW_3D });
+  const viewFrame = new FrameBuffer(W, H);
+  const vpx = (col, row) => viewFrame.pixels[row * W + col];
+
+  // ---------- сцены (одни для эталона и вида) ----------
+  const sp = (texture, x, y, width = 1, height = 1, vMove = 0) => ({ texture, x, y, width, height, vMove });
+  const STUB = simWorld.STUB_MAP;
+  const stubGrid = new GridMap(STUB.width, STUB.height, STUB.cells);
+  const yard = yardMap();
+  yard.doorAt(10, 4).openness = 0.6;
+  const many = [];
+  for (let y = 1; y < STUB.height - 1 && many.length < 16; y++) {
+    for (let x = 1; x < STUB.width - 1 && many.length < 16; x++) {
+      if (STUB.cells[y * STUB.width + x] === 0) many.push(sp(tex.SPRITE_ENEMY, x + 0.5, y + 0.5, 0.7, 0.75, onFloor(0.75)));
+    }
+  }
+  const scenes = [];
+  const add = (name, world, x, y, angle, sprites = []) => scenes.push({ name, world, x, y, angle, sprites });
+  const scene = (name) => scenes.find((s) => s.name === name);
+  add('stub-spawn', stubGrid, simWorld.PLAYER_SPAWN.x, simWorld.PLAYER_SPAWN.y, simWorld.PLAYER_SPAWN.angle, many);
+  add('open', MAP_OPEN, 1.5, 1.5, 0.4, [sp(tex.SPRITE_MARKER, 2.5, 1.5)]);
+  add('mapb-marker', MAP_B, 3.5, 3.5, 0, [sp(tex.SPRITE_MARKER, 5.5, 3.5)]);
+  add('mapb-mix', MAP_B, 3.5, 3.5, 0, [
+    sp(tex.SPRITE_ENEMY, 4.5, 3.5, 0.7, 0.75, onFloor(0.75)),
+    sp(tex.SPRITE_ENEMY, 6.5, 3.5, 0.7, 0.75, onFloor(0.75)),
+    sp(tex.SPRITE_ITEM, 5.5, 4.5, 0.24, 0.3, onFloor(0.3)),
+    sp(tex.SPRITE_MARKER, 2.5, 3.5),
+  ]);
+  add('mapb-near', MAP_B, 3.5, 3.5, 0, [sp(tex.SPRITE_MARKER, 4.5, 3.5)]); // глубина 1: выше и ниже вида
+  add('mapb-tall-wide', MAP_B, 3.5, 3.5, 0, [sp(99, 5.5, 3.5, 4, 3, 0)]); // заглушка 4×3: шире и выше вида
+  for (const openness of [0, 0.5, 1]) {
+    const { map, door } = corridor();
+    door.openness = openness;
+    add(`corridor-door-${openness}`, map, 1.5, 1.5, 0, [sp(tex.SPRITE_ITEM, 5.0, 1.5, 0.5, 0.4, onFloor(0.4))]);
+  }
+  add('yard-a', yard, 2.5, 6.5, 0.35, [
+    sp(tex.SPRITE_ENEMY, 6.2, 6.9, 0.7, 0.75, onFloor(0.75)),
+    sp(tex.SPRITE_ENEMY, 5.0, 9.6, 0.7, 0.75, onFloor(0.75)),
+    sp(tex.SPRITE_ITEM, 4.5, 7.3, 0.4, 0.3, onFloor(0.3)),
+  ]);
+  add('yard-b', yard, 7.5, 7.5, -0.9, [sp(tex.SPRITE_ENEMY, 9.0, 5.8, 0.7, 0.75, onFloor(0.75))]);
+  add('zero-dist', corridor().map, 1, 1.5, Math.PI); // стена на нулевой дистанции
+  add('in-door', corridor().map, 3.2, 1.5, 0); // камера в ячейке двери
+
+  const drawScene = (rcInstance, frameBuf, s) => {
+    cam.set(s.x, s.y, s.angle);
+    rcInstance.render(frameBuf, s.world, cam, s.sprites);
+  };
+  const samePixels = (a, b) => a.every((v, i) => v === b[i]);
+  const sameZ = (actual, expected) => Array.from(actual).every((d, i) => Object.is(d, expected[i]));
+  const untouchedOutside = (frameBuf, viewport) => {
+    let touched = 0;
+    for (let row = 0; row < H; row++) {
+      const insideRow = row >= viewport.y && row < viewport.y + viewport.height;
+      for (let col = 0; col < W; col++) {
+        if (insideRow && col >= viewport.x && col < viewport.x + viewport.width) continue;
+        if (frameBuf.pixels[row * W + col] !== SENTINEL) touched++;
+      }
+    }
+    return touched;
+  };
+  /**
+   * Расхождения вида со сдвинутым кадром-эталоном. Строка горизонта считается
+   * отдельно: в ней номер текселя стены (31/32) определяется округлением
+   * накопления — граница текселей лежит ровно на уровне глаза (SUMWOLF-30).
+   */
+  function shiftMismatches(frameBuf, ref, viewport, shift) {
+    const horizon = viewport.y + viewport.height / 2;
+    let horizonRow = 0;
+    let other = 0;
+    for (let row = viewport.y; row < viewport.y + viewport.height; row++) {
+      const a = row * W;
+      const b = (row + shift) * W;
+      const atHorizon = row === horizon;
+      for (let col = viewport.x; col < viewport.x + viewport.width; col++) {
+        if (frameBuf.pixels[a + col] !== ref[b + col]) {
+          if (atHorizon) horizonRow++;
+          else other++;
+        }
+      }
+    }
+    return { horizonRow, other };
+  }
+
+  // Эталон: полный кадр 320×200 — прежнее поведение движка (опция не задана).
+  const fullFrame = new FrameBuffer(W, H);
+  const sceneBase = new Map();
+  for (const s of scenes) {
+    drawScene(rc, fullFrame, s);
+    sceneBase.set(s.name, { pixels: new Uint32Array(fullFrame.pixels), z: new Float32Array(rc.zBuffer) });
+  }
+
+  // ---------------------------------------------------------------- V0
+  let opaque = true;
+  for (const { pixels } of sceneBase.values()) {
+    for (let i = 0; i < pixels.length; i++) {
+      if ((pixels[i] >>> 24) !== 255) {
+        opaque = false;
+        break;
+      }
+    }
+  }
+  isTrue(`V0 без viewport — прежнее поведение: ${scenes.length} сцен покрывают весь кадр 320×200 (без прозрачных пикселей)`, opaque);
+  drawScene(rc, fullFrame, { world: MAP_OPEN, x: 1.5, y: 1.5, angle: 0.4, sprites: [] });
+  equal('V0 …горизонт полного кадра — середина кадра (строки 99 и 100 чёрные), как в C6', `${hex(pixelToRgb(fullFrame.pixels[99 * W]))}/${hex(pixelToRgb(fullFrame.pixels[100 * W]))}`, '0x000000/0x000000');
+
+  // ---------------------------------------------------------------- V1
+  const makeView = (viewport) =>
+    new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, textures: wallTex, spriteTextures: spriteTex, viewport });
+  const okCases = [
+    ['вид игры 320×160', VIEW_3D],
+    ['весь кадр явно', { x: 0, y: 0, width: 320, height: 200 }],
+    ['низ кадра (место статусбара)', { x: 0, y: 160, width: 320, height: 40 }],
+    ['1×1 в углу кадра', { x: 319, y: 199, width: 1, height: 1 }],
+    ['нечётная высота', { x: 10, y: 10, width: 100, height: 101 }],
+  ];
+  const badCases = [
+    ['дробный x', { x: 0.5, y: 0, width: 320, height: 160 }],
+    ['дробная ширина', { x: 0, y: 0, width: 320.5, height: 160 }],
+    ['ширина 0', { x: 0, y: 0, width: 0, height: 160 }],
+    ['высота 0', { x: 0, y: 0, width: 320, height: 0 }],
+    ['отрицательная ширина', { x: 0, y: 0, width: -1, height: 160 }],
+    ['отрицательный y', { x: 0, y: -1, width: 320, height: 160 }],
+    ['выходит вправо', { x: 300, y: 0, width: 21, height: 160 }],
+    ['выходит вниз', { x: 0, y: 161, width: 320, height: 40 }],
+    ['NaN', { x: Number.NaN, y: 0, width: 320, height: 160 }],
+    ['строка вместо числа', { x: '0', y: 0, width: '320', height: '160' }],
+  ];
+  for (const [name, viewport] of okCases) {
+    let thrown = null;
+    try {
+      makeView(viewport);
+    } catch (e) {
+      thrown = e;
+    }
+    equal(`V1 принимается: ${name}`, thrown, null);
+  }
+  for (const [name, viewport] of badCases) {
+    let thrown = null;
+    try {
+      makeView(viewport);
+    } catch (e) {
+      thrown = e;
+    }
+    isTrue(`V1 отклоняется исключением: ${name}`, thrown instanceof Error, thrown ? String(thrown.message) : 'исключения нет');
+  }
+  const mutable = { x: 0, y: 0, width: 320, height: 160 };
+  const rcMutable = makeView(mutable);
+  mutable.y = 40; // ссылка осталась бы у движка — горизонт уехал бы на 20
+  const rcFixed = makeView(VIEW_3D);
+  drawScene(rcMutable, viewFrame, scene('stub-spawn'));
+  const mutablePixels = new Uint32Array(viewFrame.pixels);
+  drawScene(rcFixed, viewFrame, scene('stub-spawn'));
+  isTrue('V1 движок хранит копию опции: изменение объекта после создания не влияет на кадр', samePixels(mutablePixels, viewFrame.pixels));
+
+  // ---------------------------------------------------------------- V2
+  let touched = 0;
+  let transparent = 0;
+  for (const s of scenes) {
+    viewFrame.fill(SENTINEL);
+    drawScene(viewRc, viewFrame, s);
+    touched += untouchedOutside(viewFrame, VIEW_3D);
+    for (let row = 0; row < VIEW_END; row++) {
+      for (let col = 0; col < W; col++) if ((viewFrame.pixels[row * W + col] >>> 24) !== 255) transparent++;
+    }
+  }
+  equal(`V2 вид 320×160: строки ${VIEW_END}..${H - 1} не тронуты ни в одной из ${scenes.length} сцен`, touched, 0);
+  equal('V2 …внутри вида все пиксели непрозрачные', transparent, 0);
+
+  // ---------------------------------------------------------------- V3
+  /** Сдвиг строк: горизонт полного кадра (100) минус горизонт вида (80). */
+  const SHIFT = H / 2 - HORIZON; // 20
+  let other = 0;
+  let zSame = true;
+  for (const s of scenes) {
+    drawScene(viewRc, viewFrame, s);
+    const ref = sceneBase.get(s.name);
+    other += shiftMismatches(viewFrame, ref.pixels, VIEW_3D, SHIFT).other;
+    if (!sameZ(viewRc.zBuffer, ref.z)) zSame = false;
+  }
+  equal(`V3 пиксель (x, y) вида = пиксель (x, y + ${SHIFT}) кадра без viewport, ${scenes.length} сцен, кроме строки горизонта`, other, 0);
+  isTrue('V3 …z-буфер по столбцам кадра совпадает до бита', zSame);
+
+  let posesOther = 0;
+  let posesHorizon = 0;
+  for (let i = 0; i < 400; i++) {
+    const s = {
+      world: stubGrid,
+      x: 1.05 + ((i * 37) % 139) / 10,
+      y: 1.05 + ((i * 53) % 139) / 10,
+      angle: (i / 400) * Math.PI * 2,
+      sprites: i % 2 ? many : [],
+    };
+    drawScene(rc, fullFrame, s);
+    drawScene(viewRc, viewFrame, s);
+    const m = shiftMismatches(viewFrame, fullFrame.pixels, VIEW_3D, SHIFT);
+    posesOther += m.other;
+    posesHorizon += m.horizonRow;
+  }
+  equal('V3 …400 ракурсов карты-заглушки (в т.ч. изнутри стен): расхождений вне строки горизонта', posesOther, 0);
+  isTrue('V3 …расхождения только в строке горизонта (80): тексель стены 31/32 — округление накопления', posesHorizon > 0, `${posesHorizon} пикселей в 400 ракурсах`);
+
+  // Та же нестабильность есть и в полном кадре: строка 100 (прежний горизонт) —
+  // смесь текселей 31 и 32, граница текселей лежит ровно на уровне глаза.
+  drawScene(rc, fullFrame, { ...scene('mapb-marker'), sprites: [] });
+  const stone = wallTex[tex.WALL_STONE].pixels;
+  let wrongTexel = 0;
+  let columns = 0;
+  for (let col = 0; col < W; col++) {
+    const cx = (2 * (col + 0.5)) / W - 1;
+    const h = cast(MAP_B, 3.5, 3.5, 1, PLANE * cx);
+    const texX = Math.min(63, Math.floor(h.along * 64));
+    const factor = rc.shading.wallFactor(h.dist, h.side);
+    const pixel = fullFrame.pixels[100 * W + col];
+    if (pixel === shadePixel(stone[31 * 64 + texX], factor)) wrongTexel++;
+    else columns++; // тексель 32 — как в идеальной геометрии
+  }
+  isTrue(`V3 …существующий движок, строка 100: ${wrongTexel} из 320 столбцов показывают тексель 31 вместо 32 — природа та же`, wrongTexel > 0, `тексель 32 в ${columns} столбцах`);
+
+  // ---------------------------------------------------------------- V4
+  drawScene(viewRc, viewFrame, { ...scene('open'), sprites: [] });
+  const vrow = (r) => viewFrame.pixels[r * W];
+  const vlum = (c) => ((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255);
+  const edge = viewRc.shading.factor(100 / (HORIZON - 0.5));
+  equal('V4 горизонт — середина вида: строки 79 и 80 — чёрные и непрозрачные', `${hex(pixelToRgb(vrow(HORIZON - 1)))}/${hex(pixelToRgb(vrow(HORIZON)))}`, '0x000000/0x000000');
+  equal('V4 нижняя строка вида (159): пол × затемнение дистанции 100/79.5', vrow(VIEW_END - 1), shadePixel(toPixel(viewRc.style.floor), edge));
+  equal('V4 верхняя строка вида (0): потолок × затемнение той же дистанции', vrow(VIEW_3D.y), shadePixel(toPixel(viewRc.style.ceiling), edge));
+  isTrue('V4 пол ярче к нижнему краю: 159 > 121 > 90 (ступени затемнения)', vlum(pixelToRgb(vrow(159))) > vlum(pixelToRgb(vrow(121))) && vlum(pixelToRgb(vrow(121))) > vlum(pixelToRgb(vrow(90))));
+  isTrue('V4 потолок темнее пола на симметричных строках (0/159, 60/99)', vlum(pixelToRgb(vrow(0))) < vlum(pixelToRgb(vrow(159))) && vlum(pixelToRgb(vrow(60))) < vlum(pixelToRgb(vrow(99))));
+  equal('V4 строка 100 — пол, а не чернота: прежний горизонт (100) вышел из вида', vrow(100), shadePixel(toPixel(viewRc.style.floor), viewRc.shading.factor(100 / (100.5 - HORIZON))));
+
+  // ---------------------------------------------------------------- V5
+  drawScene(viewRc, viewFrame, { ...scene('open'), sprites: [] });
+  const bg = Array.from({ length: H }, (_, r) => viewFrame.pixels[r * W]); // фон без стен, по строкам вида
+  drawScene(viewRc, viewFrame, { ...scene('mapb-marker'), sprites: [] });
+  // Стена с 3.5: 200 / 3.5 = 57.14 px, верх = 80 − 28.57 = 51.43 → строки 52..108
+  // (в полном кадре были 72..128).
+  let bounds = true;
+  let brokeAt = -1;
+  for (let col = 0; col < W; col++) {
+    if (vpx(col, 50) !== bg[50] || vpx(col, 51) === bg[51] || vpx(col, 108) === bg[108] || vpx(col, 109) !== bg[109]) {
+      bounds = false;
+      brokeAt = col;
+      break;
+    }
+  }
+  isTrue('V5 стена с 3.5: ровные края 51 и 108 во всех столбцах (в полном кадре 71 и 128)', bounds, brokeAt >= 0 ? `сбой в столбце ${brokeAt}` : '');
+  let allSame = true;
+  for (let col = 0; col < W; col++) if (Math.abs(viewRc.zBuffer[col] - 3.5) > 1e-6) allSame = false;
+  isTrue('V5 …все 320 столбцов бьют в стену на одной дистанции 3.5 — лучи те же, что в полном кадре', allSame);
+
+  // Дверь с 2.0: колонка 100 px, верх = 30 → строки 30..129.
+  const doorScene = scene('corridor-door-0');
+  drawScene(viewRc, viewFrame, { ...doorScene, sprites: [] });
+  const doorTex = wallTex[tex.DOOR_TEXTURE];
+  const stoneTex = wallTex[tex.WALL_STONE];
+  const expected = (texture, col, r) => {
+    const cx = (2 * (col + 0.5)) / W - 1;
+    const h = cast(doorScene.world, 1.5, 1.5, 1, PLANE * cx); // взгляд на восток
+    const lineHeight = H / h.dist;
+    const top = HORIZON - lineHeight / 2;
+    const texX = Math.min(63, Math.floor(h.along * 64));
+    const texY = Math.min(63, Math.floor((r - top) * (64 / lineHeight)));
+    return shadePixel(texture.pixels[texY * 64 + texX], viewRc.shading.wallFactor(h.dist, h.side));
+  };
+  equal('V5 закрытая дверь с 2.0: пиксель (160, 90) — тексель двери', vpx(160, 90), expected(doorTex, 160, 90));
+  equal('V5 …верх колонки (строка 30)', vpx(160, 30), expected(doorTex, 160, 30));
+  equal('V5 …низ колонки (строка 129)', vpx(160, 129), expected(doorTex, 160, 129));
+  isTrue('V5 …и не тексель каменной стены', vpx(160, 90) !== expected(stoneTex, 160, 90));
+  equal('V5 над полотном (строка 29) — потолок', vpx(160, 29) === bg[29], true);
+  equal('V5 под полотном (строка 130) — пол', vpx(160, 130) === bg[130], true);
+
+  // ---------------------------------------------------------------- V6
+  const isMarker = (v, depth) => v === shadePixel(toPixel(WHITE), viewRc.shading.factor(depth));
+  const findPixels = (pred) => {
+    let minX = W;
+    let maxX = -1;
+    let minY = H;
+    let maxY = -1;
+    let count = 0;
+    for (let r = 0; r < H; r++) {
+      for (let c = 0; c < W; c++) {
+        if (pred(viewFrame.pixels[r * W + c])) {
+          count++;
+          if (c < minX) minX = c;
+          if (c > maxX) maxX = c;
+          if (r < minY) minY = r;
+          if (r > maxY) maxY = r;
+        }
+      }
+    }
+    return { minX, maxX, minY, maxY, count };
+  };
+  viewFrame.fill(SENTINEL);
+  drawScene(viewRc, viewFrame, scene('mapb-marker'));
+  let b = findPixels((v) => isMarker(v, 2));
+  equal('V6 маркер 1×1 с дистанции 2: столбцы 98..221 (как в полном кадре)', `${b.minX}..${b.maxX}`, '98..221');
+  equal('V6 …строки 30..129: высота 100 px = 200 / 2 (в полном кадре 50..149)', `${b.minY}..${b.maxY}`, '30..129');
+  equal('V6 …число пикселей 124×100', b.count, 124 * 100);
+
+  viewFrame.fill(SENTINEL);
+  drawScene(viewRc, viewFrame, scene('mapb-near'));
+  b = findPixels((v) => isMarker(v, 1));
+  equal('V6 маркер с дистанции 1 (200 px при виде 160): строки 0..159 — обрезан сверху и снизу', `${b.minY}..${b.maxY}`, '0..159');
+  isTrue('V6 …заполняет вид до краёв: 160 строк в столбце 160', Array.from({ length: VIEW_END }, (_, r) => vpx(160, r)).every((v) => isMarker(v, 1)));
+  equal('V6 …под видом метка цела: низ не протёк в статусбар', untouchedOutside(viewFrame, VIEW_3D), 0);
+
+  viewFrame.fill(SENTINEL);
+  drawScene(viewRc, viewFrame, scene('mapb-tall-wide'));
+  const stub2 = shadePixel(toPixel(0xe74c3c), viewRc.shading.factor(2));
+  b = findPixels((v) => v === stub2);
+  equal('V6 спрайт 4×3 с дистанции 2 (493×300 px): столбцы / строки', `${b.minX}..${b.maxX} / ${b.minY}..${b.maxY}`, '0..319 / 0..159');
+  equal('V6 …число пикселей ровно площадь вида', b.count, W * VIEW_END);
+  equal('V6 …вне вида метка', untouchedOutside(viewFrame, VIEW_3D), 0);
+
+  viewFrame.fill(SENTINEL);
+  drawScene(viewRc, viewFrame, { ...scene('mapb-marker'), sprites: [sp(tex.SPRITE_MARKER, 5.5, 3.5, 1, 0.5, onFloor(0.5))] });
+  b = findPixels((v) => isMarker(v, 2));
+  equal('V6 onFloor(0.5) с дистанции 2: верх на уровне глаз (80), низ на линии пола (129)', `${b.minY}..${b.maxY}`, '80..129');
+
+  // Асимметричная текстура при обрезке: тексель считается от НЕобрезанного верха.
+  // Враг 0.7×2 на уровне глаз с дистанции 2: 200 px, верх = −20 → обрезан верхом вида.
+  viewFrame.fill(SENTINEL);
+  const tallEnemy = { ...scene('mapb-marker'), sprites: [sp(tex.SPRITE_ENEMY, 5.5, 3.5, 0.7, 2, 0)] };
+  drawScene(rc, fullFrame, tallEnemy);
+  drawScene(viewRc, viewFrame, tallEnemy);
+  isTrue(
+    'V6 асимметричный спрайт, обрезанный верхом вида: тексель (160, 0) = тексель (160, 20) полного кадра',
+    vpx(160, 0) === fullFrame.pixels[20 * W + 160] && vpx(160, 0) !== SENTINEL && vpx(160, 0) !== 0,
+    `${hex(pixelToRgb(vpx(160, 0)))} против ${hex(pixelToRgb(fullFrame.pixels[20 * W + 160]))}`,
+  );
+
+  // ---------------------------------------------------------------- V7
+  const vp = { x: 80, y: 20, width: 160, height: 100 }; // горизонт 70
+  const winShift = H / 2 - (vp.y + vp.height / 2); // 30
+  const rcWindow = makeView(vp);
+  let winOther = 0;
+  let winZ = true;
+  let winTouched = 0;
+  for (const s of scenes) {
+    viewFrame.fill(SENTINEL);
+    drawScene(rcWindow, viewFrame, s);
+    const ref = sceneBase.get(s.name);
+    winOther += shiftMismatches(viewFrame, ref.pixels, vp, winShift).other;
+    winTouched += untouchedOutside(viewFrame, vp);
+    for (let c = 0; c < W; c++) {
+      const d = rcWindow.zBuffer[c];
+      if (c >= 80 && c < 240 ? !Object.is(d, ref.z[c]) : d !== Number.POSITIVE_INFINITY) winZ = false;
+    }
+  }
+  equal(`V7 окно 160×100 в (80, 20), горизонт 70: внутри — строки +${vp.y + vp.height / 2} кадра без viewport (${scenes.length} сцен), кроме строки горизонта`, winOther, 0);
+  equal('V7 …вне окна не тронут ни один пиксель', winTouched, 0);
+  isTrue('V7 …z-буфер: столбцы окна — как в полном кадре, остальные +Infinity', winZ);
+
+  const half = { x: 0, y: 0, width: 160, height: H }; // горизонт остаётся 100
+  const rcHalf = makeView(half);
+  let halfOther = 0;
+  for (const s of scenes) {
+    viewFrame.fill(SENTINEL);
+    drawScene(rcHalf, viewFrame, s);
+    const ref = sceneBase.get(s.name);
+    const m = shiftMismatches(viewFrame, ref.pixels, half, 0);
+    halfOther += m.other + m.horizonRow;
+  }
+  isTrue('V7 …левая половина кадра: пиксели равны полному кадру 1:1 (горизонт тот же), правая — не тронута', halfOther === 0 && untouchedOutside(viewFrame, half) === 0);
+
+  // ---------------------------------------------------------------- V8
+  viewFrame.fill(SENTINEL);
+  drawScene(viewRc, viewFrame, scene('stub-spawn'));
+  const once = new Uint32Array(viewFrame.pixels);
+  drawScene(viewRc, viewFrame, scene('stub-spawn'));
+  const freshViewRc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, textures: wallTex, spriteTextures: spriteTex, viewport: VIEW_3D });
+  const freshViewFrame = new FrameBuffer(W, H, new Uint32Array(once)); // тот же фон вне вида
+  drawScene(freshViewRc, freshViewFrame, scene('stub-spawn'));
+  isTrue('V8 тот же ввод → тот же кадр; другой экземпляр движка → тот же кадр', samePixels(viewFrame.pixels, once) && samePixels(freshViewFrame.pixels, once));
+  let baseMs = 0;
+  let viewMs = 0;
+  for (let i = 0; i < 100; i++) {
+    drawScene(rc, fullFrame, scene('stub-spawn'));
+    drawScene(viewRc, viewFrame, scene('stub-spawn'));
+  }
+  const frames = 600;
+  let t0 = performance.now();
+  for (let i = 0; i < frames; i++) drawScene(rc, fullFrame, scene('stub-spawn'));
+  baseMs = (performance.now() - t0) / frames;
+  t0 = performance.now();
+  for (let i = 0; i < frames; i++) drawScene(viewRc, viewFrame, scene('stub-spawn'));
+  viewMs = (performance.now() - t0) / frames;
+  isTrue('V8 скорость: вид 320×160 + 16 спрайтов < 8 мс/кадр', viewMs < 8, `вид ${viewMs.toFixed(3)} мс/кадр, полный кадр ${baseMs.toFixed(3)} мс/кадр`);
+}
+
+// ============================================================================
 console.log('\n== Устойчивость, детерминизм, скорость ==');
 const STUB = simWorld.STUB_MAP;
 function allOpaque() {
@@ -1001,21 +1426,8 @@ function dump(name, frames, scale = 3) {
 }
 {
   // Двор: каменная кладка, металлические панели, дверь в линии стены, спрайты.
-  const yard = mapFromAscii([
-    '################',
-    '#..............#',
-    '#...22.........#',
-    '#...22....1111.#',
-    '#........#D#####',
-    '#..............#',
-    '#...111........#',
-    '#..............#',
-    '#.......2222...#',
-    '#..............#',
-    '#..............#',
-    '################',
-  ]);
-  const door = yard.addDoor(10, 4, 'x', tex.DOOR_TEXTURE);
+  const yard = yardMap();
+  const door = yard.doorAt(10, 4);
   const first = new FrameBuffer(W, H);
   cam.set(2.5, 6.5, 0.35);
   rc.render(first, yard, cam, [

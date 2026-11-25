@@ -46,6 +46,7 @@ async function bundle() {
           sprites: 'src/assets/sprites.ts',
           font: 'src/assets/font.ts',
           palette: 'src/render/palette.ts',
+          view: 'src/render/renderer.ts',
         },
         formats: ['es'],
         fileName: (_format, entryName) => `${entryName}.mjs`,
@@ -61,6 +62,7 @@ async function bundle() {
     sprites: await load('sprites'),
     font: await load('font'),
     palette: await load('palette'),
+    view: await load('view'),
   };
 }
 
@@ -91,11 +93,17 @@ const throws = (fn) => {
   }
 };
 
-const { engine, renderer: rendererMod, sim: simMod, assets, sprites, font, palette } = await bundle();
+const { engine, renderer: rendererMod, sim: simMod, assets, sprites, font, palette, view } = await bundle();
 const { CanvasRenderer, frameText } = rendererMod;
 const { Sim } = simMod;
 const { P } = palette;
+const { VIEW_3D } = view;
 const { FrameBuffer, pixelToRgb, toPixel, shadePixel, FOV_DEG } = engine;
+
+/** 3D-вид игры (DESIGN.md §4.1): верхние 160 строк кадра 320×200 (ADR-0005). */
+const VIEW_END = VIEW_3D.y + VIEW_3D.height; // 160 — первая строка статусбара
+/** Горизонт — середина вида (ADR-0005), не кадра. */
+const HORIZON = VIEW_3D.y + VIEW_3D.height / 2; // 80
 
 const PLANE = Math.tan(((FOV_DEG * Math.PI) / 180) / 2);
 /** cameraX столбца: -1 — левый край кадра, +1 — правый. */
@@ -147,6 +155,11 @@ const px = (col, row) => shown(state)[row * W + col];
 
 {
   equal('W0 canvas кадра 320×200', `${canvas.width}x${canvas.height}`, '320x200');
+  equal(
+    'W0 CanvasRenderer передаёт движку VIEW_3D точки сборки (ADR-0005, не литералы 160/80)',
+    `${rc.viewport.x},${rc.viewport.y},${rc.viewport.width}x${rc.viewport.height}`,
+    `${VIEW_3D.x},${VIEW_3D.y},${VIEW_3D.width}x${VIEW_3D.height}`,
+  );
   const style = rc.style;
   equal(
     'W1 RenderStyle точки сборки = зона A §2.5/§2.7: пол g2, потолок g1, 1/18/16/0.72',
@@ -167,22 +180,29 @@ game.draw(real);
 {
   const buf = shown(state);
   const checks = [];
-  // Столбец 160 от точки входа: стены — строки 82..118, спрайт рейдера — 87..125.
-  for (const row of [199, 190, 170, 150, 130]) {
-    checks.push([`пол, строка ${row}`, buf[row * W + CENTER] === shadePixel(toPixel(P.G2), shade(100 / (row + 0.5 - 100)))]);
+  // Вид — строки 0..159, горизонт — 80. Столбец 160 от точки входа: полотно
+  // двери — строки 30..129, спрайт рейдера — 67..105; чистые пол/потолок —
+  // только за их пределами.
+  for (const row of [159, 150, 140, 135]) {
+    checks.push([`пол, строка ${row}`, buf[row * W + CENTER] === shadePixel(toPixel(P.G2), shade(100 / (row + 0.5 - HORIZON)))]);
   }
-  for (const row of [0, 10, 30, 50, 70]) {
-    checks.push([`потолок, строка ${row}`, buf[row * W + CENTER] === shadePixel(toPixel(P.G1), shade(100 / (100 - (row + 0.5))))]);
+  for (const row of [0, 10, 20, 25]) {
+    checks.push([`потолок, строка ${row}`, buf[row * W + CENTER] === shadePixel(toPixel(P.G1), shade(100 / (HORIZON - (row + 0.5))))]);
   }
-  allOf('W2 кадр из точки входа: пол g2 и потолок g1 с затемнением §2.7 построчно', checks);
+  allOf('W2 кадр из точки входа: пол g2 и потолок g1 с затемнением §2.7 построчно (внутри вида)', checks);
   equal(
-    'W2 …вплотную (строки 0 и 199) — чистые токены g1/g2',
-    `${rgbHex(pixelToRgb(buf[CENTER]))}/${rgbHex(pixelToRgb(buf[199 * W + CENTER]))}`,
+    'W2 …вплотную (строки 0 и 159 — края вида) — чистые токены g1/g2',
+    `${rgbHex(pixelToRgb(buf[CENTER]))}/${rgbHex(pixelToRgb(buf[(VIEW_END - 1) * W + CENTER]))}`,
     `${rgbHex(P.G1)}/${rgbHex(P.G2)}`,
   );
-  isTrue('W2 …стиль больше не нейтральный: пол и потолок не чёрные', buf[199 * W + CENTER] !== 0 && buf[CENTER] !== 0);
+  isTrue('W2 …стиль больше не нейтральный: пол и потолок вида не чёрные', buf[(VIEW_END - 1) * W + CENTER] !== 0 && buf[CENTER] !== 0);
   equal('W2 putImageData вызван один раз за кадр', state.puts, 1);
-  isTrue('W2 …кадр непрозрачный', buf.every((v) => (v >>> 24) === 255));
+  let transparent = 0;
+  for (let row = VIEW_3D.y; row < VIEW_END; row++) {
+    for (let col = 0; col < W; col++) if ((buf[row * W + col] >>> 24) !== 255) transparent++;
+  }
+  equal('W2 …кадр внутри вида непрозрачный', transparent, 0);
+  equal('W2 …строки 160..199 — владение оверлея: движок их не пишет (альфа 0, как дал заглушке кадр)', buf.subarray(VIEW_END * W).some((v) => v !== 0), false);
 }
 
 const room = (() => {
@@ -200,7 +220,9 @@ const unknownWall = { ...room, cells: room.cells.map((v, i) => (i === 4 * room.w
   near('W3 ячейка с id 99: z-буфер центрального столбца 3.5', rc.zBuffer[CENTER], 3.5);
   const buf = shown(state);
   const checks = [];
-  for (const row of [80, 100, 120]) checks.push([`строка ${row}`, buf[row * W + CENTER] === shadePixel(MISSING, shade(3.5))]);
+  // Стена с 3.5: колонка 57 px, верх = 80 − 28.57 = 51.43 → строки 52..108; 80 — строка
+  // горизонта (тексель 31/32 плавает, SUMWOLF-30) — выборки смещены от границ.
+  for (const row of [55, 75, 105]) checks.push([`строка ${row}`, buf[row * W + CENTER] === shadePixel(MISSING, shade(3.5))]);
   allOf('W3 …рисуется заглушкой-ошибкой с затемнением дистанции 3.5', checks);
   equal('W3 …цвет заглушки — P.PELENA3, заливка опасности (§2.2 --danger-fill)', rgbHex(pixelToRgb(MISSING)), rgbHex(P.PELENA3));
   isTrue('W3 …не pelena4: живой багровый на стенах запрещён (§2.5)', pixelToRgb(MISSING) !== P.PELENA4);
@@ -211,7 +233,7 @@ const unknownWall = { ...room, cells: room.cells.map((v, i) => (i === 4 * room.w
   equal('W4 ключа нет в таблице: id текстуры не задан', list[0].texture, -1);
   equal('W4 …размер — целая клетка на уровне глаз', `${list[0].width}x${list[0].height}/${list[0].vMove}`, '1x1/0');
   equal('W4 …позиция сущности сохранена', `${list[0].x},${list[0].y}`, '4.5,4.5');
-  // 1×1 с дистанции 2: 124×100 px, столбцы 98..221, строки 50..149.
+  // 1×1 с дистанции 2: 124×100 px, столбцы 98..221, строки 30..129 (горизонт 80).
   const frame = shown(state);
   const spot = shadePixel(MISSING, shade(2.0));
   let count = 0;
@@ -229,7 +251,7 @@ const unknownWall = { ...room, cells: room.cells.map((v, i) => (i === 4 * room.w
       maxY = Math.max(maxY, row);
     }
   }
-  equal('W4 …в кадре заглушка 1×1 с дистанции 2: столбцы / строки', `${minX}..${maxX} / ${minY}..${maxY}`, '98..221 / 50..149');
+  equal('W4 …в кадре заглушка 1×1 с дистанции 2: столбцы / строки', `${minX}..${maxX} / ${minY}..${maxY}`, '98..221 / 30..129');
   equal('W4 …целиком залита pelena3 с затемнением дистанции 2: пикселей', count, 124 * 100);
 }
 
@@ -243,7 +265,7 @@ const stoneTex = wallTex[assets.WALL_STONE];
 /** Ожидаемый пиксель колонки: независимая проекция грани E/W (стена или дверь). */
 function expectedColumnPixel(tex, dist, along, row) {
   const lineHeight = H / dist;
-  const top = H / 2 - lineHeight / 2;
+  const top = HORIZON - lineHeight / 2;
   const texX = Math.min(63, Math.floor(along * 64));
   const texY = Math.min(63, Math.floor((row - top) * (64 / lineHeight)));
   return shadePixel(tex.pixels[texY * 64 + texX], shade(dist));
@@ -267,12 +289,15 @@ const doorFrames = [];
   {
     const buf = shown(state);
     const checks = [];
-    for (const row of [55, 80, 100, 120, 145]) checks.push([`строка ${row}`, buf[row * W + CENTER] === expectedColumnPixel(doorTex, 2.0, 0.5, row)]);
+    // Дверь с 2.0: колонка 100 px, верх = 30 → строки 30..129; горизонт (80) и
+    // края колонки попиксельно не проверяем — тексель на границе плавает (SUMWOLF-30).
+    for (const row of [40, 60, 95, 115, 125]) checks.push([`строка ${row}`, buf[row * W + CENTER] === expectedColumnPixel(doorTex, 2.0, 0.5, row)]);
     allOf('D1 …колонка — тексели текстуры двери с затемнением дистанции 2', checks);
-    isTrue('D1 …не текстура каменной стены', buf[100 * W + CENTER] !== expectedColumnPixel(stoneTex, 2.0, 0.5, 100));
+    isTrue('D1 …не текстура каменной стены', buf[95 * W + CENTER] !== expectedColumnPixel(stoneTex, 2.0, 0.5, 95));
     isTrue(
       'D1 …над полотном потолок, под ним пол',
-      buf[49 * W + CENTER] === shadePixel(toPixel(P.G1), shade(100 / 49.5)) && buf[150 * W + CENTER] === shadePixel(toPixel(P.G2), shade(100 / 50.5)),
+      buf[29 * W + CENTER] === shadePixel(toPixel(P.G1), shade(100 / (HORIZON - 29.5))) &&
+        buf[130 * W + CENTER] === shadePixel(toPixel(P.G2), shade(100 / (130.5 - HORIZON))),
     );
   }
   report(world.doorAt(3, 1) === closed.doors[0], 'D1 doorAt отдаёт ЗАПИСЬ СНАПШОТА как есть (без копирования)');
@@ -286,14 +311,25 @@ const doorFrames = [];
   isTrue('D2 …столбец 100 (u < 0.5) — проём: луч дальше плоскости', rc.zBuffer[100] > 2.0, `z=${rc.zBuffer[100].toFixed(4)}`);
   near('D2 …столбец 200 (u ≈ 0.83) — полотно на 2.0', rc.zBuffer[200], 2.0);
   {
-    // Текстура приклеена к полотну: along = u − openness; строка 65 — полоса знака МИСП.
+    // Текстура приклеена к полотну: along = u − openness. Строку для проверки
+    // берём не у границ текселей (SUMWOLF-30): первая от низа колонки, где
+    // эталонные тексели «сдвинут» и «закрыт» оба непрозрачны и различаются.
     const u = (1.5 + 2.0 * PLANE * cameraX(200)) % 1;
-    const shifted = expectedColumnPixel(doorTex, 2.0, u - 0.5, 65);
-    const closedTexel = expectedColumnPixel(doorTex, 2.0, u, 65);
-    isTrue('D2 …тексель столбца 200 сдвинут на openness (along = u − 0.5)', px(200, 65) === shifted, `u=${u.toFixed(4)}, ${rgbHex(pixelToRgb(shifted))}`);
+    const shiftRow = (() => {
+      for (let row = 128; row > 30; row--) {
+        const a = expectedColumnPixel(doorTex, 2.0, u - 0.5, row);
+        const b = expectedColumnPixel(doorTex, 2.0, u, row);
+        if (a !== 0 && b !== 0 && a !== b) return row;
+      }
+      return -1;
+    })();
+    const shifted = expectedColumnPixel(doorTex, 2.0, u - 0.5, shiftRow);
+    const closedTexel = expectedColumnPixel(doorTex, 2.0, u, shiftRow);
+    isTrue(`D2 …эталонная строка колонки 200: тексели сдвига и закрытого полотна различимы (строка ${shiftRow})`, shiftRow > 0, `строка ${shiftRow}`);
+    isTrue('D2 …тексель столбца 200 сдвинут на openness (along = u − 0.5)', px(200, shiftRow) === shifted, `строка ${shiftRow}, u=${u.toFixed(4)}, ${rgbHex(pixelToRgb(shifted))}`);
     isTrue(
       'D2 …и отличен от текселя закрытой двери в том же столбце',
-      px(200, 65) !== closedTexel && closedTexel !== shifted,
+      px(200, shiftRow) !== closedTexel && closedTexel !== shifted,
       `закрытая: ${rgbHex(pixelToRgb(closedTexel))}`,
     );
   }
@@ -310,7 +346,8 @@ const doorFrames = [];
   {
     const buf = shown(state);
     const checks = [];
-    for (const row of [85, 100, 115]) checks.push([`строка ${row}`, buf[row * W + CENTER] === expectedColumnPixel(stoneTex, 4.5, 0.5, row)]);
+    // Каменная стена с 4.5: колонка 44 px, верх = 80 − 22.22 = 57.78 → строки 58..102.
+    for (const row of [60, 70, 95]) checks.push([`строка ${row}`, buf[row * W + CENTER] === expectedColumnPixel(stoneTex, 4.5, 0.5, row)]);
     allOf('D3 …колонка — каменная стена за проёмом', checks);
   }
   doorFrames.push(new Uint32Array(shown(state)));
@@ -472,14 +509,14 @@ function expectedBounds(sprite, asset, player, depth) {
   const lateral = (sin * (sprite.x - player.x) - cos * (sprite.y - player.y)) * invDet;
   const hpx = (H * asset.height) / depth;
   const wpx = (W * asset.width) / (2 * PLANE * depth);
-  const top = H / 2 + (asset.vMove * H) / depth - hpx / 2;
+  const top = HORIZON + (asset.vMove * H) / depth - hpx / 2;
   const center = ((lateral / depth + 1) * W) / 2;
   return { x0: Math.floor(center - wpx / 2) - 1, x1: Math.ceil(center + wpx / 2) + 1, y0: Math.floor(top) - 1, y1: Math.ceil(top + hpx) + 1 };
 }
 /** Строки спрайта на экране (lodev): верх и высота в пикселях. */
 function spriteRows(asset, depth) {
   const hpx = (H * asset.height) / depth;
-  const top = H / 2 + (asset.vMove * H) / depth - hpx / 2;
+  const top = HORIZON + (asset.vMove * H) / depth - hpx / 2;
   return { top, hpx };
 }
 /** Независимая проекция (lodev) спрайта точно по взгляду: пиксель в строке row. */
@@ -534,9 +571,25 @@ function expectedAheadPixel(texture, asset, depth, row) {
   game.draw(real);
   const raiderDepth = cameraDepth(raider, real.player);
   near('S4 …глубина рейдера по взгляду = 4', raiderDepth, 4, 1e-9);
-  const expected = expectedAheadPixel(spriteTex[asset.texture], asset, raiderDepth, 100);
-  isTrue('S4 …опорный тексель рейдера непрозрачен', expected.texel !== 0, `тексель ${rgbHex(pixelToRgb(expected.texel))}, texY=${expected.texY}`);
-  equal('S4 …в полном кадре пиксель (160,100) — тексель спрайта рейдера с затемнением дистанции 4', px(CENTER, 100), expected.pixel);
+  // Опорная строка — от середины проекции рейдера: первая, где эталонный тексел
+  // непрозрачен (границы текселей попиксельно не проверяем — SUMWOLF-30).
+  const { top: raiderTop, hpx: raiderH } = spriteRows(asset, raiderDepth);
+  const raiderMid = Math.floor(raiderTop + raiderH / 2);
+  const expected = (() => {
+    for (let d = 0; d < raiderH / 2; d++) {
+      for (const row of [raiderMid + d, raiderMid - d]) {
+        const e = expectedAheadPixel(spriteTex[asset.texture], asset, raiderDepth, row);
+        if (e.texel !== 0) return { row, ...e };
+      }
+    }
+    return { row: -1, pixel: -1, texel: 0, texY: -1 };
+  })();
+  isTrue('S4 …опорный тексель рейдера непрозрачен', expected.row >= 0, `строка ${expected.row}, texY=${expected.texY}, тексел ${rgbHex(pixelToRgb(expected.texel))}`);
+  equal(
+    `S4 …в полном кадре пиксель (160,${expected.row}) — тексель спрайта рейдера с затемнением дистанции 4`,
+    px(CENTER, expected.row),
+    expected.pixel,
+  );
 }
 
 const poseFrames = [];
@@ -563,7 +616,7 @@ const poseFrames = [];
     const view = asset ?? { texture: -1, width: 1, height: 1, vMove: 0 };
     // Предмет стоит на полу: опорная строка — центр спрайта по вертикали, а не уровень глаз.
     const { top, hpx } = spriteRows(view, depth);
-    const row = Math.min(H - 1, Math.max(0, Math.floor(top + hpx / 2)));
+    const row = Math.min(VIEW_END - 1, Math.max(VIEW_3D.y, Math.floor(top + hpx / 2)));
     near(`S5 ${pose.name} по взгляду: глубина 2`, depth, 2, 1e-9);
     const expected = asset
       ? expectedAheadPixel(spriteTex[asset.texture], asset, depth, row)
