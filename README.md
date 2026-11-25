@@ -12,6 +12,7 @@
 - [ADR-0001](docs/adr/0001-rekastr-na-canvas-2d.md) — рейкастер на Canvas 2D
 - [ADR-0002](docs/adr/0002-setevaya-arhitektura-s-nulya.md) — netcode-ready симуляция
 - [ADR-0003](docs/adr/0003-proceduralnye-assety.md) — процедурные ассеты
+- [ADR-0004](docs/adr/0004-dvizhok-bez-palitry-i-kontrakt-snimka.md) — движок без палитры, контракт снапшота и шрифта
 
 ## Запуск (будет актуально с первого коммита кода)
 

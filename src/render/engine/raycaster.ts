@@ -4,15 +4,17 @@
  * Движок не хранит состояние мира: мир, камера и спрайты передаются на каждом
  * кадре, внутри — только переиспользуемые буферы (без аллокаций в цикле).
  * Порядок: пол и потолок → стены (заполняют z-буфер) → спрайты.
+ *
+ * Стиль и заглушка-ошибка приходят извне (style.ts, ADR-0004): движок не знает
+ * палитры. Недостающее заменяется нейтральными значениями — без цвета.
  */
-import { PALETTE } from '../palette';
 import type { Camera } from './camera';
 import type { FrameBuffer } from './frame';
 import { PlaneRenderer } from './planes';
 import { createTexture, TEX_SIZE, type Texture } from './texture';
 import { SpriteRenderer, type EngineSprite } from './sprites';
 import { DistanceShading } from './shading';
-import { createDefaultStyle, type RenderStyle } from './style';
+import { NEUTRAL_STYLE, sameStyle, type RenderStyle } from './style';
 import { WallRenderer } from './walls';
 import type { EngineWorld } from './world';
 
@@ -22,41 +24,76 @@ export interface RaycasterOptions {
   /** Размер кадра в пикселях. */
   readonly width: number;
   readonly height: number;
-  /** Переопределения стиля; недостающее — createDefaultStyle(). */
-  readonly style?: Partial<RenderStyle>;
+  /**
+   * Базовый стиль кадра. Не передан — нейтральный (NEUTRAL_STYLE, без цвета):
+   * сборщик игры обязан передать стиль из палитры дизайн-системы.
+   */
+  readonly style?: RenderStyle;
+  /**
+   * Заглушка-ошибка: подсвечивает ячейку/спрайт с незаданным id. Не передана —
+   * нейтральная чёрная. Цвет заглушки — токен палитры, выбирает сборщик.
+   */
+  readonly missingTexture?: Texture;
   /** Текстуры стен и дверей по id (индекс = id). */
   readonly textures?: readonly Texture[];
   /** Текстуры спрайтов по id (индекс = id). */
   readonly spriteTextures?: readonly Texture[];
 }
 
+/** Нейтральная заглушка-ошибка: сплошной чёрный, без токенов палитры. */
+function createNeutralMissingTexture(): Texture {
+  return createTexture(TEX_SIZE, TEX_SIZE, () => 0x000000);
+}
+
 export class Raycaster {
   readonly width: number;
   readonly height: number;
-  readonly style: RenderStyle;
-  readonly shading: DistanceShading;
-
-  private readonly planes: PlaneRenderer;
+  /** Стиль последнего применённого кадра (копия: сборщик может менять свой объект). */
+  private styleValue!: RenderStyle;
+  /** Затемнение для styleValue. */
+  private shadingValue!: DistanceShading;
+  /** Цвета строк для styleValue; пересоздаётся только при смене стиля. */
+  private planes!: PlaneRenderer;
   private readonly walls: WallRenderer;
   private readonly sprites: SpriteRenderer;
 
   constructor(options: RaycasterOptions) {
     this.width = options.width;
     this.height = options.height;
-    this.style = { ...createDefaultStyle(), ...options.style };
-    this.shading = new DistanceShading(
-      this.style.darkNear,
-      this.style.darkFar,
-      this.style.darkLevels,
-      this.style.darkSideFactor,
-    );
-    // Текстура-ошибка: подсвечивает ячейку/спрайт с незаданным id.
-    const missing = createTexture(TEX_SIZE, TEX_SIZE, () => PALETTE.danger);
-    this.planes = new PlaneRenderer(this.height, this.style, this.shading);
+    const missing = options.missingTexture ?? createNeutralMissingTexture();
+    // styleValue, shadingValue и planes назначает applyStyle.
+    this.applyStyle(options.style ?? NEUTRAL_STYLE);
     this.walls = new WallRenderer(this.width, this.height, missing);
     this.sprites = new SpriteRenderer(this.width, this.height, missing);
     if (options.textures) this.walls.setTextures(options.textures);
     if (options.spriteTextures) this.sprites.setTextures(options.spriteTextures);
+  }
+
+  /** Стиль последнего применённого кадра. */
+  get style(): RenderStyle {
+    return this.styleValue;
+  }
+
+  /** Затемнение последнего применённого кадра. */
+  get shading(): DistanceShading {
+    return this.shadingValue;
+  }
+
+  /**
+   * Применить стиль: пересчитать производные (таблицу ступеней, цвета строк).
+   * Аллокации — только при смене стиля; пока стиль тот же, кадр их не создаёт.
+   * Недопустимые параметры отбрасывает конструктор DistanceShading.
+   */
+  private applyStyle(style: RenderStyle): void {
+    const shading = new DistanceShading(
+      style.darkNear,
+      style.darkFar,
+      style.darkLevels,
+      style.darkSideFactor,
+    );
+    this.styleValue = { ...style };
+    this.shadingValue = shading;
+    this.planes = new PlaneRenderer(this.height, this.styleValue, shading);
   }
 
   /** Текстуры стен и дверей по id (индекс = id). */
@@ -74,18 +111,23 @@ export class Raycaster {
     return this.walls.zBuffer;
   }
 
-  /** Нарисовать кадр. */
+  /**
+   * Нарисовать кадр. Стиль можно передать на кадр (зона Рейда, класс
+   * оперативника): при отличии от прошлого кадра производные пересчитываются.
+   */
   render(
     frame: FrameBuffer,
     world: EngineWorld,
     camera: Camera,
     sprites: readonly EngineSprite[] = NO_SPRITES,
+    style: RenderStyle = this.styleValue,
   ): void {
     if (frame.width !== this.width || frame.height !== this.height) {
       throw new Error(`Кадр ${frame.width}×${frame.height}, движок ${this.width}×${this.height}`);
     }
+    if (!sameStyle(style, this.styleValue)) this.applyStyle(style);
     this.planes.draw(frame);
-    this.walls.draw(frame, world, camera, this.shading);
-    this.sprites.draw(frame, camera, sprites, this.walls.zBuffer, this.shading);
+    this.walls.draw(frame, world, camera, this.shadingValue);
+    this.sprites.draw(frame, camera, sprites, this.walls.zBuffer, this.shadingValue);
   }
 }

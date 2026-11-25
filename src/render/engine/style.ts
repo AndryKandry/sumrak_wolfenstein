@@ -1,37 +1,60 @@
 /**
- * Стиль кадра: цвета и параметры затемнения, которые движок получает снаружи.
+ * Стиль кадра: цвета и параметры затемнения, которые движок получает ИЗВНЕ.
  *
- * Сам движок не знает палитры — ему передают готовые токены. Значения по
- * умолчанию — PROVISIONAL (palette.ts ждёт палитру дизайн-системы sumwolf,
- * SUMWOLF-15): пол и потолок — токены палитры, параметры затемнения —
- * токены дизайн-системы (DESIGN.md §2.5 «зона A», §2.7).
+ * КОНТРАКТ (SUMWOLF-18, ADR-0004): движок не знает палитры. Ни один файл
+ * src/render/engine не импортирует src/render/palette.ts и не содержит токенов
+ * дизайн-системы: смена палитры не должна трогать движок. Стиль собирает
+ * точка сборки (src/render/canvas-renderer.ts) из токенов палитры и передаёт
+ * движку:
+ *  - базовый — в RaycasterOptions.style при создании;
+ *  - на кадр — пятым аргументом Raycaster.render(), когда стиль меняется
+ *    (зона Рейда задаёт пол и потолок, класс Разведчика — dark-far).
+ *
+ * Движок сравнивает стиль с прошлым кадром по значениям и пересчитывает
+ * производные (цвета строк, таблицу ступеней) только при реальном изменении.
+ * Сборщику достаточно не менять значения каждый кадр; стабильные объекты
+ * стилей (по одному на зону/состояние) — чтобы и он не аллоцировал на кадр.
  */
-import { darkenRgb, type Rgb } from './pixel';
-import { PALETTE } from '../palette';
+import type { Rgb } from './pixel';
 
 export interface RenderStyle {
   /** Токен пола у ног оперативника (0xRRGGBB); к горизонту темнеет до чёрного. */
   floor: Rgb;
-  /** Токен потолка — темнее пола (0xRRGGBB). */
+  /** Токен потолка (0xRRGGBB) — темнее пола; темнеет до чёрного так же. */
   ceiling: Rgb;
   /** dark-near: ближе — без затемнения, клетки. */
   darkNear: number;
   /** dark-far: дальше — чистый чёрный, клетки. */
   darkFar: number;
-  /** dark-levels: число ступеней затемнения. */
+  /** dark-levels: число ступеней затемнения (целое, не меньше двух). */
   darkLevels: number;
   /** side-shade: яркость граней N/S относительно E/W, 0..1. */
   darkSideFactor: number;
 }
 
-/** Стиль по умолчанию: только токены palette.ts и их затемнение, без новых цветов. */
-export function createDefaultStyle(): RenderStyle {
-  return {
-    floor: darkenRgb(PALETTE.wall, 0.75),
-    ceiling: PALETTE.floor,
-    darkNear: 1,
-    darkFar: 18,
-    darkLevels: 16,
-    darkSideFactor: 0.72,
-  };
+/**
+ * Нейтральный стиль — без цвета: пол и потолок чёрные (0x000000 — «нет цвета»,
+ * предел затемнения), геометрия затемнения — стандартная. Применяется, только
+ * если сборщик не передал стиль: в игре так не бывает, это состояние тестов
+ * и пустых сборок. Значения палитры сюда не входят намеренно.
+ */
+export const NEUTRAL_STYLE: Readonly<RenderStyle> = Object.freeze({
+  floor: 0x000000,
+  ceiling: 0x000000,
+  darkNear: 1,
+  darkFar: 18,
+  darkLevels: 16,
+  darkSideFactor: 0.72,
+});
+
+/** Стили равны по всем полям — пересчёт производных не нужен. */
+export function sameStyle(a: RenderStyle, b: RenderStyle): boolean {
+  return (
+    a.floor === b.floor &&
+    a.ceiling === b.ceiling &&
+    a.darkNear === b.darkNear &&
+    a.darkFar === b.darkFar &&
+    a.darkLevels === b.darkLevels &&
+    a.darkSideFactor === b.darkSideFactor
+  );
 }
