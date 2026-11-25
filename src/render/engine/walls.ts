@@ -3,6 +3,12 @@
  * 64×64 в буфер кадра, затемнение по дистанции (к чёрному) и «затемнение
  * коробки» — грани N/S темнее граней E/W.
  *
+ * Светящийся тексел (fullbright, DESIGN.md §2.7, ADR-0004 п. 10) рисуется
+ * своим токеном — без дистанционного затемнения и без боковой тени. Флаг
+ * приходит маской в данных текстуры; «маски нет» проверяется один раз на
+ * текстуру, а не на каждом текселе: для текстур без светящихся текселов
+ * цикл прежний.
+ *
  * Побочный продукт — z-буфер: перпендикулярная дистанция до стены в каждом
  * столбце кадра. По нему спрайты обрезаются о стены.
  *
@@ -23,6 +29,21 @@ import { WALL_HEIGHT, type EngineWorld } from './world';
 /** Нижний предел дистанции в проекции: камера ровно на границе ячеек даёт dist = 0. */
 const MIN_WALL_DIST = 1e-6;
 
+/**
+ * Текстура стены в горячем цикле: пиксели и маска светящихся текселов
+ * (тот же индекс, что у пикселей). bright === null — маски нет: у текстуры нет
+ * светящихся текселов, и проверка флага в цикле не нужна.
+ */
+interface WallTexture {
+  readonly pixels: Uint32Array;
+  readonly bright: Uint8Array | null;
+}
+
+/** Подготовить текстуру к циклу: «маска есть» решается здесь, один раз на текстуру. */
+function prepareWallTexture(texture: Texture): WallTexture {
+  return { pixels: texture.pixels, bright: texture.fullbright ?? null };
+}
+
 export class WallRenderer {
   private readonly width: number;
   /** Фокус проекции, px на клетку (DESIGN.md §11.5): высота стены с дистанции d — focal / d. */
@@ -37,16 +58,17 @@ export class WallRenderer {
   private readonly cameraX: Float64Array;
   /** Переиспользуемая запись попадания — без аллокаций в цикле. */
   private readonly hit: RayHit = createRayHit();
-  /** Пиксели текстур по id. */
-  private textures: Uint32Array[] = [];
-  private readonly missing: Texture;
+  /** Текстуры по id: пиксели и маска светящихся текселов. */
+  private textures: WallTexture[] = [];
+  /** Заглушка-ошибка — тоже текстура: без маски, если сборщик её не задал. */
+  private readonly missing: WallTexture;
 
   constructor(width: number, focal: number, viewport: Viewport, missing: Texture) {
     this.width = width;
     this.focal = focal;
     this.viewport = viewport;
     this.horizon = viewport.y + viewport.height / 2;
-    this.missing = missing;
+    this.missing = prepareWallTexture(missing);
     this.depth = new Float32Array(width);
     // Столбцы вне вида лучей не получают: «стены нет», как у луча без попадания.
     this.depth.fill(Number.POSITIVE_INFINITY);
@@ -57,16 +79,16 @@ export class WallRenderer {
 
   /** Текстуры стен и дверей по id; вместо отсутствующей — заглушка. */
   setTextures(textures: readonly Texture[]): void {
-    const list: Uint32Array[] = [];
+    const list: WallTexture[] = [];
     for (const texture of textures) {
       if (!texture) {
-        list.push(this.missing.pixels);
+        list.push(this.missing);
         continue;
       }
       if (texture.width !== TEX_SIZE || texture.height !== TEX_SIZE) {
         throw new Error(`Текстура стены должна быть ${TEX_SIZE}×${TEX_SIZE}`);
       }
-      list.push(texture.pixels);
+      list.push(prepareWallTexture(texture));
     }
     this.textures = list;
   }
@@ -120,18 +142,39 @@ export class WallRenderer {
       const y0 = Math.max(rowStart, Math.floor(top));
       const y1 = Math.min(rowEnd, Math.ceil(top + lineHeight));
 
-      const tex = this.textures[hit.texture] ?? this.missing.pixels;
+      const tex = this.textures[hit.texture] ?? this.missing;
+      const texels = tex.pixels;
       const texX = Math.min(lastTexel, (hit.along * TEX_SIZE) | 0);
+      // Затемнение колонки: дистанция и боковая тень (грань N/S темнее).
       const factor = shading.wallFactor(dist, hit.side);
       // Шаг по текстуре на пиксель экрана.
       const step = TEX_SIZE / lineHeight;
-      let texPos = (y0 - top) * step;
-      let offset = y0 * width + col;
-      for (let y = y0; y < y1; y++) {
-        const texY = Math.min(lastTexel, texPos | 0);
-        buf[offset] = shadePixel(tex[texY * TEX_SIZE + texX] ?? 0, factor);
-        texPos += step;
-        offset += width;
+      if (tex.bright === null) {
+        // Текстура без светящихся текселов: прежний цикл — выборка и затемнение,
+        // без проверки флага (ADR-0004 п. 10: «маски нет» решено на текстуру).
+        let texPos = (y0 - top) * step;
+        let offset = y0 * width + col;
+        for (let y = y0; y < y1; y++) {
+          const texY = Math.min(lastTexel, texPos | 0);
+          buf[offset] = shadePixel(texels[texY * TEX_SIZE + texX] ?? 0, factor);
+          texPos += step;
+          offset += width;
+        }
+      } else {
+        // Текстура с маской: помеченный тексел — своим токеном, без фактора затемнения.
+        const bright = tex.bright;
+        let texPos = (y0 - top) * step;
+        let offset = y0 * width + col;
+        for (let y = y0; y < y1; y++) {
+          const texY = Math.min(lastTexel, texPos | 0);
+          const index = texY * TEX_SIZE + texX;
+          const texel = texels[index] ?? 0;
+          // Прозрачный тексель (пиксель 0) флага не получает: рисуется как прежде —
+          // затемнённым чёрным, а не «дырой» в кадре.
+          buf[offset] = texel !== 0 && bright[index] !== 0 ? texel : shadePixel(texel, factor);
+          texPos += step;
+          offset += width;
+        }
       }
     }
   }

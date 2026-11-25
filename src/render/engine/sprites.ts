@@ -9,6 +9,11 @@
  * именно он закрывает перекрытие на экране.
  *
  * Прозрачные тексели текстуры (пиксель 0) не рисуются.
+ *
+ * Светящийся тексел (fullbright, DESIGN.md §2.7, ADR-0004 п. 10) рисуется
+ * своим токеном — без затемнения по глубине. Флаг приходит маской
+ * Texture.fullbright; у текстуры без маски цикл прежний. Обрезка о стены по
+ * z-буферу действует и на светящийся тексел: глаз не светится сквозь стену.
  */
 import type { Camera } from './camera';
 import { shadePixel, type Pixel } from './pixel';
@@ -153,17 +158,32 @@ export class SpriteRenderer {
     const stepX = texW / wpx;
     const stepY = texH / hpx;
     const factor = shading.factor(depth);
+    // Маска светящихся текселов есть только у текстур, где их пометил художник
+    // (глаза кукол); «маски нет» решено на текстуру, в цикле проверки нет.
+    const bright = texture.fullbright;
 
     for (let x = x0; x < x1; x++) {
       if (depth >= (zBuffer[x] ?? 0)) continue; // столбец закрыт стеной ближе
       const texX = Math.min(texW - 1, ((x + 0.5 - left) * stepX) | 0);
       let texY = (y0 + 0.5 - top) * stepY;
       let offset = y0 * width + x;
-      for (let y = y0; y < y1; y++) {
-        const texel: Pixel = texels[Math.min(texH - 1, texY | 0) * texW + texX] ?? 0;
-        if (texel !== 0) buf[offset] = shadePixel(texel, factor);
-        texY += stepY;
-        offset += width;
+      if (bright === undefined) {
+        for (let y = y0; y < y1; y++) {
+          const texel: Pixel = texels[Math.min(texH - 1, texY | 0) * texW + texX] ?? 0;
+          if (texel !== 0) buf[offset] = shadePixel(texel, factor);
+          texY += stepY;
+          offset += width;
+        }
+      } else {
+        for (let y = y0; y < y1; y++) {
+          const index = Math.min(texH - 1, texY | 0) * texW + texX;
+          const texel: Pixel = texels[index] ?? 0;
+          // Прозрачность — первой и сильнее флага; светящийся тексел — своим
+          // токеном, без затемнения по глубине; прочие — как прежде.
+          if (texel !== 0) buf[offset] = bright[index] !== 0 ? texel : shadePixel(texel, factor);
+          texY += stepY;
+          offset += width;
+        }
       }
     }
   }
