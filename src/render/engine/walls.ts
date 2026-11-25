@@ -90,6 +90,8 @@ export class WallRenderer {
     // Глаз — на середине высоты стены: горизонт в середине ВИДА, а не кадра.
     const horizon = this.horizon;
     // Высота стены — от высоты КАДРА: вид — окно в проекции, не вторая камера.
+    // Смена масштаба — переход на focal в SUMWOLF-27 (ADR-0005 п. 4):
+    // wallPx = focal (246 px) для обеих осей вместо height × WALL_HEIGHT.
     const wallPx = height * WALL_HEIGHT;
     const lastTexel = TEX_SIZE - 1;
     // Границы вида в кадре: столбцы и строки ограничены ими, как прежде краями

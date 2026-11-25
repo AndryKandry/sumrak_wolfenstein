@@ -53,6 +53,9 @@ export class SpriteRenderer {
 
   constructor(width: number, height: number, viewport: Viewport, missing: Texture) {
     // Квадратные пиксели: ширина на экране = высота * W / (2 * длина плоскости * H).
+    // Смена масштаба — переход на focal в SUMWOLF-27 (ADR-0005 п. 4): при одном
+    // фокусе на обеих осях aspectX ≡ 1; таблица спрайтов тогда отказывается от
+    // компенсации 0,8 (DESIGN.md §11.5) — вместе с движком, одним коммитом.
     this.aspectX = width / (2 * CAMERA_PLANE * height);
     this.viewport = viewport;
     this.horizon = viewport.y + viewport.height / 2;
@@ -134,6 +137,8 @@ export class SpriteRenderer {
     const texH = texture.height;
     const texels = texture.pixels;
 
+    // Смена масштаба — переход на focal в SUMWOLF-27 (ADR-0005 п. 4): hpx, wpx и
+    // сдвиг vMove считаются от focal (246 px), а не от высоты кадра.
     const hpx = (height * sprite.height) / depth;
     const wpx = (height * this.aspectX * sprite.width) / depth;
     // Центр по горизонтали: lateral / depth = cameraX столбца.

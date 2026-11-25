@@ -27,6 +27,8 @@ export class PlaneRenderer {
     // Горизонт — середина ВИДА; высота стены (eye) — от высоты КАДРА (ADR-0005).
     const horizon = viewport.y + viewport.height / 2;
     // Пиксельный сдвиг строки от горизонта ↔ дистанция: d = (высота глаз в пикселях) / сдвиг.
+    // Смена масштаба — переход на focal в SUMWOLF-27 (ADR-0005 п. 4):
+    // eye = WALL_HEIGHT × focal / 2 вместо половины высоты кадра.
     const eye = (WALL_HEIGHT * height) / 2;
     for (let y = viewport.y; y < viewport.y + viewport.height; y++) {
       const isCeiling = y + 0.5 < horizon;
