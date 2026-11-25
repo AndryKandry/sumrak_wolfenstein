@@ -90,6 +90,9 @@ const {
 } = engine;
 /** Длина плоскости камеры (tan(FOV/2)) — как в движке. */
 const PLANE = Math.tan(((engine.FOV_DEG * Math.PI) / 180) / 2);
+/** Стиль и заглушка-ошибка приходят извне (ADR-0004): тест задаёт их сам, как точка сборки. */
+const STYLE = { floor: 0x241f2a, ceiling: 0x141217, darkNear: 1, darkFar: 18, darkLevels: 16, darkSideFactor: 0.72 };
+const MISSING_TEXTURE = engine.createTexture(64, 64, () => 0xe74c3c);
 
 // ---------- карты ----------
 function mapFromAscii(rows) {
@@ -559,7 +562,7 @@ console.log('\n== Двери ==');
 console.log('\n== Кадр: стены, двери, пол/потолок ==');
 const wallTex = tex.createWallTextures();
 const spriteTex = tex.createSpriteTextures();
-const rc = new Raycaster({ width: W, height: H, textures: wallTex, spriteTextures: spriteTex });
+const rc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, textures: wallTex, spriteTextures: spriteTex });
 const frame = new FrameBuffer(W, H);
 const cam = new Camera();
 const px = (col, row) => frame.pixels[row * W + col];
@@ -644,7 +647,7 @@ function backdrop() {
   // Затемнение «коробки» на однотонной текстуре: результат не зависит от текселя.
   const blank = createTexture(64, 64, () => null);
   const solid = createTexture(64, 64, () => WHITE);
-  const flat = new Raycaster({ width: W, height: H, textures: [blank, solid] });
+  const flat = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, textures: [blank, solid] });
   cam.set(3.5, 3.5, 0);
   flat.render(frame, MAP_B, cam, []);
   near('C4 грань E/W: z-буфер 3.5', flat.zBuffer[CENTER], 3.5);
@@ -856,7 +859,7 @@ function bounds(color) {
   const blank = createTexture(64, 64, () => null);
   const white = createTexture(64, 64, () => WHITE);
   const red = createTexture(64, 64, () => 0xe74c3c);
-  const flat = new Raycaster({ width: W, height: H, spriteTextures: [blank, white, red] });
+  const flat = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, spriteTextures: [blank, white, red] });
   cam.set(3.5, 3.5, 0);
   const centered = sprite(1, 4.5, 3.5); // A
   const aside = sprite(2, 4.4, 4.0); // B
@@ -915,7 +918,7 @@ snap.setMap(STUB);
   const a1 = Array.from(frame.pixels);
   rc.render(frame, snap, cam, one);
   const same = a1.every((v, i) => v === frame.pixels[i]);
-  const fresh = new Raycaster({ width: W, height: H, textures: wallTex, spriteTextures: spriteTex });
+  const fresh = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, textures: wallTex, spriteTextures: spriteTex });
   const frame2 = new FrameBuffer(W, H);
   fresh.render(frame2, snap, cam, one);
   isTrue(
