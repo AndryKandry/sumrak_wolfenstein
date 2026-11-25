@@ -9,6 +9,11 @@
  * Известное отступление — не в этой точке сборки: WallRenderer.draw создаёт
  * мусор, когда JIT оставляет его в Maglev (SUMWOLF-28).
  *
+ * Порядок кадра (ADR-0001): 3D-вид → оверлей (Renderer.setOverlay — HUD и
+ * прочее поверх вида) → putImageData. Между оверлеем и putImageData место
+ * эффектам кадра — колормапам и Деградации (DESIGN.md §2.8, §5.3): они
+ * действуют на весь кадр, HUD включительно.
+ *
  * Точка сборки движка (ADR-0004): движок не знает палитры, текстур и шрифта —
  * всё это собирается здесь, в единственном модуле, что соединяет движок с
  * src/assets и src/render/palette.ts:
@@ -17,7 +22,7 @@
  *  - текстуры стен и дверей, текстуры и таблица спрайтов — генераторы src/assets;
  *  - шрифт «М-8» и иконки HUD — генератор src/assets/font.ts.
  */
-import type { Renderer } from './renderer';
+import type { FrameOverlay, Renderer } from './renderer';
 import {
   Camera,
   FrameBuffer,
@@ -102,10 +107,10 @@ function assembleFrameText(): FrameText {
 /**
  * Текст кадра для сборщика HUD (SUMWOLF-8).
  *
- * Доступ к тексту — отдельно от интерфейса Renderer: тот остаётся контрактом
- * «кадр по снапшоту» и не растёт под нужды HUD. Сборщик HUD получает кадр
- * движка (FrameBuffer) от того, кто рисует кадр, и рисует в него этими
- * операциями; сам объект состояния не держит. Цвет — токен палитры, его
+ * Доступ к тексту — отдельно от интерфейса Renderer: тот знает только слот
+ * оверлея (FrameOverlay) и не знает ни шрифта, ни HUD. Сборщик HUD получает
+ * кадр движка (FrameBuffer) от рендера — в вызове оверлея — и рисует в него
+ * этими операциями; сам объект состояния не держит. Цвет — токен палитры, его
  * задаёт вызывающий: у текста кадра нет ни своих токенов, ни затемнения по
  * дистанции.
  */
@@ -118,6 +123,8 @@ export class CanvasRenderer implements Renderer {
   private readonly camera = new Camera();
   private readonly world = new SnapshotWorld(createSpriteTable());
   private readonly raycaster: Raycaster;
+  /** Оверлей кадра (Renderer.setOverlay): рисуется поверх 3D-вида до putImageData. */
+  private overlay: FrameOverlay | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
     canvas.width = VIEW_W;
@@ -137,11 +144,19 @@ export class CanvasRenderer implements Renderer {
     });
   }
 
+  /** Слот оверлея: null или не задан — кадр только с 3D-видом. */
+  setOverlay(overlay?: FrameOverlay | null): void {
+    this.overlay = overlay ?? null;
+  }
+
   draw(snap: Snapshot): void {
     this.world.setMap(snap.map);
     this.world.setDoors(snap.doors);
     this.camera.set(snap.player.x, snap.player.y, snap.player.angle);
     this.raycaster.render(this.frame, this.world, this.camera, this.world.sprites(snap.entities));
+    // 3D-вид → оверлей → putImageData. Слот читается один раз: смена оверлея
+    // изнутри оверлея действует со следующего кадра.
+    this.overlay?.(this.frame, snap);
     this.ctx.putImageData(this.image, 0, 0);
   }
 

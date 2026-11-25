@@ -26,7 +26,7 @@ export type { EngineSprite } from './sprites';
 export { NEUTRAL_STYLE, sameStyle } from './style';
 export type { RenderStyle } from './style';
 export { TEX_SIZE, createTexture } from './texture';
-export type { Texture, TexturePainter } from './texture';
+export type { FullbrightMask, Texture, TexturePainter } from './texture';
 export { WALL_HEIGHT, GridMap } from './world';
 export type { Door, DoorAxis, DoorState, EngineWorld } from './world';
 export { PlaneRenderer } from './planes';
