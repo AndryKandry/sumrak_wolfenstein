@@ -49,7 +49,7 @@
 | `sim-dev` | `src/sim/**` кроме `types.ts`/`commands.ts` (логика сим, сущности, ИИ, урон, классы, таймер) |
 | `engine-dev` | `src/render/engine/**`, `src/render/canvas-renderer.ts` (рейкастер) |
 | `visuals` | `src/assets/**` (процедурные текстуры/спрайты), `src/render/palette.ts` |
-| `content` | `src/sim/data/**` кроме `stats.ts` (карта рейда, враги, оружие, классы, предметы) |
+| `content` | `src/sim/data/**` кроме `stats.ts` (карта Рейда, враги, оружие, классы, предметы) |
 | `game-designer` | `src/sim/data/stats.ts`, балансовые значения [К] |
 | `audio` | `src/audio/**` |
 | `ui` | `src/ui/**`, `src/input/**` |
