@@ -10,7 +10,7 @@
  *
  * Прозрачные тексели текстуры (пиксель 0) не рисуются.
  */
-import { CAMERA_PLANE, type Camera } from './camera';
+import type { Camera } from './camera';
 import { shadePixel, type Pixel } from './pixel';
 import type { Texture } from './texture';
 import type { FrameBuffer, Viewport } from './frame';
@@ -40,7 +40,8 @@ export function onFloor(height: number): number {
 const MIN_DEPTH = 0.01;
 
 export class SpriteRenderer {
-  private readonly aspectX: number;
+  /** Фокус проекции, px на клетку (DESIGN.md §11.5): обе оси спрайта — от него. */
+  private readonly focal: number;
   /** Прямоугольник кадра, в котором рисуются спрайты (ADR-0005). */
   private readonly viewport: Viewport;
   /** Строка уровня глаз, px кадра: середина вида (ADR-0005). */
@@ -51,12 +52,8 @@ export class SpriteRenderer {
   private depth = new Float64Array(0);
   private textures: Texture[] = [];
 
-  constructor(width: number, height: number, viewport: Viewport, missing: Texture) {
-    // Квадратные пиксели: ширина на экране = высота * W / (2 * длина плоскости * H).
-    // Смена масштаба — переход на focal в SUMWOLF-27 (ADR-0005 п. 4): при одном
-    // фокусе на обеих осях aspectX ≡ 1; таблица спрайтов тогда отказывается от
-    // компенсации 0,8 (DESIGN.md §11.5) — вместе с движком, одним коммитом.
-    this.aspectX = width / (2 * CAMERA_PLANE * height);
+  constructor(focal: number, viewport: Viewport, missing: Texture) {
+    this.focal = focal;
     this.viewport = viewport;
     this.horizon = viewport.y + viewport.height / 2;
     this.missing = missing;
@@ -131,20 +128,20 @@ export class SpriteRenderer {
 
     const buf = frame.pixels;
     const width = frame.width;
-    const height = frame.height;
     const texture = this.textures[sprite.texture] ?? this.missing;
     const texW = texture.width;
     const texH = texture.height;
     const texels = texture.pixels;
 
-    // Смена масштаба — переход на focal в SUMWOLF-27 (ADR-0005 п. 4): hpx, wpx и
-    // сдвиг vMove считаются от focal (246 px), а не от высоты кадра.
-    const hpx = (height * sprite.height) / depth;
-    const wpx = (height * this.aspectX * sprite.width) / depth;
+    // Обе оси — от одного фокуса (изотропия, ADR-0005 п. 4): спрайт width × height
+    // клеток занимает на экране width × height квадратов клетки, без поправки на
+    // пропорции кадра.
+    const hpx = (this.focal * sprite.height) / depth;
+    const wpx = (this.focal * sprite.width) / depth;
     // Центр по горизонтали: lateral / depth = cameraX столбца.
     const left = ((lateral / depth + 1) * width) / 2 - 0.5 - wpx / 2;
-    // Уровень глаз — середина ВИДА; масштаб — от высоты КАДРА (ADR-0005).
-    const top = this.horizon + (sprite.vMove * height) / depth - hpx / 2;
+    // Уровень глаз — середина ВИДА; сдвиг vMove — в тех же клетках, что и высота.
+    const top = this.horizon + (sprite.vMove * this.focal) / depth - hpx / 2;
 
     // Обрезка краями вида — наравне с краями кадра.
     const x0 = Math.max(this.viewport.x, Math.ceil(left));

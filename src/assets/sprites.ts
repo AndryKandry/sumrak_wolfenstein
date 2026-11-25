@@ -417,23 +417,24 @@ const EVAC = `
  * Словарь спрайтов. Порядок задаёт id текстур (id = номер в списке + 1),
  * поэтому новые ключи добавляются только в конец.
  *
- * Размеры в клетках подобраны под квадратные пиксели на экране: ширина /
- * высота ≈ 0.8 — обратна пропорции кадра 320×200 с полем зрения 66°. Враги —
- * текстура 32×32, 0.6×0.75 (Кукловод шире и выше — 0.72×0.9); предметы и знаки
- * Точек входа и эвакуации — текстура 16×16, 0.24×0.3. У спрайтов 16×16
- * светящихся текселов нет (§2.7).
+ * Размеры в клетках — квадратный холст (DESIGN §11.5, изотропная проекция
+ * движка): ширина = высоте, пропорции фигуры задаёт рисунок внутри холста.
+ * Враги — текстура 32×32, 0.75×0.75 (Кукловод крупнее — 0.9×0.9); предметы и
+ * знаки Точек входа и эвакуации — текстура 16×16, 0.3×0.3. Компенсации
+ * пропорции кадра (ширина ≈ 0,8 высоты) больше нет: обе оси спрайта движок
+ * считает от одного фокуса.
  */
 const SPECS: readonly SpriteSpec[] = [
-  { key: 'raider', size: 32, width: 0.6, height: 0.75, art: RAIDER },
-  { key: 'soldier', size: 32, width: 0.6, height: 0.75, art: SOLDIER },
-  { key: 'puppet', size: 32, width: 0.6, height: 0.75, eyes: 2, art: PUPPET },
-  { key: 'puppeteer', size: 32, width: 0.72, height: 0.9, eyes: 3, art: PUPPETEER },
-  { key: 'item:medkit', size: 16, width: 0.24, height: 0.3, art: MEDKIT },
-  { key: 'item:ammo', size: 16, width: 0.24, height: 0.3, art: AMMO },
-  { key: 'item:pass', size: 16, width: 0.24, height: 0.3, art: PASS },
-  { key: 'item:pass-2', size: 16, width: 0.24, height: 0.3, art: PASS_2 },
-  { key: 'item:entry', size: 16, width: 0.24, height: 0.3, art: ENTRY },
-  { key: 'item:evac', size: 16, width: 0.24, height: 0.3, art: EVAC },
+  { key: 'raider', size: 32, width: 0.75, height: 0.75, art: RAIDER },
+  { key: 'soldier', size: 32, width: 0.75, height: 0.75, art: SOLDIER },
+  { key: 'puppet', size: 32, width: 0.75, height: 0.75, eyes: 2, art: PUPPET },
+  { key: 'puppeteer', size: 32, width: 0.9, height: 0.9, eyes: 3, art: PUPPETEER },
+  { key: 'item:medkit', size: 16, width: 0.3, height: 0.3, art: MEDKIT },
+  { key: 'item:ammo', size: 16, width: 0.3, height: 0.3, art: AMMO },
+  { key: 'item:pass', size: 16, width: 0.3, height: 0.3, art: PASS },
+  { key: 'item:pass-2', size: 16, width: 0.3, height: 0.3, art: PASS_2 },
+  { key: 'item:entry', size: 16, width: 0.3, height: 0.3, art: ENTRY },
+  { key: 'item:evac', size: 16, width: 0.3, height: 0.3, art: EVAC },
 ];
 
 /** id текстуры спрайта по ключу; ключа нет в словаре — 0 (слот не используется). */

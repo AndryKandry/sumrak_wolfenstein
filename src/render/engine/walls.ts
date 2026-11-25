@@ -8,7 +8,8 @@
  *
  * Вид — прямоугольник кадра (ADR-0005): лучи и колонки — только в его
  * столбцах и строках, тексель считается от необрезанного верха колонки.
- * Горизонт — середина вида, высота стены — от высоты кадра. Столбцы вне вида
+ * Горизонт — середина вида, высота стены — от фокуса проекции (тот же фокус,
+ * что размечает лучи столбцов): клетка на экране квадратная. Столбцы вне вида
  * лучей не получают: в z-буфере там +Infinity, как у луча без попадания.
  */
 import { castRay, createRayHit, type RayHit } from './raycast';
@@ -24,7 +25,8 @@ const MIN_WALL_DIST = 1e-6;
 
 export class WallRenderer {
   private readonly width: number;
-  private readonly height: number;
+  /** Фокус проекции, px на клетку (DESIGN.md §11.5): высота стены с дистанции d — focal / d. */
+  private readonly focal: number;
   /** Прямоугольник кадра, в котором рисуются стены (ADR-0005). */
   private readonly viewport: Viewport;
   /** Строка уровня глаз, px кадра: середина вида (ADR-0005). */
@@ -39,9 +41,9 @@ export class WallRenderer {
   private textures: Uint32Array[] = [];
   private readonly missing: Texture;
 
-  constructor(width: number, height: number, viewport: Viewport, missing: Texture) {
+  constructor(width: number, focal: number, viewport: Viewport, missing: Texture) {
     this.width = width;
-    this.height = height;
+    this.focal = focal;
     this.viewport = viewport;
     this.horizon = viewport.y + viewport.height / 2;
     this.missing = missing;
@@ -77,7 +79,6 @@ export class WallRenderer {
   draw(frame: FrameBuffer, world: EngineWorld, camera: Camera, shading: DistanceShading): void {
     const buf = frame.pixels;
     const width = this.width;
-    const height = this.height;
     const depth = this.depth;
     const cameraX = this.cameraX;
     const hit = this.hit;
@@ -89,10 +90,10 @@ export class WallRenderer {
     const planeY = camera.planeY;
     // Глаз — на середине высоты стены: горизонт в середине ВИДА, а не кадра.
     const horizon = this.horizon;
-    // Высота стены — от высоты КАДРА: вид — окно в проекции, не вторая камера.
-    // Смена масштаба — переход на focal в SUMWOLF-27 (ADR-0005 п. 4):
-    // wallPx = focal (246 px) для обеих осей вместо height × WALL_HEIGHT.
-    const wallPx = height * WALL_HEIGHT;
+    // Высота стены с дистанции 1 — focal px: тот же масштаб, что по горизонтали
+    // (изотропия, ADR-0005 п. 4). Высота кадра и вьюпорт в масштабе не участвуют:
+    // вид — окно в проекции, не вторая камера.
+    const wallPx = this.focal * WALL_HEIGHT;
     const lastTexel = TEX_SIZE - 1;
     // Границы вида в кадре: столбцы и строки ограничены ими, как прежде краями
     // кадра 0 и width / height (ADR-0005).
@@ -110,7 +111,7 @@ export class WallRenderer {
       const dist = hit.dist;
       depth[col] = dist;
 
-      // Проекция: стена высотой 1 с дистанции d занимает H / d пикселей.
+      // Проекция: стена высотой 1 с дистанции d занимает focal / d пикселей.
       // dist = 0 возможен, когда камера стоит ровно на границе ячеек: без
       // ограничителя высота колонки — Infinity, конец — NaN, столбец остаётся
       // фоном. В z-буфер идёт исходная дистанция.

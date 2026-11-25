@@ -11,7 +11,7 @@
  * Стиль и заглушка-ошибка приходят извне (style.ts, ADR-0004): движок не знает
  * палитры. Недостающее заменяется нейтральными значениями — без цвета.
  */
-import type { Camera } from './camera';
+import { projectionFocal, type Camera } from './camera';
 import type { FrameBuffer, Viewport } from './frame';
 import { PlaneRenderer } from './planes';
 import { createTexture, TEX_SIZE, type Texture } from './texture';
@@ -44,16 +44,12 @@ export interface RaycasterOptions {
   /**
    * Прямоугольник кадра, в котором рисуется 3D-вид, px (ADR-0005). Не задан —
    * весь кадр. Горизонт — середина вида: viewport.y + viewport.height / 2.
-   * Проекция от прямоугольника не зависит: высота стены и угол обзора заданы
-   * размером КАДРА (width, height) — вид это окно в той же проекции, а не
-   * вторая камера. Вне прямоугольника движок не пишет ни пикселя: это место
+   * Проекция от прямоугольника не зависит: угол обзора и масштаб обеих осей
+   * заданы шириной КАДРА (width → фокус, projectionFocal), высота кадра в
+   * проекции не участвует — вид это окно в той же проекции, а не вторая
+   * камера. Вне прямоугольника движок не пишет ни пикселя: это место
    * оверлея (статусбар). Движок копирует прямоугольник: менять объект после
    * создания бесполезно, другой прямоугольник — другой экземпляр.
-   *
-   * Смена масштаба — переход на focal в SUMWOLF-27 (ADR-0005 п. 4,
-   * DESIGN.md §11.5): масштаб обеих осей — канонический фокус 246 px. Пока
-   * вертикальный масштаб (высота стены, глаз, спрайты) в walls, planes и
-   * sprites считается от высоты КАДРА `height`, горизонтальный — от `width`.
    */
   readonly viewport?: Viewport;
 }
@@ -91,6 +87,12 @@ export class Raycaster {
   readonly height: number;
   /** Прямоугольник кадра, в котором рисуется 3D-вид (ADR-0005): проверенная копия опции. */
   readonly viewport: Viewport;
+  /**
+   * Фокус проекции, px на клетку (DESIGN.md §11.5): один на обеих осях, от
+   * ширины кадра. Единственный масштаб движка — стен, пола и спрайтов; высота
+   * кадра и вьюпорт в нём не участвуют (ADR-0005 п. 4).
+   */
+  readonly focal: number;
   /** Стиль последнего применённого кадра (копия: сборщик может менять свой объект). */
   private styleValue!: RenderStyle;
   /** Затемнение для styleValue. */
@@ -104,11 +106,12 @@ export class Raycaster {
     this.width = options.width;
     this.height = options.height;
     this.viewport = resolveViewport(options.viewport, this.width, this.height);
+    this.focal = projectionFocal(this.width);
     const missing = options.missingTexture ?? createNeutralMissingTexture();
     // styleValue, shadingValue и planes назначает applyStyle.
     this.applyStyle(options.style ?? NEUTRAL_STYLE);
-    this.walls = new WallRenderer(this.width, this.height, this.viewport, missing);
-    this.sprites = new SpriteRenderer(this.width, this.height, this.viewport, missing);
+    this.walls = new WallRenderer(this.width, this.focal, this.viewport, missing);
+    this.sprites = new SpriteRenderer(this.focal, this.viewport, missing);
     if (options.textures) this.walls.setTextures(options.textures);
     if (options.spriteTextures) this.sprites.setTextures(options.spriteTextures);
   }
@@ -137,7 +140,7 @@ export class Raycaster {
     );
     this.styleValue = { ...style };
     this.shadingValue = shading;
-    this.planes = new PlaneRenderer(this.height, this.viewport, this.styleValue, shading);
+    this.planes = new PlaneRenderer(this.height, this.focal, this.viewport, this.styleValue, shading);
   }
 
   /** Текстуры стен и дверей по id (индекс = id). */

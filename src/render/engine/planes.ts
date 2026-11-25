@@ -4,7 +4,7 @@
  * глаз на середине высоты стены, строка дальше от горизонта — ближе к ногам.
  * Цвета строк считаются один раз, готовыми цветами заливается 3D-вид —
  * прямоугольник кадра (ADR-0005): горизонт — середина вида, высота глаз — от
- * высоты кадра; вне вида движок не пишет.
+ * фокуса проекции (половина высоты стены); вне вида движок не пишет.
  */
 import { toPixel, shadePixel } from './pixel';
 import type { FrameBuffer, Viewport } from './frame';
@@ -19,17 +19,17 @@ export class PlaneRenderer {
   /** Прямоугольник кадра, в котором рисуются пол и потолок (ADR-0005). */
   private readonly viewport: Viewport;
 
-  constructor(height: number, viewport: Viewport, style: RenderStyle, shading: DistanceShading) {
+  constructor(height: number, focal: number, viewport: Viewport, style: RenderStyle, shading: DistanceShading) {
     this.viewport = viewport;
     this.rowColor = new Uint32Array(height);
     const floor = toPixel(style.floor);
     const ceiling = toPixel(style.ceiling);
-    // Горизонт — середина ВИДА; высота стены (eye) — от высоты КАДРА (ADR-0005).
+    // Горизонт — середина ВИДА (ADR-0005).
     const horizon = viewport.y + viewport.height / 2;
     // Пиксельный сдвиг строки от горизонта ↔ дистанция: d = (высота глаз в пикселях) / сдвиг.
-    // Смена масштаба — переход на focal в SUMWOLF-27 (ADR-0005 п. 4):
-    // eye = WALL_HEIGHT × focal / 2 вместо половины высоты кадра.
-    const eye = (WALL_HEIGHT * height) / 2;
+    // Глаз — на середине высоты стены: WALL_HEIGHT × focal / 2 px над полом (тот же
+    // фокус, что по горизонтали — ADR-0005 п. 4; на кадре 320 это ≈ 123 px).
+    const eye = (WALL_HEIGHT * focal) / 2;
     for (let y = viewport.y; y < viewport.y + viewport.height; y++) {
       const isCeiling = y + 0.5 < horizon;
       const shift = isCeiling ? horizon - (y + 0.5) : y + 0.5 - horizon;
