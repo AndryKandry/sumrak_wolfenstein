@@ -15,14 +15,33 @@ import type { Rng } from './rng';
 import { BODY_RADIUS, isFree, type Body } from './collision';
 import { createWander, type WanderState } from './ai';
 
-/** Запись о спавне в данных Рейда: вид и центр, клетки. */
-export interface EntitySpawn {
-  readonly kind: EntityKind;
+/**
+ * Спавн врага: вид — это поведение (контракт EntityKind), canonical-ключ
+ * спрайта — имя вида, отдельного поля не нужно.
+ */
+export interface EnemySpawn {
+  readonly kind: Exclude<EntityKind, 'item'>;
   readonly x: number;
   readonly y: number;
   /** Куда смотрит, радианы; конвенция PlayerSnapshot.angle. По умолчанию — 0. */
   readonly angle?: number;
 }
+
+/**
+ * Спавн предмета: поведения у предмета нет, поэтому вид один — `item`. ЧТО это,
+ * называет canonical-ключ спрайта из словаря src/assets (`item:medkit`,
+ * `item:ammo`, `item:key`): голого `item` в словаре нет (контракт EntityKind).
+ * Поле обязательное: без него сущность уйдёт в кадр заглушкой-ошибкой.
+ */
+export interface ItemSpawn {
+  readonly kind: 'item';
+  readonly x: number;
+  readonly y: number;
+  readonly spriteKey: string;
+}
+
+/** Запись о спавне в данных Рейда: центр в клетках и кто это. */
+export type EntitySpawn = EnemySpawn | ItemSpawn;
 
 /**
  * ЗАГЛУШКА [К]: скорость врагов равна скорости оперативника, пока нет таблицы
@@ -42,6 +61,8 @@ export interface EntityState extends Body {
   /** Уникальный в Рейде id: выдаётся по порядку спавна и больше не меняется. */
   readonly id: number;
   readonly kind: EntityKind;
+  /** Canonical-ключ спрайта: имя вида у врага, ключ предмета — из записи спавна. */
+  readonly spriteKey: string;
   /** Куда смотрит и идёт, радианы; конвенция PlayerSnapshot.angle. */
   angle: number;
   /** Скорость шага, клеток/сек. */
@@ -67,6 +88,14 @@ export function isSolidBody(e: EntityState): boolean {
   return e.solid && !e.dead && !e.removed;
 }
 
+/** Приставка canonical-ключа предмета (контракт EntityKind). */
+const ITEM_KEY_PREFIX = 'item:';
+
+/** Ключ предмета по контракту: `item:` и непустое имя. */
+function isItemKey(key: unknown): key is string {
+  return typeof key === 'string' && key.length > ITEM_KEY_PREFIX.length && key.startsWith(ITEM_KEY_PREFIX);
+}
+
 /**
  * Поставить сущности на карту в порядке записей: id с единицы, по возрастанию.
  *
@@ -74,6 +103,10 @@ export function isSolidBody(e: EntityState): boolean {
  * ошибку данных Рейда, и sim не стартует: тихо подвинуть сущность нельзя,
  * это ломало бы повторяемость. Твёрдые сущности добавляются в `solids` по ходу,
  * поэтому следующие спавны проверяются уже и против них.
+ *
+ * Ключ предмета проверяется по форме (`item:имя`), а не по словарю: словарь
+ * спрайтов — в src/assets, и sim его не импортирует (контракт MapSnapshot).
+ * Карта может прийти не из TypeScript (JSON), поэтому типы не спасают.
  *
  * Из rng на сущность берётся одно число — сдвиг фазы анимации.
  */
@@ -87,6 +120,11 @@ export function spawnEntities(
   for (const spawn of spawns) {
     const id = entities.length + 1;
     const enemy = spawn.kind !== 'item';
+    if (spawn.kind === 'item' && !isItemKey(spawn.spriteKey)) {
+      throw new Error(
+        `Спавн предмета #${id} без ключа вида (${spawn.x}, ${spawn.y}): spriteKey должен быть «item:имя»`,
+      );
+    }
     if (!isFree(map, spawn.x, spawn.y, BODY_RADIUS, solids)) {
       throw new Error(
         `Спавн «${spawn.kind}» #${id} в занятом месте (${spawn.x}, ${spawn.y}): стена или другое тело`,
@@ -95,10 +133,12 @@ export function spawnEntities(
     const e: EntityState = {
       id,
       kind: spawn.kind,
+      spriteKey: spawn.kind === 'item' ? spawn.spriteKey : spawn.kind,
       x: spawn.x,
       y: spawn.y,
       radius: BODY_RADIUS,
-      angle: spawn.angle ?? 0,
+      // Предмет никуда не смотрит: у его записи спавна нет угла.
+      angle: spawn.kind === 'item' ? 0 : (spawn.angle ?? 0),
       speed: enemy ? ENEMY_WALK_SPEED : 0,
       solid: enemy,
       anim: 'idle',
@@ -160,8 +200,7 @@ export function toEntitySnapshot(e: EntityState, tick: number): EntitySnapshot {
     x: e.x,
     y: e.y,
     angle: e.angle,
-    // Canonical-ключ спрайта: имя вида. Набор ключей объявляет src/assets.
-    spriteKey: e.kind,
+    spriteKey: e.spriteKey,
     anim: e.dead ? 'death' : e.anim,
     animPhase: e.dead ? 1 : animPhaseAt(e, tick),
     dead: e.dead,

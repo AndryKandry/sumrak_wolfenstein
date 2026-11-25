@@ -59,7 +59,8 @@ export const PLAYER_SPAWN = {
 /**
  * СПАВНЫ-ЗАГЛУШКИ к карте-заглушке: каждый вид сущности на карте, чтобы
  * движение, коллизии и спрайты проверялись на всём наборе. Куклы стоят при
- * Кукловоде (GLOSSARY). Расстановку врагов для авторской карты задаёт content
+ * Кукловоде (GLOSSARY). Ключи предметов — canonical из словаря src/assets
+ * (`item:medkit`, `item:ammo`). Расстановку для авторской карты задаёт content
  * (src/sim/data), не sim.
  */
 export const STUB_SPAWNS: readonly EntitySpawn[] = [
@@ -70,6 +71,6 @@ export const STUB_SPAWNS: readonly EntitySpawn[] = [
   { kind: 'puppeteer', x: 3.5, y: 11.5 },
   { kind: 'puppet', x: 1.5, y: 10.5 },
   { kind: 'puppet', x: 5.5, y: 11.5 },
-  { kind: 'item', x: 9.5, y: 1.5 },
-  { kind: 'item', x: 6.5, y: 13.5 },
+  { kind: 'item', x: 9.5, y: 1.5, spriteKey: 'item:medkit' },
+  { kind: 'item', x: 6.5, y: 13.5, spriteKey: 'item:ammo' },
 ];
