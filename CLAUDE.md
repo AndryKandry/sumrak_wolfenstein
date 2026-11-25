@@ -17,38 +17,58 @@
 | `docs/GLOSSARY.md` | Термины, Avoid, инварианты. Канон без синонимов |
 | `docs/SPEC.md` | Цели, сценарии, границы, контракты модулей |
 | `docs/adr/` | ADR-0001 рейкастер, ADR-0002 netcode-ready, ADR-0003 процедурные ассеты |
+| `WORKFLOW.md` | Обязательный процесс: intake → design gate → exec → integration → review → validation → report |
 | `dev-report/` | Отчёты и E2E-сценарий (не коммитится) |
 
 ## Agents
 
+Агенты определены в `.claude/agents/*.md`. Новый/изменённый агент
+регистрируется при старте сессии — нужен рестарт. Роль не найдена → спросить
+пользователя. Процесс — `WORKFLOW.md` (reviewer-гейт обязателен).
+
 ### Consilium
 
-| Role      | Agent           | Model |
-|-----------|-----------------|-------|
-| architect | general-purpose | opus  |
-| frontend  | general-purpose | opus  |
-| ui        | general-purpose | opus  |
-| security  | general-purpose | opus  |
-| devops    | general-purpose | sonnet|
-| api       | general-purpose | sonnet|
+| Role | Агент |
+|---|---|
+| architect | `architect` |
+| api | `architect` (net/контракты) |
+| frontend | `engine-dev` (рендер) + `sim-dev` (симуляция) |
+| ui | `ui` |
+| security | `security` |
+| diagnostics | `diagnostics` |
+| test / devops | `test-devops` |
+| design | `game-designer` |
+| art | `art-director` |
+| review | `reviewer` |
 
 ### Executing
 
-| Agent           | Scope                          |
-|-----------------|--------------------------------|
-| general-purpose | src/engine/**, src/sim/**, src/net/** |
-| general-purpose | src/ui/**, src/assets/**, src/audio/** |
-| general-purpose | tests/**, dev-report/** |
+| Агент | Scope |
+|---|---|
+| `architect` | shared-контракты (`src/sim/types.ts`, `src/sim/commands.ts`, `src/net/sink.ts`, `src/render/renderer.ts`), `main.ts`, `index.html`, корневые конфиги, кросс-слойное |
+| `sim-dev` | `src/sim/**` кроме `types.ts`/`commands.ts` (логика сим, сущности, ИИ, урон, классы, таймер) |
+| `engine-dev` | `src/render/engine/**`, `src/render/canvas-renderer.ts` (рейкастер) |
+| `visuals` | `src/assets/**` (процедурные текстуры/спрайты), `src/render/palette.ts` |
+| `content` | `src/sim/data/**` кроме `stats.ts` (карта рейда, враги, оружие, классы, предметы) |
+| `game-designer` | `src/sim/data/stats.ts`, балансовые значения [К] |
+| `audio` | `src/audio/**` |
+| `ui` | `src/ui/**`, `src/input/**` |
+| `test-devops` | тесты, смоук, e2e, сборка, `dev-report/` |
+| `reviewer` | ревью diff перед REVIEW (обязательный гейт, без правок) |
+| `security` | аудит без постоянного scope (только анализ) |
+| `diagnostics` | воспроизведение багов (минимальные репро) |
+| `art-director` | `docs/design/DESIGN.md` + копия `~/.claude/design-systems/sumwolf.md` (дизайн-доки, визуальный контроль) |
 
 ### Models
 
-| Role | Model |
-|------|-------|
-| architect | opus |
-| frontend | opus |
-| ui | opus |
-| security | opus |
-| * | sonnet |
+Alias в frontmatter агента резолвится через env сессии. Текущий маппинг
+этой машины: `opus` → `glm-5.4` (арт-директор, «мозговые» роли),
+`sonnet` → `glm-5.3-flash` (исполнение, рутина).
+
+| Агент | Alias |
+|---|---|
+| `architect`, `sim-dev`, `engine-dev`, `reviewer`, `security`, `diagnostics`, `game-designer`, `visuals`, `art-director` | `opus` |
+| `content`, `audio`, `ui`, `test-devops` | `sonnet` |
 
 ## Правила игры
 
