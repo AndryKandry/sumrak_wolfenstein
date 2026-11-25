@@ -1,7 +1,12 @@
 /**
  * Спрайты — враги и предметы: проекция через обратную матрицу камеры,
- * сортировка по дистанции (дальние раньше — ближние рисуются поверх),
- * обрезка о z-буфер стен по столбцам, затемнение по дистанции.
+ * сортировка по ГЛУБИНЕ (расстоянию до плоскости камеры; дальние раньше —
+ * ближние рисуются поверх), обрезка о z-буфер стен по столбцам, затемнение
+ * по дистанции.
+ *
+ * Сортировка именно по глубине, а не по прямой дистанции до камеры: спрайт,
+ * смещённый вбок, может быть дальше по прямой, но ближе по глубине — тогда
+ * именно он закрывает перекрытие на экране.
  *
  * Прозрачные тексели текстуры (пиксель 0) не рисуются.
  */
@@ -38,7 +43,8 @@ export class SpriteRenderer {
   private readonly aspectX: number;
   private readonly missing: Texture;
   private order = new Int32Array(0);
-  private dist = new Float64Array(0);
+  /** Глубина спрайта — расстояние до плоскости камеры, ключ сортировки. */
+  private depth = new Float64Array(0);
   private textures: Texture[] = [];
 
   constructor(width: number, height: number, missing: Texture) {
@@ -62,31 +68,33 @@ export class SpriteRenderer {
     const count = sprites.length;
     this.reserve(count);
     const order = this.order;
-    const dist = this.dist;
+    const depth = this.depth;
+
+    // Обратная матрица камеры [[planeX, dirX], [planeY, dirY]]: глубина —
+    // расстояние до плоскости камеры, вычисляется тем же произведением,
+    // что и при отрисовке.
+    const invDet = 1 / (camera.planeX * camera.dirY - camera.dirX * camera.planeY);
     for (let i = 0; i < count; i++) {
       const s = sprites[i]!;
-      const dx = s.x - camera.x;
-      const dy = s.y - camera.y;
-      dist[i] = dx * dx + dy * dy;
+      depth[i] = (-camera.planeY * (s.x - camera.x) + camera.planeX * (s.y - camera.y)) * invDet;
       order[i] = i;
     }
-    // Сортировка по убыванию дистанции. Спрайтов мало — сортировка вставками
+    // Сортировка по убыванию глубины. Спрайтов мало — сортировка вставками
     // на переиспользуемом массиве, без аллокаций.
     for (let i = 1; i < count; i++) {
       const current = order[i]!;
-      const currentDist = dist[current]!;
+      const currentDepth = depth[current]!;
       let j = i - 1;
-      while (j >= 0 && dist[order[j]!]! < currentDist) {
+      while (j >= 0 && depth[order[j]!]! < currentDepth) {
         order[j + 1] = order[j]!;
         j--;
       }
       order[j + 1] = current;
     }
 
-    // Обратная матрица камеры [[planeX, dirX], [planeY, dirY]].
-    const invDet = 1 / (camera.planeX * camera.dirY - camera.dirX * camera.planeY);
     for (let k = 0; k < count; k++) {
-      this.drawSprite(frame, camera, sprites[order[k]!]!, zBuffer, shading, invDet);
+      const index = order[k]!;
+      this.drawSprite(frame, camera, sprites[index]!, depth[index]!, zBuffer, shading, invDet);
     }
   }
 
@@ -94,22 +102,22 @@ export class SpriteRenderer {
     if (count <= this.order.length) return;
     const capacity = Math.max(count, this.order.length * 2);
     this.order = new Int32Array(capacity);
-    this.dist = new Float64Array(capacity);
+    this.depth = new Float64Array(capacity);
   }
 
   private drawSprite(
     frame: FrameBuffer,
     camera: Camera,
     sprite: EngineSprite,
+    depth: number,
     zBuffer: Float32Array,
     shading: DistanceShading,
     invDet: number,
   ): void {
-    // Координаты спрайта в системе камеры: depth — вглубь, lateral — вбок.
+    if (!(depth >= MIN_DEPTH)) return; // за спиной, вплотную или NaN
+    // Боковое смещение в системе камеры.
     const sx = sprite.x - camera.x;
     const sy = sprite.y - camera.y;
-    const depth = (-camera.planeY * sx + camera.planeX * sy) * invDet;
-    if (!(depth >= MIN_DEPTH)) return; // за спиной, вплотную или NaN
     const lateral = (camera.dirY * sx - camera.dirX * sy) * invDet;
 
     const buf = frame.pixels;

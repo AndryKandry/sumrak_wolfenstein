@@ -14,6 +14,9 @@ import type { Camera } from './camera';
 import type { DistanceShading } from './shading';
 import { WALL_HEIGHT, type EngineWorld } from './world';
 
+/** Нижний предел дистанции в проекции: камера ровно на границе ячеек даёт dist = 0. */
+const MIN_WALL_DIST = 1e-6;
+
 export class WallRenderer {
   private readonly width: number;
   private readonly height: number;
@@ -85,7 +88,10 @@ export class WallRenderer {
       depth[col] = dist;
 
       // Проекция: стена высотой 1 с дистанции d занимает H / d пикселей.
-      const lineHeight = wallPx / dist;
+      // dist = 0 возможен, когда камера стоит ровно на границе ячеек: без
+      // ограничителя высота колонки — Infinity, конец — NaN, столбец остаётся
+      // фоном. В z-буфер идёт исходная дистанция.
+      const lineHeight = wallPx / Math.max(dist, MIN_WALL_DIST);
       const top = horizon - lineHeight / 2;
       const y0 = Math.max(0, Math.floor(top));
       const y1 = Math.min(height, Math.ceil(top + lineHeight));

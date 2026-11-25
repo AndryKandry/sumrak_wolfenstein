@@ -9,9 +9,11 @@
  *  - пиксельные примитивы и формат текстуры;
  *  - DDA: известная карта, лучи в известных направлениях → ячейки/дистанции;
  *  - двери: закрытая блокирует, открытая пропускает, частично открытая — по прогрессу;
+ *    текстура приклеена к полотну с обеих сторон; камера в ячейке двери;
+ *    фаззинг против независимого эталона;
  *  - кадр: текстурные колонки, затемнение, пол/потолок, отсутствие «рыбьего глаза»;
- *  - спрайты: ориентация (право в мире = право на экране), сортировка, обрезка
- *    о z-буфер, прозрачность;
+ *  - спрайты: ориентация (право в мире = право на экране), сортировка по глубине
+ *    (не по прямой дистанции), обрезка о z-буфер, прозрачность;
  *  - устойчивость, детерминизм, скорость.
  * Кадры для визуальной проверки складываются в tmp/engine-smoke/*.png.
  */
@@ -311,11 +313,11 @@ console.log('\n== Двери ==');
 
   door.openness = 0;
   near('D5 с другой стороны: закрытая дверь на той же дистанции', cast(map, 5.5, 1.5, -1, 0).dist, 2.0);
-  near('D5 с другой стороны: along = 1 − u (текстура зеркалится)', hit.along, 0.5);
+  near('D5 с другой стороны (закрыта): along = 1 − u — текстура зеркалится', hit.along, 0.5);
   door.openness = 0.5;
   const back = cast(map, 5.5, 1.75, -1, 0);
   isTrue('D5 с другой стороны: u = 0.75 — полотно', back.isDoor);
-  near('D5 с другой стороны: along = 1 − u (полотно то же, зеркально)', back.along, 0.25);
+  near('D5 с другой стороны: along = 1 − (u − openness) — та же точка полотна зеркально', back.along, 0.75);
   isTrue('D5 с другой стороны: u = 0.25 — проём', !cast(map, 5.5, 1.25, -1, 0).isDoor);
 }
 {
@@ -332,7 +334,7 @@ console.log('\n== Двери ==');
   near('D6 дистанция до неё', through.dist, 2.5);
   const wing = cast(map, 2.75, 1.5, 0, 1);
   isTrue('D6 u = 0.75 — полотно', wing.isDoor);
-  near('D6 вдоль полотна с севера (1 − u)', wing.along, 0.25);
+  near('D6 вдоль полотна с севера: 1 − (u − openness), зеркально', wing.along, 0.75);
   const south = cast(map, 2.75, 3.5, 0, -1);
   isTrue('D6 с юга u = 0.75 — полотно', south.isDoor);
   near('D6 вдоль полотна с юга (u − openness)', south.along, 0.25);
@@ -375,6 +377,182 @@ console.log('\n== Двери ==');
   isTrue('D8 выход вбок до плоскости: ложного попадания нет', !h2.isDoor, `dist=${h2.dist.toFixed(4)}`);
   equal('D8 луч попадает в боковую стену', `${h2.cellX},${h2.cellY}/${h2.side}`, '5,3/1');
   near('D8 дистанция до неё (0.9 / dy)', h2.dist, 0.9 / dy2);
+}
+
+{
+  // Текстура приклеена к ПОЛОТНУ с обеих сторон: одна мировая точка полотна —
+  // один тексель, с обратной стороны зеркально (along спереди + along сзади = 1).
+  const { map, door } = corridor();
+  for (const openness of [0, 0.25, 0.5, 0.75]) {
+    door.openness = openness;
+    const front = cast(map, 1.5, 1.9, 1, 0); // u = 0.9 — всегда в закрытой части
+    const back = cast(map, 5.5, 1.9, -1, 0);
+    near(`D9 openness ${openness}: u = 0.9 — координаты с двух сторон в сумме дают 1`, front.along + back.along, 1);
+    near(`D9 openness ${openness}: лицевая сторона — вдоль полотна от переднего края`, front.along, 0.9 - openness);
+  }
+  // Точка полотна на 0.25 позади переднего края: её тексель не меняется при открытии.
+  const front = [];
+  const back = [];
+  for (const openness of [0.3, 0.6]) {
+    door.openness = openness;
+    front.push(cast(map, 1.5, 1 + openness + 0.25, 1, 0).along);
+    back.push(cast(map, 5.5, 1 + openness + 0.25, -1, 0).along);
+  }
+  equal('D9 текстура не «едет» при открытии: лицевая сторона держит 0.25', front.map((v) => v.toFixed(3)).join('/'), '0.250/0.250');
+  equal('D9 …и не «стирается» с обратной: зеркальные 0.75', back.map((v) => v.toFixed(3)).join('/'), '0.750/0.750');
+}
+{
+  // Камера стоит в ячейке двери (проходит полотно, пока оно не закрылось):
+  // плоскость в стартовой ячейке тоже пересекается.
+  const { map, door } = corridor();
+  const diag = Math.SQRT1_2;
+  door.openness = 0;
+  const ahead = cast(map, 3.2, 1.5, 1, 0);
+  isTrue('D10 камера в ячейке двери, закрыта: полотно в 0.3 клетки впереди', ahead.isDoor);
+  near('D10 …дистанция 0.3', ahead.dist, 0.3);
+  equal('D10 …ячейка / сторона / шагов DDA', `${ahead.cellX},${ahead.cellY}/${ahead.side}/${ahead.steps}`, '3,1/0/0');
+  near('D10 …вдоль полотна', ahead.along, 0.5);
+
+  const behind = cast(map, 3.2, 1.5, -1, 0); // плоскость позади камеры
+  isTrue('D10 …взгляд от полотна: луч идёт дальше, до западной стены', !behind.isDoor);
+  equal('D10 …западная стена / шагов', `${behind.cellX},${behind.cellY}/${behind.steps}`, '0,1/3');
+  near('D10 …дистанция 3.2 − 1', behind.dist, 2.2);
+
+  const reverse = cast(map, 3.7, 1.5, -1, 0); // камера по другую сторону плоскости
+  isTrue('D10 …с обратной стороны плоскости — та же дверь', reverse.isDoor);
+  near('D10 …дистанция 0.2', reverse.dist, 0.2);
+  near('D10 …along 0.5', reverse.along, 0.5);
+  equal('D10 …шагов DDA', reverse.steps, 0);
+
+  const parallel = cast(map, 3.2, 1.5, 0, 1); // луч параллелен плоскости
+  isTrue('D10 …луч вдоль плоскости не даёт ложного попадания (NaN-дистанция)', !parallel.isDoor);
+  equal('D10 …до южной стены коридора', `${parallel.cellX},${parallel.cellY}/${parallel.side}`, '3,2/1');
+  near('D10 …дистанция 0.5', parallel.dist, 0.5);
+
+  door.openness = 0.5;
+  const leaf = cast(map, 3.2, 1.25, diag, diag); // смотрим на оставшуюся половину полотна (u = 0.55)
+  isTrue('D10 полуоткрытая: полотно впереди засчитывается', leaf.isDoor);
+  near('D10 …дистанция 0.3·√2', leaf.dist, 0.3 * Math.SQRT2);
+  near('D10 …вдоль полотна: u − openness', leaf.along, 0.05);
+  door.openness = 1;
+  const open = cast(map, 3.2, 1.25, diag, diag);
+  isTrue('D10 открытая: из ячейки двери луч проходит до стены', !open.isDoor);
+  near('D10 …до южной стены: 0.75·√2', open.dist, 0.75 * Math.SQRT2);
+
+  const ns = corridorNs();
+  const north = cast(ns.map, 2.5, 2.2, 0, 1); // дверь оси y, камера в её ячейке
+  isTrue('D10 дверь оси y: камера в ячейке, полотно впереди', north.isDoor);
+  near('D10 …дистанция 0.3', north.dist, 0.3);
+  near('D10 …along 0.5', north.along, 0.5);
+  equal('D10 …сторона (грань N/S) / шагов', `${north.side}/${north.steps}`, '1/0');
+}
+{
+  // Фаззинг DDA с дверями против независимого эталона: параметрический обход
+  // сетки (tMax/tDelta) с точным пересечением плоскости двери, включая
+  // стартовую ячейку. Камера — в любой пустой ячейке, в том числе в ячейке двери.
+  const reference = (map, px, py, dx, dy) => {
+    const adx = Math.abs(dx);
+    const ady = Math.abs(dy);
+    let cx = Math.floor(px);
+    let cy = Math.floor(py);
+    let tMaxX = adx === 0 ? Infinity : (dx > 0 ? cx + 1 - px : px - cx) / adx;
+    let tMaxY = ady === 0 ? Infinity : (dy > 0 ? cy + 1 - py : py - cy) / ady;
+    let tEnter = 0;
+    for (let i = 0; i < 512; i++) {
+      const door = map.doorAt(cx, cy);
+      if (door) {
+        const alongX = door.axis === 'x';
+        const tPlane = alongX ? (door.x + 0.5 - px) / dx : (door.y + 0.5 - py) / dy;
+        const wx = px + tPlane * dx;
+        const wy = py + tPlane * dy;
+        const inside = alongX ? wy >= door.y && wy < door.y + 1 : wx >= door.x && wx < door.x + 1;
+        const u = alongX ? wy - door.y : wx - door.x;
+        if (Number.isFinite(tPlane) && tPlane > tEnter && inside && u >= door.openness) {
+          return { hit: true, isDoor: true, cellX: cx, cellY: cy, dist: tPlane, u, door };
+        }
+      }
+      if (map.cellAt(cx, cy) > 0) return { hit: true, isDoor: false, cellX: cx, cellY: cy, dist: tEnter };
+      if (tMaxX < tMaxY) {
+        tEnter = tMaxX;
+        tMaxX += 1 / adx;
+        cx += dx > 0 ? 1 : -1;
+      } else {
+        tEnter = tMaxY;
+        tMaxY += 1 / ady;
+        cy += dy > 0 ? 1 : -1;
+      }
+    }
+    return { hit: false };
+  };
+  let seed = 20261125;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    return seed / 4294967296;
+  };
+  const OPENNESS = [0, 0.25, 0.5, 0.75, 1];
+  let rays = 0;
+  let doorHits = 0;
+  let startDoorHits = 0;
+  let mismatchCount = 0;
+  let mismatches = [];
+  for (let iter = 0; iter < 20000; iter++) {
+    const w = 5 + Math.floor(rnd() * 8);
+    const h = 5 + Math.floor(rnd() * 8);
+    const map = new GridMap(w, h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) if (x === 0 || y === 0 || x === w - 1 || y === h - 1) map.setCell(x, y, 1);
+    }
+    for (let i = 0; i < 8; i++) {
+      const x = 1 + Math.floor(rnd() * (w - 2));
+      const y = 1 + Math.floor(rnd() * (h - 2));
+      if (map.cellAt(x, y) === 0 && !map.doorAt(x, y)) {
+        map.addDoor(x, y, rnd() < 0.5 ? 'x' : 'y', tex.DOOR_TEXTURE).openness = OPENNESS[Math.floor(rnd() * 5)];
+      }
+    }
+    for (let i = 0; i < 6; i++) {
+      const x = 1 + Math.floor(rnd() * (w - 2));
+      const y = 1 + Math.floor(rnd() * (h - 2));
+      if (!map.doorAt(x, y)) map.setCell(x, y, 1);
+    }
+    let px;
+    let py;
+    for (;;) {
+      px = 1 + rnd() * (w - 2);
+      py = 1 + rnd() * (h - 2);
+      if (map.cellAt(Math.floor(px), Math.floor(py)) === 0) break; // дверь допустима
+    }
+    const angle = rnd() * Math.PI * 2;
+    const column = rnd() * 2 - 1;
+    const dx = Math.cos(angle) - Math.sin(angle) * PLANE * column; // луч, как строит рендер
+    const dy = Math.sin(angle) + Math.cos(angle) * PLANE * column;
+    const got = cast(map, px, py, dx, dy);
+    const exp = reference(map, px, py, dx, dy);
+    rays++;
+    if (exp.hit && exp.isDoor) {
+      doorHits++;
+      if (exp.cellX === Math.floor(px) && exp.cellY === Math.floor(py)) startDoorHits++;
+    }
+    let ok = got.hit === exp.hit;
+    if (ok && exp.hit) {
+      ok =
+        got.isDoor === exp.isDoor &&
+        got.cellX === exp.cellX &&
+        got.cellY === exp.cellY &&
+        Math.abs(got.dist - exp.dist) < 1e-9;
+      if (ok && exp.isDoor) {
+        const flip = exp.door.axis === 'x' ? dx < 0 : dy > 0;
+        ok = Math.abs(got.along - (flip ? 1 + exp.door.openness - exp.u : exp.u - exp.door.openness)) < 1e-9;
+      }
+    }
+    if (!ok) {
+      mismatchCount++;
+      if (mismatches.length < 3) mismatches.push({ px, py, dx, dy, got: { ...got }, exp: { ...exp, door: undefined } });
+    }
+  }
+  equal('D11 фаззинг 20000 лучей с дверями против независимого эталона: расхождений 0', mismatchCount, 0);
+  for (const m of mismatches) console.log('     пример:', JSON.stringify(m));
+  isTrue('D11 …эталон нашёл достаточно попаданий в двери', doorHits > 2000, `${doorHits} попаданий в двери из ${rays} лучей`);
+  isTrue('D11 …в том числе из стартовой ячейки', startDoorHits > 200, `${startDoorHits} попаданий из ячейки двери`);
 }
 
 // ============================================================================
@@ -507,6 +685,46 @@ function backdrop() {
   );
   equal('C6 пол вплотную (строка 199): цвет стиля × затемнение строки', bg[199], shadePixel(toPixel(rc.style.floor), rc.shading.factor(100 / 99.5)));
 }
+{
+  // Камера ровно на границе ячеек: западная стена на нулевой дистанции.
+  const { map } = corridor();
+  near('C7 луч с границы: стена на дистанции 0', cast(map, 1, 1.5, -1, 0).dist, 0);
+  cam.set(1, 1.5, Math.PI);
+  rc.render(frame, map, cam, []);
+  let zeros = 0;
+  for (let col = 0; col < W; col++) if (rc.zBuffer[col] === 0) zeros++;
+  equal('C7 z-буфер хранит исходную дистанцию 0 во всех 320 столбцах', zeros, W);
+  // Проекция ограничена снизу (1e-6): стена высотой 2e8 px, во всех столбцах —
+  // одна точка стены (texX 32): строка 100 и ниже — тексель 32, выше — соседний 31.
+  const stone = wallTex[tex.WALL_STONE].pixels;
+  const factor = rc.shading.wallFactor(0, 0);
+  const eye = shadePixel(stone[32 * 64 + 32], factor);
+  const aboveEye = shadePixel(stone[31 * 64 + 32], factor);
+  let drawn = true;
+  for (const col of [0, 40, 160, 280, 319]) {
+    if (px(col, 100) !== eye || px(col, 199) !== eye || px(col, 5) !== aboveEye || px(col, 0) !== aboveEye) drawn = false;
+  }
+  isTrue('C7 столбцы рисуются во всю высоту текселем стены (не остаются фоном)', drawn);
+  isTrue('C7 …кадр без прозрачных пикселей', allOpaque());
+  isTrue('C7 …чернота горизонта не просвечивает', rgb(CENTER, 100) !== 0);
+}
+{
+  // Кадр из ячейки двери: закрытое полотно в 0.3 клетки закрывает обзор во всю высоту.
+  const { map, door } = corridor();
+  door.openness = 0;
+  cam.set(3.2, 1.5, 0);
+  rc.render(frame, map, cam, []);
+  near('C8 камера в ячейке двери: z-буфер центрального столбца 0.3', rc.zBuffer[CENTER], 0.3, 1e-6);
+  const doorTex = wallTex[tex.DOOR_TEXTURE];
+  let covered = true;
+  for (const col of [0, 80, 160, 240, 319]) {
+    for (const row of [0, 100, 199]) {
+      if (px(col, row) !== expectedWallPixel(map, doorTex, col, row)) covered = false;
+    }
+  }
+  isTrue('C8 …полотно закрывает кадр во всю высоту во всех столбцах', covered);
+  isTrue('C8 …в z-буфере вся ширина — та же дистанция', Array.from(rc.zBuffer).every((d) => Math.abs(d - 0.3) < 1e-6));
+}
 
 // ============================================================================
 console.log('\n== Спрайты ==');
@@ -629,6 +847,25 @@ function bounds(color) {
   const once = Array.from(frame.pixels);
   rc.render(frame, MAP_B, cam, many);
   isTrue('S7 40 перекрывающихся спрайтов: кадр воспроизводится', once.every((v, i) => v === frame.pixels[i]));
+}
+{
+  // Сортировка по глубине, а не по прямой дистанции. A: глубина 1.0, по центру
+  // (дистанция 1.0). B: глубина 0.9, вбок 0.5 — по прямой дальше (√1.06 ≈ 1.03),
+  // по глубине ближе: в перекрытии должен быть виден именно B.
+  isTrue('S8 пара конфликтует для сортировки по прямой дистанции', Math.hypot(0.9, 0.5) > 1, `дистанция B ${Math.hypot(0.9, 0.5).toFixed(4)} против 1.0 у A, глубина 0.9 против 1.0`);
+  const blank = createTexture(64, 64, () => null);
+  const white = createTexture(64, 64, () => WHITE);
+  const red = createTexture(64, 64, () => 0xe74c3c);
+  const flat = new Raycaster({ width: W, height: H, spriteTextures: [blank, white, red] });
+  cam.set(3.5, 3.5, 0);
+  const centered = sprite(1, 4.5, 3.5); // A
+  const aside = sprite(2, 4.4, 4.0); // B
+  flat.render(frame, MAP_B, cam, [centered, aside]);
+  const once = Array.from(frame.pixels);
+  equal('S8 в перекрытии сверху ближний по глубине B (столбцы 200 и 266)', `${hex(rgb(200, 100))}/${hex(rgb(266, 100))}`, '0xe74c3c/0xe74c3c');
+  equal('S8 …только A (столбец 50) и только B (столбец 300)', `${hex(rgb(50, 100))}/${hex(rgb(300, 100))}`, '0xffffff/0xe74c3c');
+  flat.render(frame, MAP_B, cam, [aside, centered]);
+  isTrue('S8 …порядок в массиве не влияет', once.every((v, i) => v === frame.pixels[i]));
 }
 
 // ============================================================================
