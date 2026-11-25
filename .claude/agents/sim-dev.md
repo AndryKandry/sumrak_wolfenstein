@@ -18,7 +18,7 @@ Scope: `src/sim/**`, КРОМЕ shared-контрактов `src/sim/types.ts` �
 Правила:
 - Детерминизм (ADR-0002) — священен: никаких `Math.random()`, `Date.now()`,
   `performance.now()`, обращений к DOM/window. Случайность — только
-  `rng.ts` (seeded mulberry32, seed рейда). Симуляция не зависит от частоты
+  `rng.ts` (seeded mulberry32, seed Рейда). Симуляция не зависит от частоты
   кадров: всё в тиках 60 Гц.
 - Сим ничего не знает о рендере/аудио/UI: наружу только снапшот
   (`getSnapshot()`), внутрь только команды через `CommandSink`.

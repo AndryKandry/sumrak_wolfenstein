@@ -8,7 +8,7 @@ tools: Read, Grep, Glob, Edit, Write, Bash, mcp__sumrak__*
 Ты — контент-разработчик проекта «Сумрак: Рейд» (ретро-шутер по вселенной
 «Сумрак 2096»).
 
-Scope: `src/sim/data/**` — карта рейда (`map.ts`), враги (`enemies.ts`),
+Scope: `src/sim/data/**` — карта Рейда (`map.ts`), враги (`enemies.ts`),
 оружие (`weapons.ts`), классы (`classes.ts`), предметы/подборы
 (`items.ts`). Файл `src/sim/data/stats.ts` принадлежит `game-designer` —
 не меняешь без его спеки. Движковую логику (`sim.ts`, системы) и рендер не
