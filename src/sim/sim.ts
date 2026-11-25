@@ -53,9 +53,18 @@ const TURN_SPEED = Math.PI * 1.5; // рад/сек
  * game-designer (data/stats.ts). Таймер принадлежит Рейду, а не оперативнику:
  * отсчёт идёт тиками от старта sim. Истечение = провал Рейда и Деградация —
  * SUMWOLF-11; пока остаток просто замирает на нуле.
+ *
+ * Обе величины — целые миллисекунды из номера тика по формуле контракта
+ * снапшота (types.ts, Snapshot.timerRemainMs): Math.round(тики * 1000 / 60).
+ * Дробные миллисекунды не копятся: остаток — чистая функция тика.
  */
 const TIMER_TOTAL_TICKS = 12 * 60 * TICK_HZ;
-const TIMER_TOTAL_MS = TIMER_TOTAL_TICKS * TICK_MS;
+const TIMER_TOTAL_MS = Math.round(TIMER_TOTAL_TICKS * 1000 / TICK_HZ);
+
+/** Остаток Таймера необратимости на тике: целые мс, не меньше нуля. */
+function remainMsAt(tick: number): number {
+  return Math.round(Math.max(0, TIMER_TOTAL_TICKS - tick) * 1000 / TICK_HZ);
+}
 
 /**
  * Старт оперативника — ЗАГЛУШКИ, а не баланс [К]. Классов и арсенала как систем
@@ -205,7 +214,7 @@ export class Sim implements CommandSink {
         passIds: [...p.passIds],
         kills: p.kills,
       },
-      timerRemainMs: Math.max(0, TIMER_TOTAL_TICKS - tick) * TICK_MS,
+      timerRemainMs: remainMsAt(tick),
       timerTotalMs: TIMER_TOTAL_MS,
     };
   }
