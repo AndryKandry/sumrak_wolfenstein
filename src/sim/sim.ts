@@ -22,6 +22,7 @@
 import type { Command, IntentDir } from './commands';
 import type { CommandSink } from '../net/sink';
 import type { EntitySnapshot, Snapshot } from './types';
+import { TICK_HZ } from './tick';
 import { makeRng, type Rng } from './rng';
 import { PLAYER_SPAWN, STUB_MAP, STUB_SPAWNS } from './world';
 import { BODY_RADIUS, MOVED_NONE, MOVED_XY, isFree, slide, type Body } from './collision';
@@ -34,8 +35,8 @@ import {
 } from './entities';
 import { wanderBlocked, wanderSlid, wanderStep } from './ai';
 
-/** Частота тиков симуляции. */
-export const TICK_HZ = 60;
+/** Частота тиков симуляции — из листового модуля tick.ts (A-7); здесь только переэкспорт. */
+export { TICK_HZ } from './tick';
 /** Длительность тика, мс (float — аккумулятор компенсирует дробную часть). */
 export const TICK_MS = 1000 / TICK_HZ;
 /** Длительность тика, сек — единица для скоростей «в секунду». */
@@ -104,6 +105,11 @@ interface PlayerState extends Body {
   ammoReserve: number | null;
   /** Собранные ключи-пропуска МИСП, id ярусов (SUMWOLF-9). */
   readonly passIds: string[];
+  /**
+   * Собранные ключи-пропуска МИСП — ЯРУСЫ (SUMWOLF-36; выдача с системой
+   * пропусков SUMWOLF-9). passIds — устаревшее поле, навсегда пустое.
+   */
+  readonly passTiers: number[];
   kills: number;
 }
 
@@ -125,6 +131,7 @@ function createPlayer(): PlayerState {
     ammo: PLAYER_START.ammo,
     ammoReserve: PLAYER_START.ammoReserve,
     passIds: [],
+    passTiers: [],
     kills: 0,
   };
 }
@@ -211,9 +218,16 @@ export class Sim implements CommandSink {
         weaponId: p.weaponId,
         ammo: p.ammo,
         ammoReserve: p.ammoReserve,
-        passIds: [...p.passIds],
+        // ЗАГЛУШКИ обязательных полей (контракты SUMWOLF-36): системы, которые
+        // их наполнят, ещё не построены. Значения названы у полей в types.ts.
+        weapons: [], // арсенал — SUMWOLF-5
+        passTiers: [...p.passTiers], // пропуска — SUMWOLF-9
+        passIds: [...p.passIds], // устаревшее: всегда пусто
         kills: p.kills,
       },
+      events: [], // журнал событий — с первой системой, которая их создаёт
+      secretsFound: 0, // секреты — SUMWOLF-9
+      secretsTotal: 0,
       timerRemainMs: remainMsAt(tick),
       timerTotalMs: TIMER_TOTAL_MS,
     };

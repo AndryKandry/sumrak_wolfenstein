@@ -10,7 +10,7 @@
  * же история тиков даёт те же фазы при любой частоте кадров. Какие кадры
  * соответствуют ключу и фазе, решает рендер по данным src/assets (ADR-0004).
  */
-import type { EntityAnim, EntityKind, EntitySnapshot, MapSnapshot } from './types';
+import type { EnemyKind, EntityAnim, EntityKind, EntitySnapshot, MapSnapshot } from './types';
 import type { Rng } from './rng';
 import { BODY_RADIUS, isFree, type Body } from './collision';
 import { createWander, type WanderState } from './ai';
@@ -18,13 +18,34 @@ import { createWander, type WanderState } from './ai';
 /**
  * Спавн врага: вид — это поведение (контракт EntityKind), canonical-ключ
  * спрайта — имя вида, отдельного поля не нужно.
+ *
+ * kind — только враг (EnemyKind, types.ts): Силовое поле врагом не спавнится,
+ * его ставит Инженер командой special (A-5).
  */
 export interface EnemySpawn {
-  readonly kind: Exclude<EntityKind, 'item'>;
+  readonly kind: EnemyKind;
   readonly x: number;
   readonly y: number;
   /** Куда смотрит, радианы; конвенция PlayerSnapshot.angle. По умолчанию — 0. */
   readonly angle?: number;
+  /**
+   * Тег волны куклы (A-6, SUMWOLF-36): id волны из PUPPET_WAVES (data/stats.ts
+   * — 'ante-room', 'wave-1', …). Кукла волны поднимается, когда её волна
+   * активирована (спека §6.3), и входит в Щит рабов Кукловода.
+   *
+   * Имеет смысл только для kind 'puppet'.
+   */
+  readonly wave?: string;
+  /**
+   * «Страхующая» кукла (A-6): стоит вдали от хозяина и боя (канон, ст. 1703),
+   * в Щит рабов не входит, поднимается при подходе оперативника, а не по волне,
+   * но держит хозяина живым, пока её не нашли (PUPPET_INSURANCE_COUNT).
+   *
+   * Имеет смысл только для kind 'puppet'. У спавна куклы задаётся РОВНО ОДНО
+   * из двух — wave или insurance; иное — ошибка данных Рейда: sim не стартует
+   * (проверка в spawnEntities — SUMWOLF-10).
+   */
+  readonly insurance?: boolean;
 }
 
 /**
@@ -32,12 +53,36 @@ export interface EnemySpawn {
  * называет canonical-ключ спрайта из словаря src/assets (`item:medkit`,
  * `item:ammo`, `item:key`): голого `item` в словаре нет (контракт EntityKind).
  * Поле обязательное: без него сущность уйдёт в кадр заглушкой-ошибкой.
+ *
+ * Два ключа независимы (A-2, SUMWOLF-36): spriteKey — как предмет ВЫГЛЯДИТ,
+ * itemId — что он ДЕЛАЕТ при подборе. Выводить эффект из вида нельзя: ствол на
+ * полу и пропуск яруса 2 видом от прочих не отличаются.
  */
 export interface ItemSpawn {
   readonly kind: 'item';
   readonly x: number;
   readonly y: number;
+  /** Canonical-ключ спрайта — вид предмета; для сцены (Точка входа, Точка эвакуации) — и состояние. */
   readonly spriteKey: string;
+  /**
+   * Полезная нагрузка — ключ словаря данных Рейда (data/stats.ts): PICKUPS
+   * ('medkit', 'ammoCrate', 'pass') либо WEAPONS — ствол на полу ('shkval',
+   * 'persival', …).
+   *
+   * ПРЕХОДНОЕ `?`: пока content не проставил itemId во всех записях, запись
+   * без него sim разбирает по spriteKey — прежнее правило. Снимается, когда
+   * itemId стоит у каждого предмета подбора; с этого момента spriteKey
+   * источником эффекта перестаёт быть. У Точки входа и Точки эвакуации
+   * полезной нагрузки нет — их itemId не заводится.
+   */
+  readonly itemId?: string;
+  /**
+   * Ярус ключа-пропуска МИСП — только вместе с itemId 'pass', той же единицей,
+   * что DoorSnapshot.lockTier и PlayerSnapshot.passTiers. 'pass' без passTier
+   * и passTier без 'pass' — ошибка данных Рейда: sim не стартует (проверка в
+   * spawnEntities — SUMWOLF-9).
+   */
+  readonly passTier?: number;
 }
 
 /** Запись о спавне в данных Рейда: центр в клетках и кто это. */
