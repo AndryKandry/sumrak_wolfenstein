@@ -30,8 +30,10 @@
   Код пишут только exec-агенты.
 - Параллельно — только при непересекающихся файлах. Один владелец на файл.
 - Shared-файлы (`src/sim/types.ts`, `src/sim/commands.ts`,
-  `src/net/sink.ts`, `src/render/renderer.ts`, `main.ts`, `index.html`,
-  конфиги, `CLAUDE.md`) — только `architect`.
+  `src/net/sink.ts`, `src/render/renderer.ts`, сигнатуры
+  `src/render/engine/raycaster.ts`/`index.ts`/`text.ts`/`sprite-table.ts`/
+  `style.ts`, `main.ts`, `index.html`, конфиги, `CLAUDE.md`) — только
+  `architect`; реализация engine-файлов — `engine-dev`.
 - Агент возвращает: что изменено (файлы), чем проверено, открытые вопросы.
 
 ## 3. Integration
