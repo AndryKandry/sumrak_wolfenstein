@@ -562,6 +562,11 @@ console.log('\n== Двери ==');
 console.log('\n== Кадр: стены, двери, пол/потолок ==');
 const wallTex = tex.createWallTextures();
 const spriteTex = tex.createSpriteTextures();
+// Ассеты перекрашены в «П-32» и враг стал 32×32 — допущения «маркер = #ffffff»
+// и «текстура врага 64×64» устарели. Тест задаёт свои текстуры (как и MISSING_TEXTURE
+// и STYLE выше): проверки не зависят от ассетов.
+spriteTex[tex.SPRITE_MARKER] = createTexture(64, 64, () => WHITE);
+spriteTex[tex.SPRITE_ENEMY] = createTexture(64, 64, (x, y) => (x >= 20 && x < 44 && y >= 16 && y < 64) || (x >= 26 && x < 38 && y >= 4 && y < 16) ? 0xe74c3c : null);
 const rc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, textures: wallTex, spriteTextures: spriteTex });
 const frame = new FrameBuffer(W, H);
 const cam = new Camera();
