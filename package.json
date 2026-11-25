@@ -1,0 +1,16 @@
+{
+  "name": "sumrak-reid",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Сумрак: Рейд — ретро-шутер в духе Wolfenstein 3D по вселенной «Сумрак 2096»",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  }
+}

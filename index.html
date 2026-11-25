@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Сумрак: Рейд</title>
+    <style>
+      /*
+        Цвета — PROVISIONAL: токены дизайн-системы sumrak2096 (та же вселенная)
+        до генерации дизайн-системы sumwolf (доска: SUMWOLF-15).
+        После генерации — заменить на токены sumwolf.
+      */
+      :root {
+        --bg: #141217;
+        --divider: #473d54;
+        --accent: #ab93b8;
+      }
+
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+      }
+
+      body {
+        background: var(--bg);
+        display: grid;
+        place-items: center;
+        gap: 12px;
+        grid-auto-flow: row;
+      }
+
+      /* Внутренний кадр 320×200 → upscale nearest-neighbor (ADR-0001) */
+      #game {
+        width: min(95vw, 960px);
+        height: auto;
+        aspect-ratio: 320 / 200;
+        image-rendering: crisp-edges;
+        image-rendering: pixelated;
+        border: 1px solid var(--divider);
+      }
+
+      #hint {
+        margin: 0;
+        color: var(--accent);
+        font-family: monospace;
+        font-size: 13px;
+        user-select: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <p id="hint">WASD / стрелки — движение · E — использовать · F — огонь · Q — сменить ствол</p>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
