@@ -7,9 +7,27 @@
  */
 import type { Pixel } from './pixel';
 
-/** Внутреннее разрешение кадра (ADR-0001). */
+/**
+ * Внутреннее разрешение КАДРА (ADR-0001). «VIEW» в имени — кадровое окно, а не
+ * 3D-вид: 3D-вид занимает в кадре вьюпорт (Viewport, ADR-0005).
+ */
 export const VIEW_W = 320;
 export const VIEW_H = 200;
+
+/**
+ * Прямоугольник кадра, в котором движок рисует 3D-вид (ADR-0005): целые px
+ * кадра, целиком внутри кадра. Горизонт — середина прямоугольника.
+ */
+export interface Viewport {
+  /** Левый край, px кадра. */
+  readonly x: number;
+  /** Верхний край, px кадра. */
+  readonly y: number;
+  /** Ширина, px, не меньше 1. */
+  readonly width: number;
+  /** Высота, px, не меньше 1. */
+  readonly height: number;
+}
 
 export class FrameBuffer {
   readonly width: number;

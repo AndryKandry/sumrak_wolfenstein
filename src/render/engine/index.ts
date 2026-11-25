@@ -9,13 +9,15 @@
  *              EngineSprite (sprites.ts), SpriteTable (sprite-table.ts),
  *              RenderStyle (style.ts), Glyph / GlyphAtlas (text.ts).
  * Геометрия:   Camera (camera.ts), castRay (raycast.ts).
- * Кадр:        FrameBuffer (frame.ts), Raycaster (raycaster.ts).
+ * Кадр:        FrameBuffer (frame.ts), Viewport — прямоугольник 3D-вида в кадре
+ *              (frame.ts, ADR-0005), Raycaster (raycaster.ts).
  * Текст:       drawText / drawGlyph / measureText (text.ts).
  * Снапшот:     SnapshotWorld (snapshot-world.ts) — адаптер снапшота sim:
  *              карта, двери, спрайты сущностей по SpriteTable.
  */
 export { FOV_DEG, CAMERA_PLANE, Camera } from './camera';
 export { VIEW_W, VIEW_H, FrameBuffer } from './frame';
+export type { Viewport } from './frame';
 export { shadePixel, darkenRgb, ditherRgb, toPixel, pixelToRgb } from './pixel';
 export { DistanceShading } from './shading';
 export type { Pixel, Rgb } from './pixel';

@@ -9,7 +9,7 @@
  * палитры. Недостающее заменяется нейтральными значениями — без цвета.
  */
 import type { Camera } from './camera';
-import type { FrameBuffer } from './frame';
+import type { FrameBuffer, Viewport } from './frame';
 import { PlaneRenderer } from './planes';
 import { createTexture, TEX_SIZE, type Texture } from './texture';
 import { SpriteRenderer, type EngineSprite } from './sprites';
@@ -38,6 +38,16 @@ export interface RaycasterOptions {
   readonly textures?: readonly Texture[];
   /** Текстуры спрайтов по id (индекс = id). */
   readonly spriteTextures?: readonly Texture[];
+  /**
+   * Прямоугольник кадра, в котором рисуется 3D-вид, px (ADR-0005). Не задан —
+   * весь кадр. Горизонт — середина вида: viewport.y + viewport.height / 2.
+   * Проекция от прямоугольника не зависит: высота стены и угол обзора заданы
+   * размером КАДРА (width, height) — вид это окно в той же проекции, а не
+   * вторая камера. Вне прямоугольника движок не пишет ни пикселя: это место
+   * оверлея (статусбар). Движок копирует прямоугольник: менять объект после
+   * создания бесполезно, другой прямоугольник — другой экземпляр.
+   */
+  readonly viewport?: Viewport;
 }
 
 /** Нейтральная заглушка-ошибка: сплошной чёрный, без токенов палитры. */
