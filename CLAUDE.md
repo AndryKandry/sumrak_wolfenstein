@@ -16,7 +16,7 @@
 |---|---|
 | `docs/GLOSSARY.md` | Термины, Avoid, инварианты. Канон без синонимов |
 | `docs/SPEC.md` | Цели, сценарии, границы, контракты модулей |
-| `docs/adr/` | ADR-0001 рейкастер, ADR-0002 netcode-ready, ADR-0003 процедурные ассеты, ADR-0004 движок без палитры + контракт снапшота |
+| `docs/adr/` | ADR-0001 рейкастер, ADR-0002 netcode-ready, ADR-0003 процедурные ассеты, ADR-0004 движок без палитры + контракт снапшота, ADR-0005 viewport 3D-вида и горизонт |
 | `WORKFLOW.md` | Обязательный процесс: intake → design gate → exec → integration → review → validation → report |
 | `dev-report/` | Отчёты и E2E-сценарий (не коммитится) |
 
