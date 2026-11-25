@@ -9,7 +9,7 @@ import { LoopbackSink, type CommandSink } from './net/sink';
 import { CanvasRenderer } from './render/canvas-renderer';
 import { KeyboardController } from './input/keyboard';
 
-/** Сид рейда фиксирован (ADR-0002: повторяемость); выбор Рейда появится позже. */
+/** Сид Рейда фиксирован (ADR-0002: повторяемость); выбор Рейда появится позже. */
 const REID_SEED = 20261125;
 
 /** Защита от спирали смерти: кадр длиннее 250 мс считается как 250 мс. */
