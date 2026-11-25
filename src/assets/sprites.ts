@@ -22,9 +22,14 @@
  *    стоит враг; токены каждого врага — только из его строки таблицы §2.6;
  *  - §2.7 глаза: квадрат pelena4 2×2 тексела на глаз, оба глаза (Кукловоду —
  *    3×3). Один тексел не годится: при ближайшей выборке он попадает в кадр
- *    через раз. Знак X в шаблоне — пометка светящегося тексела (fullbright —
- *    флаг тексела); движку флаг пока не передаётся: контракт Texture его не
- *    несёт, и глаз затемняется вместе со спрайтом;
+ *    через раз. Знак X в шаблоне — сразу токен pelena4 и пометка светящегося
+ *    тексела (fullbright): предикат «знак равен X» уходит четвёртым аргументом
+ *    createTexture и становится маской Texture.fullbright (ADR-0004 п. 10).
+ *    По контракту движок рисует помеченный тексел его токеном — без
+ *    затемнения по дистанции и без боковой тени: глаз остаётся чистым pelena4
+ *    там, где спрайт уже ушёл в черноту. Лимиты §2.7 (кукла — два глаза 2×2,
+ *    Кукловод — два глаза 3×3, у остальных светящихся текселов нет) движок не
+ *    знает — их держит checkEyes по шаблону;
  *  - §8 канон лора: рейдер — человек в лохмотьях (не зомби), кукла —
  *    восковая, не «раб», Кукловод — сгорбленный асимметричный гуманоид с
  *    длинными руками и костяными наростами (не паук);
@@ -37,7 +42,7 @@
  */
 import { onFloor } from '../render/engine/sprites';
 import type { SpriteAsset, SpriteTable } from '../render/engine/sprite-table';
-import { createTexture, TEX_SIZE, type Texture } from '../render/engine/texture';
+import { createTexture, type Texture } from '../render/engine/texture';
 import { P } from '../render/palette';
 import { parseTemplate } from './raster';
 
@@ -75,6 +80,9 @@ const TOKENS: Readonly<Record<string, number>> = {
   M: P.MISP2,
 };
 
+/** Сторона квадрата глаза, текселов (DESIGN §2.7): 2 — всем, 3 — только Кукловоду. */
+type EyeSide = 2 | 3;
+
 /** Вид спрайта: canonical-ключ, размер в клетках и шаблон (квадрат `size`×`size`). */
 interface SpriteSpec {
   readonly key: string;
@@ -84,6 +92,8 @@ interface SpriteSpec {
   readonly width: number;
   /** Высота в клетках. */
   readonly height: number;
+  /** Глаза: сторона квадрата светящихся текселов. Нет поля — меток X в шаблоне быть не должно. */
+  readonly eyes?: EyeSide;
   readonly art: string;
 }
 
@@ -299,10 +309,10 @@ const AMMO = `
 `;
 
 /*
- * Ключ-пропуск МИСП: карточка misp2 с заливкой misp1 и штрихом g8
+ * Пропуск МИСП: карточка misp2 с заливкой misp1 и штрихом g8
  * (DESIGN §2.8 «Пропуск МИСП»; §2.5: misp2 — всегда знак МИСП).
  */
-const KEY = `
+const PASS = `
 ................
 ................
 ................
@@ -328,16 +338,16 @@ const KEY = `
  * Размеры в клетках подобраны под квадратные пиксели на экране: ширина /
  * высота ≈ 0.8 — обратна пропорции кадра 320×200 с полем зрения 66°. Враги —
  * текстура 32×32, 0.6×0.75 (Кукловод шире и выше — 0.72×0.9); предметы —
- * текстура 16×16, 0.24×0.3.
+ * текстура 16×16, 0.24×0.3. У предметов 16×16 светящихся текселов нет (§2.7).
  */
 const SPECS: readonly SpriteSpec[] = [
   { key: 'raider', size: 32, width: 0.6, height: 0.75, art: RAIDER },
   { key: 'soldier', size: 32, width: 0.6, height: 0.75, art: SOLDIER },
-  { key: 'puppet', size: 32, width: 0.6, height: 0.75, art: PUPPET },
-  { key: 'puppeteer', size: 32, width: 0.72, height: 0.9, art: PUPPETEER },
+  { key: 'puppet', size: 32, width: 0.6, height: 0.75, eyes: 2, art: PUPPET },
+  { key: 'puppeteer', size: 32, width: 0.72, height: 0.9, eyes: 3, art: PUPPETEER },
   { key: 'item:medkit', size: 16, width: 0.24, height: 0.3, art: MEDKIT },
   { key: 'item:ammo', size: 16, width: 0.24, height: 0.3, art: AMMO },
-  { key: 'item:key', size: 16, width: 0.24, height: 0.3, art: KEY },
+  { key: 'item:pass', size: 16, width: 0.24, height: 0.3, art: PASS },
 ];
 
 /** id текстуры спрайта по ключу; ключа нет в словаре — 0 (слот не используется). */
@@ -345,33 +355,75 @@ function textureId(key: string): number {
   return SPECS.findIndex((spec) => spec.key === key) + 1;
 }
 
+/** Глаз на спрайте — не больше двух (DESIGN §2.7). */
+const EYES_PER_SPRITE = 2;
+
+/**
+ * Строгий разбор глаз: метки X шаблона — ровно два квадрата `side`×`side`, в
+ * шаблоне без глаз меток нет. Ошибка в шаблоне (третий глаз, глаз не
+ * квадратом, метка мимо глаз) падает здесь, при создании текстуры, а не даёт
+ * маску, которая светится не там.
+ */
+function checkEyes(rows: readonly string[], side: EyeSide | undefined, what: string): void {
+  const isEye = (x: number, y: number): boolean =>
+    y >= 0 && y < rows.length && x >= 0 && x < rows[y]!.length && rows[y]![x] === 'X';
+  let eyes = 0;
+  for (let y = 0; y < rows.length; y++) {
+    for (let x = 0; x < rows[y]!.length; x++) {
+      // Левый верхний угол глаза: над ним и слева от него меток нет.
+      if (!isEye(x, y) || isEye(x - 1, y) || isEye(x, y - 1)) continue;
+      eyes++;
+      if (side === undefined) {
+        throw new Error(`спрайт «${what}»: светящийся тексель (X) в шаблоне без глаз`);
+      }
+      // Квадрат side×side целиком в метках, вокруг — ни одной.
+      let square = true;
+      for (let dy = -1; dy <= side; dy++) {
+        for (let dx = -1; dx <= side; dx++) {
+          const inside = dx >= 0 && dy >= 0 && dx < side && dy < side;
+          if (isEye(x + dx, y + dy) !== inside) square = false;
+        }
+      }
+      if (!square) throw new Error(`спрайт «${what}»: глаз в (${x}, ${y}) — не квадрат ${side}×${side}`);
+    }
+  }
+  if (side !== undefined && eyes !== EYES_PER_SPRITE) {
+    throw new Error(`спрайт «${what}»: глаз ${eyes}, ожидалось ${EYES_PER_SPRITE}`);
+  }
+}
+
 /** Текстура спрайта из шаблона: знак → токен «П-32», точка — прозрачно. */
 function paintSprite(spec: SpriteSpec): Texture {
   const rows = parseTemplate(spec.art, spec.size, spec.size, `спрайт «${spec.key}»`);
-  return createTexture(spec.size, spec.size, (x, y) => {
-    const sign = rows[y]![x]!;
-    if (sign === '.') return null; // прозрачный тексель
-    const token = TOKENS[sign];
-    if (token === undefined) throw new Error(`спрайт «${spec.key}»: неизвестный знак «${sign}»`);
-    return token;
-  });
-}
-
-/** Однотонный маркер g8 — для проверок и отладки глубины, в кадре игры не участвует. */
-function createMarkerTexture(): Texture {
-  return createTexture(TEX_SIZE, TEX_SIZE, () => P.G8);
+  checkEyes(rows, spec.eyes, spec.key);
+  return createTexture(
+    spec.size,
+    spec.size,
+    (x, y) => {
+      const sign = rows[y]![x]!;
+      if (sign === '.') return null; // прозрачный тексель
+      const token = TOKENS[sign];
+      if (token === undefined) throw new Error(`спрайт «${spec.key}»: неизвестный знак «${sign}»`);
+      return token;
+    },
+    // Маска светящихся текселов — только у спрайтов с глазами: без маски поле
+    // Texture.fullbright не создаётся и горячий цикл рендера прежний.
+    spec.eyes === undefined ? undefined : (x, y) => rows[y]![x] === 'X',
+  );
 }
 
 /*
- * Устаревшие имена заглушек SUMWOLF-2: смоук движка (tests/render/
- * engine-smoke.mjs) адресует их по имени до перехода на SpriteTable.
- * Новые потребители используют ключи SPECS.
+ * Слоты смоука движка (tests/render/engine-smoke.mjs): тест кладёт в них
+ * собственные текстуры и адресует их по этим константам (через реэкспорт в
+ * textures.ts). В кадре игры не участвуют: у SPRITE_MARKER в таблице текстуры
+ * нет — тест дописывает её первой за таблицей. Слотами пользуется только смоук;
+ * новые потребители берут ключи SPECS и createSpriteTable().
  */
-/** = id спрайта `raider`. */
+/** Слот смоука: тот же id, что у спрайта `raider`. */
 export const SPRITE_ENEMY = textureId('raider');
-/** = id спрайта `item:medkit`. */
+/** Слот смоука: тот же id, что у спрайта `item:medkit`. */
 export const SPRITE_ITEM = textureId('item:medkit');
-/** id однотонного маркера — последний слот таблицы. */
+/** Слот смоука: первый id за таблицей — тест дописывает сюда свою текстуру. */
 export const SPRITE_MARKER = SPECS.length + 1;
 
 /** Слот 0 не используется: прозрачная заглушка под незаданный id. */
@@ -379,10 +431,10 @@ const UNUSED: Texture = createTexture(1, 1, () => null);
 
 /**
  * Текстуры спрайтов по id (индекс = id; согласовано с createSpriteTable()).
- * Слот 0 не используется, последний слот — однотонный маркер.
+ * Слот 0 не используется.
  */
 export function createSpriteTextures(): Texture[] {
-  return [UNUSED, ...SPECS.map(paintSprite), createMarkerTexture()];
+  return [UNUSED, ...SPECS.map(paintSprite)];
 }
 
 /** Таблица: canonical-ключ → вид сущности. Все спрайты стоят на полу. */
