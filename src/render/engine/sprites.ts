@@ -13,7 +13,7 @@
 import { CAMERA_PLANE, type Camera } from './camera';
 import { shadePixel, type Pixel } from './pixel';
 import type { Texture } from './texture';
-import type { FrameBuffer } from './frame';
+import type { FrameBuffer, Viewport } from './frame';
 import type { DistanceShading } from './shading';
 
 /** Спрайт в мире: враг, предмет, декор. */
@@ -41,15 +41,21 @@ const MIN_DEPTH = 0.01;
 
 export class SpriteRenderer {
   private readonly aspectX: number;
+  /** Прямоугольник кадра, в котором рисуются спрайты (ADR-0005). */
+  private readonly viewport: Viewport;
+  /** Строка уровня глаз, px кадра: середина вида (ADR-0005). */
+  private readonly horizon: number;
   private readonly missing: Texture;
   private order = new Int32Array(0);
   /** Глубина спрайта — расстояние до плоскости камеры, ключ сортировки. */
   private depth = new Float64Array(0);
   private textures: Texture[] = [];
 
-  constructor(width: number, height: number, missing: Texture) {
+  constructor(width: number, height: number, viewport: Viewport, missing: Texture) {
     // Квадратные пиксели: ширина на экране = высота * W / (2 * длина плоскости * H).
     this.aspectX = width / (2 * CAMERA_PLANE * height);
+    this.viewport = viewport;
+    this.horizon = viewport.y + viewport.height / 2;
     this.missing = missing;
   }
 
@@ -132,12 +138,14 @@ export class SpriteRenderer {
     const wpx = (height * this.aspectX * sprite.width) / depth;
     // Центр по горизонтали: lateral / depth = cameraX столбца.
     const left = ((lateral / depth + 1) * width) / 2 - 0.5 - wpx / 2;
-    const top = height / 2 + (sprite.vMove * height) / depth - hpx / 2;
+    // Уровень глаз — середина ВИДА; масштаб — от высоты КАДРА (ADR-0005).
+    const top = this.horizon + (sprite.vMove * height) / depth - hpx / 2;
 
-    const x0 = Math.max(0, Math.ceil(left));
-    const x1 = Math.min(width, Math.ceil(left + wpx));
-    const y0 = Math.max(0, Math.ceil(top));
-    const y1 = Math.min(height, Math.ceil(top + hpx));
+    // Обрезка краями вида — наравне с краями кадра.
+    const x0 = Math.max(this.viewport.x, Math.ceil(left));
+    const x1 = Math.min(this.viewport.x + this.viewport.width, Math.ceil(left + wpx));
+    const y0 = Math.max(this.viewport.y, Math.ceil(top));
+    const y1 = Math.min(this.viewport.y + this.viewport.height, Math.ceil(top + hpx));
     if (x0 >= x1 || y0 >= y1) return;
 
     const stepX = texW / wpx;

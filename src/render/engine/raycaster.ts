@@ -5,6 +5,9 @@
  * кадре, внутри — только переиспользуемые буферы (без аллокаций в цикле).
  * Порядок: пол и потолок → стены (заполняют z-буфер) → спрайты.
  *
+ * Движок пишет только внутри вьюпорта 3D-вида (viewport, ADR-0005) — окна в
+ * кадре; остальная площадь кадра — владение оверлея (статусбар).
+ *
  * Стиль и заглушка-ошибка приходят извне (style.ts, ADR-0004): движок не знает
  * палитры. Недостающее заменяется нейтральными значениями — без цвета.
  */
@@ -50,6 +53,29 @@ export interface RaycasterOptions {
   readonly viewport?: Viewport;
 }
 
+/**
+ * Эффективный прямоугольник вида: весь кадр, если опция не задана; иначе —
+ * проверенная копия. Ошибка в опции не подменяется: дробные, нулевые размеры и
+ * прямоугольник вне кадра — исключение при создании движка.
+ */
+function resolveViewport(viewport: Viewport | undefined, width: number, height: number): Viewport {
+  if (viewport === undefined) return Object.freeze({ x: 0, y: 0, width, height });
+  const { x, y, width: w, height: h } = viewport;
+  const valid =
+    Number.isInteger(x) &&
+    Number.isInteger(y) &&
+    Number.isInteger(w) &&
+    Number.isInteger(h) &&
+    w >= 1 &&
+    h >= 1 &&
+    x >= 0 &&
+    y >= 0 &&
+    x + w <= width &&
+    y + h <= height;
+  if (!valid) throw new Error(`Viewport ${w}×${h} в (${x}, ${y}) не лежит внутри кадра ${width}×${height}`);
+  return Object.freeze({ x, y, width: w, height: h });
+}
+
 /** Нейтральная заглушка-ошибка: сплошной чёрный, без токенов палитры. */
 function createNeutralMissingTexture(): Texture {
   return createTexture(TEX_SIZE, TEX_SIZE, () => 0x000000);
@@ -58,6 +84,8 @@ function createNeutralMissingTexture(): Texture {
 export class Raycaster {
   readonly width: number;
   readonly height: number;
+  /** Прямоугольник кадра, в котором рисуется 3D-вид (ADR-0005): проверенная копия опции. */
+  readonly viewport: Viewport;
   /** Стиль последнего применённого кадра (копия: сборщик может менять свой объект). */
   private styleValue!: RenderStyle;
   /** Затемнение для styleValue. */
@@ -70,11 +98,12 @@ export class Raycaster {
   constructor(options: RaycasterOptions) {
     this.width = options.width;
     this.height = options.height;
+    this.viewport = resolveViewport(options.viewport, this.width, this.height);
     const missing = options.missingTexture ?? createNeutralMissingTexture();
     // styleValue, shadingValue и planes назначает applyStyle.
     this.applyStyle(options.style ?? NEUTRAL_STYLE);
-    this.walls = new WallRenderer(this.width, this.height, missing);
-    this.sprites = new SpriteRenderer(this.width, this.height, missing);
+    this.walls = new WallRenderer(this.width, this.height, this.viewport, missing);
+    this.sprites = new SpriteRenderer(this.width, this.height, this.viewport, missing);
     if (options.textures) this.walls.setTextures(options.textures);
     if (options.spriteTextures) this.sprites.setTextures(options.spriteTextures);
   }
@@ -103,7 +132,7 @@ export class Raycaster {
     );
     this.styleValue = { ...style };
     this.shadingValue = shading;
-    this.planes = new PlaneRenderer(this.height, this.styleValue, shading);
+    this.planes = new PlaneRenderer(this.height, this.viewport, this.styleValue, shading);
   }
 
   /** Текстуры стен и дверей по id (индекс = id). */

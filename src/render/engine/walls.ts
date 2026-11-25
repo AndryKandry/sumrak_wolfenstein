@@ -1,15 +1,20 @@
 /**
- * Стены и двери: по одному DDA-лучу на столбец кадра, текстурная колонка
+ * Стены и двери: по одному DDA-лучу на столбец 3D-вида, текстурная колонка
  * 64×64 в буфер кадра, затемнение по дистанции (к чёрному) и «затемнение
  * коробки» — грани N/S темнее граней E/W.
  *
  * Побочный продукт — z-буфер: перпендикулярная дистанция до стены в каждом
- * столбце. По нему спрайты обрезаются о стены.
+ * столбце кадра. По нему спрайты обрезаются о стены.
+ *
+ * Вид — прямоугольник кадра (ADR-0005): лучи и колонки — только в его
+ * столбцах и строках, тексель считается от необрезанного верха колонки.
+ * Горизонт — середина вида, высота стены — от высоты кадра. Столбцы вне вида
+ * лучей не получают: в z-буфере там +Infinity, как у луча без попадания.
  */
 import { castRay, createRayHit, type RayHit } from './raycast';
 import { shadePixel } from './pixel';
 import { TEX_SIZE, type Texture } from './texture';
-import type { FrameBuffer } from './frame';
+import type { FrameBuffer, Viewport } from './frame';
 import type { Camera } from './camera';
 import type { DistanceShading } from './shading';
 import { WALL_HEIGHT, type EngineWorld } from './world';
@@ -20,6 +25,10 @@ const MIN_WALL_DIST = 1e-6;
 export class WallRenderer {
   private readonly width: number;
   private readonly height: number;
+  /** Прямоугольник кадра, в котором рисуются стены (ADR-0005). */
+  private readonly viewport: Viewport;
+  /** Строка уровня глаз, px кадра: середина вида (ADR-0005). */
+  private readonly horizon: number;
   /** Перпендикулярная дистанция до стены по столбцам. */
   private readonly depth: Float32Array;
   /** cameraX столбца: -1 — левый край, +1 — правый. Считается один раз. */
@@ -30,11 +39,15 @@ export class WallRenderer {
   private textures: Uint32Array[] = [];
   private readonly missing: Texture;
 
-  constructor(width: number, height: number, missing: Texture) {
+  constructor(width: number, height: number, viewport: Viewport, missing: Texture) {
     this.width = width;
     this.height = height;
+    this.viewport = viewport;
+    this.horizon = viewport.y + viewport.height / 2;
     this.missing = missing;
     this.depth = new Float32Array(width);
+    // Столбцы вне вида лучей не получают: «стены нет», как у луча без попадания.
+    this.depth.fill(Number.POSITIVE_INFINITY);
     this.cameraX = new Float64Array(width);
     // Центр пикселя: столбцы симметричны относительно направления взгляда.
     for (let col = 0; col < width; col++) this.cameraX[col] = (2 * (col + 0.5)) / width - 1;
@@ -74,11 +87,19 @@ export class WallRenderer {
     const dirY = camera.dirY;
     const planeX = camera.planeX;
     const planeY = camera.planeY;
-    const horizon = height / 2; // глаз на середине высоты стены
-    const wallPx = height * WALL_HEIGHT; // высота стены в пикселях с дистанции 1
+    // Глаз — на середине высоты стены: горизонт в середине ВИДА, а не кадра.
+    const horizon = this.horizon;
+    // Высота стены — от высоты КАДРА: вид — окно в проекции, не вторая камера.
+    const wallPx = height * WALL_HEIGHT;
     const lastTexel = TEX_SIZE - 1;
+    // Границы вида в кадре: столбцы и строки ограничены ими, как прежде краями
+    // кадра 0 и width / height (ADR-0005).
+    const colStart = this.viewport.x;
+    const colEnd = colStart + this.viewport.width;
+    const rowStart = this.viewport.y;
+    const rowEnd = rowStart + this.viewport.height;
 
-    for (let col = 0; col < width; col++) {
+    for (let col = colStart; col < colEnd; col++) {
       const cx = cameraX[col] ?? 0;
       if (!castRay(world, px, py, dirX + planeX * cx, dirY + planeY * cx, hit)) {
         depth[col] = Number.POSITIVE_INFINITY; // стена не найдена — фон остаётся
@@ -93,8 +114,8 @@ export class WallRenderer {
       // фоном. В z-буфер идёт исходная дистанция.
       const lineHeight = wallPx / Math.max(dist, MIN_WALL_DIST);
       const top = horizon - lineHeight / 2;
-      const y0 = Math.max(0, Math.floor(top));
-      const y1 = Math.min(height, Math.ceil(top + lineHeight));
+      const y0 = Math.max(rowStart, Math.floor(top));
+      const y1 = Math.min(rowEnd, Math.ceil(top + lineHeight));
 
       const tex = this.textures[hit.texture] ?? this.missing.pixels;
       const texX = Math.min(lastTexel, (hit.along * TEX_SIZE) | 0);

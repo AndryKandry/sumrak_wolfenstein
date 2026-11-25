@@ -2,10 +2,12 @@
  * Пол и потолок: сплошной цвет с затемнением по дистанции (floor-casting в v1
  * не нужен — ADR-0001/SPEC). Дистанция строки экрана известна из геометрии:
  * глаз на середине высоты стены, строка дальше от горизонта — ближе к ногам.
- * Цвета строк считаются один раз, кадр заполняется готовыми цветами.
+ * Цвета строк считаются один раз, готовыми цветами заливается 3D-вид —
+ * прямоугольник кадра (ADR-0005): горизонт — середина вида, высота глаз — от
+ * высоты кадра; вне вида движок не пишет.
  */
 import { toPixel, shadePixel } from './pixel';
-import type { FrameBuffer } from './frame';
+import type { FrameBuffer, Viewport } from './frame';
 import type { DistanceShading } from './shading';
 import type { RenderStyle } from './style';
 import { WALL_HEIGHT } from './world';
@@ -14,36 +16,46 @@ import { WALL_HEIGHT } from './world';
 export class PlaneRenderer {
   /** Готовый пиксель каждой строки: верхняя половина — потолок, нижняя — пол. */
   private readonly rowColor: Uint32Array;
-  private readonly height: number;
+  /** Прямоугольник кадра, в котором рисуются пол и потолок (ADR-0005). */
+  private readonly viewport: Viewport;
 
-  constructor(height: number, style: RenderStyle, shading: DistanceShading) {
-    this.height = height;
+  constructor(height: number, viewport: Viewport, style: RenderStyle, shading: DistanceShading) {
+    this.viewport = viewport;
     this.rowColor = new Uint32Array(height);
     const floor = toPixel(style.floor);
     const ceiling = toPixel(style.ceiling);
-    const horizon = height / 2;
+    // Горизонт — середина ВИДА; высота стены (eye) — от высоты КАДРА (ADR-0005).
+    const horizon = viewport.y + viewport.height / 2;
     // Пиксельный сдвиг строки от горизонта ↔ дистанция: d = (высота глаз в пикселях) / сдвиг.
     const eye = (WALL_HEIGHT * height) / 2;
-    for (let y = 0; y < height; y++) {
-      const isCeiling = y < horizon;
+    for (let y = viewport.y; y < viewport.y + viewport.height; y++) {
+      const isCeiling = y + 0.5 < horizon;
       const shift = isCeiling ? horizon - (y + 0.5) : y + 0.5 - horizon;
       const dist = eye / shift;
       this.rowColor[y] = shadePixel(isCeiling ? ceiling : floor, shading.factor(dist));
     }
   }
 
-  /** Залить кадр полом и потолком (фон для стен и спрайтов). */
+  /** Залить 3D-вид полом и потолком (фон для стен и спрайтов); вне вида — не писать. */
   draw(frame: FrameBuffer): void {
     const buf = frame.pixels;
     const width = frame.width;
     const colors = this.rowColor;
-    let y = 0;
-    while (y < this.height) {
+    const x = this.viewport.x;
+    const yEnd = this.viewport.y + this.viewport.height;
+    // Вид во всю ширину кадра — одинаковые соседние строки (у горизонта — чёрные)
+    // заливаем одной операцией.
+    const full = x === 0 && this.viewport.width === width;
+    let y = this.viewport.y;
+    while (y < yEnd) {
       const color = colors[y] ?? 0;
-      // Одинаковые соседние строки (у горизонта — чёрные) заливаем одной операцией.
       let end = y + 1;
-      while (end < this.height && colors[end] === color) end++;
-      buf.fill(color, y * width, end * width);
+      while (end < yEnd && colors[end] === color) end++;
+      if (full) {
+        buf.fill(color, y * width, end * width);
+      } else {
+        for (let row = y; row < end; row++) buf.fill(color, row * width + x, row * width + x + this.viewport.width);
+      }
       y = end;
     }
   }

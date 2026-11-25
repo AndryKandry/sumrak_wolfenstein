@@ -14,6 +14,11 @@
  * эффектам кадра — колормапам и Деградации (DESIGN.md §2.8, §5.3): они
  * действуют на весь кадр, HUD включительно.
  *
+ * Геометрия кадра (DESIGN.md §4.1, ADR-0005): 3D-вид занимает в кадре
+ * прямоугольник VIEW_3D — здесь он единственный раз уходит движку (опция
+ * viewport); нижняя полоса кадра — статусбар, её заливает оверлей. Движок
+ * проекцию ведёт от кадра, вид для него — окно: горизонт — середина вида.
+ *
  * Точка сборки движка (ADR-0004): движок не знает палитры, текстур и шрифта —
  * всё это собирается здесь, в единственном модуле, что соединяет движок с
  * src/assets и src/render/palette.ts:
@@ -22,7 +27,7 @@
  *  - текстуры стен и дверей, текстуры и таблица спрайтов — генераторы src/assets;
  *  - шрифт «М-8» и иконки HUD — генератор src/assets/font.ts.
  */
-import type { FrameOverlay, Renderer } from './renderer';
+import { VIEW_3D, type FrameOverlay, type Renderer } from './renderer';
 import {
   Camera,
   FrameBuffer,
@@ -137,6 +142,9 @@ export class CanvasRenderer implements Renderer {
     this.raycaster = new Raycaster({
       width: VIEW_W,
       height: VIEW_H,
+      // 3D-вид — окно в кадре (ADR-0005): проекция остаётся от кадра, горизонт —
+      // середина вида; полосу статусбара под видом заливает оверлей.
+      viewport: VIEW_3D,
       style: ZONE_RUBEZH_STYLE,
       missingTexture: createMissingTexture(),
       textures: createWallTextures(),
