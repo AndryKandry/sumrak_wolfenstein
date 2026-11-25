@@ -45,7 +45,7 @@
 
 | Агент | Scope |
 |---|---|
-| `architect` | shared-контракты (`src/sim/types.ts`, `src/sim/commands.ts`, `src/net/sink.ts`, `src/render/renderer.ts`), `main.ts`, `index.html`, корневые конфиги, кросс-слойное |
+| `architect` | shared-контракты (`src/sim/types.ts`, `src/sim/commands.ts`, `src/net/sink.ts`, `src/render/renderer.ts`, сигнатуры `src/render/engine/raycaster.ts`/`index.ts`/`text.ts`/`sprite-table.ts`/`style.ts`), `main.ts`, `index.html`, корневые конфиги, кросс-слойное; реализация этих файлов — `engine-dev` |
 | `sim-dev` | `src/sim/**` кроме `types.ts`/`commands.ts` (логика сим, сущности, ИИ, урон, классы, таймер) |
 | `engine-dev` | `src/render/engine/**`, `src/render/canvas-renderer.ts` (рейкастер) |
 | `visuals` | `src/assets/**` (процедурные текстуры/спрайты), `src/render/palette.ts` |
