@@ -1,10 +1,15 @@
 /**
- * Карта-ЗАГЛУШКА 16×16 для скелета (SUMWOLF-1). Авторская карта Рейда ~32×32
- * (JSON: стены/двери/спавны/подборы/секреты) — задача SUMWOLF-2+.
+ * Карта-ЗАГЛУШКА 16×16 для скелета (SUMWOLF-1): периметр, комнаты и коридоры —
+ * на ней проверяются движение, коллизии и спрайты. Авторская карта Рейда ~32×32
+ * (стены/двери/спавны/подборы/секреты) — данные в src/sim/data, задача
+ * SUMWOLF-9; эта заглушка уходит вместе с ней.
  *
- * Значения ячеек: 0 — пусто, 1 — стена.
+ * КОНТРАКТ ЯЧЕЙКИ (SUMWOLF-23, ADR-0004): значение ячейки — id текстуры стены
+ * в таблице движка, 0 — пусто. Для sim стена — любая непустая ячейка:
+ * материала карты sim не знает, словарь текстур ему не нужен.
  */
 import type { MapSnapshot } from './types';
+import type { EntitySpawn } from './entities';
 
 export const MAP_W = 16;
 export const MAP_H = 16;
@@ -35,9 +40,36 @@ export const STUB_MAP: MapSnapshot = {
   cells: ROWS.flat(),
 };
 
+/**
+ * Ячейка занята стеной? Вне карты — тоже стена: Рейд не покидает пузырь
+ * Пелены. Дыра в данных карты (ячейки нет) считается стеной, а не проходом.
+ */
+export function isWallCell(map: MapSnapshot, cx: number, cy: number): boolean {
+  if (cx < 0 || cy < 0 || cx >= map.width || cy >= map.height) return true;
+  return (map.cells[cy * map.width + cx] ?? 1) !== 0;
+}
+
 /** Точка входа оперативника МИСП в пузырь Пелены (GLOSSARY «Точка входа»). */
 export const PLAYER_SPAWN = {
   x: 1.5,
   y: 1.5,
   angle: 0,
 } as const;
+
+/**
+ * СПАВНЫ-ЗАГЛУШКИ к карте-заглушке: каждый вид сущности на карте, чтобы
+ * движение, коллизии и спрайты проверялись на всём наборе. Куклы стоят при
+ * Кукловоде (GLOSSARY). Расстановку врагов для авторской карты задаёт content
+ * (src/sim/data), не sim.
+ */
+export const STUB_SPAWNS: readonly EntitySpawn[] = [
+  { kind: 'raider', x: 5.5, y: 1.5 },
+  { kind: 'raider', x: 12.5, y: 2.5 },
+  { kind: 'soldier', x: 9.5, y: 4.5 },
+  { kind: 'soldier', x: 1.5, y: 8.5 },
+  { kind: 'puppeteer', x: 3.5, y: 11.5 },
+  { kind: 'puppet', x: 1.5, y: 10.5 },
+  { kind: 'puppet', x: 5.5, y: 11.5 },
+  { kind: 'item', x: 9.5, y: 1.5 },
+  { kind: 'item', x: 6.5, y: 13.5 },
+];
