@@ -564,7 +564,7 @@ export interface EnemyBalance {
   readonly armor: number;
   /** [К] В-4: скорость, клеток/с. */
   readonly speedPerSec: number;
-  /** [К] Радиус попадания: полширины силуэта (человек 0,6 клетки — DESIGN §11.5). */
+  /** [К] Радиус попадания: полширины фигуры — около 0,6 клетки в холсте спрайта 0,75 (DESIGN §11.5). */
   readonly hitRadius: number;
   /** [К] Шанс боли от попадания, % (0 — не флинчит). */
   readonly painChancePct: number;
