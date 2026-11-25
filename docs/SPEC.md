@@ -74,7 +74,9 @@ src/
 - **Контракт sim↔render:** sim не знает про DOM/Canvas; render читает только
   снапшот состояния (позиции/углы/анимационные фазы).
 - **Контракт input↔sim:** ввод превращается в команды (`MoveCmd`, `TurnCmd`,
-  `UseCmd`, `FireCmd`, `SwitchCmd`); sim применяет команды детерминированно.
+  `UseCmd`, `FireCmd`, `SwitchCmd`, `TriggerCmd`, `SpecialCmd`, `SchemeCmd`,
+  `SelectCmd`, `AngleDeltaCmd`); sim применяет команды детерминированно
+  (автоповтор ОС не участвует — зажатие/отпускание как пара команд).
 - **Контракт net:** симуляция потребляет команды через тот же интерфейс, что
   и в сингле (`CommandSink`), loopback-транспорт в v1.
 
