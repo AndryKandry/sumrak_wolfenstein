@@ -79,3 +79,6 @@ Alias в frontmatter агента резолвится через env сесси
 3. Термины — по `docs/GLOSSARY.md`: «Рейд» не «уровень», «Пелена» не «туман».
 4. Валидация — playwright-cli, сессия `sumwolf`, localhost-прод (`vite preview`).
 5. Задачи — доска TaskBoard `SUMWOLF`.
+6. Git — по Git-модели из `WORKFLOW.md`: `main` (релизы, только из
+   `develop`) → `develop` (интеграция, мелкие задачи) → `feature/<slug>`
+   (большие фичи). Merge вниз по цепочке, `main` напрямую не коммитится.
