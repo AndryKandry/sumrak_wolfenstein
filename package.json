@@ -7,7 +7,11 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "npm run test:engine && npm run test:sim && npm run test:wiring",
+    "test:engine": "node tests/render/engine-smoke.mjs",
+    "test:sim": "node tests/sim/determinism-smoke.mjs",
+    "test:wiring": "node tests/render/wiring-smoke.mjs"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

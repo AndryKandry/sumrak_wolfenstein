@@ -1,7 +1,7 @@
 /**
  * Смоук движка рейкастера в node (SUMWOLF-2).
- * Запуск: `node tests/render/engine-smoke.mjs` (без браузера и новых зависимостей;
- * script `test:engine` в package.json — за владельцем корневых конфигов).
+ * Запуск: `npm run test:engine` (или `node tests/render/engine-smoke.mjs` —
+ * без браузера и новых зависимостей).
  *
  * Как устроен: Vite — сборщик проекта, новых зависимостей нет — собирает
  * движок, текстуры и карту-заглушку sim в ESM-бандл в tmp/, тест импортирует
@@ -45,6 +45,7 @@ async function bundle() {
         entry: {
           engine: 'src/render/engine/index.ts',
           textures: 'src/assets/textures.ts',
+          ids: 'src/assets/texture-ids.ts',
           world: 'src/sim/world.ts',
         },
         formats: ['es'],
@@ -53,7 +54,12 @@ async function bundle() {
     },
   });
   const load = (name) => import(pathToFileURL(resolve(OUT, `${name}.mjs`)).href);
-  return { engine: await load('engine'), tex: await load('textures'), simWorld: await load('world') };
+  return {
+    engine: await load('engine'),
+    tex: await load('textures'),
+    ids: await load('ids'),
+    simWorld: await load('world'),
+  };
 }
 
 // ---------- учёт результатов ----------
@@ -70,7 +76,7 @@ const equal = (label, actual, expected) =>
 const isTrue = (label, cond, detail = '') => report(Boolean(cond), label, detail);
 const hex = (n) => `0x${n.toString(16).padStart(6, '0')}`;
 
-const { engine, tex, simWorld } = await bundle();
+const { engine, tex, ids, simWorld } = await bundle();
 const {
   GridMap,
   Camera,
@@ -207,6 +213,18 @@ equal('darkenRgb: k = 1 — токен без изменений, k > 1 не о�
   isTrue(
     'генерация текстур детерминирована (два прогона побайтно равны)',
     wall.every((t, i) => Buffer.from(t.pixels.buffer).equals(Buffer.from(again[i].pixels.buffer))),
+  );
+  // Словарь id пока дублируется: texture-ids.ts (его читает sim) и константы в
+  // textures.ts (их берёт движок). Пока textures.ts не переэкспортирует их
+  // отсюда, расхождение — молчаливая поломка «ячейка карты → текстура», и
+  // ловится только здесь (SUMWOLF-22, ревью волны 2).
+  equal('словарь id: WALL_STONE — texture-ids.ts и textures.ts совпадают', ids.WALL_STONE, tex.WALL_STONE);
+  equal('словарь id: WALL_METAL — texture-ids.ts и textures.ts совпадают', ids.WALL_METAL, tex.WALL_METAL);
+  equal('словарь id: DOOR_TEXTURE — texture-ids.ts и textures.ts совпадают', ids.DOOR_TEXTURE, tex.DOOR_TEXTURE);
+  equal(
+    'словарь id: таблица стен построена по id (длина = макс id + 1, слоты 1..3 заняты)',
+    [wall.length, Boolean(wall[tex.WALL_STONE]), Boolean(wall[tex.WALL_METAL]), Boolean(wall[tex.DOOR_TEXTURE])].join('/'),
+    '4/true/true/true',
   );
 }
 
