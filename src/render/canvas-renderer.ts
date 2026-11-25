@@ -4,23 +4,119 @@
  * средствами CSS (image-rendering: pixelated в index.html).
  *
  * Контракт sim↔render (SPEC.md): draw(snap) — чистая функция от снапшота.
- * Камера — позиция и угол оперативника, мир — карта из снапшота. Никакого
- * доступа к состоянию sim и ничего создающегося в кадре.
+ * Камера — позиция и угол оперативника, мир — карта, двери и сущности из
+ * снапшота. Никакого доступа к состоянию sim и ничего создающегося в кадре.
+ * Известное отступление — не в этой точке сборки: WallRenderer.draw создаёт
+ * мусор, когда JIT оставляет его в Maglev (SUMWOLF-28).
+ *
+ * Точка сборки движка (ADR-0004): движок не знает палитры, текстур и шрифта —
+ * всё это собирается здесь, в единственном модуле, что соединяет движок с
+ * src/assets и src/render/palette.ts:
+ *  - стиль кадра — из токенов «П-32» (DESIGN.md §2.5, §2.7);
+ *  - заглушка-ошибка — для ячеек и спрайтов с незаданным id текстуры;
+ *  - текстуры стен и дверей, текстуры и таблица спрайтов — генераторы src/assets;
+ *  - шрифт «М-8» и иконки HUD — генератор src/assets/font.ts.
  */
 import type { Renderer } from './renderer';
-import { Camera, FrameBuffer, Raycaster, SnapshotWorld, VIEW_H, VIEW_W, type EngineSprite } from './engine';
+import {
+  Camera,
+  FrameBuffer,
+  Raycaster,
+  SnapshotWorld,
+  TEX_SIZE,
+  VIEW_H,
+  VIEW_W,
+  createTexture,
+  drawGlyph,
+  drawText,
+  measureText,
+  type DrawTextOptions,
+  type Glyph,
+  type GlyphAtlas,
+  type RenderStyle,
+  type TextScaleOptions,
+  type Texture,
+} from './engine';
 import { createSpriteTextures, createWallTextures } from '../assets/textures';
+import { createSpriteTable } from '../assets/sprites';
+import { createFontM8, createHudIcons } from '../assets/font';
+import { P } from './palette';
 import type { Snapshot } from '../sim/types';
 
-/** Спрайтов в снапшоте пока нет (сущности — SUMWOLF-4): движку передаётся пустой список. */
-const NO_SPRITES: readonly EngineSprite[] = [];
+/**
+ * Стиль кадра — зона A «Рубеж» (DESIGN.md §2.5, §2.7): пол `g2`, потолок `g1`;
+ * dark-near 1.0 клетки, dark-far 18, dark-levels 16, side-shade 0.72.
+ *
+ * Объект стабильный и замороженный: движок сравнивает стиль с прошлым кадром
+ * по значениям и пересчитывает производные только при реальном изменении, а
+ * сборщик не аллоцирует на кадр (ADR-0004). Другая зона Рейда или класс
+ * оперативника — ещё один такой же объект, передаваемый пятым аргументом
+ * Raycaster.render(); в v1 стиль один на Рейд.
+ */
+const ZONE_RUBEZH_STYLE: RenderStyle = Object.freeze({
+  floor: P.G2,
+  ceiling: P.G1,
+  darkNear: 1,
+  darkFar: 18,
+  darkLevels: 16,
+  darkSideFactor: 0.72,
+});
+
+/**
+ * Заглушка-ошибка: сплошная заливка опасности `pelena3` (DESIGN.md §2.2
+ * `--danger-fill`). Не `pelena4`: живой багровый на стенах не бывает никогда
+ * (§2.5), а заглушка появляется именно на стене или спрайте. Незаданный id
+ * виден сразу и не подмешивает чужой цвет.
+ */
+function createMissingTexture(): Texture {
+  return createTexture(TEX_SIZE, TEX_SIZE, () => P.PELENA3);
+}
+
+/** Текст и глифы кадра — собранный шрифт «М-8», иконки HUD и операции движка. */
+export interface FrameText {
+  /** Атлас шрифта «М-8»: знаки по одному символу, метрики клетки 6×8. */
+  readonly atlas: GlyphAtlas;
+  /** Иконки HUD 8×8 по ключам `icon:<имя>` (src/assets/font.ts). */
+  readonly icons: ReadonlyMap<string, Glyph>;
+  /** Ширина строки в px кадра (measureText движка). */
+  measure(text: string, options?: TextScaleOptions): number;
+  /** Строка шрифтом «М-8»; возвращает ширину строки в px кадра. */
+  draw(frame: FrameBuffer, text: string, x: number, y: number, options: DrawTextOptions): number;
+  /** Один глиф — знак атласа или иконка HUD; true — хотя бы один пиксель попал в кадр. */
+  drawGlyph(frame: FrameBuffer, glyph: Glyph, x: number, y: number, options: DrawTextOptions): boolean;
+}
+
+function assembleFrameText(): FrameText {
+  const atlas = createFontM8();
+  const icons = createHudIcons();
+  return Object.freeze({
+    atlas,
+    icons,
+    measure: (text: string, options?: TextScaleOptions): number => measureText(atlas, text, options),
+    draw: (frame: FrameBuffer, text: string, x: number, y: number, options: DrawTextOptions): number =>
+      drawText(frame, atlas, text, x, y, options),
+    drawGlyph,
+  });
+}
+
+/**
+ * Текст кадра для сборщика HUD (SUMWOLF-8).
+ *
+ * Доступ к тексту — отдельно от интерфейса Renderer: тот остаётся контрактом
+ * «кадр по снапшоту» и не растёт под нужды HUD. Сборщик HUD получает кадр
+ * движка (FrameBuffer) от того, кто рисует кадр, и рисует в него этими
+ * операциями; сам объект состояния не держит. Цвет — токен палитры, его
+ * задаёт вызывающий: у текста кадра нет ни своих токенов, ни затемнения по
+ * дистанции.
+ */
+export const frameText: FrameText = assembleFrameText();
 
 export class CanvasRenderer implements Renderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly image: ImageData;
   private readonly frame: FrameBuffer;
   private readonly camera = new Camera();
-  private readonly world = new SnapshotWorld();
+  private readonly world = new SnapshotWorld(createSpriteTable());
   private readonly raycaster: Raycaster;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -31,10 +127,11 @@ export class CanvasRenderer implements Renderer {
     this.ctx = ctx;
     this.image = ctx.createImageData(VIEW_W, VIEW_H);
     this.frame = FrameBuffer.fromImageData(this.image);
-    // Текстуры пока PROVISIONAL (assets/textures.ts) — заменит SUMWOLF-3.
     this.raycaster = new Raycaster({
       width: VIEW_W,
       height: VIEW_H,
+      style: ZONE_RUBEZH_STYLE,
+      missingTexture: createMissingTexture(),
       textures: createWallTextures(),
       spriteTextures: createSpriteTextures(),
     });
@@ -42,8 +139,9 @@ export class CanvasRenderer implements Renderer {
 
   draw(snap: Snapshot): void {
     this.world.setMap(snap.map);
+    this.world.setDoors(snap.doors);
     this.camera.set(snap.player.x, snap.player.y, snap.player.angle);
-    this.raycaster.render(this.frame, this.world, this.camera, NO_SPRITES);
+    this.raycaster.render(this.frame, this.world, this.camera, this.world.sprites(snap.entities));
     this.ctx.putImageData(this.image, 0, 0);
   }
 

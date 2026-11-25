@@ -11,6 +11,8 @@
  * Геометрия:   Camera (camera.ts), castRay (raycast.ts).
  * Кадр:        FrameBuffer (frame.ts), Raycaster (raycaster.ts).
  * Текст:       drawText / drawGlyph / measureText (text.ts).
+ * Снапшот:     SnapshotWorld (snapshot-world.ts) — адаптер снапшота sim:
+ *              карта, двери, спрайты сущностей по SpriteTable.
  */
 export { FOV_DEG, CAMERA_PLANE, Camera } from './camera';
 export { VIEW_W, VIEW_H, FrameBuffer } from './frame';
@@ -34,4 +36,4 @@ export type { RaycasterOptions } from './raycaster';
 export { SnapshotWorld } from './snapshot-world';
 export type { SpriteAsset, SpriteTable } from './sprite-table';
 export { drawGlyph, drawText, measureText } from './text';
-export type { DrawTextOptions, Glyph, GlyphAtlas } from './text';
+export type { DrawTextOptions, Glyph, GlyphAtlas, TextScaleOptions } from './text';
