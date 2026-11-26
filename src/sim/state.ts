@@ -191,6 +191,7 @@ export function snapshotOf(s: SimState): Snapshot {
     events: s.events.inWindow(tick),
     secretsFound: 0, // секреты — SUMWOLF-9
     secretsTotal: 0,
+    stage: s.bossDead ? 'evacuate' : 'hunt', // Этап Рейда (контракт 9e96107)
     timerRemainMs: remainMsAt(tick),
     timerTotalMs: TIMER.totalMs,
   };
