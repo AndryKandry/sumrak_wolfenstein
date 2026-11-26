@@ -16,7 +16,12 @@
  * Прово́ды ввода: клавиатура и мышь → вентиль → транспорт (LoopbackSink; в
  * коопе его заменит сеть) → Sim. Замена транспорта не трогает sim и input.
  * Пауза — тот же Рейд: цикл стоит, «Продолжить» лишь переоткрывает вентиль.
+ *
+ * Звук (SUMWOLF-12): аудио читает тот же снапшот кадра, что и рендер. Пока
+ * Рейд идёт — события и эмбиент Пелены; вне 'game' Рейд молчит, звуки
+ * интерфейса остаются.
  */
+import { AudioEngine, type AudioHandle } from './audio';
 import { KeyboardController } from './input/keyboard';
 import { MouseController } from './input/mouse';
 import { InputGate } from './net/gate';
@@ -74,6 +79,10 @@ function main(): void {
 
   // Порядок не значим: рендер держит элемент, экранная машина — место в DOM.
   const renderer: Renderer = new CanvasRenderer(canvas); // буфер 320×200
+  // Слушатель жеста автоплея движок вешает сам; до первого жеста — тишина.
+  const audio: AudioHandle = new AudioEngine();
+  // TODO(ui, SUMWOLF-12): mountScreens(canvas, audio) — ui принимает UiAudio
+  // вторым аргументом (звук кнопок, mute). Пока сигнатура — mountScreens(frame).
   const screens = mountScreens(canvas); // DOM вокруг кадра
 
   /** «Рейд идёт» — единственный предикат ввода; источник один — экранная машина. */
@@ -97,6 +106,8 @@ function main(): void {
     // начинается с нового Рейда. Шрифт кадра («М-8») вводится здесь — ui не
     // собирает точку сборки, только получает инструмент (ADR-0006 п. 3).
     renderer.setOverlay(createHudOverlay(frameText));
+    // Новый Рейд для звука: курсор событий с нуля — история не проигрывается.
+    audio.beginRaid();
     gate.open(transport);
     screens.show('game'); // ввод открыт: вентиль смотрит на screens.state
   };
@@ -128,7 +139,10 @@ function main(): void {
     last = now;
     if (raid !== null && raidIsRunning()) {
       raid.sim.update(dtMs);
-      const snap = raid.sim.getSnapshot(); // один снапшот на кадр: рендеру и маршруту
+      const snap = raid.sim.getSnapshot(); // один снапшот на кадр: рендеру, звуку и маршруту
+      // Возврат из паузы: эмбиент и тик Таймера снова слышны — до разбора кадра.
+      audio.setRaidAudioActive(true);
+      audio.onSnapshot(snap);
       renderer.draw(snap); // 3D-вид → HUD (слот) → кадр
       // Маршрут исхода. Поле финальное и липкое, событие не нужно: «появилось
       // и ещё не показано» — это «Рейд ещё в 'game'»: показанный исход уже увёл
@@ -141,6 +155,8 @@ function main(): void {
       // же кадре вне Рейда; вентиль закрылся и сам, если команда пришла раньше.
       // Возврат в 'game' переоткрывает его слушатель onResume.
       gate.close();
+      // Рейд молчит (пауза, меню, экран исхода); звуки интерфейса остаются.
+      audio.setRaidAudioActive(false);
     }
     requestAnimationFrame(frame);
   };

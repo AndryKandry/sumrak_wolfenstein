@@ -36,10 +36,11 @@
 
    | Слой | Импортирует | Не импортирует |
    |---|---|---|
-   | main.ts | ui, input, net, render, sim, данные Рейда (`createRaidMap`) | — |
-   | ui | render (`frameText`, `VIEW_3D`, палитра `P`, `engine/pixel` — слот HUD), `sim/types` (типы), `sim/data/stats` (данные; исключение SUMWOLF-7) | `sim/sim.ts`, состояние sim |
+   | main.ts | ui, input, net, render, sim, данные Рейда (`createRaidMap`), audio (`AudioEngine`) | — |
+   | ui | render (`frameText`, `VIEW_3D`, палитра `P`, `engine/pixel` — слот HUD), `sim/types` (типы), `sim/data/stats` (данные; исключение SUMWOLF-7), `audio/api` (`UiAudio` — только тип) | `sim/sim.ts`, состояние sim, движок аудио |
    | input | net (`CommandSink`), `sim/commands` и `sim/types` (только типы) | ui, значения sim |
    | net | `sim/commands` (типы); терминал — Sim | ui, render |
+   | audio | `sim/types` (типы) | ui, render, input, состояние sim |
    | render | `sim/types` (типы), assets | ui, input, состояние sim |
    | sim | из assets — только `texture-ids` (ADR-0004 п. 1) | все вышестоящие |
 
@@ -48,7 +49,9 @@
    любому слою, который собирает команду или читает снапшот (ревю SUMWOLF-8:
    `keyboard.ts` берёт `ArsenalSlot` для `SelectCmd`). Значения из sim —
    классы, функции, данные — импортируют только main.ts (`Sim`,
-   `createRaidMap`) и ui (`sim/data/stats`, исключение SUMWOLF-7).
+   `createRaidMap`) и ui (`sim/data/stats`, исключение SUMWOLF-7). Значение
+   из audio — класс `AudioEngine` — импортирует только main.ts; ui его
+   получает аргументом и видит только интерфейс `UiAudio`.
 
 2. **Кадр — один элемент, три владельца.**
 
@@ -111,12 +114,22 @@
      dtMs = clamp(now − last, 0, 250)      // защита от спирали смерти
      если Рейд идёт — sim.update(dtMs)      // тики 60 Гц внутри (ADR-0002)
      snap = sim.getSnapshot()               // один раз за кадр
+     audio.setRaidAudioActive(true)         // до разбора кадра: возврат из паузы
+     audio.onSnapshot(snap)                 // тот же снапшот, что у рендера
      renderer.draw(snap)                    // 3D-вид → HUD (слот) → кадр
      маршрут(snap)                          // исход Рейда → экран
+   иначе: gate.close(); audio.setRaidAudioActive(false)
    ```
 
    - rAF только меряет время. Пауза — не вызывать `update`: кадр и HUD
      замирают (ADR-0001).
+   - **Звук (SUMWOLF-12)** — тот же снапшот, что у рендера: второго
+     `getSnapshot()` в кадре нет. `AudioEngine` создаёт main.ts; жест автоплея
+     движок вешает сам. `beginRaid()` — на «Вход в пузырь»: курсор событий с
+     нуля, история не проигрывается. Вне 'game' — `setRaidAudioActive(false)`:
+     пауза, меню и экран исхода глушат эмбиент и тик Таймера, звуки интерфейса
+     остаются. Оба вызова идемпотентны — кадр зовёт их каждый раз, состояния
+     «уже сообщили» в main.ts нет.
    - `маршрут`: `snap.outcome` — поле финальное и липкое, поэтому переход по
      нему не нуждается в событии: «поле появилось и ещё не показано» — один
      флаг main.ts. Экраны 'death', 'fail', 'results' и 'pause' в `ScreenState`
@@ -195,6 +208,11 @@ function main(): void {
   (ADR-0004 п. 15).
 - **Почему один снапшот на кадр.** `getSnapshot()` строит объекты; второй вызов
   в кадре — двойная работа и риск, что рендер и маршрут прочтут разные тики.
+  Звук читает тот же снапшот по той же причине.
+- **Почему ui получает аудио аргументом `mountScreens(frame, audio)`, а не
+  сеттером.** Звук кнопок нужен с первого клика — зависимость обязательная, и
+  точка сборки подаёт её при создании, как `frameText` для HUD. Сеттер означал
+  бы два шага инициализации и экраны, молчащие «пока не подключили».
 - **Почему input импортирует типы из sim, а не держит их копию (ревю
   SUMWOLF-8).** `Command` и `ArsenalSlot` — контракт; копия в input
   расходилась бы с ним молча. `import type` стирается при сборке — связи
@@ -215,6 +233,11 @@ function main(): void {
   'game'. Отказ захвата — не ошибка: игра идёт по прежней схеме.
 - ui (SUMWOLF-66): оружие от первого лица; полю `weaponSwitchProgress`
   контрактом даёт architect вместе с задачей.
+- Аудио (SUMWOLF-12) в сборке: звук Рейда по снапшоту, `beginRaid` на старте,
+  тишина вне 'game'. За ui — принять `audio: UiAudio` вторым аргументом
+  `mountScreens`: звуки кнопок, mute и громкость. Пока сигнатура
+  `mountScreens(frame)`, main.ts не передаёт движок (TODO в `src/main.ts`) —
+  с этим изменением main.ts правится на один аргумент.
 - SUMWOLF-19 (index.html): целый k, рамка 2 px, стек шрифтов подсказки (уже
   в задаче); дополнить задачу вопросом о кеглях DOM при k = 2 — решение
   art-director.
