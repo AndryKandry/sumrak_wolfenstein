@@ -280,8 +280,8 @@ function wakeUp(e: EntityState, ai: AiState, ctx: AiContext, x: number, y: numbe
  * снимается: услышанное до удара устарело. Крика нет — крик только по зрению,
  * поэтому бесшумное оружие снимает одиночку, а не группу.
  *
- * Вызывают combat.ts (рядовые) и boss.ts (Кукловод — от своего ранения и от
- * ранения куклы логова).
+ * Вызывают combat.ts (рядовые) и boss.ts (Кукловод — от своего ранения, от
+ * ранения и от гибели куклы: alertLairOnPuppetHit).
  */
 export function alertByPain(e: EntityState, ai: AiState, tick: number, x: number, y: number): void {
   ai.wakeTick = -1;

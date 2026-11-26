@@ -147,8 +147,9 @@ export function damageEnemy(s: SimState, target: EntityState, damage: number, hi
   target.hp -= applied;
   s.events.emit(s.tick + 1, { kind: 'enemyHit', playerId: PLAYER_ID, entityId: target.id, damage: applied });
   if (target.hp <= 0) {
-    // Смертельный удар хук «получил урон и выжил» не вызывает: лежащую куклу
-    // не будят перед смертью, Кукловода не настораживают.
+    // Смертельный удар хук «получил урон и выжил» не вызывает: последствия
+    // гибели — хук onEnemyKilled (boss.ts; для куклы — приказ волне и тревога
+    // хозяина, В-5c), лежащую куклу перед смертью не поднимают.
     killEnemy(s, target, 'damage');
     return applied;
   }
@@ -177,7 +178,8 @@ export function inflictPain(s: SimState, target: EntityState): void {
  * Тревога от урона (ALARM.painAlertsWithoutShout, спека §6.5, п. 3): рядовой
  * (рейдер, солдат), получивший урон и выживший, узнаёт позицию оперативника и
  * вступает в бой — крика нет. Куклы и Кукловод — не здесь: их тревожит boss.ts
- * (хук onEnemyDamaged), от своего ранения и от ранения куклы логова.
+ * (хуки onEnemyDamaged / onEnemyKilled) — от своего ранения и от урона кукле,
+ * ранения или гибели.
  */
 function painAlert(s: SimState, target: EntityState): void {
   const ai = target.ai;

@@ -25,10 +25,12 @@
  * Подъём — телеграф PUPPETEER.puppetRiseTicks, затем кукла активна.
  * Одновременно активных (в подъёме и действующих) — не больше
  * PUPPETEER.maxActivePuppets: приказанная волна ждёт свободного места.
- * Любая волна получает приказ и ранением её куклы (О-13, onEnemyDamaged).
+ * Любая волна получает приказ и уроном её куклы — ранением или гибелью (О-13,
+ * В-5c; onEnemyDamaged / onEnemyKilled).
  *
  * «Страхующие» куклы (insurance) в Щит рабов не входят — они далеко от Кукловода,
- * но держат его живым: альт-килл требует истребить и их.
+ * но держат его живым: альт-килл требует истребить и их. Волн у них нет: их
+ * урон будит одного хозяина (В-5b).
  *
  * После гибели Кукловода: приказов волн нет (PUPPETEER.wavesAfterDeath = 0,
  * ст. 1702), активные куклы возвращаются в ожидание и остаются опасными:
@@ -227,15 +229,38 @@ export function stepPuppets(s: SimState): void {
 }
 
 /**
+ * Реакция логова на урон кукле — ранение ИЛИ гибель: приказ её волне и тревога
+ * хозяина (О-13, анти-чиз «тихий отстрел»). Одна на оба события — [К]
+ * PUPPETEER.orderWaveOnPuppetDeath (В-5c): гибель куклы для хозяина то же, что
+ * ранение, сила Кукловода — от числа рабов (ст. 1703). Зовут onEnemyDamaged и
+ * onEnemyKilled — тем же вызовом, без шага симуляции: это следствие урона, а
+ * не зрения кукол.
+ *
+ * Приказ — только куклам волны: у «страхующей» волны нет, её урон будит одного
+ * хозяина, и то лишь по [К] PUPPETEER.alertOnAnyPuppetHit (В-5b, ст. 1700:
+ * хозяин видит глазами каждой куклы — без ограничения расстояния). Хозяин
+ * узнаёт позицию оперативника.
+ *
+ * Хозяин мёртв — реакции нет: приказов волн после его гибели не бывает (ст. 1702).
+ */
+function alertLairOnPuppetHit(s: SimState, target: EntityState): void {
+  const boss = s.boss;
+  if (boss === null || boss.dead || s.bossDead || boss.ai === null) return;
+  if (target.insurance && !PUPPETEER.alertOnAnyPuppetHit) return;
+  if (target.wave !== null) s.wavesOrdered.add(target.wave);
+  alertByPain(boss, boss.ai, s.tick, s.player.x, s.player.y);
+}
+
+/**
  * Хук combat.ts: враг получил урон и выжил.
  *  - Кукловод: «первый урон» — триггер волны 1 (спека §6.3); он настораживается
  *    и знает, откуда ударили.
- *  - Кукла логова, у которой есть волна: ранение — приказ её волне (О-13),
- *    пока Кукловод жив. Встаёт вся волна, а не только раненая, и Кукловод
+ *  - Кукла: ранение — приказ её волне и тревога хозяина, пока Кукловод жив
+ *    (alertLairOnPuppetHit). Встаёт вся волна, а не только раненая, и Кукловод
  *    узнаёт позицию оперативника: кукла остаётся под его контролем, а сила
  *    Кукловода — от числа кукол (ст. 1703). Иначе кукол логова снимали по одной
  *    издалека бесшумно: семь кукол за 2,8 с при нуле активных, альт-килл без
- *    боя с волнами. «Страхующие» волн не имеют: они далеко от Кукловода (ст. 1703).
+ *    боя с волнами. Урон «страхующей» будит только хозяина (В-5b).
  *  - Кукла в ожидании, в которую попали, поднимается — если есть свободное место.
  *    Без приказов тоже: кукла боеспособна и после гибели Кукловода
  *    (PUPPETEER.riseWithoutOrders, ст. 1700) — тогда только она одна, без волны.
@@ -248,11 +273,7 @@ export function onEnemyDamaged(s: SimState, target: EntityState): void {
     return;
   }
   if (target.kind !== 'puppet' || target.dead) return;
-  const boss = s.boss;
-  if (boss !== null && !boss.dead && !s.bossDead && boss.ai !== null && target.wave !== null && !target.insurance) {
-    s.wavesOrdered.add(target.wave);
-    alertByPain(boss, boss.ai, s.tick, s.player.x, s.player.y);
-  }
+  alertLairOnPuppetHit(s, target);
   if (target.puppetState === 'dormant') {
     if (activePuppetCount(s) < PUPPETEER.maxActivePuppets) startPuppetRise(s, target, s.player.x, s.player.y);
   }
@@ -263,6 +284,12 @@ export function onEnemyDamaged(s: SimState, target: EntityState): void {
  *  - Кукловод: цель Рейда выполнена — Точка эвакуации открыта; куклы остаются
  *    в ожидании (ст. 1702). Событие puppeteerKilled различает путь — урон или
  *    истребление всех кукол.
+ *  - Кукла: гибель — для хозяина то же, что ранение ([К]
+ *    PUPPETEER.orderWaveOnPuppetDeath, В-5c): приказ её волне и тревога
+ *    хозяина — ЛЮБОЙ причиной, одним выстрелом тоже. Иначе однозалповые стволы
+ *    («Марсельеза», «Сулейман», «Болт», «Шар») снимали лежащие волны без
+ *    приказа. До проверки «последняя кукла»: хозяин узнаёт об уроне, даже если
+ *    этим же ударом погибает.
  *  - Последняя кукла: канон ст. 1703 — Кукловод умирает В ТОТ ЖЕ ТИК, если ещё
  *    жив. «Страхующие» считаются: все без исключения.
  */
@@ -275,6 +302,7 @@ export function onEnemyKilled(s: SimState, target: EntityState, cause: Puppeteer
     s.events.emit(s.tick + 1, { kind: 'puppeteerKilled', cause });
     return;
   }
+  if (target.kind === 'puppet' && PUPPETEER.orderWaveOnPuppetDeath) alertLairOnPuppetHit(s, target);
   if (target.kind !== 'puppet' || !PUPPETEER.diesWhenAllPuppetsDead) return;
   const boss = s.boss;
   if (boss === null || boss.dead) return;
