@@ -4,13 +4,15 @@
  * Что здесь есть:
  *  - damageEnemy — попадание по врагу: формула спеки §3.3 (броня → Щит рабов
  *    Кукловода), боль (флинч), смерть и тревога от урона рядовому
- *    (ALARM.painAlertsWithoutShout). Вызывает weapon-система оперативника
- *    (SUMWOLF-5): лучи и снаряды приходят сюда с уже посчитанным уроном.
+ *    (ALARM.painAlertsWithoutShout). Вызывает оружие оперативника (SUMWOLF-5,
+ *    weapons.ts): лучи приходят сюда с уже посчитанным уроном.
  *  - damagePlayer — урон оперативнику: Броня класса, затем HP; психический
  *    удар Кукловода Броню пропускает. Вызывает ИИ врагов (ai.ts).
+ *  - targetsAlongRay / firstTargetAlongRay — геометрия попадания по лучу
+ *    (спека §3.3, п. 2) по списку врагов: кто стоит по лучу до первой стены.
  *  - raiseAlarm / makeNoise — тревога (ALARM, спека баланса §6.5): крик того,
  *    кто впервые увидел оперативника, и шум выстрела
- *    (WEAPONS.noiseRadiusCells; вызовет SUMWOLF-5).
+ *    (WEAPONS.noiseRadiusCells; зовёт weapons.ts).
  *
  * Числа — [К] из data/stats.ts: ALARM (крик), COMBAT (боль, смерть,
  * минимальный урон, задержка слуха). Броню класса и Щит рабов combat.ts
@@ -21,13 +23,13 @@
  * получился бы цикл модулей boss.ts ↔ combat.ts.
  *
  * ЕЩЁ НЕ ПОСТРОЕНО (не выдумывать здесь): Аура Храмовника и Щит Сил Воина
- * Ордена как шаги входящего урона, боль оперативника — SUMWOLF-5/6.
+ * Ордена как шаги входящего урона, боль оперативника — SUMWOLF-6.
  */
 import type { EntityState } from './entities';
 import { startAnim } from './anim';
 import { ALARM, COMBAT } from './data/stats';
 import { alertByPain, scheduleWake } from './ai';
-import { lineClear } from './rays';
+import { lineClear, rayHitsCircle } from './rays';
 import type { SimState } from './state';
 
 /** Причина гибели Кукловода — та же пара, что у события puppeteerKilled. */
@@ -41,6 +43,57 @@ export interface HitOptions {
   readonly piercesSlaveShield: boolean;
   /** Прибавка к шансу боли цели, процентные пункты (WEAPONS.painBonusPct). */
   readonly painBonusPct: number;
+}
+
+/** Живая цель на карте: враг, который ещё стоит — не убит и не убран с карты. Трупы и предметы луч не ловят. */
+export function isEnemyTarget(e: EntityState): boolean {
+  return e.enemy !== null && !e.dead && !e.removed;
+}
+
+/**
+ * Все цели по лучу до первой стены (спека §3.3, п. 2), по возрастанию
+ * дистанции — для прошивающего удара («Болт» Персея). При равной дистанции
+ * порядок — по id сущностей. Направление — единичный вектор (разброс уже
+ * применён вызывающим кодом).
+ */
+export function targetsAlongRay(
+  s: SimState,
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+  range: number,
+): EntityState[] {
+  const hits: { readonly target: EntityState; readonly along: number }[] = [];
+  for (const e of s.entities) {
+    if (!isEnemyTarget(e)) continue;
+    const along = rayHitsCircle(s.map, s.doors, x, y, dx, dy, range, e.x, e.y, e.hitRadius);
+    if (along >= 0) hits.push({ target: e, along });
+  }
+  hits.sort((a, b) => a.along - b.along);
+  return hits.map((hit) => hit.target);
+}
+
+/** Ближайшая по лучу цель до первой стены (спека §3.3, п. 2); null — луч никого не задел. */
+export function firstTargetAlongRay(
+  s: SimState,
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+  range: number,
+): EntityState | null {
+  let best: EntityState | null = null;
+  let bestAlong = Infinity;
+  for (const e of s.entities) {
+    if (!isEnemyTarget(e)) continue;
+    const along = rayHitsCircle(s.map, s.doors, x, y, dx, dy, range, e.x, e.y, e.hitRadius);
+    if (along >= 0 && along < bestAlong) {
+      best = e;
+      bestAlong = along;
+    }
+  }
+  return best;
 }
 
 /**

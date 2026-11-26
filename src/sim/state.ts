@@ -2,7 +2,7 @@
  * Состояние Рейда — всё, чем владеет sim, и его сборка из данных (SUMWOLF-10).
  *
  * Ядро симуляции — функциональное: состояние (SimState) — один изменяемый
- * объект, системы (ai.ts, boss.ts, combat.ts, player.ts) — функции над ним.
+ * объект, системы (ai.ts, boss.ts, combat.ts, player.ts, arsenal.ts) — функции над ним.
  * Класс Sim (sim.ts) — тонкая оболочка: очередь команд, аккумулятор времени,
  * снапшот. Поэтому смоуки работают с ядром напрямую и без команд-читов:
  * создали состояние (createSimState), шагают (stepSim) и зовут те же системы,
@@ -15,7 +15,7 @@
  * ни DOM, ни Math.random. Порядок сборки фиксирован: игрок, затем сущности по
  * записям данных — id с единицы, rng отдаёт одно число на сущность.
  */
-import type { EntitySnapshot, MapSnapshot, RaidOutcome, Snapshot } from './types';
+import type { EntitySnapshot, MapSnapshot, PlayerSnapshot, RaidOutcome, Snapshot } from './types';
 import type { Body } from './collision';
 import { isFree } from './collision';
 import { makeRng, type Rng } from './rng';
@@ -34,6 +34,7 @@ import {
   onEnemyKilled as puppetOnKilled,
   slaveShieldPct,
 } from './boss';
+import { arsenalSnapshot } from './arsenal';
 import { classDetectionPct, createPlayer, findEvacPoint, type PlayerState } from './player';
 import { EVAC_SPRITE_KEY, isBlockedCell, type EvacPos, type RaidDataWithEvacPos } from './world';
 
@@ -100,13 +101,17 @@ export interface SimState extends AiContext {
  *  - Кукловод не больше одного; ни одного — Рейд без цели, допустим для
  *    фикстур смоуков (boss = null, этап 'evacuate' недостижим);
  *  - Точка эвакуации есть, и её позиция проходима (evacPosition).
+ *
+ * Класс оперативника — третий аргумент (ADR-0006): входит один раз, при
+ * создании Рейда; '' — Рейд без класса. Неизвестный id роняет старт
+ * (createPlayer), а не подменяется.
  */
-export function createSimState(seed: number, raid: RaidDataWithEvacPos = createRaidMap()): SimState {
+export function createSimState(seed: number, raid: RaidDataWithEvacPos = createRaidMap(), classId: string = ''): SimState {
   const map = raid.map;
   const doors = new RaidDoors(raid.doors, map);
   const rng = makeRng(seed);
   const paths = new PathFields(map, doors);
-  const player = createPlayer(raid.playerSpawn);
+  const player = createPlayer(raid.playerSpawn, classId);
   if (!isFree(map, player.x, player.y, player.radius, [], null, doors)) {
     throw new Error(`Точка входа оперативника занята стеной или дверью: (${player.x}, ${player.y})`);
   }
@@ -211,7 +216,6 @@ export function remainMsAt(tick: number): number {
  */
 export function snapshotOf(s: SimState): Snapshot {
   const tick = s.tick;
-  const p = s.player;
   const entities: EntitySnapshot[] = [];
   for (const e of s.entities) {
     if (!e.removed) entities.push(toEntitySnapshot(e, tick));
@@ -223,26 +227,7 @@ export function snapshotOf(s: SimState): Snapshot {
     map: s.map,
     doors: s.doors.toSnapshots(tick),
     entities,
-    player: {
-      x: p.x,
-      y: p.y,
-      angle: p.angle,
-      weaponSlot: p.weaponSlot,
-      classId: p.classId,
-      hp: p.hp,
-      maxHp: p.maxHp,
-      resource: p.resource,
-      resourceMax: p.resourceMax,
-      weaponId: p.weaponId,
-      ammo: p.ammo,
-      ammoReserve: p.ammoReserve,
-      // ЗАГЛУШКИ обязательных полей (контракты SUMWOLF-36): системы, которые
-      // их наполнят, ещё не построены. Значения названы у полей в types.ts.
-      weapons: [], // арсенал — SUMWOLF-5
-      passTiers: [...p.passTiers], // пропуска — SUMWOLF-9 (носитель — SUMWOLF-10)
-      passIds: [...p.passIds], // устаревшее: всегда пусто
-      kills: p.kills,
-    },
+    player: playerSnapshotOf(s),
     events: s.events.inWindow(tick),
     secretsFound: 0, // секреты — SUMWOLF-9
     secretsTotal: 0,
@@ -252,5 +237,28 @@ export function snapshotOf(s: SimState): Snapshot {
   };
   if (s.outcome !== undefined) snap.outcome = s.outcome;
   return snap;
+}
+
+/**
+ * Оперативник в снапшоте. Активный ствол, патроны и весь Арсенал — из
+ * arsenal.ts (weaponId первичен, слот — производное).
+ */
+function playerSnapshotOf(s: SimState): PlayerSnapshot {
+  const p = s.player;
+  const player: { -readonly [K in keyof PlayerSnapshot]: PlayerSnapshot[K] } = {
+    x: p.x,
+    y: p.y,
+    angle: p.angle,
+    classId: p.classId,
+    hp: p.hp,
+    maxHp: p.maxHp,
+    resource: p.resource,
+    resourceMax: p.resourceMax,
+    ...arsenalSnapshot(p.arsenal),
+    passTiers: [...p.passTiers], // пропуска — SUMWOLF-9
+    passIds: [...p.passIds], // устаревшее: всегда пусто
+    kills: p.kills,
+  };
+  return player;
 }
 

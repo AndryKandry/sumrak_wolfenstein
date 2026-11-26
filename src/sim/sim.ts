@@ -2,7 +2,7 @@
  * Детерминированная симуляция (ADR-0002): fixed timestep 60 Гц, независимая
  * от rAF. В src/sim ЗАПРЕЩЕНЫ Math.random(), Date.now(), обращение к DOM —
  * случайность только через makeRng(сид) из ./rng: сид Рейда задаёт сдвиги фаз
- * анимаций, патруль, разброс врагов и боль.
+ * анимаций, патруль и разброс врагов.
  *
  * Команды входят через интерфейс CommandSink (контракт net): Sim — терминальное
  * звено, apply() кладёт команду в очередь, применение — на границе тика в
@@ -17,8 +17,8 @@
  *  5. счёт тика, окно событий, исход Рейда.
  *
  * СТРОЕНИЕ. Ядро — функциональное: состояние (state.ts, SimState) и системы над
- * ним (ai.ts, boss.ts, combat.ts, player.ts). Класс Sim — оболочка: очередь
- * команд, аккумулятор времени, снапшот. Смоуки работают с ядром напрямую.
+ * ним (ai.ts, boss.ts, combat.ts, player.ts, arsenal.ts). Класс Sim — оболочка: очередь команд, аккумулятор времени,
+ * снапшот. Смоуки работают с ядром напрямую.
  *
  * Исход Рейда (A-4) замораживает мир: с тика, когда он наступил, команды не
  * принимаются и время не идёт — финальный снимок побайтно стабилен, Таймер
@@ -37,15 +37,13 @@ import { isSolidBody } from './entities';
 import { stepEnemy } from './ai';
 import { stepPuppets } from './boss';
 import { stepPlayer, useDoor } from './player';
+import { cycleWeapon, selectSlot } from './arsenal';
 import { createSimState, snapshotOf, type SimState } from './state';
 
 /** Частота тиков симуляции — из листового модуля tick.ts (A-7); здесь только переэкспорт. */
 export { TICK_HZ } from './tick';
 /** Длительность тика, мс (float — аккумулятор компенсирует дробную часть). */
 export const TICK_MS = 1000 / TICK_HZ;
-
-/** Слотов в Арсенале [game] (GLOSSARY): цикл SwitchCmd идёт по ним. */
-const WEAPON_SLOTS = 6;
 
 /**
  * Один тик Рейда: применить команды и продвинуть мир. Сердце симуляции —
@@ -75,7 +73,12 @@ export function stepSim(s: SimState, commands: readonly Command[]): void {
   if (s.outcome === undefined && s.tick >= TIMER.totalTicks) s.outcome = 'fail';
 }
 
-/** Команда → намерение или разовое действие. «Не к месту» — не применяется. */
+/**
+ * Команда → намерение или разовое действие. «Не к месту» (Схема не у
+ * Оператора, пустой слот) sim не применяет; недопустимые данные (slot вне
+ * 0..5, delta не конечное число) отбрасывает без исключения — ввод внешнее
+ * событие, а не данные Рейда (commands.ts).
+ */
 function applyCommand(s: SimState, cmd: Command): void {
   switch (cmd.kind) {
     case 'move':
@@ -88,13 +91,13 @@ function applyCommand(s: SimState, cmd: Command): void {
       useDoor(s);
       break;
     case 'switch':
-      s.player.weaponSlot = (s.player.weaponSlot + 1) % WEAPON_SLOTS;
+      cycleWeapon(s.player.arsenal, s.tick);
       break;
-    case 'fire':
-      // Бой — SUMWOLF-5: модель §3.3, курок — намерение (TriggerCmd), не ключ.
+    case 'select':
+      selectSlot(s.player.arsenal, cmd.slot, s.tick);
       break;
     default:
-      // trigger, select, special, scheme, angleDelta — системы SUMWOLF-5/6.
+      // trigger, fire, scheme, special, angleDelta — системы SUMWOLF-5/6.
       break;
   }
 }
@@ -120,11 +123,12 @@ export class Sim implements CommandSink {
   /**
    * Рейд из данных карты (createRaidMap — авторская карта среза). Вторым
    * аргументом передаётся иной Рейд той же формы — фикстура смоуков
-   * (world.ts, STUB_RAID).
+   * (world.ts, STUB_RAID). Третий — класс оперативника (ADR-0006): входит
+   * один раз, при создании Рейда; '' — Рейд без класса.
    */
-  constructor(seed: number, raid: RaidDataWithEvacPos = createRaidMap()) {
+  constructor(seed: number, raid: RaidDataWithEvacPos = createRaidMap(), classId: string = '') {
     this.seed = seed;
-    this.s = createSimState(seed, raid);
+    this.s = createSimState(seed, raid, classId);
   }
 
   /** CommandSink: точка входа команд. Немедленный приём, применение — на тике. */

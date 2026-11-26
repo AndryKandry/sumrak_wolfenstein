@@ -1,21 +1,25 @@
 /**
- * Оперативник МИСП: состояние, шаг, двери и пропуска, Точка эвакуации
- * (SUMWOLF-10 — движение по карте Рейда; бой и арсенал — SUMWOLF-5, классы —
- * SUMWOLF-6).
+ * Оперативник МИСП: состояние, шаг, двери, пропуска и Точка эвакуации
+ * (SUMWOLF-10 — движение по карте Рейда; арсенал — SUMWOLF-5, способности
+ * классов — SUMWOLF-6).
  *
  * Оперативник ходит по той же геометрии, что и враги (collision.ts): скользит
  * вдоль стен и не проходит сквозь живых врагов и закрытые двери. Скорость и
- * поворот — [К] PLAYER (data/stats.ts); пока класс не выбран, они базовые.
+ * поворот — [К] PLAYER (data/stats.ts): пока классы не построены, они базовые
+ * для всех. Здоровье и Броня — класса (CLASSES); без класса — заглушка.
  *
- * ЧТО ЗДЕСЬ ЕЩЁ НЕ ПОСТРОЕНО (заглушки, не выдумывать): стрельба, арсенал,
- * способности класса, подбор аптечек/патронов/стволов (SUMWOLF-5) и секреты
- * (SUMWOLF-9). Пропуска МИСП подняты, потому что без них замки дверей —
- * мёртвая механика: пропуски и двери — одно крыло (SUMWOLF-9).
+ * КЛАСС входит в sim один раз — при создании Рейда (ADR-0006): classId
+ * приходит в createPlayer, сеттера нет. Неизвестный id — ошибка данных Рейда,
+ * старт падает исключением. '' — Рейд без класса (фикстуры смоуков).
+ *
+ * ЧТО ЗДЕСЬ ЕЩЁ НЕ ПОСТРОЕНО (заглушки, не выдумывать): скорость и ресурс
+ * класса, способности (SUMWOLF-6), подбор груза, секреты (SUMWOLF-9).
  */
+import { createArsenal, type ArsenalState } from './arsenal';
 import type { IntentDir } from './commands';
 import type { Body } from './collision';
 import { BODY_RADIUS, slide } from './collision';
-import { PLAYER, CLASSES, SCOUT, type ClassBalance } from './data/stats';
+import { CLASSES, PLAYER, SCOUT, type ClassBalance } from './data/stats';
 import type { RaidPlayerSpawn } from './data/raid-map';
 import { EVAC_SPRITE_KEY, type EvacPos } from './world';
 import { TICK_SEC } from './tick';
@@ -25,7 +29,10 @@ import type { SimState } from './state';
 export const PLAYER_ID = 0;
 
 /** Словарь классов для поиска по строковому id (classId приходит строкой). */
-const CLASSES_BY_ID: Readonly<Record<string, ClassBalance>> = CLASSES;
+const CLASSES_BY_ID: Readonly<Record<string, ClassBalance | undefined>> = CLASSES;
+
+/** Здоровье без класса: заглушка до системы классов (SUMWOLF-6). */
+const NO_CLASS_MAX_HP = 100;
 
 /** Броня класса оперативника, %: 0, пока класс не выбран (SUMWOLF-6/7). */
 export function classArmorPct(classId: string): number {
@@ -40,44 +47,21 @@ export function classDetectionPct(classId: string): number {
   return classId === 'scout' ? SCOUT.detectionPct : 100;
 }
 
-/**
- * Старт оперативника — ЗАГЛУШКИ, а не баланс [К]. Классов и арсенала как систем
- * ещё нет (бой и оружие — SUMWOLF-5, классы — SUMWOLF-6): словари заведёт
- * content (src/sim/data), числа — game-designer (data/stats.ts). Сим выдаёт
- * эти значения честно и целиком, чтобы снапшот был полным; системы их заменят.
- */
-const PLAYER_START = {
-  /** Класс не выбран: экран выбора класса — SUMWOLF-7, словарь классов — data. */
-  classId: '',
-  hp: 100,
-  maxHp: 100,
-  /** Ресурс класса (Щит Сил, Заряды Адреналина, …): без класса — ноль. */
-  resource: 0,
-  resourceMax: 0,
-  /** Id ствола в словаре арсенала; пока ствол известен только по слоту. */
-  weaponId: '',
-  /** Стартовый пистолет «Судья»: обойма на 5 выстрелов (канон, гл. 3 «Арсенал»). */
-  ammo: 5,
-  /** null — бесконечный боезапас стартового пистолета (GLOSSARY «Арсенал»). */
-  ammoReserve: null,
-} as const;
-
 /** Оперативник МИСП — внутреннее состояние. Мутирует только sim. */
 export interface PlayerState extends Body {
   angle: number;
   moveIntent: IntentDir;
   turnIntent: IntentDir;
-  weaponSlot: number;
   readonly classId: string;
   hp: number;
   readonly maxHp: number;
   /** Броня класса, % (CLASSES.armorPct): шаг входящего урона (combat.ts). */
   readonly armorPct: number;
+  /** Ресурс класса (SUMWOLF-6). */
   resource: number;
   readonly resourceMax: number;
-  readonly weaponId: string;
-  ammo: number;
-  ammoReserve: number | null;
+  /** Арсенал: стволы, боеприпасы и курок (arsenal.ts). */
+  readonly arsenal: ArsenalState;
   /** Собранные ключи-пропуска МИСП, id ярусов (SUMWOLF-9). */
   readonly passIds: string[];
   /**
@@ -88,8 +72,18 @@ export interface PlayerState extends Body {
   kills: number;
 }
 
-/** Оперативник в Точке входа: позицию и направление взгляда задаёт playerSpawn из данных Рейда. */
-export function createPlayer(spawn: RaidPlayerSpawn): PlayerState {
+/**
+ * Оперативник в Точке входа: позицию и направление взгляда задаёт playerSpawn
+ * из данных Рейда, класс — третий аргумент конструктора Рейда (ADR-0006).
+ * Активен «Судья» — стартовый пистолет (arsenal.ts).
+ */
+export function createPlayer(spawn: RaidPlayerSpawn, classId: string = ''): PlayerState {
+  const balance = classId === '' ? undefined : CLASSES_BY_ID[classId];
+  if (balance === undefined && classId !== '') {
+    throw new Error(`Неизвестный класс оперативника «${classId}»: его нет в CLASSES (data/stats.ts)`);
+  }
+  const maxHp = balance?.maxHp ?? NO_CLASS_MAX_HP;
+  const arsenal = createArsenal(classId);
   return {
     x: spawn.x,
     y: spawn.y,
@@ -97,16 +91,13 @@ export function createPlayer(spawn: RaidPlayerSpawn): PlayerState {
     angle: spawn.angle,
     moveIntent: 0,
     turnIntent: 0,
-    weaponSlot: 1, // стартовый пистолет (слот 2 арсенала [game])
-    classId: PLAYER_START.classId,
-    hp: PLAYER_START.hp,
-    maxHp: PLAYER_START.maxHp,
-    armorPct: classArmorPct(PLAYER_START.classId),
-    resource: PLAYER_START.resource,
-    resourceMax: PLAYER_START.resourceMax,
-    weaponId: PLAYER_START.weaponId,
-    ammo: PLAYER_START.ammo,
-    ammoReserve: PLAYER_START.ammoReserve,
+    classId,
+    hp: maxHp,
+    maxHp,
+    armorPct: classArmorPct(classId),
+    resource: 0,
+    resourceMax: 0,
+    arsenal,
     passIds: [],
     passTiers: [],
     kills: 0,
@@ -114,9 +105,9 @@ export function createPlayer(spawn: RaidPlayerSpawn): PlayerState {
 }
 
 /**
- * Тик оперативника: поворот, шаг, подбор пропусков, Точка эвакуации.
- * Скорость шага за тик меньше радиуса тела (И-3b), поэтому slide() проверяет
- * только цель шага.
+ * Тик оперативника: поворот, движение,
+ * подборы, Точка эвакуации. Скорость шага за тик меньше радиуса тела (И-3b),
+ * поэтому slide() проверяет только цель шага.
  */
 export function stepPlayer(s: SimState): void {
   const p = s.player;
