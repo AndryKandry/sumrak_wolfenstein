@@ -3,15 +3,17 @@
  * DESIGN v1.3 §4.9.1, §4.9.2, §4.9.4, §4.9.5).
  *
  * «Патроны»: глиф боеприпаса в строке подписи слева, резерв «/NN» 1× вправо,
- * число в обойме 2× от x + 3. Пустой клетки нет: у клинка обоймы нет — в
- * строке значения тире «—» g5 2× («нет величины», §4.9.2 v1.3); у бесконечного
- * запаса («Судья», «Персей»: ammoReserve = null) на месте резерва — то же
- * тире 1×. Прибор стабилен: ячейки статусбара не реагируют на выстрел —
- * отдача только у оружия от первого лица (§4.9.5 v1.3).
+ * число в обойме 2× от x + 3. У клинка обоймы нет — в строке значения тире
+ * «—» g5 2× («нет величины», §4.9.2 v1.3), а не пустая ячейка, которую читают
+ * как отказ индикатора. Бесконечный запас («Судья», «Персей»:
+ * ammoReserve = null) резерва не показывает — слот подписи пустой: тире канон
+ * держит только за клинком. Прибор стабилен: ячейки статусбара не реагируют
+ * на выстрел — отдача только у оружия от первого лица (§4.9.5 v1.3).
  *
  * Перезарядка (reloadProgress — поле есть только на её время, §4.9.2 v1.3):
  * трек g3 высотой 2 px под числом, заполнение amber слева направо; число на
- * время перезарядки — g5.
+ * время перезарядки — g5, без мигания, ▲ не показывается: тревога «пусто»
+ * снята самим действием, полоса — единственный знак состояния.
  *
  * Ячейка 6: сетка 2×3 глифов оружия 8×8 с шагом 10 px; у Оператора — 2×2
  * Схем «Персея».
@@ -65,29 +67,37 @@ export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot):
     return;
   }
 
-  // Подпись: глиф боеприпаса слева; резерв вправо (1×, g5) — «/NN», у
-  // бесконечного запаса тире «—» (§4.9.1 v1.3: пустой клетки нет).
+  // Подпись: глиф боеприпаса слева, резерв «/NN» вправо (1×, g5). У
+  // бесконечного запаса (ammoReserve = null) резерва нет — слот пустой:
+  // тире канон держит только за клинком (§4.9.2 v1.3).
   const icon = ft.icons.get(AMMO_ICON);
   if (icon !== undefined) ft.drawGlyph(frame, icon, c.x + 4, labelY, { color: P.G5 });
-  const reserve = typeof p.ammoReserve === 'number' ? `/${p.ammoReserve}` : '—';
-  const reserveW = ft.measure(reserve);
-  ft.draw(frame, reserve, c.faceR - 2 - reserveW, labelY, { color: P.G5 });
+  if (typeof p.ammoReserve === 'number') {
+    const reserve = `/${p.ammoReserve}`;
+    const width = ft.measure(reserve);
+    ft.draw(frame, reserve, c.faceR - 2 - width, labelY, { color: P.G5 });
+  }
 
   // Обойма: доля от объёма ствола; «Персей» — обойма активной Схемы.
   const magazine = magazineOf(p.weaponId, p.schemeId);
   const reloading = p.reloadProgress !== undefined;
   const state = ammoState(p.ammo, magazine);
+  // Число: на время перезарядки — g5 без мигания (§4.9.2 v1.3); «пусто»
+  // мигает фазой blink() — чётная фаза, значение видно, как у Таймера
+  // и Здоровья.
   const color = reloading ? P.G5 : stateColor(state);
-  const blinkValue = state === 'empty' && blink(snap.tick);
-  if (!blinkValue) {
+  if (reloading || state !== 'empty' || blink(snap.tick)) {
     ft.draw(frame, String(p.ammo), c.x + 3, valueY, { color, scale: 2 });
   }
 
-  // ▲: мало (≤ 25 % обоймы) amber, пусто pelena4 — строка значения (§4.9.1/4.9.2).
-  if (state !== 'norm') {
+  // ▲: на время перезарядки не показывается (§4.9.2 v1.3); иначе — мало
+  // (≤ 25 % обоймы) amber, пусто pelena4, мигает в той же фазе, что значения
+  // (§4.9.1/4.9.2).
+  if (!reloading && state !== 'norm') {
     const warnColor = state === 'attention' ? P.AMBER : P.PELENA4;
-    const warnBlink = state !== 'attention' && !blink(snap.tick);
-    if (!warnBlink) drawWarnMark(frame, ft, warnSlotX(c.faceR), valueY, warnColor);
+    if (state === 'attention' || blink(snap.tick)) {
+      drawWarnMark(frame, ft, warnSlotX(c.faceR), valueY, warnColor);
+    }
   }
 
   // Перезарядка (§4.9.2 v1.3): трек + заполнение под числом.
