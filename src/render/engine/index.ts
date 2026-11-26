@@ -13,6 +13,10 @@
  *              (frame.ts, ADR-0005), Raycaster (raycaster.ts).
  * Эффекты:     Degradation (degradation.ts) — полоса Пелены от краёв кадра по
  *              остатку Таймера необратимости; накладывается после оверлея.
+ *              Эффекты боя: MuzzleFlash (muzzle-flash.ts) — вспышка выстрела у
+ *              низа вида, DamageFlash (damage-flash.ts) — колормап «Урон» от
+ *              краёв вида; их время — возраст событий боя из окна журнала
+ *              снапшота (combat-events.ts). Накладываются до Деградации.
  * Текст:       drawText / drawGlyph / measureText (text.ts).
  * Снапшот:     SnapshotWorld (snapshot-world.ts) — адаптер снапшота sim:
  *              карта, двери, спрайты сущностей и снарядов по SpriteTable.
@@ -40,6 +44,12 @@ export { Raycaster } from './raycaster';
 export type { RaycasterOptions } from './raycaster';
 export { Degradation } from './degradation';
 export type { DegradationOptions, DegradationStage, DegradationStyle } from './degradation';
+export { MuzzleFlash } from './muzzle-flash';
+export type { MuzzleFlashOptions, MuzzleFlashStyle } from './muzzle-flash';
+export { DamageFlash } from './damage-flash';
+export type { DamageFlashOptions, DamageFlashStyle } from './damage-flash';
+export { NO_EVENT_AGE, NO_FLASH_STYLE, createCombatAges, scanCombatAges } from './combat-events';
+export type { CombatAges } from './combat-events';
 export { SnapshotWorld } from './snapshot-world';
 export type { SpriteAsset, SpriteTable } from './sprite-table';
 export { drawGlyph, drawText, measureText } from './text';
