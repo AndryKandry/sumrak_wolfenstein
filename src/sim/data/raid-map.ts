@@ -19,8 +19,8 @@
  *
  * Секреты (SUMWOLF-9): стены-обманки не моделируются — движок не умеет
  * push-walls, поэтому секрет — запертая ветка с грузом за ней:
- *  - секрет 2 «Складская камера»: за дверью яруса 1 — «Сулейман» на месте
- *    ящика (26,5; 4,5) и патроны; спавн ствола — TODO SUMWOLF-5/67 (см. SPAWNS);
+ *  - секрет 2 «Складская камера»: за дверью яруса 1 — ствол «Сулейман» на
+ *    месте зарезервированного ящика (26,5; 4,5) и патроны (SUMWOLF-67/5);
  *  - секрет 1 «Камера в логове»: за дверью яруса 2 — медкит + патроны; камера
  *    замкнута стеной и с севера (SUMWOLF-42) — вход только через дверь (20,27).
  *
@@ -223,7 +223,8 @@ const EVAC_POS: EvacPos = { x: 12.5, y: 3.5 };
  * Спавны сущностей: 30 врагов по [К]-балансу (§7.2) — 10 рейдеров (казармы 7,
  * техзона 3), 6 солдат (склад), 13 кукол (11 в логове волнами §6.3 тегами
  * `wave`, 2 Страхующие куклы `insurance: true` — вне логова, О-1) и Кукловод;
- * Точка входа, пропуска и груз (8 аптечек, 11 ящиков патронов). Точка
+ * Точка входа, пропуска и груз (8 аптечек, 10 ящиков патронов, 5 стволов).
+ * Точка
  * эвакуации записью спавна НЕ задаётся — только полем evacPos (см. EVAC_POS).
  * Позиции — центры клеток (целое + 0.5); ячейка обязана быть пустой,
  * это проверяет createRaidMap, а в sim — spawnEntities.
@@ -240,12 +241,13 @@ const EVAC_POS: EvacPos = { x: 12.5, y: 3.5 };
  * импортировать stats.ts в data нельзя — владелец game-designer. У Точки
  * входа полезной нагрузки нет — itemId не заводится.
  *
- * TODO (SUMWOLF-5/67): 5 стволов на полу — ключей item-стволов в словаре
- * спрайтов createSpriteTable ещё нет (SUMWOLF-67), спавны ставит content
- * сразу после них. Места по [К] §7.2, все клетки свободны (проверено BFS):
- * «Шквал» (3,5; 8,5) казармы; «Персиваль» (17,5; 9,5) вход склада;
+ * Стволы на полу (SUMWOLF-67/5, раскладка [К] §7.2): itemId = id ствола из
+ * WEAPONS (data/stats.ts, владелец game-designer — литерал, без импорта),
+ * spriteKey — canonical-ключ из createSpriteTable (src/assets/sprites.ts).
+ * Места: «Шквал» (3,5; 8,5) казармы; «Персиваль» (17,5; 9,5) вход склада;
  * «Марсельеза» (22,5; 11,5) склад; «Птица Рух» (7,5; 21,5) камера техзоны;
- * «Сулейман» (26,5; 4,5) складская камера — ствол ЗАМЕНЯЕТ лежащий там ящик.
+ * «Сулейман» (26,5; 4,5) складская камера (секрет 2) — ствол ЗАМЕНИЛ
+ * зарезервированный там ящик (требование Э-8: item на этой клетке сохранён).
  */
 const SPAWNS: readonly EntitySpawn[] = [
   // Казармы рейдеров: 7 рейдеров (крыло на 2 минуты, 1 враг на 17 с).
@@ -304,24 +306,28 @@ const SPAWNS: readonly EntitySpawn[] = [
   { kind: 'item', x: 12.5, y: 12.5, spriteKey: 'item:pass', itemId: 'pass', passTier: 1 },
   { kind: 'item', x: 27.5, y: 12.5, spriteKey: 'item:pass-2', itemId: 'pass', passTier: 2 },
 
-  // Казармы: аптечка 1, ящики 2. TODO (SUMWOLF-5/67): «Шквал» на (3,5; 8,5).
+  // Стволы на полу (SUMWOLF-67/5): itemId = id из WEAPONS, места по [К] §7.2.
+  { kind: 'item', x: 3.5, y: 8.5, spriteKey: 'item:shkval', itemId: 'shkval' }, // «Шквал», казармы
+  { kind: 'item', x: 17.5, y: 9.5, spriteKey: 'item:persival', itemId: 'persival' }, // «Персиваль», вход склада
+  { kind: 'item', x: 22.5, y: 11.5, spriteKey: 'item:marseleza', itemId: 'marseleza' }, // «Марсельеза», склад
+  { kind: 'item', x: 7.5, y: 21.5, spriteKey: 'item:rukh', itemId: 'rukh' }, // «Птица Рух», камера техзоны
+  { kind: 'item', x: 26.5, y: 4.5, spriteKey: 'item:suleiman', itemId: 'suleiman' }, // «Сулейман», секрет 2 — место ящика (Э-8)
+
+  // Казармы: аптечка 1, ящики 2.
   { kind: 'item', x: 3.5, y: 6.5, spriteKey: 'item:medkit', itemId: 'medkit' },
   { kind: 'item', x: 4.5, y: 12.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
   { kind: 'item', x: 5.5, y: 13.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
-  // Склад: аптечки 3, ящики 5. TODO (SUMWOLF-5/67): «Персиваль» (17,5; 9,5),
-  // «Марсельеза» (22,5; 11,5).
+  // Склад: аптечки 3, ящики 4.
   { kind: 'item', x: 21.5, y: 4.5, spriteKey: 'item:medkit', itemId: 'medkit' },
   { kind: 'item', x: 24.5, y: 12.5, spriteKey: 'item:medkit', itemId: 'medkit' },
   { kind: 'item', x: 27.5, y: 11.5, spriteKey: 'item:medkit', itemId: 'medkit' },
   { kind: 'item', x: 17.5, y: 5.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
   { kind: 'item', x: 18.5, y: 12.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
   { kind: 'item', x: 22.5, y: 9.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
-  // Складская камера (секрет 2): ящик на (26,5; 4,5) — место «Сулеймана»
-  // (SUMWOLF-5/67 заменит ящик стволом, баланс §7.2).
+  // Складская камера (секрет 2): ящик (ствол «Сулейман» выше — на месте
+  // прежнего ящика, баланс §7.2).
   { kind: 'item', x: 24.5, y: 4.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
-  { kind: 'item', x: 26.5, y: 4.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // TODO: «Сулейман»
-  // Техническая зона: аптечки 2, ящики 2. TODO (SUMWOLF-5/67): «Птица Рух»
-  // на (7,5; 21,5) — металлическая камера.
+  // Техническая зона: аптечки 2, ящики 2.
   { kind: 'item', x: 11.5, y: 19.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
   { kind: 'item', x: 4.5, y: 26.5, spriteKey: 'item:medkit', itemId: 'medkit' },
   { kind: 'item', x: 6.5, y: 21.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
