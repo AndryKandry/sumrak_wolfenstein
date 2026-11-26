@@ -10,7 +10,8 @@
  *  - крыло 3 «Логово Кукловода» (юго-восток, бетон) — цель Рейда: Кукловод
  *    с куклами; камера в логове — секрет 1 (медкит + патроны, за ярусом 2);
  *  - «Техническая зона» (юго-запад, бетон с металлической камерой) — запасы;
- *  - Точка входа и Точка эвакуации — в Тамбуре, у входа (GLOSSARY).
+ *  - Точка входа (спавн сцены) и Точка эвакуации (поле evacPos) — в Тамбуре,
+ *    у входа (GLOSSARY).
  *
  * Маршрут: вход → казармы (пропуск 1) → склад (дверь яруса 1) → логово
  * (дверь яруса 2) → назад в Тамбур к эвакуации. Кольцевой коридор и
@@ -19,7 +20,7 @@
  * Секреты (SUMWOLF-9): стены-обманки не моделируются — движок не умеет
  * push-walls, поэтому секрет — запертая ветка с грузом за ней:
  *  - секрет 2 «Складская камера»: за дверью яруса 1 — «Сулейман» на месте
- *    ящика (26,5; 4,5) и патроны; спавн ствола — TODO SUMWOLF-5 (см. SPAWNS);
+ *    ящика (26,5; 4,5) и патроны; спавн ствола — TODO SUMWOLF-5/67 (см. SPAWNS);
  *  - секрет 1 «Камера в логове»: за дверью яруса 2 — медкит + патроны; камера
  *    замкнута стеной и с севера (SUMWOLF-42) — вход только через дверь (20,27).
  *
@@ -40,12 +41,16 @@
  * куклы — РОВНО ОДНО из двух: тег волны `wave` (id из PUPPET_WAVES,
  * data/stats.ts) или `insurance: true`. Предметы подбора несут `itemId`/
  * `passTier` — литералы из PICKUPS ([К], stats.ts, без импорта: владелец
- * game-designer). Ключи item:entry/evac/pass-2 есть в словаре спрайтов
- * (SUMWOLF-26/34).
+ * game-designer). Ключи item:entry/pass/pass-2 есть в словаре спрайтов
+ * (SUMWOLF-26/34); Точка эвакуации в спавнах не записана — позиция задаётся
+ * полем evacPos, сущность Точки ставит sim (ADR-0004 п. 14, SUMWOLF-69).
  */
 import { DOOR_TEXTURE, WALL_METAL, WALL_STONE } from '../../assets/texture-ids';
 import type { DoorAxis, MapSnapshot } from '../types';
 import type { EntitySpawn } from '../entities';
+// Тип-импорт: в рантайм зависимости data → sim нет (ADR-0004), EvacPos живёт
+// в world.ts рядом с RaidDataWithEvacPos и уйдёт в снятие перехода (SUMWOLF-48).
+import type { EvacPos } from '../world';
 
 /** Размер сетки Рейда, клеток. */
 export const RAID_MAP_W = 32;
@@ -95,6 +100,13 @@ export interface RaidMapData {
   readonly doors: readonly RaidDoorDef[];
   readonly spawns: readonly EntitySpawn[];
   readonly playerSpawn: RaidPlayerSpawn;
+  /**
+   * Позиция Точки эвакуации, центр клетки Тамбура у входа (GLOSSARY).
+   * Обязательное поле (ADR-0004 п. 14; контракт — state.ts placeEvacPoint):
+   * сущность Точки ставит sim, записи сцены Точки в spawns нет. Ключ сущности
+   * (открытая/закрытая Точка) называет Этап Рейда и данным не принадлежит.
+   */
+  readonly evacPos: EvacPos;
   /**
    * Словарь пропусков Рейда по ярусам: ярус замка → id ключа-пропуска МИСП
    * (он же canonical-ключ спрайта предмета). Ярусы — та же единица, что
@@ -197,27 +209,40 @@ const PASS_TIERS: Readonly<Record<number, string>> = {
 const PLAYER_SPAWN: RaidPlayerSpawn = { x: 11.5, y: 3.5, angle: Math.PI / 2 };
 
 /**
+ * Точка эвакуации — клетка Тамбура (12,3), где раньше стояла запись сцены
+ * item:evac (SUMWOLF-69, контракт ADR-0004 п. 14). Проход: та же полоса коридора,
+ * что у Точки входа (10,5; 3,5) и спавна оперативника (11,5; 3,5), замков и дверей
+ * рядом нет — эвакуация достижима от входа одной клеткой (BFS: 1 кл).
+ */
+const EVAC_POS: EvacPos = { x: 12.5, y: 3.5 };
+
+/**
  * Спавны сущностей: 30 врагов по [К]-балансу (§7.2) — 10 рейдеров (казармы 7,
  * техзона 3), 6 солдат (склад), 13 кукол (11 в логове волнами §6.3 тегами
  * `wave`, 2 Страхующие куклы `insurance: true` — вне логова, О-1) и Кукловод;
- * Точки входа/эвакуации, пропуска и груз (8 аптечек, 11 ящиков патронов).
+ * Точка входа, пропуска и груз (8 аптечек, 11 ящиков патронов). Точка
+ * эвакуации записью спавна НЕ задаётся — только полем evacPos (см. EVAC_POS).
  * Позиции — центры клеток (целое + 0.5); ячейка обязана быть пустой,
  * это проверяет createRaidMap, а в sim — spawnEntities.
  *
  * У каждой куклы — РОВНО ОДНО из двух: `wave` (id из PUPPET_WAVES,
  * data/stats.ts) или `insurance: true` (контракт EnemySpawn); иное sim
- * не принимает.
+ * не принимает. Тег волны — не просто группировка: sim валидирует id по
+ * PUPPET_WAVES (entities.ts) и активирует волны по ним (boss.ts) — свои
+ * имена в данных заводить нельзя.
  *
  * itemId/passTier предметов — литеральные ключи PICKUPS ([К], data/stats.ts:
  * medkit +25 HP, ammoCrate пополняет имеющиеся типы патронов в пределах капа,
  * pass — ключ замка DOORS соответствующего яруса). Значения сверены с [К];
  * импортировать stats.ts в data нельзя — владелец game-designer. У Точки
- * входа и Точки эвакуации полезной нагрузки нет — itemId не заводится.
+ * входа полезной нагрузки нет — itemId не заводится.
  *
- * TODO (SUMWOLF-5): 5 стволов на полу — ключей item-стволов в словаре
- * спрайтов ещё нет, места помечены в комментариях (баланс §7.2):
- * «Шквал» (3,5; 8,5), «Персиваль» (17,5; 9,5), «Марсельеза» (22,5; 11,5),
- * «Птица Рух» (7,5; 21,5), «Сулейман» (26,5; 4,5) — на место ящика.
+ * TODO (SUMWOLF-5/67): 5 стволов на полу — ключей item-стволов в словаре
+ * спрайтов createSpriteTable ещё нет (SUMWOLF-67), спавны ставит content
+ * сразу после них. Места по [К] §7.2, все клетки свободны (проверено BFS):
+ * «Шквал» (3,5; 8,5) казармы; «Персиваль» (17,5; 9,5) вход склада;
+ * «Марсельеза» (22,5; 11,5) склад; «Птица Рух» (7,5; 21,5) камера техзоны;
+ * «Сулейман» (26,5; 4,5) складская камера — ствол ЗАМЕНЯЕТ лежащий там ящик.
  */
 const SPAWNS: readonly EntitySpawn[] = [
   // Казармы рейдеров: 7 рейдеров (крыло на 2 минуты, 1 враг на 17 с).
@@ -237,8 +262,13 @@ const SPAWNS: readonly EntitySpawn[] = [
   { kind: 'soldier', x: 25.5, y: 12.5, angle: Math.PI },
   { kind: 'soldier', x: 25.5, y: 3.5, angle: Math.PI / 2 }, // в складской камере (секрет 2)
 
-  // Логово Кукловода: Предбанник — волна ante-room, 3 куклы
-  // (активация — вход оперативника в Предбанник, §6.3).
+  // Логово Кукловода: волна ante-room — 3 куклы в комнате СЕВЕРЕ зала
+  // (активация — кукла волны видит оперативника, boss.ts / §6.3). Имя волны
+  // («предбанник» = комната ДО зала) с планировкой расходится: от двери логова
+  // (16,22) до зала 9 кл, а до этой комнаты 11 кл — через единственный проход
+  // (22,20)–(23,20), то есть по маршруту она ЗА залом (SUMWOLF-68). Тег волны —
+  // контракт PUPPET_WAVES (sim валидирует и активирует по нему), своё имя
+  // content завести не может: решение за game-designer (SUMWOLF-68).
   { kind: 'puppet', x: 20.5, y: 18.5, wave: 'ante-room' },
   { kind: 'puppet', x: 25.5, y: 18.5, wave: 'ante-room' },
   { kind: 'puppet', x: 19.5, y: 17.5, wave: 'ante-room' },
@@ -263,18 +293,19 @@ const SPAWNS: readonly EntitySpawn[] = [
   { kind: 'puppet', x: 6.5, y: 22.5, insurance: true }, // Страхующая кукла, металлическая камера
   { kind: 'puppet', x: 8.5, y: 22.5, insurance: true }, // Страхующая кукла, металлическая камера
 
-  // Точка входа и Точка эвакуации — Тамбур, у входа (сцена, без itemId).
+  // Точка входа — Тамбур, у входа (сцена, без itemId). Точка эвакуации в
+  // спавнах не записана: позиция — полем evacPos, сущность ставит sim
+  // (state.ts placeEvacPoint), ключ сущности называет Этап Рейда.
   { kind: 'item', x: 10.5, y: 3.5, spriteKey: 'item:entry' },
-  { kind: 'item', x: 12.5, y: 3.5, spriteKey: 'item:evac' },
   // Ключи-пропуска МИСП: itemId 'pass' + passTier яруса замков DOORS.
   { kind: 'item', x: 12.5, y: 12.5, spriteKey: 'item:pass', itemId: 'pass', passTier: 1 },
   { kind: 'item', x: 27.5, y: 12.5, spriteKey: 'item:pass-2', itemId: 'pass', passTier: 2 },
 
-  // Казармы: аптечка 1, ящики 2. TODO (SUMWOLF-5): «Шквал» на (3,5; 8,5).
+  // Казармы: аптечка 1, ящики 2. TODO (SUMWOLF-5/67): «Шквал» на (3,5; 8,5).
   { kind: 'item', x: 3.5, y: 6.5, spriteKey: 'item:medkit', itemId: 'medkit' },
   { kind: 'item', x: 4.5, y: 12.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
   { kind: 'item', x: 5.5, y: 13.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
-  // Склад: аптечки 3, ящики 5. TODO (SUMWOLF-5): «Персиваль» (17,5; 9,5),
+  // Склад: аптечки 3, ящики 5. TODO (SUMWOLF-5/67): «Персиваль» (17,5; 9,5),
   // «Марсельеза» (22,5; 11,5).
   { kind: 'item', x: 21.5, y: 4.5, spriteKey: 'item:medkit', itemId: 'medkit' },
   { kind: 'item', x: 24.5, y: 12.5, spriteKey: 'item:medkit', itemId: 'medkit' },
@@ -283,10 +314,10 @@ const SPAWNS: readonly EntitySpawn[] = [
   { kind: 'item', x: 18.5, y: 12.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
   { kind: 'item', x: 22.5, y: 9.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
   // Складская камера (секрет 2): ящик на (26,5; 4,5) — место «Сулеймана»
-  // (SUMWOLF-5 заменит ящик стволом, баланс §7.2).
+  // (SUMWOLF-5/67 заменит ящик стволом, баланс §7.2).
   { kind: 'item', x: 24.5, y: 4.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
   { kind: 'item', x: 26.5, y: 4.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // TODO: «Сулейман»
-  // Техническая зона: аптечки 2, ящики 2. TODO (SUMWOLF-5): «Птица Рух»
+  // Техническая зона: аптечки 2, ящики 2. TODO (SUMWOLF-5/67): «Птица Рух»
   // на (7,5; 21,5) — металлическая камера.
   { kind: 'item', x: 11.5, y: 19.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
   { kind: 'item', x: 4.5, y: 26.5, spriteKey: 'item:medkit', itemId: 'medkit' },
@@ -335,14 +366,16 @@ function cellAt(cells: readonly number[], width: number, height: number, x: numb
 /**
  * Валидация данных карты: список DOORS обязан совпадать со знаками дверей в
  * шаблоне, косяки двери — стены, створы — пустые проходы, спавны — на пустых
- * клетках. Тихо «починить» данные нельзя: ошибка планировки Рейда роняет
- * сборку карты, а не ломает прохождение.
+ * клетках, Точка эвакуации — на пустой не-дверной клетке. Тихо «починить»
+ * данные нельзя: ошибка планировки Рейда роняет сборку карты, а не ломает
+ * прохождение.
  */
 function validateRaidData(
   rows: readonly string[],
   cells: readonly number[],
   doors: readonly RaidDoorDef[],
   spawns: readonly EntitySpawn[],
+  evac: EvacPos,
 ): void {
   const doorCells = new Set<string>();
   const signCells = new Set<string>();
@@ -389,20 +422,32 @@ function validateRaidData(
       throw new Error(`Спавн «${spawn.kind}» в стене (${spawn.x}, ${spawn.y})`);
     }
   }
+  // Точка эвакуации: клетка — проход, не ячейка двери (полную проверку тел sim
+  // делает в placeEvacPoint; здесь — статичная геометрия данных).
+  const ex = Math.floor(evac.x);
+  const ey = Math.floor(evac.y);
+  if (cellAt(cells, RAID_MAP_W, RAID_MAP_H, ex, ey) !== 0) {
+    throw new Error(`Точка эвакуации evacPos (${evac.x}, ${evac.y}) в стене: ячейка должна быть пустой`);
+  }
+  if (doorCells.has(`${ex},${ey}`)) {
+    throw new Error(`Точка эвакуации evacPos (${evac.x}, ${evac.y}) в ячейке двери (${ex},${ey})`);
+  }
 }
 
 /**
- * Собрать карту Рейда среза: сетка, двери, спавны, пропуска, секреты.
- * Чистая функция без состояния — sim вызывает один раз при старте Рейда.
+ * Собрать карту Рейда среза: сетка, двери, спавны, пропуска, секреты и Точка
+ * эвакуации (evacPos). Чистая функция без состояния — sim вызывает один раз
+ * при старте Рейда.
  */
 export function createRaidMap(): RaidMapData {
   const cells = decodeTemplate(ROWS, RAID_MAP_W, RAID_MAP_H);
-  validateRaidData(ROWS, cells, DOORS, SPAWNS);
+  validateRaidData(ROWS, cells, DOORS, SPAWNS, EVAC_POS);
   return {
     map: { width: RAID_MAP_W, height: RAID_MAP_H, cells },
     doors: DOORS,
     spawns: SPAWNS,
     playerSpawn: PLAYER_SPAWN,
+    evacPos: EVAC_POS,
     passTiers: PASS_TIERS,
     secrets: SECRETS,
   };
