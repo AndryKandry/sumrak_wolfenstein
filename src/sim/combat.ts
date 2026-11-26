@@ -15,8 +15,9 @@
  *  - targetsAlongRay / firstTargetAlongRay — геометрия попадания по лучу
  *    (спека §3.3, п. 2) по списку врагов: кто стоит по лучу до первой стены.
  *  - raiseAlarm / makeNoise — тревога (ALARM, спека баланса §6.5): крик того,
- *    кто впервые увидел оперативника, и шум выстрела
- *    (WEAPONS.noiseRadiusCells; зовёт weapons.ts).
+ *    кто впервые увидел оперативника, и шум выстрела (WEAPONS[ствол].
+ *    noiseRadiusCells, у «Персея» — PERSEUS.noiseRadiusCells; зовут
+ *    weapons.ts и perseus.ts).
  *
  * Числа — [К] из data/stats.ts: ALARM (крик), COMBAT (боль, смерть,
  * минимальный урон, задержка слуха), AURA и SHIELD_OF_POWER (шаги входящего
@@ -324,7 +325,8 @@ export function raiseAlarm(s: SimState, source: EntityState): void {
  * закрытые двери (ALARM.noisePassesWalls): выстрел собирает крыло и часть
  * соседнего. Кукол шум не поднимает — те встают только по приказу волны или
  * когда оперативник подходит близко.
- * Вызывает weapon-система (SUMWOLF-5) с WEAPONS[ствол].noiseRadiusCells.
+ * Вызывает оружие оперативника (SUMWOLF-5): weapons.ts — с
+ * WEAPONS[ствол].noiseRadiusCells, perseus.ts — с PERSEUS.noiseRadiusCells.
  */
 export function makeNoise(s: SimState, x: number, y: number, radiusCells: number): void {
   if (radiusCells <= 0 || s.outcome !== undefined) return;

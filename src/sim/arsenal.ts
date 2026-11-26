@@ -123,20 +123,6 @@ function isArsenalSlot(slot: number): slot is ArsenalSlot {
   return Number.isInteger(slot) && slot >= 1 && slot <= WEAPON_SLOTS;
 }
 
-/**
- * Автоматический ствол (огонь держится — TriggerCmd) или полуавтомат и ближний
- * бой (один выстрел на нажатие — commands.ts).
- *
- * В WEAPONS флага нет — запрос game-designer (SUMWOLF-5): поле automatic. Пока
- * выводится из категории слота (GLOSSARY «Арсенал»): пистолет («Судья», слот 2)
- * — одиночный (спека §4.2, «режим: одиночный»); пистолет-пулемёт,
- * автоматический дробовик, штурмовые винтовки и тяжёлая штурмовая (слоты 3–6)
- * — автоматические.
- */
-export function isAutomatic(weaponId: WeaponId): boolean {
-  return WEAPONS[weaponId].fireMode !== 'melee' && WEAPONS[weaponId].slot >= 3;
-}
-
 /** Запас ствола с боеприпасом: число патронов либо null — бесконечный (AMMO.maxReserve). */
 export function reserveOf(a: ArsenalState, ammo: AmmoId): number | null {
   return AMMO[ammo].maxReserve === null ? null : a.reserve[ammo];

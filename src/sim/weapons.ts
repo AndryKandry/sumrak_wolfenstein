@@ -1,7 +1,8 @@
 /**
  * Оружие оперативника (SUMWOLF-5): курок, выстрел, ближний бой.
  *
- * Модель — спека баланса §3.3, числа — [К] WEAPONS и COMBAT (data/stats.ts):
+ * Модель — спека баланса §3.3, числа — [К] из data/stats.ts (WEAPONS, COMBAT,
+ * ADRENALINE):
  *  - ЛУЧ. Направление = угол взгляда + θ, θ равномерно в [−σ; +σ], σ = spreadDeg.
  *    Один вызов rng на снаряд: u = rng(); θ = (u − 0,5) · 2σ. Число обращений к
  *    rng на выстрел фиксировано (у «Марсельезы» всегда 5 дробин) — детерминизм
@@ -15,14 +16,16 @@
  *  - ШУМ. Каждый выстрел слышен в радиусе noiseRadiusCells (combat.ts, makeNoise).
  *
  * АДРЕНАЛИН (Штурмовик, abilities.ts): на всплеске интервал ствола короче —
- * max(2, round(cd · 3 / 4)), спека §3.3, п. 6 (+1 Действие из 3, канон ст. 14).
- * Интервал задаётся выстрелу в момент выстрела: начатая пауза не пересчитывается.
- * Перезарядка и смена ствола от Адреналина не зависят.
+ * max(ADRENALINE.minCooldownTicks, round(cd · 3 / 4)), спека §3.3, п. 6
+ * (+1 Действие из 3, канон ст. 14). Интервал задаётся выстрелу в момент
+ * выстрела: начатая пауза не пересчитывается. Перезарядка и смена ствола от
+ * Адреналина не зависят.
  *
  * КУРОК (commands.ts): TriggerCmd — уровень, FireCmd — пара «зажат → отпущен»
  * в одном тике, то есть нажатие. Автоматические стволы стреляют, пока курок
  * зажат, темпом cooldownTicks; полуавтомат и ближний бой — один раз на нажатие
- * (переход «отпущен → зажат»). Какой ствол автоматический — arsenal.ts.
+ * (переход «отпущен → зажат»). Какой ствол автоматический — [К]
+ * WEAPONS.*.automatic (О-8b), больше ни от чего не выводится.
  *
  * ПЕРЕЗАРЯДКА автоматическая (DOOM-стиль): пустая обойма и попытка огня.
  * Ручная перезарядка не решена game-designer — команды нет.
@@ -53,27 +56,19 @@ import {
   PERSEUS_WEAPON_ID,
   cycleWeapon,
   finishReload,
-  isAutomatic,
   selectSlot,
   startReload,
   type ArsenalState,
   type WeaponState,
 } from './arsenal';
 import { PLAYER_ID, damageEnemy, firstTargetAlongRay, isEnemyTarget, makeNoise, type HitOptions } from './combat';
-import { COMBAT, type WeaponBalance, type WeaponId } from './data/stats';
+import { ADRENALINE, COMBAT, type WeaponBalance, type WeaponId } from './data/stats';
 import { lineClear } from './rays';
 import { coolPerseus, nextScheme, stepPerseus, stepProjectiles } from './perseus';
 import type { SimState } from './state';
 
 /** Градус в радиан. */
 const DEG_TO_RAD = Math.PI / 180;
-
-/**
- * Нижняя граница интервала ствола на Адреналине, тиков: низ формулы спеки
- * §3.3, п. 6 — max(2, round(cd · 3 / 4)). Ни один ствол среза до неё не
- * опускается (минимум даёт «Птица Рух»: 5 → 4); поле — запрос game-designer.
- */
-const ADRENALINE_MIN_COOLDOWN_TICKS = 2;
 
 /** Что попадание знает о своём снаряде (combat.ts): ствол Арсенала Щит рабов не пробивает. */
 function hitOf(w: WeaponBalance): HitOptions {
@@ -146,7 +141,7 @@ export function stepWeapons(s: SimState): void {
     const weapon = a.weapons[a.active];
     if (weapon !== undefined) {
       const pressed = a.triggerPressTick === tick;
-      if (pressed || (a.triggerHeld && isAutomatic(weapon.weaponId))) tryFire(s, a, weapon);
+      if (pressed || (a.triggerHeld && weapon.balance.automatic)) tryFire(s, a, weapon);
       // Перезарядка завершается к СЛЕДУЮЩЕМУ тику и после попытки огня этого:
       // ствол готов с тика reloadEndTick, как и прежде, а на границе тика
       // состояние согласовано — перезарядки нет и обойма уже полная. Иначе
@@ -160,12 +155,13 @@ export function stepWeapons(s: SimState): void {
 
 /**
  * Интервал ствола для выстрела на этом тике: WEAPONS.cooldownTicks, на всплеске
- * Адреналина — темп ×4/3 (COMBAT.adrenalineRateNum / Den).
+ * Адреналина — темп ×4/3 (COMBAT.adrenalineRateNum / Den), но не ниже
+ * ADRENALINE.minCooldownTicks.
  */
 function cooldownTicks(s: SimState, balance: WeaponBalance): number {
   if (!adrenalineBurstActive(s.player, s.tick)) return balance.cooldownTicks;
   const burst = Math.round((balance.cooldownTicks * COMBAT.adrenalineRateDen) / COMBAT.adrenalineRateNum);
-  return Math.max(ADRENALINE_MIN_COOLDOWN_TICKS, burst);
+  return Math.max(ADRENALINE.minCooldownTicks, burst);
 }
 
 /**

@@ -42,7 +42,7 @@ import { lineClear, rayDistance } from './rays';
 import type { SimState } from './state';
 import { TICK_SEC } from './tick';
 import type { ProjectileSnapshot } from './types';
-import { COMBAT, PERSEUS, PERSEUS_SCHEMES, PUPPETEER, WEAPONS, type SchemeBalance, type SchemeId } from './data/stats';
+import { COMBAT, PERSEUS, PERSEUS_SCHEMES, PUPPETEER, type SchemeBalance, type SchemeId } from './data/stats';
 
 /** Градус в радиан. */
 const DEG_TO_RAD = Math.PI / 180;
@@ -205,7 +205,7 @@ export function stepPerseus(
         ps.cooldownUntil = tick + balance.cooldownTicks;
         onShot?.(ps.scheme);
         fireScheme(s, ps.scheme, balance);
-        makeNoise(s, s.player.x, s.player.y, perseusNoiseCells());
+        makeNoise(s, s.player.x, s.player.y, PERSEUS.noiseRadiusCells);
         // Перегрев — и за промах (канон, ст. 590).
         s.player.resource += balance.heatUnits;
         if (s.player.resource >= PERSEUS.heatMaxUnits) {
@@ -402,16 +402,6 @@ function explode(s: SimState, x: number, y: number, shot: ProjectileState): void
 function splashDamage(damage: number, splashCells: number, edgePct: number, distance: number): number {
   const lost = Math.floor(((100 - edgePct) * distance) / splashCells);
   return Math.max(COMBAT.minDamage, Math.floor((damage * (100 - lost)) / 100));
-}
-
-/**
- * Радиус шума выстрела «Персея». [К] нет — запрос game-designer
- * (PERSEUS.noiseRadiusCells). По критерию О-7c выстрел слышен, бесшумным
- * бывает только ближний бой; бесшумная основная винтовка Оператора снимала бы
- * крыло без тревоги. Пока — как у винтовки (WEAPONS.persival.noiseRadiusCells).
- */
-function perseusNoiseCells(): number {
-  return WEAPONS.persival.noiseRadiusCells;
 }
 
 /** Поля блока Оператора в снапшоте (контракт types.ts): выдаются только у Оператора и вместе. */
