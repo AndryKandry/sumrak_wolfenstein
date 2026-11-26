@@ -15,7 +15,7 @@
  *              остатку Таймера необратимости; накладывается после оверлея.
  * Текст:       drawText / drawGlyph / measureText (text.ts).
  * Снапшот:     SnapshotWorld (snapshot-world.ts) — адаптер снапшота sim:
- *              карта, двери, спрайты сущностей по SpriteTable.
+ *              карта, двери, спрайты сущностей и снарядов по SpriteTable.
  */
 export { FOV_DEG, CAMERA_PLANE, projectionFocal, Camera } from './camera';
 export { VIEW_W, VIEW_H, FrameBuffer } from './frame';

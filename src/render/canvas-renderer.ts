@@ -4,8 +4,8 @@
  * средствами CSS (image-rendering: pixelated в index.html).
  *
  * Контракт sim↔render (SPEC.md): draw(snap) — чистая функция от снапшота.
- * Камера — позиция и угол оперативника, мир — карта, двери и сущности из
- * снапшота. Никакого доступа к состоянию sim и ничего создающегося в кадре:
+ * Камера — позиция и угол оперативника, мир — карта, двери, сущности и снаряды
+ * из снапшота. Никакого доступа к состоянию sim и ничего создающегося в кадре:
  * горячий цикл движка не аллоцирует ни в каком тире V8 (SUMWOLF-28).
  *
  * Порядок кадра (ADR-0001): 3D-вид → оверлей (Renderer.setOverlay — HUD и
@@ -249,7 +249,9 @@ export class CanvasRenderer implements Renderer {
     this.world.setMap(snap.map);
     this.world.setDoors(snap.doors);
     this.camera.set(snap.player.x, snap.player.y, snap.player.angle);
-    this.raycaster.render(this.frame, this.world, this.camera, this.world.sprites(snap.entities));
+    // Сущности и снаряды («Шар» Персея) — один список спрайтов: общие сортировка
+    // по глубине и обрезка о стены (Snapshot.projectiles, ADR-0004 п. 18).
+    this.raycaster.render(this.frame, this.world, this.camera, this.world.sprites(snap.entities, snap.projectiles));
     // 3D-вид → оверлей → эффекты кадра → putImageData. Слот читается один раз:
     // смена оверлея изнутри оверлея действует со следующего кадра.
     this.overlay?.(this.frame, snap);

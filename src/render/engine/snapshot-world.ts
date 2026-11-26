@@ -1,6 +1,6 @@
 /**
  * Адаптер снапшота sim → движок: карта и двери (EngineWorld), спрайты сущностей
- * (ADR-0004).
+ * и снарядов (ADR-0004).
  *
  * Контракт sim↔render (SPEC.md): рендер читает только снапшот и ничего в нём
  * не меняет. Здесь нет состояния игры — только производные от частей снапшота
@@ -17,18 +17,22 @@
  *  - сущности: идентичность — id, а не индекс в списке (подобранное пропадает,
  *    индексы сдвигаются). Адаптер не хранит по сущности ничего между кадрами:
  *    каждая запись EngineSprite перезаписывается целиком из записи снапшота,
- *    поэтому сдвиг индексов ничего не ломает. Сами записи и список переиспользуются.
+ *    поэтому сдвиг индексов ничего не ломает. Сами записи и список переиспользуются;
+ *  - снаряды (ADR-0004 п. 18): то же правило — адаптер ничего не хранит по
+ *    снаряду между кадрами, запись перезаписывается целиком. Снаряд живёт
+ *    секунды и покидает список взрывом, поэтому число спрайтов в кадре меняется
+ *    чаще, чем от сущностей: пока оно не меняется, аллокаций нет.
  *
  * Аллокаций в стационаре нет (смоук считает GC за большой прогон). Для этого
  * индекс дверей живёт в типизированных массивах, а length JS-массива спрайтов
- * меняется только при реальном изменении числа сущностей: установка length
+ * меняется только при реальном изменении числа спрайтов: установка length
  * заставляет V8 выбросить или подрезать backing store, и следующая запись в
  * массив выделяет его заново — по разу на кадр.
  *
  * sim двери пока не выдаёт (USE и карта с дверями — SUMWOLF-9): пустой список
  * означает «дверей нет».
  */
-import type { DoorSnapshot, EntitySnapshot, MapSnapshot } from '../../sim/types';
+import type { DoorSnapshot, EntitySnapshot, MapSnapshot, ProjectileSnapshot } from '../../sim/types';
 import type { Door, EngineWorld } from './world';
 import type { EngineSprite } from './sprites';
 import type { SpriteAsset, SpriteTable } from './sprite-table';
@@ -50,6 +54,17 @@ const MISSING_ASSET: SpriteAsset = Object.freeze({
 /** Таблица без ключей: сборщик не передал таблицу — любая сущность попадает в кадр заглушкой. */
 const NO_TABLE: SpriteTable = new Map<string, SpriteAsset>();
 const NO_ENTITIES: readonly EntitySnapshot[] = Object.freeze([]);
+const NO_PROJECTILES: readonly ProjectileSnapshot[] = Object.freeze([]);
+
+/**
+ * То общее, что адаптер читает из записи сущности и из записи снаряда:
+ * позиция и canonical-ключ спрайта.
+ */
+interface PositionedSprite {
+  readonly x: number;
+  readonly y: number;
+  readonly spriteKey: string;
+}
 
 /** Запись спрайта: те же поля, что EngineSprite, но изменяемые адаптером между кадрами. */
 interface SpriteRecord {
@@ -81,9 +96,9 @@ export class SnapshotWorld implements EngineWorld {
 
   /** Canonical-ключ → вид сущности; таблицу объявляет src/assets, передаёт точка сборки. */
   private readonly table: SpriteTable;
-  /** Все созданные записи спрайтов. Не сокращается: рост списка сущностей не аллоцирует заново. */
+  /** Все созданные записи спрайтов. Не сокращается: рост списка спрайтов не аллоцирует заново. */
   private readonly spritePool: SpriteRecord[] = [];
-  /** Список для Raycaster.render(): та же ссылка на каждом кадре, длина = число нарисованных сущностей. */
+  /** Список для Raycaster.render(): та же ссылка на каждом кадре, длина = число нарисованных спрайтов. */
   private readonly spriteList: EngineSprite[] = [];
 
   constructor(spriteTable: SpriteTable = NO_TABLE) {
@@ -163,49 +178,59 @@ export class SnapshotWorld implements EngineWorld {
   }
 
   /**
-   * Сущности снапшота → спрайты для Raycaster.render(). Отсутствует или пусто —
+   * Сущности и снаряды снапшота → спрайты для Raycaster.render(): ОДИН список,
+   * сначала сущности, затем снаряды (Snapshot.projectiles, ADR-0004 п. 18) —
+   * сортировка по глубине и обрезка о стены у них общие. Отсутствует или пусто —
    * рисовать нечего. Возвращается тот же массив, что и в прошлом кадре: читать
    * его можно только до следующего вызова.
    *
    *  - Пустой ключ ('' — «не задано», контракт снапшота) — рисовать нечего:
-   *    сущность в список не попадает.
-   *  - Непустого ключа нет в таблице — сущность всё равно попадает в кадр, с
+   *    запись в список не попадает.
+   *  - Непустого ключа нет в таблице — запись всё равно попадает в кадр, с
    *    незаданным id текстуры и размером в клетку: движок нарисует её
-   *    заглушкой-ошибкой (sprite-table.ts).
+   *    заглушкой-ошибкой (sprite-table.ts). Для снаряда правило то же: ключ
+   *    с префиксом `projectile:`, которого нет в src/assets, виден как сбой,
+   *    а не пропадает тихо.
    */
-  sprites(entities?: readonly EntitySnapshot[]): readonly EngineSprite[] {
+  sprites(entities?: readonly EntitySnapshot[], projectiles?: readonly ProjectileSnapshot[]): readonly EngineSprite[] {
     const source = entities ?? NO_ENTITIES;
-    const list = this.spriteList;
-    const pool = this.spritePool;
-    const table = this.table;
+    const shots = projectiles ?? NO_PROJECTILES;
     let count = 0;
-    for (let i = 0; i < source.length; i++) {
-      const entity = source[i]!;
-      const key = entity.spriteKey;
-      const known = table.get(key);
-      // Пустой ключ — «не задано» (контракт снапшота): рисовать нечего. Пустой ключ
-      // в таблице считался бы объявленным видом и рисовался бы.
-      if (known === undefined && key === '') continue;
-      const asset: SpriteAsset = known ?? MISSING_ASSET;
-      let record = pool[count];
-      if (record === undefined) {
-        record = { x: 0, y: 0, texture: MISSING_TEXTURE_ID, width: 1, height: 1, vMove: 0 };
-        pool[count] = record;
-      }
-      record.x = entity.x;
-      record.y = entity.y;
-      record.texture = asset.texture;
-      record.width = asset.width;
-      record.height = asset.height;
-      record.vMove = asset.vMove;
-      list[count] = record;
-      count++;
-    }
-    // Длину меняем только при реальном изменении числа сущностей: запись length
+    for (let i = 0; i < source.length; i++) count = this.place(source[i]!, count);
+    for (let i = 0; i < shots.length; i++) count = this.place(shots[i]!, count);
+    const list = this.spriteList;
+    // Длину меняем только при реальном изменении числа спрайтов: запись length
     // заставляет V8 выбросить backing store, и следующая запись в массив его
     // выделит заново.
     if (list.length !== count) list.length = count;
     return list;
+  }
+
+  /**
+   * Записать спрайт записи снапшота в позицию `slot` списка; возвращает позицию
+   * следующего. Пустой ключ список не сдвигает.
+   */
+  private place(item: PositionedSprite, slot: number): number {
+    const key = item.spriteKey;
+    const known = this.table.get(key);
+    // Пустой ключ — «не задано» (контракт снапшота): рисовать нечего. Пустой ключ
+    // в таблице считался бы объявленным видом и рисовался бы.
+    if (known === undefined && key === '') return slot;
+    const asset: SpriteAsset = known ?? MISSING_ASSET;
+    const pool = this.spritePool;
+    let record = pool[slot];
+    if (record === undefined) {
+      record = { x: 0, y: 0, texture: MISSING_TEXTURE_ID, width: 1, height: 1, vMove: 0 };
+      pool[slot] = record;
+    }
+    record.x = item.x;
+    record.y = item.y;
+    record.texture = asset.texture;
+    record.width = asset.width;
+    record.height = asset.height;
+    record.vMove = asset.vMove;
+    this.spriteList[slot] = record;
+    return slot + 1;
   }
 
   /** Очистить индекс дверей: занятые слоты → -1, список дверей текущего кадра сброшен. */
