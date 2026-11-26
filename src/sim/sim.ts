@@ -230,6 +230,9 @@ export class Sim implements CommandSink {
       secretsTotal: 0,
       timerRemainMs: remainMsAt(tick),
       timerTotalMs: TIMER_TOTAL_MS,
+      // ЗАГЛУШКА этапа Рейда (Snapshot.stage, ADR-0004 п. 14): цель Рейда ещё
+      // не построена — всегда 'hunt'.
+      stage: 'hunt',
     };
   }
 
