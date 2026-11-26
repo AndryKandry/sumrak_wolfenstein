@@ -20,23 +20,28 @@
  * push-walls, поэтому секрет — запертая ветка с грузом за ней:
  *  - секрет 2 «Складская камера»: за дверью яруса 1 — «Сулейман» на месте
  *    ящика (26,5; 4,5) и патроны; спавн ствола — TODO SUMWOLF-5 (см. SPAWNS);
- *  - секрет 1 «Камера в логове»: за дверью яруса 2 — медкит + патроны.
+ *  - секрет 1 «Камера в логове»: за дверью яруса 2 — медкит + патроны; камера
+ *    замкнута стеной и с севера (SUMWOLF-42) — вход только через дверь (20,27).
  *
  * Состав Рейда — 30 по [К]-балансу (docs/balance-slice-v1.md §2.1/§7.2,
  * SUMWOLF-11): 10 рейдеров (казармы + техзона), 6 солдат (склад), 13 кукол
- * (11 в логове волнами + 2 «страхующие»), Кукловод. «Страхующие» куклы —
- * вне логова, в металлической камере техзоны: истребление всех кукол
- * требует выхода за пределы логова (канон ст. 1703, решение О-1).
+ * (11 в логове волнами §6.3 + 2 Страхующие куклы), Кукловод. Волны кукол —
+ * тегами `wave` в спавнах (ante-room/wave-1/wave-2/wave-3), Страхующие куклы —
+ * `insurance: true`. Страхующие куклы — вне логова, в металлической камере
+ * техзоны: истребление всех кукол требует выхода за пределы логова
+ * (канон ст. 1703, решение О-1).
  *
  * ДАННЫЕ, БЕЗ ЛОГИКИ (правила src/sim/data): только структуры и ссылки.
  * Проверки геометрии (замки, косяки, свободные спавны) — валидация данных
  * при сборке карты, без побочных эффектов. Состояние дверей (state/openness)
  * даёт sim; здесь — статичная часть DoorSnapshot.
  *
- * TODO (A-6, architect): у EnemySpawn нет полей тега волны и признака
- * «страхующей» куклы — волны §6.3 и правило О-1 держит sim по числу кукол;
- * группировка по волнам здесь — комментариями. Ключи item:entry/evac/pass-2
- * есть в словаре спрайтов (a35a8e0, SUMWOLF-26/34).
+ * Контракт EnemySpawn (entities.ts) заполнен фактами (SUMWOLF-42): у каждой
+ * куклы — РОВНО ОДНО из двух: тег волны `wave` (id из PUPPET_WAVES,
+ * data/stats.ts) или `insurance: true`. Предметы подбора несут `itemId`/
+ * `passTier` — литералы из PICKUPS ([К], stats.ts, без импорта: владелец
+ * game-designer). Ключи item:entry/evac/pass-2 есть в словаре спрайтов
+ * (SUMWOLF-26/34).
  */
 import { DOOR_TEXTURE, WALL_METAL, WALL_STONE } from '../../assets/texture-ids';
 import type { DoorAxis, MapSnapshot } from '../types';
@@ -91,10 +96,11 @@ export interface RaidMapData {
   readonly spawns: readonly EntitySpawn[];
   readonly playerSpawn: RaidPlayerSpawn;
   /**
-   * Словарь пропусков Рейда: ярус замка → id ключа-пропуска МИСП (он же
-   * canonical-ключ спрайта предмета). Id попадает в PlayerSnapshot.passIds.
+   * Словарь пропусков Рейда по ярусам: ярус замка → id ключа-пропуска МИСП
+   * (он же canonical-ключ спрайта предмета). Ярусы — та же единица, что
+   * DoorSnapshot.lockTier и PlayerSnapshot.passTiers.
    */
-  readonly passes: Readonly<Record<number, string>>;
+  readonly passTiers: Readonly<Record<number, string>>;
   readonly secrets: readonly RaidSecret[];
 }
 
@@ -146,7 +152,7 @@ const ROWS: readonly string[] = [
   '#.#..M....M...#.#............#.#',
   '#.#..M....M...#.2..#.......#.#.#',
   '#.#..MMMMMM...#.#............#.#',
-  '#.#...........#.#............#.#',
+  '#.#...........#.####.........#.#',
   '#.#...........#.#...#........#.#',
   '#.#...........#.#..##......#.#.#',
   '#.#...........#.#...d........#.#',
@@ -160,7 +166,7 @@ const ROWS: readonly string[] = [
  * Двери Рейда: 6 штук, 2 запертые. Замки на магистрали вход → логово:
  * склад закрывается пропуском яруса 1 (лежит в казармах), логово — ярусом 2
  * (лежит на складе). Секретные ветки — за теми же замками. Техническая зона
- * и её металлическая камера со «страхующими» куклами — без замков.
+ * и её металлическая камера с двумя Страхующими куклами — без замков.
  */
 const DOORS: readonly RaidDoorDef[] = [
   // Тамбур входа → казармы рейдеров.
@@ -169,7 +175,8 @@ const DOORS: readonly RaidDoorDef[] = [
   { x: 25, y: 6, axis: 'y', texture: DOOR_TEXTURE, lockTier: 0 },
   // Техническая зона, из перекрёстка коридоров.
   { x: 5, y: 16, axis: 'y', texture: DOOR_TEXTURE, lockTier: 0 },
-  // Камера в логове (секрет 1; сама ветка — за замком яруса 2).
+  // Камера в логове (секрет 1): единственный вход — с востока, с севера
+  // камера замкнута стеной (SUMWOLF-42); сама ветка — за замком яруса 2.
   { x: 20, y: 27, axis: 'x', texture: DOOR_TEXTURE, lockTier: 0 },
   // Перекрёсток → склад фракционного оружия. Замок яруса 1.
   { x: 16, y: 8, axis: 'x', texture: DOOR_TEXTURE, lockTier: 1 },
@@ -178,10 +185,10 @@ const DOORS: readonly RaidDoorDef[] = [
 ];
 
 /**
- * Словарь пропусков: ярус → id ключа-пропуска МИСП (canonical-ключ спрайта,
- * оба ключа есть в словаре src/assets/sprites.ts).
+ * Словарь пропусков по ярусам: ярус замка → id ключа-пропуска МИСП
+ * (canonical-ключ спрайта, оба ключа есть в словаре src/assets/sprites.ts).
  */
-const PASSES: Readonly<Record<number, string>> = {
+const PASS_TIERS: Readonly<Record<number, string>> = {
   1: 'item:pass',
   2: 'item:pass-2',
 };
@@ -191,11 +198,21 @@ const PLAYER_SPAWN: RaidPlayerSpawn = { x: 11.5, y: 3.5, angle: Math.PI / 2 };
 
 /**
  * Спавны сущностей: 30 врагов по [К]-балансу (§7.2) — 10 рейдеров (казармы 7,
- * техзона 3), 6 солдат (склад), 11 кукол логова волнами §6.3 и Кукловод,
- * 2 «страхующие» куклы в металлической камере техзоны (вне логова, О-1);
+ * техзона 3), 6 солдат (склад), 13 кукол (11 в логове волнами §6.3 тегами
+ * `wave`, 2 Страхующие куклы `insurance: true` — вне логова, О-1) и Кукловод;
  * Точки входа/эвакуации, пропуска и груз (8 аптечек, 11 ящиков патронов).
  * Позиции — центры клеток (целое + 0.5); ячейка обязана быть пустой,
  * это проверяет createRaidMap, а в sim — spawnEntities.
+ *
+ * У каждой куклы — РОВНО ОДНО из двух: `wave` (id из PUPPET_WAVES,
+ * data/stats.ts) или `insurance: true` (контракт EnemySpawn); иное sim
+ * не принимает.
+ *
+ * itemId/passTier предметов — литеральные ключи PICKUPS ([К], data/stats.ts:
+ * medkit +25 HP, ammoCrate пополняет имеющиеся типы патронов в пределах капа,
+ * pass — ключ замка DOORS соответствующего яруса). Значения сверены с [К];
+ * импортировать stats.ts в data нельзя — владелец game-designer. У Точки
+ * входа и Точки эвакуации полезной нагрузки нет — itemId не заводится.
  *
  * TODO (SUMWOLF-5): 5 стволов на полу — ключей item-стволов в словаре
  * спрайтов ещё нет, места помечены в комментариях (баланс §7.2):
@@ -220,65 +237,66 @@ const SPAWNS: readonly EntitySpawn[] = [
   { kind: 'soldier', x: 25.5, y: 12.5, angle: Math.PI },
   { kind: 'soldier', x: 25.5, y: 3.5, angle: Math.PI / 2 }, // в складской камере (секрет 2)
 
-  // Логово Кукловода: предбанник — волна 3 куклы (активация входом в предбанник).
-  { kind: 'puppet', x: 20.5, y: 18.5 },
-  { kind: 'puppet', x: 25.5, y: 18.5 },
-  { kind: 'puppet', x: 19.5, y: 17.5 },
-  // Зал: волна 1 — 3 куклы (вход в зал или первый урон Кукловоду).
-  { kind: 'puppet', x: 26.5, y: 23.5 },
-  { kind: 'puppet', x: 25.5, y: 21.5 },
-  { kind: 'puppet', x: 27.5, y: 25.5 },
-  // Зал: волна 2 — 3 куклы (в волне 1 не более 1 живой).
-  { kind: 'puppet', x: 21.5, y: 25.5 },
-  { kind: 'puppet', x: 27.5, y: 21.5 },
-  { kind: 'puppet', x: 24.5, y: 27.5 },
-  // Зал: волна 3 — 2 куклы (HP Кукловода не выше 50 %).
-  { kind: 'puppet', x: 19.5, y: 23.5 },
-  { kind: 'puppet', x: 27.5, y: 27.5 },
+  // Логово Кукловода: Предбанник — волна ante-room, 3 куклы
+  // (активация — вход оперативника в Предбанник, §6.3).
+  { kind: 'puppet', x: 20.5, y: 18.5, wave: 'ante-room' },
+  { kind: 'puppet', x: 25.5, y: 18.5, wave: 'ante-room' },
+  { kind: 'puppet', x: 19.5, y: 17.5, wave: 'ante-room' },
+  // Зал: волна wave-1 — 3 куклы (вход в зал или первый урон Кукловоду).
+  { kind: 'puppet', x: 26.5, y: 23.5, wave: 'wave-1' },
+  { kind: 'puppet', x: 25.5, y: 21.5, wave: 'wave-1' },
+  { kind: 'puppet', x: 27.5, y: 25.5, wave: 'wave-1' },
+  // Зал: волна wave-2 — 3 куклы (в волне wave-1 не более 1 живой).
+  { kind: 'puppet', x: 21.5, y: 25.5, wave: 'wave-2' },
+  { kind: 'puppet', x: 27.5, y: 21.5, wave: 'wave-2' },
+  { kind: 'puppet', x: 24.5, y: 27.5, wave: 'wave-2' },
+  // Зал: волна wave-3 — 2 куклы (HP Кукловода не выше 50 %).
+  { kind: 'puppet', x: 19.5, y: 23.5, wave: 'wave-3' },
+  { kind: 'puppet', x: 27.5, y: 27.5, wave: 'wave-3' },
   { kind: 'puppeteer', x: 23.5, y: 25.5, angle: -Math.PI / 2 },
 
-  // Техническая зона: 3 рейдера на запасах и 2 «страхующие» куклы (О-1):
+  // Техническая зона: 3 рейдера на запасах и 2 Страхующие куклы (О-1):
   // вне логова, за пределами боя — держат Кукловода живым, пока не найдены.
   { kind: 'raider', x: 4.5, y: 18.5 },
   { kind: 'raider', x: 11.5, y: 26.5, angle: Math.PI },
   { kind: 'raider', x: 9.5, y: 24.5 },
-  { kind: 'puppet', x: 6.5, y: 22.5 }, // «страхующая», металлическая камера
-  { kind: 'puppet', x: 8.5, y: 22.5 }, // «страхующая», металлическая камера
+  { kind: 'puppet', x: 6.5, y: 22.5, insurance: true }, // Страхующая кукла, металлическая камера
+  { kind: 'puppet', x: 8.5, y: 22.5, insurance: true }, // Страхующая кукла, металлическая камера
 
-  // Точка входа и Точка эвакуации — Тамбур, у входа.
+  // Точка входа и Точка эвакуации — Тамбур, у входа (сцена, без itemId).
   { kind: 'item', x: 10.5, y: 3.5, spriteKey: 'item:entry' },
   { kind: 'item', x: 12.5, y: 3.5, spriteKey: 'item:evac' },
-  // Ключи-пропуска МИСП.
-  { kind: 'item', x: 12.5, y: 12.5, spriteKey: 'item:pass' },
-  { kind: 'item', x: 27.5, y: 12.5, spriteKey: 'item:pass-2' },
+  // Ключи-пропуска МИСП: itemId 'pass' + passTier яруса замков DOORS.
+  { kind: 'item', x: 12.5, y: 12.5, spriteKey: 'item:pass', itemId: 'pass', passTier: 1 },
+  { kind: 'item', x: 27.5, y: 12.5, spriteKey: 'item:pass-2', itemId: 'pass', passTier: 2 },
 
   // Казармы: аптечка 1, ящики 2. TODO (SUMWOLF-5): «Шквал» на (3,5; 8,5).
-  { kind: 'item', x: 3.5, y: 6.5, spriteKey: 'item:medkit' },
-  { kind: 'item', x: 4.5, y: 12.5, spriteKey: 'item:ammo' },
-  { kind: 'item', x: 5.5, y: 13.5, spriteKey: 'item:ammo' },
+  { kind: 'item', x: 3.5, y: 6.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 4.5, y: 12.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  { kind: 'item', x: 5.5, y: 13.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
   // Склад: аптечки 3, ящики 5. TODO (SUMWOLF-5): «Персиваль» (17,5; 9,5),
   // «Марсельеза» (22,5; 11,5).
-  { kind: 'item', x: 21.5, y: 4.5, spriteKey: 'item:medkit' },
-  { kind: 'item', x: 24.5, y: 12.5, spriteKey: 'item:medkit' },
-  { kind: 'item', x: 27.5, y: 11.5, spriteKey: 'item:medkit' },
-  { kind: 'item', x: 17.5, y: 5.5, spriteKey: 'item:ammo' },
-  { kind: 'item', x: 18.5, y: 12.5, spriteKey: 'item:ammo' },
-  { kind: 'item', x: 22.5, y: 9.5, spriteKey: 'item:ammo' },
+  { kind: 'item', x: 21.5, y: 4.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 24.5, y: 12.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 27.5, y: 11.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 17.5, y: 5.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  { kind: 'item', x: 18.5, y: 12.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  { kind: 'item', x: 22.5, y: 9.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
   // Складская камера (секрет 2): ящик на (26,5; 4,5) — место «Сулеймана»
   // (SUMWOLF-5 заменит ящик стволом, баланс §7.2).
-  { kind: 'item', x: 24.5, y: 4.5, spriteKey: 'item:ammo' },
-  { kind: 'item', x: 26.5, y: 4.5, spriteKey: 'item:ammo' }, // TODO: «Сулейман»
+  { kind: 'item', x: 24.5, y: 4.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  { kind: 'item', x: 26.5, y: 4.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // TODO: «Сулейман»
   // Техническая зона: аптечки 2, ящики 2. TODO (SUMWOLF-5): «Птица Рух»
   // на (7,5; 21,5) — металлическая камера.
-  { kind: 'item', x: 11.5, y: 19.5, spriteKey: 'item:ammo' },
-  { kind: 'item', x: 4.5, y: 26.5, spriteKey: 'item:medkit' },
-  { kind: 'item', x: 6.5, y: 21.5, spriteKey: 'item:ammo' },
-  { kind: 'item', x: 9.5, y: 20.5, spriteKey: 'item:medkit' },
-  // Логово: аптечки 2, ящики 2 (предбанник и камера в логове — секрет 1).
-  { kind: 'item', x: 26.5, y: 18.5, spriteKey: 'item:ammo' },
-  { kind: 'item', x: 27.5, y: 18.5, spriteKey: 'item:medkit' },
-  { kind: 'item', x: 18.5, y: 26.5, spriteKey: 'item:medkit' },
-  { kind: 'item', x: 18.5, y: 27.5, spriteKey: 'item:ammo' },
+  { kind: 'item', x: 11.5, y: 19.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  { kind: 'item', x: 4.5, y: 26.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 6.5, y: 21.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  { kind: 'item', x: 9.5, y: 20.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  // Логово: аптечки 2, ящики 2 (Предбанник и камера в логове — секрет 1).
+  { kind: 'item', x: 26.5, y: 18.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  { kind: 'item', x: 27.5, y: 18.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 18.5, y: 26.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 18.5, y: 27.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
 ];
 
 /** Секреты Рейда: зона + название. Всего — 2 (SPEC). */
@@ -353,8 +371,8 @@ function validateRaidData(
     if (flankA !== 0 || flankB !== 0) {
       throw new Error(`Дверь (${key}): створ должен быть проходом, найдена стена`);
     }
-    if (door.lockTier !== 0 && PASSES[door.lockTier] === undefined) {
-      throw new Error(`Дверь (${key}): замок яруса ${door.lockTier} без пропуска в словаре PASSES`);
+    if (door.lockTier !== 0 && PASS_TIERS[door.lockTier] === undefined) {
+      throw new Error(`Дверь (${key}): замок яруса ${door.lockTier} без пропуска в словаре PASS_TIERS`);
     }
     doorCells.add(key);
   }
@@ -385,7 +403,7 @@ export function createRaidMap(): RaidMapData {
     doors: DOORS,
     spawns: SPAWNS,
     playerSpawn: PLAYER_SPAWN,
-    passes: PASSES,
+    passTiers: PASS_TIERS,
     secrets: SECRETS,
   };
 }
