@@ -55,8 +55,9 @@ export interface SimState extends AiContext {
   /** Все сущности Рейда по возрастанию id; порядок не меняется за Рейд. */
   readonly entities: EntityState[];
   /**
-   * Снаряды в полёте («Шар» Персея, perseus.ts): внутреннее состояние sim, в
-   * снапшот не входит — вида сущности для снаряда в контракте пока нет.
+   * Снаряды в полёте («Шар» Персея, perseus.ts). В снапшот попадают списком
+   * Snapshot.projectiles (контракт types.ts, ADR-0004 п. 18): id, позиция и
+   * ключ спрайта; скорость и урон — внутреннее состояние sim.
    */
   readonly projectiles: ProjectileState[];
   /** Твёрдые тела текущего тика: оперативник и живые враги. Массив переиспользуется. */
@@ -235,6 +236,7 @@ export function snapshotOf(s: SimState): Snapshot {
     map: s.map,
     doors: s.doors.toSnapshots(tick),
     entities,
+    projectiles: [], // снаряды в полёте — заглушка до выдачи (SUMWOLF-5)
     player: playerSnapshotOf(s, tick),
     events: s.events.inWindow(tick),
     secretsFound: 0, // секреты — SUMWOLF-9
