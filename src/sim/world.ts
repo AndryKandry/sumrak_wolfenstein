@@ -134,16 +134,17 @@ export const STUB_SPAWNS: readonly EntitySpawn[] = [
 ];
 
 /**
- * Рейд-ЗАГЛУШКА целиком: та же форма данных, что у createRaidMap(). Смоуки
- * собирают на ней Sim для сценариев без авторской карты:
+ * Рейд-ЗАГЛУШКА целиком: та же форма данных (RaidMapData), что у
+ * createRaidMap(). Смоуки собирают на ней Sim для сценариев без авторской
+ * карты:
  *   new Sim(seed, STUB_RAID).
  * Дверей, пропусков и секретов нет — соответствующие системы не срабатывают.
- * Точка эвакуации задана полем evacPos, без записи в spawns: сущность Точки
- * ставит sim (state.ts) — десятая и последняя в entities, id 10. Предметов
- * фикстуры в кадре три: item:medkit, item:ammo и Точка (item:evac-closed,
- * пока Этап Рейда — 'hunt').
+ * Точка эвакуации задана полем evacPos — обязательным, как у авторской карты
+ * (ADR-0004 п. 14), без записи в spawns: сущность Точки ставит sim (state.ts)
+ * — десятая и последняя в entities, id 10. Предметов фикстуры в кадре три:
+ * item:medkit, item:ammo и Точка (item:evac-closed, пока Этап Рейда — 'hunt').
  */
-export const STUB_RAID: RaidDataWithEvacPos = {
+export const STUB_RAID: RaidMapData = {
   map: STUB_MAP,
   doors: [],
   spawns: STUB_SPAWNS,
@@ -154,27 +155,3 @@ export const STUB_RAID: RaidDataWithEvacPos = {
   passTiers: {},
   secrets: [],
 };
-
-/** Позиция Точки эвакуации в данных Рейда: центр в клетках (ADR-0004 п. 14). */
-export interface EvacPos {
-  readonly x: number;
-  readonly y: number;
-}
-
-/**
- * ПЕРЕХОДНЫЙ вид данных Рейда для sim (ADR-0004 п. 14; SUMWOLF-48) — пока
- * content не добавил поле evacPos в RaidMapData.
- *
- * По контракту позиция Точки эвакуации — ОБЯЗАТЕЛЬНОЕ поле RaidMapData.evacPos,
- * записи сцены Точки в spawns больше нет, сущность Точки в evacPos ставит sim.
- * Поле объявляет RaidMapData (src/sim/data/raid-map.ts, владелец — content);
- * пока его там нет и сборка без него зелёная, sim принимает данные Рейда
- * с НЕобязательным evacPos:
- *  - evacPos есть — sim ставит сущность Точки в него (state.ts, placeEvacPoint);
- *  - evacPos нет — ПЕРЕХОДНО, прежнее правило: Точка — запись сцены в spawns
- *    с ключом открытой Точки (player.ts, EVAC_POINT_OPEN_KEY).
- *
- * Когда поле стоит в RaidMapData у всех данных, этот тип и ветка «запись
- * сцены» в placeEvacPoint уходят, а evacPos становится обязательным.
- */
-export type RaidDataWithEvacPos = RaidMapData & { readonly evacPos?: EvacPos };

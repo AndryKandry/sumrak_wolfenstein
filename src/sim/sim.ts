@@ -38,8 +38,7 @@ import type { Command } from './commands';
 import type { CommandSink } from '../net/sink';
 import type { Snapshot } from './types';
 import { TICK_HZ } from './tick';
-import { createRaidMap } from './data/raid-map';
-import type { RaidDataWithEvacPos } from './world';
+import { createRaidMap, type RaidMapData } from './data/raid-map';
 import { TIMER } from './data/stats';
 import { isSolidBody } from './entities';
 import { stepEnemy } from './ai';
@@ -163,7 +162,7 @@ export class Sim implements CommandSink {
    * (world.ts, STUB_RAID). Третий — класс оперативника (ADR-0006): входит
    * один раз, при создании Рейда; '' — Рейд без класса.
    */
-  constructor(seed: number, raid: RaidDataWithEvacPos = createRaidMap(), classId: string = '') {
+  constructor(seed: number, raid: RaidMapData = createRaidMap(), classId: string = '') {
     this.seed = seed;
     this.s = createSimState(seed, raid, classId);
   }

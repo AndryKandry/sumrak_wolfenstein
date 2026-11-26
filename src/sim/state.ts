@@ -36,12 +36,10 @@ import {
   spawnEntities,
   toEntitySnapshot,
   type EntityState,
-  type EntitySpawn,
-  type ItemSpawn,
   type PuppetWaveId,
 } from './entities';
 import { AURA, TIMER } from './data/stats';
-import { createRaidMap } from './data/raid-map';
+import { createRaidMap, type RaidMapData } from './data/raid-map';
 import { gainAdrenalineOnKill, inAura } from './abilities';
 import { EnemyBlocks, absorbFieldAt, fieldBetween } from './fields';
 import { TICK_HZ } from './tick';
@@ -59,10 +57,8 @@ import {
   createPlayer,
   evacPointSpriteKey,
   EVAC_POINT_CLOSED_KEY,
-  EVAC_POINT_OPEN_KEY,
   type PlayerState,
 } from './player';
-import type { RaidDataWithEvacPos } from './world';
 
 /**
  * Состояние Рейда. Расширяет AiContext: враги спрашивают мир через те же
@@ -169,7 +165,7 @@ export interface SimState extends AiContext {
  * создании Рейда; '' — Рейд без класса. Неизвестный id роняет старт
  * (createPlayer), а не подменяется.
  */
-export function createSimState(seed: number, raid: RaidDataWithEvacPos = createRaidMap(), classId: string = ''): SimState {
+export function createSimState(seed: number, raid: RaidMapData = createRaidMap(), classId: string = ''): SimState {
   const map = raid.map;
   const doors = new RaidDoors(raid.doors, map);
   const blockers = new EnemyBlocks(map, doors);
@@ -244,42 +240,29 @@ export function createSimState(seed: number, raid: RaidDataWithEvacPos = createR
 }
 
 /**
- * Запись сцены Точки эвакуации в данных Рейда — с любым из двух ключей Точки.
- * ПЕРЕХОДНО (SUMWOLF-35, хвост): уходит вместе с legacyEvacPoint — по контракту
- * Точка записью спавна не задаётся (ADR-0004 п. 14).
- */
-function isEvacSceneRecord(spawn: EntitySpawn): spawn is ItemSpawn {
-  return spawn.kind === 'item' && (spawn.spriteKey === EVAC_POINT_OPEN_KEY || spawn.spriteKey === EVAC_POINT_CLOSED_KEY);
-}
-
-/**
  * Сущность Точки эвакуации — одна на Рейд (ADR-0004 п. 14).
  *
  * Вызывается после всех записей спавна и ставит сущность вслед за ними: id
  * данных и их сдвиги фаз из rng не сдвигаются, rng здесь не читается. Позиция —
- * поле данных evacPos, центр в клетках.
+ * ОБЯЗАТЕЛЬНОЕ поле данных evacPos, центр в клетках: по ключу спрайта sim её
+ * не ищет — записи сцены Точки в spawns нет, а ключ называет только вид и
+ * состояние.
  *
- * Ошибка данных роняет старт, как у прочих спавнов: evacPos вне карты, в стене,
- * в ячейке двери или на другом теле; Точка задана дважды — полем и записью
- * сцены (второй Точки в кадре быть не должно).
- *
- * ПЕРЕХОДНО (SUMWOLF-35, хвост; world.ts RaidDataWithEvacPos): пока в данных
- * Рейда нет поля evacPos, Точка — запись сцены (legacyEvacPoint).
+ * Ошибка данных роняет старт, как у прочих спавнов: evacPos отсутствует (данные
+ * пришли без поля), вне карты, в стене, в ячейке двери или на другом теле.
  */
 function placeEvacPoint(
-  raid: RaidDataWithEvacPos,
+  raid: RaidMapData,
   map: MapSnapshot,
   doors: RaidDoors,
   entities: EntityState[],
   solids: readonly Body[],
 ): EntityState {
   const pos = raid.evacPos;
-  if (pos === undefined) return legacyEvacPoint(raid.spawns, entities);
-  const record = raid.spawns.find(isEvacSceneRecord);
-  if (record !== undefined) {
-    throw new Error(
-      `Точка эвакуации задана дважды: полем evacPos (${pos.x}, ${pos.y}) и записью сцены ${record.spriteKey} в spawns — оставьте только evacPos`,
-    );
+  // Поле обязательное (RaidMapData), но данные могут прийти и без типов
+  // (JSON, чужая сборка): честная ошибка данных вместо TypeError на undefined.
+  if (pos === undefined) {
+    throw new Error('В данных Рейда нет Точки эвакуации: поле evacPos { x, y } обязательно (ADR-0004 п. 14)');
   }
   if (!isFree(map, pos.x, pos.y, BODY_RADIUS, solids, null, doors)) {
     throw new Error(
@@ -288,32 +271,6 @@ function placeEvacPoint(
   }
   const point = createEvacPoint(entities.length + 1, pos.x, pos.y, EVAC_POINT_CLOSED_KEY);
   entities.push(point);
-  return point;
-}
-
-/**
- * ПЕРЕХОДНО (SUMWOLF-35, хвост): Точка эвакуации — запись сцены в данных
- * Рейда, пока у них нет поля evacPos. Запись спавна уже стала сущностью
- * (spawnEntities, по порядку записей): sim берёт её как Точку — та же позиция
- * и тот же id, rng уже отдан при спавне, — а ключ в снимке называет Этап Рейда,
- * как у поставленной sim Точки (snapshotOf).
- *
- * Запись одна и с ключом открытой Точки: прочие ключи Точки и вторая запись
- * дали бы в кадре вторую Точку. Нет ни записи, ни поля — ошибка данных: без
- * Точки исход 'evacuation' недостижим.
- *
- * Уходит вместе с RaidDataWithEvacPos, isEvacSceneRecord и веткой «нет поля»
- * в placeEvacPoint: тогда evacPos — обязательное поле RaidMapData.
- */
-function legacyEvacPoint(spawns: readonly EntitySpawn[], entities: readonly EntityState[]): EntityState {
-  const records = spawns.filter(isEvacSceneRecord);
-  const at = spawns.findIndex(isEvacSceneRecord);
-  const point = at < 0 ? undefined : entities[at];
-  if (records.length !== 1 || records[0]?.spriteKey !== EVAC_POINT_OPEN_KEY || point === undefined) {
-    throw new Error(
-      `В данных Рейда нет Точки эвакуации: нужно поле evacPos { x, y } либо одна запись сцены ${EVAC_POINT_OPEN_KEY}`,
-    );
-  }
   return point;
 }
 

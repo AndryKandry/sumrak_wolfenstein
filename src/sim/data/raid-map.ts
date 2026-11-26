@@ -48,9 +48,6 @@
 import { DOOR_TEXTURE, WALL_METAL, WALL_STONE } from '../../assets/texture-ids';
 import type { DoorAxis, MapSnapshot } from '../types';
 import type { EntitySpawn } from '../entities';
-// Тип-импорт: в рантайм зависимости data → sim нет (ADR-0004), EvacPos живёт
-// в world.ts рядом с RaidDataWithEvacPos и уйдёт в снятие перехода (SUMWOLF-48).
-import type { EvacPos } from '../world';
 
 /** Размер сетки Рейда, клеток. */
 export const RAID_MAP_W = 32;
@@ -92,6 +89,12 @@ export interface RaidPlayerSpawn {
   readonly x: number;
   readonly y: number;
   readonly angle: number;
+}
+
+/** Позиция Точки эвакуации в данных Рейда: центр в клетках (ADR-0004 п. 14). */
+export interface EvacPos {
+  readonly x: number;
+  readonly y: number;
 }
 
 /** Карта Рейда целиком: сетка + двери + спавны + пропуска + секреты. */
