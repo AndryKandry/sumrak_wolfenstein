@@ -139,7 +139,19 @@ export function makeTools(m) {
     const prev = prevSnap ? prevSnap.entities : null;
     const ids = snap.entities.map((e) => e.id);
     if (!ids.every((id, i) => Number.isInteger(id) && (i === 0 || id > ids[i - 1]))) acc.orderOk = false;
-    if (prev && JSON.stringify(ids) !== JSON.stringify(prev.map((e) => e.id))) acc.idsStable = false;
+    // Состав списка сущностей вправе только УСЫХАТЬ — подбор предмета с пола
+    // (SUMWOLF-56: removed); убитые и выброшенные остаются в списке. Новых
+    // сущностей в тике не появляется, порядок оставшихся не меняется: ids —
+    // подпоследовательность id прошлого кадра.
+    if (prev) {
+      const prevIds = prev.map((e) => e.id);
+      let j = 0;
+      const subsequence = ids.every((id) => {
+        while (j < prevIds.length && prevIds[j] !== id) j++;
+        return j++ < prevIds.length;
+      });
+      if (!subsequence) acc.idsStable = false;
+    }
     for (const e of snap.entities) {
       if (!ANIMS.includes(e.anim)) acc.badAnim.push(`${snap.tick}:${e.id}:${e.anim}`);
       // Циклические — строго в [0, 1); разовые (attack/pain/death) на последнем кадре — ровно 1.
@@ -195,7 +207,7 @@ export function makeTools(m) {
     R.ok('тела не в стенах и не в закрытых дверях', acc.inWall === 0, `нарушений ${acc.inWall}`);
     R.ok('твёрдые тела не пересекаются', acc.overlap === 0, `мин. дистанция ${acc.minBody.toFixed(4)}`);
     R.ok('скорость шага в пределах нормы', acc.tooFast.length === 0, acc.tooFast[0] ?? '');
-    R.ok('id — целые, строго по возрастанию; порядок стабилен', acc.orderOk && acc.idsStable);
+    R.ok('id — целые, по возрастанию; состав может только усыхать (подбор), порядок сохраняется', acc.orderOk && acc.idsStable);
     R.ok('anim из контракта; walk ⇔ сдвинулся; фаза линейна по тику', acc.badAnim.length === 0 && acc.walkMismatch.length === 0, acc.badAnim[0] ?? acc.walkMismatch[0] ?? '');
     R.ok('animPhase: циклические в [0, 1), разовые — ровно 1 на последнем кадре', acc.badPhase.length === 0, acc.badPhase[0] ?? '');
     R.ok('предметы стоят на месте', acc.itemMoved === 0);

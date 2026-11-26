@@ -214,6 +214,12 @@ export async function runEnemyAi(R, m, T) {
     const s = bare('raider');
     const [a, b, c] = ofKind(s, 'raider');
     for (const e of ofKind(s, 'raider').slice(3)) kill(s, e);
+    // Патруль заморожен: проверяем именно слух (крик), а не подойдёт ли дальний
+    // рейдер по коридору и увидит оперативника сам (зрение 12 кл, карта 32×32).
+    for (const e of [a, b, c]) {
+      e.speed = 0;
+      e.ai.wander.ticksLeft = 10 ** 6;
+    }
     a.x = 4.5; a.y = 1.5; a.angle = 0;
     b.x = 8.5; b.y = 1.5; b.angle = 0; // в радиусе крика 4 кл и по прямой, но спиной: сам не видит
     c.x = 20.5; c.y = 1.5; c.angle = 0; // дальше радиуса крика 4 кл

@@ -35,8 +35,12 @@ export function runPuppetHitProbe(R, L) {
       const rising = w.filter((e) => e.puppetState === 'rising' || e.puppetState === 'active').length;
       const bossAlerted = s.boss.alerted && s.boss.ai.knowsPlayer;
       if (lethal) {
-        R.ok(`${wave}: смертельный удар по лежащей кукле не будит волну — мёртвая не кричит (ранение — не смерть)`,
-          !orderedNow && rising === 0 && orderedBefore === 0, `приказана: ${orderedNow}, встало: ${rising}`);
+        // В-5c: гибель куклы логова = приказ её волне тем же вызовом (анти-чиз
+        // «тихий отстрел» закрыт и для смертельного удара).
+        R.ok(`${wave}: смертельный удар по лежащей кукле — волна приказана ТЕМ ЖЕ вызовом, встают живые куклы волны`,
+          orderedNow && rising === w.length - 1, `приказана: ${orderedNow}, встало: ${rising}/${w.length - 1}`);
+        R.ok(`${wave}: хозяин от гибели куклы насторожен и знает позицию оперативника`,
+          s.boss.alerted && s.boss.ai.knowsPlayer, `${s.boss.ai.mode}, (${s.boss.ai.knownX}; ${s.boss.ai.knownY})`);
       } else {
         R.ok(`${wave}: ${label} лежащей куклы → приказ её волне тем же вызовом, встают все ${w.length} куклы волны (а не только раненая)`,
           orderedNow && rising === w.length, `приказана: ${orderedNow}, встало: ${rising}/${w.length}`);
@@ -115,9 +119,12 @@ export function runPuppetHitProbe(R, L) {
     const ins = puppets(s).filter((e) => e.insurance);
     hit(s, ins[0], 5);
     stepSim(s, []);
-    R.ok('раненая «страхующая» встаёт одна: волны нет, вторая лежит, Кукловода не будит',
-      ins[0].puppetState === 'rising' && ins[1].puppetState === 'dormant' && s.wavesOrdered.size === 0 && !s.boss.alerted,
-      `волн: ${s.wavesOrdered.size}, ${states(ins)}, Кукловод alerted ${s.boss.alerted}`);
+    // В-5b: урон «страхующей» будит хозяина (ст. 1700 — видит глазами каждой
+    // куклы); волн у «страхующей» нет — встаёт одна, соседка лежит.
+    R.ok('раненая «страхующая» встаёт одна: волны нет, вторая лежит, но хозяин насторожен и знает позицию',
+      ins[0].puppetState === 'rising' && ins[1].puppetState === 'dormant' && s.wavesOrdered.size === 0
+        && s.boss.alerted && s.boss.ai.knowsPlayer,
+      `волн: ${s.wavesOrdered.size}, ${states(ins)}, Кукловод ${s.boss.ai.mode}, знает ${s.boss.ai.knowsPlayer}`);
   }
 
   // ── 5. Детерминизм: тот же сид и те же выстрелы → тот же снимок ──

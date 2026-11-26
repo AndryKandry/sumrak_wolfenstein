@@ -291,12 +291,15 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
   // ══ 5. Точка эвакуации — сущность sim (SUMWOLF-35, ADR-0004 п. 14) ══
   R.section('Данные Рейда: Точка эвакуации — сущность и ошибки старта');
   {
+    const raid = createRaidMap();
     const s = createSimState(REID);
     const sn = snap(s);
     const evac = sn.entities.find((e) => String(e.spriteKey).startsWith('item:evac'));
-    R.ok(`на авторской карте Точка — сущность #${evac ? evac.id : '?'} из ${sn.entities.length}, ключ закрытого состояния (Этап «hunt»)`,
-      evac !== undefined && evac.id === 32 && sn.entities.length === 53 && evac.spriteKey === 'item:evac-closed',
-      evac ? `#${evac.id} ${evac.spriteKey}` : 'нет');
+    R.ok('на авторской карте Точка — сущность #53 из 53, последняя в списке (id = записям спавна + 1), ключ закрытого состояния (Этап «hunt»)',
+      evac !== undefined && evac.id === 53 && sn.entities.length === 53 && raid.spawns.length === 52
+        && evac.spriteKey === 'item:evac-closed' && evac.x === raid.evacPos.x && evac.y === raid.evacPos.y
+        && !raid.spawns.some((sp) => sp.kind === 'item' && String(sp.spriteKey).startsWith('item:evac')),
+      evac ? `#${evac.id} ${evac.spriteKey} (${evac.x}; ${evac.y})` : 'нет');
     // Гибель Кукловода меняет Этап — ключ Точки становится открытым.
     damageEnemy(s, s.boss, ENEMIES.puppeteer.hp * 10, { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 }); // смерть с одного удара (броня 4)
     const sn2 = snap(s);
@@ -307,14 +310,12 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
   }
 
   {
+    // ADR-0004 п. 14: Точка — только из обязательного поля evacPos; валидации
+    // «задана дважды» и «переходного» чтения записи сцены больше нет. Запись
+    // сцены с ключом Точки, если пришла, — обычный предмет, целью не служит.
     const base = createRaidMap();
-    const withoutRecord = { ...base, spawns: base.spawns.filter((sp) => !(sp.kind === 'item' && String(sp.spriteKey).startsWith('item:evac'))) };
-    const cases = [
-      ['в стене', { ...withoutRecord, evacPos: { x: 0.5, y: 0.5 } }],
-      ['вне карты', { ...withoutRecord, evacPos: { x: 99.5, y: 1.5 } }],
-      ['на теле врага', { ...withoutRecord, evacPos: { x: 4.5, y: 7.5 } }],
-      ['дважды: evacPos и запись сцены', { ...withoutRecord, evacPos: { x: 12.5, y: 3.5 }, spawns: [...base.spawns, { kind: 'item', x: 12.5, y: 3.5, spriteKey: 'item:evac-closed' }] }],
-    ];
+    const withoutEvacPos = { ...base };
+    delete withoutEvacPos.evacPos;
     const throwing = (label, raid, includes) => {
       let err = null;
       try {
@@ -324,24 +325,24 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
       }
       R.ok(label, err !== null && String(err.message).includes(includes), err ? String(err.message).slice(0, 80) : 'не бросил');
     };
-    throwing('evacPos в стене — старт падает', cases[0][1], 'в занятом месте');
-    throwing('evacPos вне карты — старт падает', cases[1][1], 'в занятом месте');
-    throwing('evacPos на теле врага — старт падает', cases[2][1], 'в занятом месте');
-    throwing('Точка задана и полем, и записью сцены — старт падает', cases[3][1], 'задана дважды');
-    let err = null;
-    try {
-      createSimState(REID, withoutRecord);
-    } catch (e) {
-      err = e;
-    }
-    R.ok('нет ни evacPos, ни записи сцены — старт падает: Точки нет', err !== null && String(err.message).includes('нет Точки эвакуации'),
-      err ? String(err.message).slice(0, 70) : 'не бросил');
-    // Переходно: evacPos нет, но запись сцены item:evac на месте — Точка из записи.
-    const legacy = createSimState(REID, base);
-    const legacyEvac = snap(legacy).entities.find((e) => String(e.spriteKey).startsWith('item:evac'));
-    R.ok('переходно (ПЕРЕХОДНО, SUMWOLF-35): evacPos нет — Точка читается из записи сцены (#32, закрытый ключ)',
-      legacyEvac !== undefined && legacyEvac.id === 32 && legacyEvac.spriteKey === 'item:evac-closed',
-      `#${legacyEvac ? legacyEvac.id : '?'} ${legacyEvac ? legacyEvac.spriteKey : '—'}`);
+    throwing('evacPos в стене — старт падает', { ...base, evacPos: { x: 0.5, y: 0.5 } }, 'в занятом месте');
+    throwing('evacPos вне карты — старт падает', { ...base, evacPos: { x: 99.5, y: 1.5 } }, 'в занятом месте');
+    throwing('evacPos на теле врага — старт падает', { ...base, evacPos: { x: 4.5, y: 7.5 } }, 'в занятом месте');
+    throwing('evacPos в ячейке закрытой двери — старт падает', { ...base, evacPos: { x: 9.5, y: 5.5 } }, 'в занятом месте');
+    throwing('evacPos на оперативнике (Точка входа) — старт падает', { ...base, evacPos: { x: base.playerSpawn.x, y: base.playerSpawn.y } }, 'в занятом месте');
+    throwing('evacPos с испорченной координатой (NaN) — старт падает', { ...base, evacPos: { x: NaN, y: 3.5 } }, 'в занятом месте');
+    throwing('нет поля evacPos — старт падает с ошибкой данных', withoutEvacPos, 'нет Точки эвакуации');
+    const withRecord = { ...base, spawns: [...base.spawns, { kind: 'item', x: 11.5, y: 2.5, spriteKey: 'item:evac' }] };
+    const rec = createSimState(REID, withRecord);
+    const recSnap = snap(rec);
+    const keys = recSnap.entities.filter((e) => String(e.spriteKey).startsWith('item:evac')).map((e) => `${e.id}:${e.spriteKey}`);
+    R.ok('запись сцены с ключом Точки — не цель: цель из evacPos (id 54 = записи + 1), запись стала предметом #53',
+      rec.evacPoint.id === 54 && keys.join(' ') === '53:item:evac 54:item:evac-closed' && recSnap.entities.length === 54, keys.join(' '));
+    rec.bossDead = true;
+    rec.player.x = base.evacPos.x;
+    rec.player.y = base.evacPos.y;
+    m.player.stepPlayer(rec);
+    R.ok('эвакуация считается по позиции сущности evacPos', rec.outcome === 'evacuation', String(rec.outcome));
   }
 
   // ══ 6. Журнал событий детерминирован ══
@@ -413,6 +414,30 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
       return seen.size > 0;
     })(), '');
     R.ok('ровный dt и неровный dt — побайтно один журнал (снаряды, попадания, seq)', even === uneven, `${even.length} байт лога`);
-    R.ok('тот же сид → тот же журнал; другой сид → другой', play(false) === even && play(false, REID + 1) !== even, '');
+    R.ok('тот же сид и карта → тот же журнал', play(false) === even, '');
+    // «Другой сид → другой прогон» — свойство сценария, а не инвариант: в этом
+    // сценарии сид не расходуется (разброс «Судьи» 0°, у куклы боль не выпадает).
+    // Чувствительность проверки — по карте: мишень за простенком, попаданий нет.
+    const behind = (() => {
+      let moved2 = false;
+      const spawns2 = raid.spawns.map((sp) => {
+        if (moved2 || sp.kind !== 'puppet' || sp.wave !== 'wave-3') return sp;
+        moved2 = true;
+        return { ...sp, x: 13.5, y: 9.5, angle: Math.PI }; // за простенком, вне линии огня
+      });
+      const raidHidden = { ...raid, spawns: spawns2, playerSpawn: { x: 11.5, y: 3.5, angle: 0 } };
+      const sim = new m.sim.Sim(REID, raidHidden);
+      const log = [];
+      for (let target = 1; target <= 240; target++) {
+        if (target % 40 === 0) sim.apply({ kind: 'fire' });
+        while (sim.getSnapshot().tick < target) sim.update(TICK_MS * (1 - 1e-9));
+        const sn = sim.getSnapshot();
+        log.push(`${sn.tick}:${sn.events.map((e) => `${e.kind}@${e.tick}#${e.seq}`).join(',')}`);
+      }
+      return log.join('\n');
+    })();
+    R.ok('другая карта (мишень за простенком) → другой журнал: проверка чувствительна к сценарию',
+      behind !== even && even.includes('enemyHit') && !behind.includes('enemyHit'),
+      `с попаданиями ${even.length} байт, без — ${behind.length}`);
   }
 }

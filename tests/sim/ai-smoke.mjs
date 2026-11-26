@@ -20,12 +20,17 @@ import { runOutcomes } from './ai/blocks/outcomes.mjs';
 import { runStatic } from './ai/blocks/static.mjs';
 import { runRegression } from './ai/blocks/regression.mjs';
 import { runCombatEvents } from './ai/blocks/combat-events.mjs';
+import { runEvacPointProbe } from './ai/blocks/evac-point.mjs';
+import { runSlotSwapProbe } from './ai/blocks/slot-swap.mjs';
+import { runPuppetWavesProbe } from './ai/blocks/puppet-waves.mjs';
 
 const total = makeReporter('ИИ-смоук SUMWOLF-10');
 const m = await bundle();
 const T = makeTools(m);
 
-for (const block of [runDeterminism, runMapIntegration, runPuppets, runBoss, runEnemyAi, runOutcomes, runStatic, runCombatEvents, runRegression]) {
+// Порядок важен: runPuppetWaves подменяет PUPPETEER.linkRadiusCells в stats
+// (и возвращает значение) — идёт после него только независимые от этого блока.
+for (const block of [runDeterminism, runMapIntegration, runPuppets, runBoss, runEnemyAi, runOutcomes, runStatic, runCombatEvents, runEvacPointProbe, runSlotSwapProbe, runPuppetWavesProbe, runRegression]) {
   try {
     await block(total, m, T);
   } catch (err) {
