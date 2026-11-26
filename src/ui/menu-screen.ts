@@ -3,6 +3,7 @@
  * Фон — чёрный, по краям спокойный дизер Пелены (g0/pelena1/pelena2, ≤ 15 %).
  */
 import { el } from './dom';
+import { attachHoverSounds, type UiSounds } from './sounds';
 import type { ScreenState } from './types';
 
 export interface MenuScreen {
@@ -18,9 +19,10 @@ const ABOUT_LINES: readonly string[] = [
 
 const VERSION_LINE = 'Сумрак: Рейд · вертикальный срез v0.1.0';
 
-export function buildMenuScreen(go: (state: ScreenState) => void): MenuScreen {
+export function buildMenuScreen(go: (state: ScreenState) => void, sounds: UiSounds): MenuScreen {
   const root = el('section', 'sw-screen sw-menu');
   root.setAttribute('aria-label', 'Главное меню');
+  attachHoverSounds(root, sounds);
 
   // Дизер Пелены по краям (§4.4): по две полосы на кромку, шаг 100 мс.
   for (const edge of ['top', 'bottom', 'left', 'right'] as const) {
@@ -37,8 +39,14 @@ export function buildMenuScreen(go: (state: ScreenState) => void): MenuScreen {
   );
 
   const items = el('div', 'sw-menu-items');
-  const startButton = menuItem('Начать Рейд', () => go('classSelect'));
-  const aboutButton = menuItem('Об игре', () => openAbout());
+  const startButton = menuItem('Начать Рейд', () => {
+    sounds.click();
+    go('classSelect');
+  });
+  const aboutButton = menuItem('Об игре', () => {
+    sounds.click();
+    openAbout();
+  });
   items.append(startButton, aboutButton);
   col.append(items);
 
@@ -49,7 +57,10 @@ export function buildMenuScreen(go: (state: ScreenState) => void): MenuScreen {
   for (const line of ABOUT_LINES) aboutBody.append(el('p', 'sw-body', line));
   const closeButton = el('button', 'sw-btn sw-btn-secondary', 'Закрыть');
   closeButton.type = 'button';
-  closeButton.addEventListener('click', () => closeAbout());
+  closeButton.addEventListener('click', () => {
+    sounds.click();
+    closeAbout();
+  });
   const aboutPanel = el('div', 'sw-panel sw-bevel-out sw-about');
   const aboutHead = el('div', 'sw-panel-head');
   aboutHead.append(el('h2', 'sw-h2', 'Об игре'));

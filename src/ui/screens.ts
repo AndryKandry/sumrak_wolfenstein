@@ -8,8 +8,11 @@
  * (WASD/стрелки/E/F/Q/Tab/Ctrl/Space) не доходят до KeyboardController —
  * глушились на оверлее и в window-capture, если фокус вне оверлея.
  *
- * Контракт для main.ts (architect, SUMWOLF-10/интеграция, SUMWOLF-8):
- *   const screens = mountScreens(document.querySelector('#game'));
+ * Контракт для main.ts (architect, SUMWOLF-10/интеграция, SUMWOLF-8/12):
+ *   const screens = mountScreens(document.querySelector('#game'), audio);
+ *   // audio?: UiAudio — звук кнопок с первого клика (SUMWOLF-12); без аргумента
+ *   // экраны молчат (no-op). Кнопка mute/громкость — отдельный шаг (состояние
+ *   // уже в движке: AudioControl, localStorage).
  *   screens.onStartRaid((classId) => { ...поднять Рейд с классом classId... });
  *   screens.setRaidAvailable(true);   // после того как старт Рейда готов
  *   screens.show('menu');             // или сразу 'game', если Рейд идёт
@@ -35,8 +38,10 @@ import {
   buildSummaryScreen,
   type OutcomeScreen,
 } from './outcome-screen';
+import { createUiSounds, type UiSounds } from './sounds';
 import { mountStyles } from './styles';
 import type { OutcomeAction, OutcomeData, ScreenState } from './types';
+import type { UiAudio } from '../audio/api';
 import type { ClassId } from '../sim/data/stats';
 
 /** Базовый макет оверлея — 960×600 (k = 3, DESIGN §4.1); масштаб = кадр/960. */
@@ -91,7 +96,7 @@ export interface ScreensHandle {
   dispose(): void;
 }
 
-export function mountScreens(frame: HTMLElement): ScreensHandle {
+export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle {
   mountStyles();
 
   const parent = frame.parentElement;
@@ -115,7 +120,8 @@ export function mountScreens(frame: HTMLElement): ScreensHandle {
   /** «Продолжить» из паузы: точка сборки переоткрывает вентиль ввода. */
   let resumeListener: (() => void) | null = null;
 
-  const menu: MenuScreen = buildMenuScreen(go);
+  const sounds: UiSounds = createUiSounds(audio);
+  const menu: MenuScreen = buildMenuScreen(go, sounds);
   const classSelect: ClassSelectScreen = buildClassSelectScreen({
     cards,
     selected: () => selected,
@@ -124,20 +130,26 @@ export function mountScreens(frame: HTMLElement): ScreensHandle {
     },
     confirm: () => go('briefing'),
     back: () => go('menu'),
+    sounds,
   });
   const briefing: BriefingScreen = buildBriefingScreen({
     cards,
     selected: () => selected,
     back: () => go('classSelect'),
     raid: () => raidListener?.(cards[selected]!.id),
+    sounds,
   });
   const pause: PauseScreen = buildPauseScreen({
     resume: () => resume(),
     menu: () => go('menu'),
+    sounds,
   });
 
   // Экраны исхода (SUMWOLF-8): показывают showOutcome, кнопки — в слушатель.
-  const outcomeHandlers = { onAction: (action: OutcomeAction): void => outcomeListener?.(action) };
+  const outcomeHandlers = {
+    onAction: (action: OutcomeAction): void => outcomeListener?.(action),
+    sounds,
+  };
   const death: OutcomeScreen = buildDeathScreen(cards, outcomeHandlers);
   const fail: OutcomeScreen = buildFailScreen(cards, outcomeHandlers);
   const summary: OutcomeScreen = buildSummaryScreen(cards, outcomeHandlers);

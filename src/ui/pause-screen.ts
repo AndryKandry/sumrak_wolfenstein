@@ -15,6 +15,7 @@
  */
 import { el } from './dom';
 import { controlsList } from './controls';
+import { attachHoverSounds, type UiSounds } from './sounds';
 
 export interface PauseScreen {
   readonly root: HTMLElement;
@@ -28,20 +29,32 @@ export interface PauseDeps {
   resume(): void;
   /** «В главное меню» — выход из Рейда (Рейд теряется). */
   menu(): void;
+  /** Звук кнопок паузы (SUMWOLF-12). */
+  sounds: UiSounds;
 }
 
 export function buildPauseScreen(deps: PauseDeps): PauseScreen {
   const root = el('section', 'sw-screen sw-pause');
   root.setAttribute('aria-label', 'Пауза');
+  attachHoverSounds(root, deps.sounds);
 
   const panel = el('div', 'sw-panel sw-bevel-out sw-pause-panel');
   const head = el('div', 'sw-panel-head');
   head.append(el('h1', 'sw-h1', 'Пауза'));
 
   const items = el('div', 'sw-pause-items');
-  const resumeButton = pauseItem('Продолжить', () => deps.resume());
-  const controlsButton = pauseItem('Управление', () => toggleControls());
-  const menuButton = pauseItem('В главное меню', () => deps.menu());
+  const resumeButton = pauseItem('Продолжить', () => {
+    deps.sounds.confirm(); // «Продолжить» — подтверждение действия (§ audio/api)
+    deps.resume();
+  });
+  const controlsButton = pauseItem('Управление', () => {
+    deps.sounds.click();
+    toggleControls();
+  });
+  const menuButton = pauseItem('В главное меню', () => {
+    deps.sounds.click();
+    deps.menu();
+  });
   items.append(resumeButton, controlsButton, menuButton);
 
   // Список управления — тот же, что в брифинге (controls.ts): скрыт по умолчанию.

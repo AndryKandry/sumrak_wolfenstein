@@ -6,6 +6,7 @@
  */
 import { meterWord, type ClassCard } from './class-cards';
 import { el } from './dom';
+import { attachHoverSounds, type UiSounds } from './sounds';
 
 export interface ClassSelectScreen {
   readonly root: HTMLElement;
@@ -20,6 +21,8 @@ export interface ClassSelectDeps {
   /** Подтверждение → брифинг. */
   confirm(): void;
   back(): void;
+  /** Звук кнопок и карточек (SUMWOLF-12). */
+  sounds: UiSounds;
 }
 
 export function buildClassSelectScreen(deps: ClassSelectDeps): ClassSelectScreen {
@@ -29,6 +32,7 @@ export function buildClassSelectScreen(deps: ClassSelectDeps): ClassSelectScreen
   const head = el('div', 'sw-class-head');
   head.append(el('h1', 'sw-h1', 'Выбор класса'), el('div', 'sw-ribbon'));
   root.append(head);
+  attachHoverSounds(root, deps.sounds);
 
   // ── Рейл ────────────────────────────────────────────────────────────────
 
@@ -52,6 +56,7 @@ export function buildClassSelectScreen(deps: ClassSelectDeps): ClassSelectScreen
       text.append(el('span', 'sw-card-name', card.shortName), el('span', 'sw-card-role', card.role));
       cardButton.append(face, text);
       cardButton.addEventListener('click', () => {
+        deps.sounds.click(); // выбор карточки — навигация, не подтверждение
         deps.select(index);
         syncRail();
       });
@@ -144,10 +149,16 @@ export function buildClassSelectScreen(deps: ClassSelectDeps): ClassSelectScreen
 
   const confirmButton = el('button', 'sw-btn sw-btn-primary', 'Подтвердить');
   confirmButton.type = 'button';
-  confirmButton.addEventListener('click', () => deps.confirm());
+  confirmButton.addEventListener('click', () => {
+    deps.sounds.confirm(); // «Подтвердить» — подтверждение действия (§ audio/api)
+    deps.confirm();
+  });
   const backButton = el('button', 'sw-btn sw-btn-secondary', 'Назад');
   backButton.type = 'button';
-  backButton.addEventListener('click', () => deps.back());
+  backButton.addEventListener('click', () => {
+    deps.sounds.click();
+    deps.back();
+  });
   const detailFoot = el('div', 'sw-detail-foot');
   detailFoot.append(confirmButton, backButton);
 

@@ -12,6 +12,7 @@ import { TICKS_PER_SEC, TIMER } from '../sim/data/stats';
 import type { ClassCard } from './class-cards';
 import { controlsList } from './controls';
 import { el } from './dom';
+import { attachHoverSounds, denyOnBlockedPointer, type UiSounds } from './sounds';
 
 export interface BriefingScreen {
   readonly root: HTMLElement;
@@ -27,6 +28,8 @@ export interface BriefingDeps {
   back(): void;
   /** «Вход в пузырь»: игрок подтвердил — интеграция стартует Рейд. */
   raid(): void;
+  /** Звук кнопок и отказа на заблокированном «Входе в пузырь» (SUMWOLF-12). */
+  sounds: UiSounds;
 }
 
 /** Длительность Рейда из баланса [К] (Т-1): «12:00». */
@@ -47,6 +50,7 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
   panel.append(headRow);
 
   const body = el('div', 'sw-brief-body');
+  attachHoverSounds(root, deps.sounds);
 
   /** Строка брифинга: подпись слева, значение справа (§4.6). */
   function rowValue(label: string): HTMLElement {
@@ -76,13 +80,21 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
   const enterButton = el('button', 'sw-btn sw-btn-primary', 'Вход в пузырь');
   enterButton.type = 'button';
   enterButton.disabled = true;
-  enterButton.addEventListener('click', () => deps.raid());
+  enterButton.addEventListener('click', () => {
+    deps.sounds.confirm(); // «Вход в пузырь» — подтверждение действия
+    deps.raid();
+  });
   const chooseButton = el('button', 'sw-btn sw-btn-secondary', 'К выбору');
   chooseButton.type = 'button';
-  chooseButton.addEventListener('click', () => deps.back());
+  chooseButton.addEventListener('click', () => {
+    deps.sounds.click();
+    deps.back();
+  });
 
   const foot = el('div', 'sw-brief-foot');
   foot.append(enterButton, chooseButton);
+  // Попытка нажать заблокированный «Вход в пузырь» — uiDeny (SUMWOLF-12).
+  denyOnBlockedPointer(foot, () => enterButton, deps.sounds);
 
   panel.append(body, el('div', 'sw-sep'), foot);
   root.append(panel);

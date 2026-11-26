@@ -20,6 +20,7 @@
  */
 import type { ClassCard } from './class-cards';
 import { el } from './dom';
+import { attachHoverSounds, denyOnBlockedPointer, type UiSounds } from './sounds';
 import type { OutcomeAction, OutcomeData } from './types';
 
 export interface OutcomeScreen {
@@ -33,6 +34,8 @@ export interface OutcomeScreen {
 
 export interface OutcomeHandlers {
   onAction(action: OutcomeAction): void;
+  /** Звук кнопок и отказа на неподключённой основной (SUMWOLF-12). */
+  sounds: UiSounds;
 }
 
 export function buildDeathScreen(cards: readonly ClassCard[], handlers: OutcomeHandlers): OutcomeScreen {
@@ -57,6 +60,7 @@ export function buildFailScreen(cards: readonly ClassCard[], handlers: OutcomeHa
 export function buildSummaryScreen(cards: readonly ClassCard[], handlers: OutcomeHandlers): OutcomeScreen {
   const root = el('section', 'sw-screen sw-outcome sw-summary');
   root.setAttribute('aria-label', 'Отчёт о Рейде');
+  attachHoverSounds(root, handlers.sounds);
 
   const panel = el('div', 'sw-panel sw-bevel-out sw-report');
   const head = el('div', 'sw-panel-head');
@@ -76,10 +80,11 @@ export function buildSummaryScreen(cards: readonly ClassCard[], handlers: Outcom
   const stamp = el('p', 'sw-stamp', 'Рейд выполнен');
   body.append(stamp);
 
-  const primary = outcomeButton('Новый Рейд', 'sw-btn-primary', handlers, 'retry');
-  const menu = outcomeButton('В меню', 'sw-btn-secondary', handlers, 'menu');
+  const primary = outcomeButton('Новый Рейд', 'sw-btn-primary', handlers, 'retry', 'confirm');
+  const menu = outcomeButton('В меню', 'sw-btn-secondary', handlers, 'menu', 'click');
   const foot = el('div', 'sw-panel-foot');
   foot.append(primary, menu);
+  denyOnBlockedPointer(foot, () => primary, handlers.sounds);
   panel.append(head, body, foot);
   root.append(panel);
 
@@ -111,6 +116,7 @@ function buildFailureLike(
 ): OutcomeScreen {
   const root = el('section', spec.rootClass);
   root.setAttribute('aria-label', spec.title);
+  attachHoverSounds(root, handlers.sounds);
 
   if (spec.dither === true) {
     // Статичный дизер Пелены по краям: тот же приём меню без анимации (§4.10).
@@ -133,10 +139,11 @@ function buildFailureLike(
   };
   col.append(rows);
 
-  const primary = outcomeButton(spec.primaryLabel, 'sw-btn-primary', handlers, 'retry');
-  const menu = outcomeButton('В меню', 'sw-btn-secondary', handlers, 'menu');
+  const primary = outcomeButton(spec.primaryLabel, 'sw-btn-primary', handlers, 'retry', 'confirm');
+  const menu = outcomeButton('В меню', 'sw-btn-secondary', handlers, 'menu', 'click');
   const foot = el('div', 'sw-outcome-foot');
   foot.append(primary, menu);
+  denyOnBlockedPointer(foot, () => primary, handlers.sounds);
   col.append(foot);
   root.append(col);
 
@@ -176,11 +183,15 @@ function outcomeButton(
   variant: string,
   handlers: OutcomeHandlers,
   action: OutcomeAction,
+  sound: 'click' | 'confirm',
 ): HTMLButtonElement {
   const button = el('button', `sw-btn ${variant}`, label);
   button.type = 'button';
   button.disabled = true; // пока точка сборки не подтвердила обработку
-  button.addEventListener('click', () => handlers.onAction(action));
+  button.addEventListener('click', () => {
+    handlers.sounds[sound]();
+    handlers.onAction(action);
+  });
   return button;
 }
 
