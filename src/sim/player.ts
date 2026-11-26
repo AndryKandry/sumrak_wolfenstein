@@ -52,6 +52,8 @@ export interface PlayerState extends Body {
   angle: number;
   moveIntent: IntentDir;
   turnIntent: IntentDir;
+  /** Сумма приращений AngleDeltaCmd за тик (mouse-look): входит в угол шагом и обнуляется. */
+  angleDelta: number;
   readonly classId: string;
   hp: number;
   readonly maxHp: number;
@@ -91,6 +93,7 @@ export function createPlayer(spawn: RaidPlayerSpawn, classId: string = ''): Play
     angle: spawn.angle,
     moveIntent: 0,
     turnIntent: 0,
+    angleDelta: 0,
     classId,
     hp: maxHp,
     maxHp,
@@ -105,13 +108,14 @@ export function createPlayer(spawn: RaidPlayerSpawn, classId: string = ''): Play
 }
 
 /**
- * Тик оперативника: поворот, движение,
+ * Тик оперативника: поворот (клавиши и mouse-look одним шагом), движение,
  * подборы, Точка эвакуации. Скорость шага за тик меньше радиуса тела (И-3b),
  * поэтому slide() проверяет только цель шага.
  */
 export function stepPlayer(s: SimState): void {
   const p = s.player;
-  p.angle += p.turnIntent * PLAYER.turnSpeedRadPerSec * TICK_SEC;
+  p.angle += p.turnIntent * PLAYER.turnSpeedRadPerSec * TICK_SEC + p.angleDelta;
+  p.angleDelta = 0;
   if (p.moveIntent !== 0) {
     const dist = p.moveIntent * PLAYER.moveSpeedPerSec * TICK_SEC;
     slide(p, Math.cos(p.angle) * dist, Math.sin(p.angle) * dist, s.map, s.solids, s.doors);

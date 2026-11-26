@@ -2,7 +2,7 @@
  * Детерминированная симуляция (ADR-0002): fixed timestep 60 Гц, независимая
  * от rAF. В src/sim ЗАПРЕЩЕНЫ Math.random(), Date.now(), обращение к DOM —
  * случайность только через makeRng(сид) из ./rng: сид Рейда задаёт сдвиги фаз
- * анимаций, патруль и разброс врагов.
+ * анимаций, патруль, разброс врагов и оперативника и боль.
  *
  * Команды входят через интерфейс CommandSink (контракт net): Sim — терминальное
  * звено, apply() кладёт команду в очередь, применение — на границе тика в
@@ -11,13 +11,15 @@
  *
  * Порядок тика фиксирован, от него зависит детерминизм (stepSim):
  *  1. команды → намерения и разовые действия оперативника;
- *  2. оперативник: поворот, шаг, пропуска, Точка эвакуации;
- *  3. двери, логово (куклы и Кукловод — boss.ts);
- *  4. сущности по возрастанию id: решение ИИ (ai.ts), шаг, атака, анимация;
- *  5. счёт тика, окно событий, исход Рейда.
+ *  2. оперативник: поворот, шаг, подборы, Точка эвакуации;
+ *  3. оружие: перезарядка, выстрел, снаряды (weapons.ts) — луч уходит из
+ *     позиции и под углом этого тика, раньше шага врагов;
+ *  4. двери, логово (куклы и Кукловод — boss.ts);
+ *  5. сущности по возрастанию id: решение ИИ (ai.ts), шаг, атака, анимация;
+ *  6. счёт тика, окно событий, исход Рейда.
  *
  * СТРОЕНИЕ. Ядро — функциональное: состояние (state.ts, SimState) и системы над
- * ним (ai.ts, boss.ts, combat.ts, player.ts, arsenal.ts). Класс Sim — оболочка: очередь команд, аккумулятор времени,
+ * ним (ai.ts, boss.ts, combat.ts, player.ts, weapons.ts, arsenal.ts). Класс Sim — оболочка: очередь команд, аккумулятор времени,
  * снапшот. Смоуки работают с ядром напрямую.
  *
  * Исход Рейда (A-4) замораживает мир: с тика, когда он наступил, команды не
@@ -37,7 +39,7 @@ import { isSolidBody } from './entities';
 import { stepEnemy } from './ai';
 import { stepPuppets } from './boss';
 import { stepPlayer, useDoor } from './player';
-import { cycleWeapon, selectSlot } from './arsenal';
+import { applyFire, applySelect, applySwitch, applyTrigger, stepWeapons } from './weapons';
 import { createSimState, snapshotOf, type SimState } from './state';
 
 /** Частота тиков симуляции — из листового модуля tick.ts (A-7); здесь только переэкспорт. */
@@ -58,6 +60,7 @@ export function stepSim(s: SimState, commands: readonly Command[]): void {
 
   syncSolids(s);
   stepPlayer(s);
+  stepWeapons(s);
   s.doors.step(s.tick);
   stepPuppets(s);
   for (const e of s.entities) {
@@ -91,13 +94,23 @@ function applyCommand(s: SimState, cmd: Command): void {
       useDoor(s);
       break;
     case 'switch':
-      cycleWeapon(s.player.arsenal, s.tick);
+      applySwitch(s);
       break;
     case 'select':
-      selectSlot(s.player.arsenal, cmd.slot, s.tick);
+      applySelect(s, cmd.slot);
+      break;
+    case 'trigger':
+      applyTrigger(s, cmd.held === true);
+      break;
+    case 'fire':
+      applyFire(s);
+      break;
+    case 'angleDelta':
+      // Mouse-look складывается с поворотом клавишами на том же тике (player.ts).
+      if (Number.isFinite(cmd.delta)) s.player.angleDelta += cmd.delta;
       break;
     default:
-      // trigger, fire, scheme, special, angleDelta — системы SUMWOLF-5/6.
+      // special и scheme — способность класса и Схемы Персея, SUMWOLF-6.
       break;
   }
 }
