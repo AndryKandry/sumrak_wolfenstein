@@ -14,11 +14,17 @@ export function runSlotSwapProbe(R, m) {
   const raidMap = createRaidMap();
 
   const item = (itemId, x, y) => ({ kind: 'item', x, y, spriteKey: `item:${itemId}`, itemId });
+  // Спавны 5 стволов на полу (SUMWOLF-67/5, авторская карта) из базы убраны:
+  // пробе нужен контролируемый пол — находки задаёт фикстура EXTRA, а поиск
+  // предмета по itemId (onFloor/floorWeapons) берёт ПЕРВУЮ сущность в списке.
+  const baseSpawns = raidMap.spawns.filter(
+    (sp) => !(sp.kind === 'item' && typeof sp.itemId === 'string' && WEAPONS[sp.itemId] !== undefined),
+  );
   // Тамбур авторской карты: коридор y = 1 и проход x = 9..13 при y = 2..4. Клетки
   // через одну — в 1,0 кл, дальше радиуса подбора 0,6; (12,5; 4,2) — вне радиуса.
   const P = { persival: [10.5, 2.5], rukh: [12.5, 2.5], away: [12.5, 4.2], knife: [9.5, 1.5], east: [12.5, 1.5] };
   const EXTRA = [item('persival', ...P.persival), item('rukh', ...P.rukh)];
-  const raidWith = (spawns) => ({ ...raidMap, spawns: [...raidMap.spawns, ...spawns] });
+  const raidWith = (spawns) => ({ ...raidMap, spawns: [...baseSpawns, ...spawns] });
 
   /** Рейд без рядовых: куклы и Кукловод живы, но далеко (логово) — исход не наступает. */
   const fresh = (cls = 'scout', spawns = EXTRA, seed = 7) => {
