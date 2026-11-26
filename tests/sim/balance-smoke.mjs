@@ -10,7 +10,7 @@
  *
  * Проверка Т-0 держит единственный инвариант, связывающий два источника
  * частоты: TICK_HZ (src/sim/tick.ts) === TICKS_PER_SEC (src/sim/data/stats.ts).
- * Всего проверок 56: 55 из §8 [К]-спеки (ID/Т/И/О/П/В/Э) + Т-0.
+ * Всего проверок 57: 56 из §8 [К]-спеки (ID/Т/И/О/П/В/Э) + Т-0.
  */
 import { readFileSync } from 'node:fs';
 import { TICKS_PER_SEC, TIMER, PLAYER, COMBAT, AMMO, WEAPONS, PERSEUS, PERSEUS_SCHEMES, CLASSES, CLASS_LOADOUT,
@@ -176,18 +176,44 @@ function autoFire(s) { // непрерывная стрельба с автом�
     if (ready && mag <= 0) { rel = s.reloadTicks; mag = s.magazine; }
     if (ready && rel <= 0) {
       heat += s.heatUnits; fired++; rest = 0;
-      if (heat >= PERSEUS.heatMaxUnits) return { safe: fired - 1, at: sec(t) };
+      if (heat >= PERSEUS.heatMaxUnits) return { safe: fired - 1, at: sec(t), H: heat };
       cd = s.cooldownTicks; mag--;
     }
     if (cd > 0) cd--; if (rel > 0) { rel--; rest = 0; } rest++; t++;
   }
-  return { safe: Infinity, at: Infinity };
+  return { safe: Infinity, at: Infinity, H: Infinity };
 }
 const af = Object.fromEntries(Object.entries(PERSEUS_SCHEMES).map(([k, s]) => [k, autoFire(s)]));
 ok('П-2', af.stream.safe === 39 && af.arc.safe === 8 && af.bolt.safe === 4 && af.ball.safe === 2, `безопасных выстрелов при непрерывной стрельбе (Отказ на следующем): ${Object.entries(af).map(([k, v]) => `${k} ${v.safe} (Отказ на ${v.safe + 1}-м, через ${v.at.toFixed(1)} с)`).join('; ')}; «Болт»: Отказ на 5-м = каноническое матожидание ~5 выстрелов`);
-const coolEvents = Math.ceil((PERSEUS.heatMaxUnits - PERSEUS.heatReleaseUnits + 1) / PERSEUS.coolUnits); // шагов охлаждения до снятия Отказа
-const failSec = sec(PERSEUS.coolDelayTicks + coolEvents * PERSEUS.coolIntervalTicks);
-ok('П-3', failSec <= 3, `Отказ: ${failSec.toFixed(2)} с (покой ${sec(PERSEUS.coolDelayTicks).toFixed(1)} с + ${coolEvents} шагов охлаждения по ${PERSEUS.coolUnits} ед. раз в ${PERSEUS.coolIntervalTicks} тика — до < 15 %)`);
+// ── точная модель Отказа (§4.5, SUMWOLF-62): покой coolDelayTicks + шаги
+// охлаждения по coolUnits раз в coolIntervalTicks, первый шаг — на 60-м тике
+// покоя, снятие приходится на тик шага. Шагов ⌈(H + 1 − heatReleaseUnits) / coolUnits⌉,
+// где H — Перегрев выстрела-Отказа: Отказ наступает на выстреле, достигшем
+// максимума, и H заходит за него на остаток шага Схемы. Формула v1
+// «60 + 35 × 3 = 165 тиков = 2,75 с» считала 35 интервалов вместо 34 и верна
+// только для H = 200.
+const coolSteps = (H) => Math.ceil((H + 1 - PERSEUS.heatReleaseUnits) / PERSEUS.coolUnits);
+const failTicks = (H) => PERSEUS.coolDelayTicks + (coolSteps(H) - 1) * PERSEUS.coolIntervalTicks;
+ok('П-3', failTicks(200) === 162 && sec(failTicks(200)) === 2.7
+  && af.stream.H === 200 && failTicks(af.stream.H) === 162
+  && af.arc.H === 216 && failTicks(af.arc.H) === 171
+  && af.bolt.H === 200 && failTicks(af.bolt.H) === 162
+  && af.ball.H === 220 && failTicks(af.ball.H) === 174,
+  `Отказ — точная модель §4.5: покой ${sec(PERSEUS.coolDelayTicks).toFixed(1)} с + шаги охлаждения по ${PERSEUS.coolUnits} ед. раз в ${PERSEUS.coolIntervalTicks} тика (первый — на 60-м тике покоя), шагов ⌈(H + 1 − ${PERSEUS.heatReleaseUnits}) / ${PERSEUS.coolUnits}⌉ по Перегреву H выстрела-Отказа; H = 200 → ${failTicks(200)} тика = ${sec(failTicks(200)).toFixed(2)} с; непрерывным огнём: ${Object.entries(af).map(([k, v]) => `${k} H ${v.H} → ${failTicks(v.H)}`).join(' / ')} тиков`);
+// Сверхмаксимальный Перегрев (§8, SUMWOLF-62): худшая дисциплина курка — пауза
+// в один шаг охлаждения перед выстрелом доводит Перегрев до «почти 200», и
+// Отказ заходит за максимум. §8 фиксирует потолок Отказа 192 тика (3,20 с) при
+// любом режиме огня и худшие дисциплины по таблице П-3: «Болт» H 235 → 183,
+// «Шар» H 250 → 192. H «Шара» — маркер потолка из спеки: в тиковой модели
+// «Шар» до H 250 не доходит (кулдаун 90 тиков снимает охлаждением 55 ед.,
+// достижимый максимум H 220 → 174) — SUMWOLF-70, решение [К].
+// «Поток» с пустой обоймой: при Отказе перезарядка не идёт — сначала снятие,
+// затем снаряжение обоймы: 162 + reloadTicks до первого выстрела.
+const WORST_H = { bolt: 235, ball: 250 }; // Перегрев выстрела-Отказа худшей дисциплины (§8, таблица П-3)
+ok('П-3b', failTicks(WORST_H.bolt) === 183 && sec(failTicks(WORST_H.bolt)) === 3.05
+  && failTicks(WORST_H.ball) === 192 && sec(failTicks(WORST_H.ball)) === 3.2
+  && failTicks(200) + PERSEUS_SCHEMES.stream.reloadTicks === 252 && sec(failTicks(200) + PERSEUS_SCHEMES.stream.reloadTicks) === 4.2,
+  `сверхмакс: «Болт» H ${WORST_H.bolt} → ${failTicks(WORST_H.bolt)} тика = ${sec(failTicks(WORST_H.bolt)).toFixed(2)} с; «Шар» H ${WORST_H.ball} (потолок) → ${failTicks(WORST_H.ball)} тика = ${sec(failTicks(WORST_H.ball)).toFixed(2)} с — дольше Отказа при любом режиме огня нет; «Поток» с пустой обоймой: снятие ${failTicks(200)} + перезарядка ${PERSEUS_SCHEMES.stream.reloadTicks} = ${failTicks(200) + PERSEUS_SCHEMES.stream.reloadTicks} тика = ${sec(failTicks(200) + PERSEUS_SCHEMES.stream.reloadTicks).toFixed(2)} с до первого выстрела`);
 const s80 = Object.fromEntries(Object.entries(PERSEUS_SCHEMES).map(([k, s]) => [k, heatSim(s, 120, 160, 40)]));
 ok('П-4', s80.stream.dps >= 50 && s80.arc.dps >= 35 && s80.bolt.dps >= 40 && s80.ball.dps >= 40 && s80.stream.dps < sus.persival, `устойчивый DPS (политика 80/20, 120 с): ${Object.entries(s80).map(([k, v]) => `${k} ${v.dps.toFixed(1)} (отказов ${v.fails})`).join('; ')}; «Дуга» ×3 цели ≈ ${(s80.arc.dps * 78 / 36).toFixed(0)}, «Шар» ×3 ≈ ${(s80.ball.dps * 242 / 110).toFixed(0)}; «Персиваль» ${sus.persival.toFixed(1)}`);
 ok('П-5', sec(PERSEUS.schemeSwitchTicks) === 1, `пересборка Схемы ${sec(PERSEUS.schemeSwitchTicks)} с`);
