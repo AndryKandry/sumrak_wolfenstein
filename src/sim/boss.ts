@@ -1,0 +1,270 @@
+/**
+ * Кукловод и куклы (SUMWOLF-10): волны, Щит рабов, канонный альт-килл.
+ *
+ * Канон — статьи «Кукловоды» (MCP `sumrak`, ст. 1697–1703):
+ *  - ст. 1699: хозяин видит глазами каждой куклы; чем больше разумов под
+ *    контролем, тем больше его сила; для порабощения нужен зрительный контакт;
+ *  - ст. 1700: рабы лежат и ожидают приказов, но «видящие» куклы опасны;
+ *  - ст. 1702: с гибелью хозяина рабы ОСТАЮТСЯ В СОСТОЯНИИ ОЖИДАНИЯ —
+ *    куклы не освобождаются (инвариант глоссария);
+ *  - ст. 1703: истребить все без исключения куклы — хозяин умирает в ту же
+ *    секунду; поэтому он держит одного-двух рабов вдали от боёв.
+ *
+ * Числа — [К] из data/stats.ts: PUPPETEER и PUPPET_WAVES (спека §6.2–6.3).
+ *
+ * ВОЛНЫ — активация заранее расставленных кукол (новые в бою не появляются):
+ *  - ante-room — оперативник на виду у куклы Предбанника («вошёл в предбанник»);
+ *  - wave-1   — на виду у куклы волны 1 («вошёл в зал») или первый урон
+ *    Кукловоду;
+ *  - wave-2   — в волне 1 осталось не более 1 живой куклы;
+ *  - wave-3   — HP Кукловода не выше PUPPETEER.lastWaveHpPct.
+ * Зоны в данных Рейда нет, и логово — одно помещение без дверей внутри, поэтому
+ * «вход в зону» читается как «кукла волны увидела оперативника»: это и есть
+ * приказ хозяина, который смотрит её глазами.
+ *
+ * Подъём — телеграф PUPPETEER.puppetRiseTicks, затем кукла активна.
+ * Одновременно активных (в подъёме и действующих) — не больше
+ * PUPPETEER.maxActivePuppets: приказанная волна ждёт свободного места.
+ *
+ * «Страхующие» куклы (insurance) в Щит рабов не входят — они далеко от хозяина,
+ * но держат его живым: альт-килл требует истребить и их.
+ *
+ * После гибели Кукловода: волны не активируются (PUPPETEER.wavesAfterDeath),
+ * активные куклы возвращаются в ожидание и остаются опасными — подходят на
+ * PUPPETEER.puppetRiseRadiusCells, и кукла поднимается.
+ */
+import type { EntityState } from './entities';
+import { createAiState, seesPlayerHimself } from './ai';
+import { startDormant, startRise } from './anim';
+import { PUPPETEER, PUPPET_WAVES } from './data/stats';
+import { killEnemy, type PuppeteerDeathCause } from './combat';
+import type { PuppetWaveId } from './entities';
+import type { SimState } from './state';
+
+/** Живая кукла — любого состояния, волны или «страхующая». */
+export function isLivePuppet(e: EntityState): boolean {
+  return e.kind === 'puppet' && !e.dead && !e.removed;
+}
+
+/** Живая кукла ЛОГОВА: в Щит рабов входят только они (ст. 1703 — «страхующие» далеко). */
+function isLairPuppet(e: EntityState): boolean {
+  return isLivePuppet(e) && !e.insurance;
+}
+
+/** Кукла активна: в подъёме или действует. */
+function isActivePuppet(e: EntityState): boolean {
+  return isLivePuppet(e) && e.puppetState !== 'dormant';
+}
+
+/** Число активных кукол — занятые места под потолком PUPPETEER.maxActivePuppets. */
+export function activePuppetCount(s: SimState): number {
+  let count = 0;
+  for (const e of s.entities) if (isActivePuppet(e)) count++;
+  return count;
+}
+
+/**
+ * Щит рабов, %: PUPPETEER.shieldPerPuppetPct за каждую живую куклу логова, до
+ * PUPPETEER.shieldMaxPct (ст. 1699). Читает combat.ts при уроне Кукловоду.
+ */
+export function slaveShieldPct(s: SimState): number {
+  let alive = 0;
+  for (const e of s.entities) if (isLairPuppet(e)) alive++;
+  return Math.min(PUPPETEER.shieldMaxPct, PUPPETEER.shieldPerPuppetPct * alive);
+}
+
+/** Кукла этой волны видит оперативника — «оперативник вошёл в зону волны». */
+function seenByWave(s: SimState, wave: PuppetWaveId): boolean {
+  for (const e of s.entities) {
+    if (!isLivePuppet(e) || e.wave !== wave) continue;
+    if (seesPlayerHimself(e, s)) return true;
+  }
+  return false;
+}
+
+/** Живых кукол волны (лежащие тоже живы). */
+function waveAlive(s: SimState, wave: PuppetWaveId): number {
+  let alive = 0;
+  for (const e of s.entities) if (isLivePuppet(e) && e.wave === wave) alive++;
+  return alive;
+}
+
+/** Условие активации волны — словами спеки §6.3, по id из PUPPET_WAVES. */
+function waveTriggered(s: SimState, wave: PuppetWaveId): boolean {
+  switch (wave) {
+    case 'ante-room':
+      return seenByWave(s, 'ante-room');
+    case 'wave-1':
+      return s.bossDamaged || seenByWave(s, 'wave-1');
+    case 'wave-2':
+      return waveAlive(s, 'wave-1') <= 1;
+    case 'wave-3': {
+      const boss = s.boss;
+      // Целыми: hp × 100 ≤ порог × maxHp, без дробей.
+      return boss !== null && !boss.dead && boss.hp * 100 <= PUPPETEER.lastWaveHpPct * boss.maxHp;
+    }
+  }
+}
+
+/** Начать подъём: телеграф, кукла насторожена и знает, куда идти. */
+function startPuppetRise(s: SimState, e: EntityState, knownX: number, knownY: number): void {
+  e.puppetState = 'rising';
+  e.alerted = true;
+  startRise(e, s.tick, PUPPETEER.puppetRiseTicks);
+  if (e.ai !== null) {
+    e.ai.knowsPlayer = true;
+    e.ai.knownX = knownX;
+    e.ai.knownY = knownY;
+  }
+}
+
+/** Подъём закончился: кукла активна и бежит туда, где видели оперативника. */
+function activatePuppet(s: SimState, e: EntityState): void {
+  const previous = e.ai;
+  const ai = createAiState();
+  // Реакция (до первого замаха) отсчитывается с активации.
+  ai.alertTick = s.tick;
+  const bossAi = s.boss !== null && !s.boss.dead ? s.boss.ai : null;
+  if (bossAi !== null && bossAi.knowsPlayer) {
+    // Хозяин смотрит глазами кукол — его позиция самая свежая.
+    ai.knowsPlayer = true;
+    ai.knownX = bossAi.knownX;
+    ai.knownY = bossAi.knownY;
+  } else if (previous !== null && previous.knowsPlayer) {
+    // Хозяина нет (или он ничего не видел): кукла идёт туда, где видела сама.
+    ai.knowsPlayer = true;
+    ai.knownX = previous.knownX;
+    ai.knownY = previous.knownY;
+  }
+  ai.mode = ai.knowsPlayer ? 'chase' : 'patrol';
+  e.ai = ai;
+  e.puppetState = 'active';
+}
+
+/** Вернуть куклу в ожидание — канон ст. 1702: рабы остаются ждать приказов. */
+function returnToDormant(s: SimState, e: EntityState): void {
+  e.puppetState = 'dormant';
+  e.alerted = false;
+  e.ai = createAiState();
+  startDormant(e, s.tick);
+}
+
+/**
+ * Тик логова. Вызывается до шага врагов: куклы, поднявшиеся на этом тике,
+ * действуют сразу, а их «глаза» передают хозяину позицию оперативника.
+ */
+export function stepPuppets(s: SimState): void {
+  const boss = s.boss;
+  const bossAi = boss !== null && !boss.dead ? boss.ai : null;
+
+  // 1. Глаза кукол (ст. 1699): хозяин видит оперативника, если его видит любая
+  //    кукла в радиусе связи alertRadiusCells. Сам хозяин добавляет свой взгляд
+  //    в своём шаге ИИ (ai.ts, linkedSight).
+  if (bossAi !== null && boss !== null && boss.enemy !== null) {
+    bossAi.linkedSight = false;
+    const link = boss.enemy.alertRadiusCells;
+    for (const e of s.entities) {
+      if (!isLivePuppet(e)) continue;
+      const dx = e.x - boss.x;
+      const dy = e.y - boss.y;
+      if (dx * dx + dy * dy > link * link) continue;
+      if (!seesPlayerHimself(e, s)) continue;
+      // Увидел — значит, знает, где оперативник: приказ волны пойдёт уже с
+      // этой позицией, не дожидаясь собственного шага ИИ хозяина.
+      bossAi.linkedSight = true;
+      bossAi.knowsPlayer = true;
+      bossAi.knownX = s.player.x;
+      bossAi.knownY = s.player.y;
+      break;
+    }
+  }
+
+  // 2. Подъём завершился — кукла активна.
+  for (const e of s.entities) {
+    if (!isLivePuppet(e) || e.puppetState !== 'rising') continue;
+    if (s.tick - e.animTick < PUPPETEER.puppetRiseTicks) continue;
+    activatePuppet(s, e);
+  }
+
+  // 3. Волны — только пока хозяин жив: после гибели приказов нет (ст. 1702).
+  if (!s.bossDead && boss !== null && !boss.dead) {
+    for (const wave of PUPPET_WAVES) {
+      if (!s.wavesOrdered.has(wave.id) && waveTriggered(s, wave.id)) s.wavesOrdered.add(wave.id);
+    }
+    // Приказанная волна поднимает кукол по порядку id, пока есть места.
+    // Куда вести куклу — знает хозяин (он смотрит глазами кукол); если позиция
+    // оперативника ему неизвестна, куклы собираются у него.
+    const orders = boss.ai;
+    const orderX = orders !== null && orders.knowsPlayer ? orders.knownX : boss.x;
+    const orderY = orders !== null && orders.knowsPlayer ? orders.knownY : boss.y;
+    for (const wave of PUPPET_WAVES) {
+      if (!s.wavesOrdered.has(wave.id)) continue;
+      for (const e of s.entities) {
+        if (!isLivePuppet(e) || e.wave !== wave.id || e.puppetState !== 'dormant') continue;
+        if (activePuppetCount(s) >= PUPPETEER.maxActivePuppets) break;
+        startPuppetRise(s, e, orderX, orderY);
+      }
+    }
+  }
+
+  // 4. Оперативник подошёл близко (DESIGN §8.4): встаёт любая кукла, и
+  //    «страхующая», и после гибели хозяина — кукла опасна и без приказов.
+  const near = PUPPETEER.puppetRiseRadiusCells;
+  for (const e of s.entities) {
+    if (!isLivePuppet(e) || e.puppetState !== 'dormant') continue;
+    const dx = s.player.x - e.x;
+    const dy = s.player.y - e.y;
+    if (dx * dx + dy * dy > near * near) continue;
+    if (!s.lineOfSightToPlayer(e.x, e.y)) continue;
+    if (activePuppetCount(s) >= PUPPETEER.maxActivePuppets) break;
+    startPuppetRise(s, e, s.player.x, s.player.y);
+  }
+}
+
+/**
+ * Хук combat.ts: враг получил урон и выжил.
+ *  - Кукловод: «первый урон» — триггер волны 1 (спека §6.3); он настораживается
+ *    и знает, откуда ударили.
+ *  - Кукла в ожидании, в которую попали, поднимается — если есть свободное место.
+ */
+export function onEnemyDamaged(s: SimState, target: EntityState): void {
+  if (target === s.boss) {
+    s.bossDamaged = true;
+    const ai = target.ai;
+    if (ai === null) return;
+    ai.knownX = s.player.x;
+    ai.knownY = s.player.y;
+    ai.knowsPlayer = true;
+    if (ai.mode === 'patrol') ai.alertTick = s.tick;
+    ai.mode = 'chase';
+    target.alerted = true;
+    return;
+  }
+  if (target.kind === 'puppet' && target.puppetState === 'dormant' && !target.dead) {
+    if (activePuppetCount(s) < PUPPETEER.maxActivePuppets) startPuppetRise(s, target, s.player.x, s.player.y);
+  }
+}
+
+/**
+ * Хук combat.ts: враг погиб.
+ *  - Кукловод: цель Рейда выполнена — Точка эвакуации открыта; куклы остаются
+ *    в ожидании (ст. 1702). Событие puppeteerKilled различает путь — урон или
+ *    истребление всех кукол.
+ *  - Последняя кукла: канон ст. 1703 — хозяин умирает В ТОТ ЖЕ ТИК, если ещё
+ *    жив. «Страхующие» считаются: все без исключения.
+ */
+export function onEnemyKilled(s: SimState, target: EntityState, cause: PuppeteerDeathCause): void {
+  if (target.kind === 'puppeteer') {
+    s.bossDead = true;
+    for (const e of s.entities) {
+      if (isActivePuppet(e)) returnToDormant(s, e);
+    }
+    s.events.emit(s.tick + 1, { kind: 'puppeteerKilled', cause });
+    return;
+  }
+  if (target.kind !== 'puppet' || !PUPPETEER.diesWhenAllPuppetsDead) return;
+  const boss = s.boss;
+  if (boss === null || boss.dead) return;
+  for (const e of s.entities) if (isLivePuppet(e)) return;
+  killEnemy(s, boss, 'allPuppetsDead');
+}
