@@ -14,12 +14,20 @@
  * своим токеном — без затемнения по глубине. Флаг приходит маской
  * Texture.fullbright; у текстуры без маски цикл прежний. Обрезка о стены по
  * z-буферу действует и на светящийся тексел: глаз не светится сквозь стену.
+ *
+ * Без аллокаций в цикле (SUMWOLF-28). Правило: через границу вызова не проходит
+ * ни одно число вне Smi — V8 боксит такое в HeapNumber, если вызов не инлайнен
+ * (Maglev не инлайнит большие функции). Поэтому drawSprite получает номер
+ * спрайта, а его глубину и обратный определитель камеры читает сам из полей
+ * рендера; дистанция уходит в затемнение записью (factorAt), а не аргументом;
+ * тексел затемняется как int32 (shadeInt32) и так же пишется в буфер:
+ * непрозрачный пиксель в int32 — отрицательное число, это Smi.
  */
 import type { Camera } from './camera';
-import { shadePixel, type Pixel } from './pixel';
+import { shadeInt32 } from './pixel';
 import type { Texture } from './texture';
 import type { FrameBuffer, Viewport } from './frame';
-import type { DistanceShading } from './shading';
+import type { DistanceSample, DistanceShading } from './shading';
 
 /** Спрайт в мире: враг, предмет, декор. */
 export interface EngineSprite {
@@ -55,6 +63,13 @@ export class SpriteRenderer {
   private order = new Int32Array(0);
   /** Глубина спрайта — расстояние до плоскости камеры, ключ сортировки. */
   private depth = new Float64Array(0);
+  /**
+   * Обратный определитель камеры текущего кадра. Лежит в поле, а не идёт
+   * аргументом в drawSprite: это double, на границе вызова он боксился бы.
+   */
+  private inverseDet = 0;
+  /** Дистанция текущего спрайта — для затемнения: запись, не аргумент (см. шапку). */
+  private readonly sample: DistanceSample = { dist: Number.NaN };
   private textures: Texture[] = [];
 
   constructor(focal: number, viewport: Viewport, missing: Texture) {
@@ -85,6 +100,7 @@ export class SpriteRenderer {
     // расстояние до плоскости камеры, вычисляется тем же произведением,
     // что и при отрисовке.
     const invDet = 1 / (camera.planeX * camera.dirY - camera.dirX * camera.planeY);
+    this.inverseDet = invDet;
     for (let i = 0; i < count; i++) {
       const s = sprites[i]!;
       depth[i] = (-camera.planeY * (s.x - camera.x) + camera.planeX * (s.y - camera.y)) * invDet;
@@ -105,7 +121,7 @@ export class SpriteRenderer {
 
     for (let k = 0; k < count; k++) {
       const index = order[k]!;
-      this.drawSprite(frame, camera, sprites[index]!, depth[index]!, zBuffer, shading, invDet);
+      this.drawSprite(frame, camera, sprites[index]!, index, zBuffer, shading);
     }
   }
 
@@ -116,15 +132,20 @@ export class SpriteRenderer {
     this.depth = new Float64Array(capacity);
   }
 
+  /**
+   * Один спрайт. Кроме объектов приходит только номер в списке: глубина
+   * берётся из depth по нему, определитель камеры — из поля (см. шапку).
+   */
   private drawSprite(
     frame: FrameBuffer,
     camera: Camera,
     sprite: EngineSprite,
-    depth: number,
+    index: number,
     zBuffer: Float32Array,
     shading: DistanceShading,
-    invDet: number,
   ): void {
+    const depth = this.depth[index]!;
+    const invDet = this.inverseDet;
     if (!(depth >= MIN_DEPTH)) return; // за спиной, вплотную или NaN
     // Боковое смещение в системе камеры.
     const sx = sprite.x - camera.x;
@@ -133,7 +154,9 @@ export class SpriteRenderer {
 
     const buf = frame.pixels;
     const width = frame.width;
-    const texture = this.textures[sprite.texture] ?? this.missing;
+    // Текстура по id; негодный id (нецелое, строка) и отсутствующий слот — заглушка-ошибка.
+    const id = sprite.texture;
+    const texture = Number.isInteger(id) ? (this.textures[id] ?? this.missing) : this.missing;
     const texW = texture.width;
     const texH = texture.height;
     const texels = texture.pixels;
@@ -157,7 +180,8 @@ export class SpriteRenderer {
 
     const stepX = texW / wpx;
     const stepY = texH / hpx;
-    const factor = shading.factor(depth);
+    this.sample.dist = depth;
+    const factor = shading.factorAt(this.sample);
     // Маска светящихся текселов есть только у текстур, где их пометил художник
     // (глаза кукол); «маски нет» решено на текстуру, в цикле проверки нет.
     const bright = texture.fullbright;
@@ -169,18 +193,20 @@ export class SpriteRenderer {
       let offset = y0 * width + x;
       if (bright === undefined) {
         for (let y = y0; y < y1; y++) {
-          const texel: Pixel = texels[Math.min(texH - 1, texY | 0) * texW + texX] ?? 0;
-          if (texel !== 0) buf[offset] = shadePixel(texel, factor);
+          // Тексел — как int32 (| 0): остаётся Smi, на границе вызова не боксится;
+          // 0 — прозрачный и в этом виде.
+          const texel = (texels[Math.min(texH - 1, texY | 0) * texW + texX] ?? 0) | 0;
+          if (texel !== 0) buf[offset] = shadeInt32(texel, factor);
           texY += stepY;
           offset += width;
         }
       } else {
         for (let y = y0; y < y1; y++) {
           const index = Math.min(texH - 1, texY | 0) * texW + texX;
-          const texel: Pixel = texels[index] ?? 0;
+          const texel = (texels[index] ?? 0) | 0;
           // Прозрачность — первой и сильнее флага; светящийся тексел — своим
           // токеном, без затемнения по глубине; прочие — как прежде.
-          if (texel !== 0) buf[offset] = bright[index] !== 0 ? texel : shadePixel(texel, factor);
+          if (texel !== 0) buf[offset] = bright[index] !== 0 ? texel : shadeInt32(texel, factor);
           texY += stepY;
           offset += width;
         }

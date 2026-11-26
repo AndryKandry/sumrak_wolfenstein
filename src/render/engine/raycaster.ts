@@ -93,8 +93,8 @@ export class Raycaster {
    * кадра и вьюпорт в нём не участвуют (ADR-0005 п. 4).
    */
   readonly focal: number;
-  /** Стиль последнего применённого кадра (копия: сборщик может менять свой объект). */
-  private styleValue!: RenderStyle;
+  /** Стиль последнего применённого кадра: замороженная копия (сборщик может менять свой объект). */
+  private styleValue!: Readonly<RenderStyle>;
   /** Затемнение для styleValue. */
   private shadingValue!: DistanceShading;
   /** Цвета строк для styleValue; пересоздаётся только при смене стиля. */
@@ -116,8 +116,8 @@ export class Raycaster {
     if (options.spriteTextures) this.sprites.setTextures(options.spriteTextures);
   }
 
-  /** Стиль последнего применённого кадра. */
-  get style(): RenderStyle {
+  /** Стиль последнего применённого кадра — замороженная копия: только чтение. */
+  get style(): Readonly<RenderStyle> {
     return this.styleValue;
   }
 
@@ -138,7 +138,10 @@ export class Raycaster {
       style.darkLevels,
       style.darkSideFactor,
     );
-    this.styleValue = { ...style };
+    // Копия заморожена: геттер style отдаёт её наружу, и мутация извне разошла бы
+    // стиль с производными (таблица ступеней, цвета строк), которые пересчитываются
+    // только при смене стиля через render().
+    this.styleValue = Object.freeze({ ...style });
     this.shadingValue = shading;
     this.planes = new PlaneRenderer(this.height, this.focal, this.viewport, this.styleValue, shading);
   }

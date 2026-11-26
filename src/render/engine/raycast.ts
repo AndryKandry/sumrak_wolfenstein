@@ -11,11 +11,38 @@
  * и выходит из ячейки позже плоскости. Стартовая ячейка луча — не исключение:
  * оперативник может стоять в ячейке двери, пока полотно не закрылось. Через
  * открытую часть двери (u < openness) луч проходит дальше.
+ *
+ * Без аллокаций в цикле (SUMWOLF-28). V8 боксит число в HeapNumber, когда оно
+ * пересекает границу НЕинлайненного вызова и не влезает в Smi: дробный double
+ * и Uint32 старше 2^30. Инлайнинг — решение V8 (Maglev не инлайнит функции
+ * больше лимита байткодов), поэтому горячий путь от него не зависит: начало и
+ * направление луча лежат в записи Ray, обход — одна функция без вспомогательных
+ * вызовов с числовыми аргументами. Спрос с мира — только cellAt(x, y) и
+ * doorAt(x, y) с целыми аргументами. Вторая ловушка Maglev — двойная перемычка
+ * цикла (tExit): см. у двери, «выход из ячейки».
  */
-import type { Door, EngineWorld } from './world';
+import type { EngineWorld } from './world';
 
 /** Лимит шагов DDA: карта вне стен (незамкнутая) не должна зациклить луч. */
 const MAX_DDA_STEPS = 512;
+
+/** Луч: начало (x, y) и направление (dx, dy), единичный или нет. Переиспользуемая запись. */
+export interface Ray {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+}
+
+/**
+ * Свежий луч; переиспользуется рендером без аллокаций. Без аргументов луч не
+ * задан: NaN во всех полях, а не нули — (0, 0) это вполне легальная точка карты.
+ * NaN ещё и делает поля double с рождения: запись с целыми полями при первой
+ * записи дроби меняет карту, а V8 за этим следит дезоптимизациями.
+ */
+export function createRay(x = Number.NaN, y = Number.NaN, dx = Number.NaN, dy = Number.NaN): Ray {
+  return { x, y, dx, dy };
+}
 
 export interface RayHit {
   /** Есть ли пересечение (false — луч ушёл за лимит шагов). */
@@ -61,6 +88,10 @@ export function createRayHit(): RayHit {
  * Бросить луч из (px, py) в направлении (dx, dy) (единичный или нет — не важно:
  * дистанция считается в длинах луча). Результат пишется в `out`.
  * Возвращает out.hit.
+ *
+ * Удобная запись для тестов и редких вызовов. Горячий цикл рендера пользуется
+ * traceRay со своей записью Ray: четыре числа-аргумента этой формы на каждом
+ * столбце V8 боксит в HeapNumber, если вызов не инлайнен (см. шапку файла).
  */
 export function castRay(
   world: EngineWorld,
@@ -70,8 +101,45 @@ export function castRay(
   dy: number,
   out: RayHit,
 ): boolean {
-  let mapX = Math.floor(px);
-  let mapY = Math.floor(py);
+  // Луч-заготовка модуля: числа складываются сюда, чтобы не идти аргументами.
+  // Вызов не вкладывается сам в себя (мир лучей не бросает), поток один.
+  SCRATCH_RAY.x = px;
+  SCRATCH_RAY.y = py;
+  SCRATCH_RAY.dx = dx;
+  SCRATCH_RAY.dy = dy;
+  return traceRay(world, SCRATCH_RAY, out);
+}
+
+const SCRATCH_RAY: Ray = createRay();
+
+/**
+ * Бросить луч из записи `ray`; результат — в `out`. Возвращает out.hit.
+ *
+ * Обход идёт по ячейкам, начиная со стартовой. В каждой: сначала стена (луч
+ * входит в ячейку через её грань — это ближе любой плоскости внутри), затем
+ * плоскость двери. Стартовая ячейка — первая итерация: стены в ней нет (луч
+ * начинается внутри), плоскость двери — есть.
+ */
+export function traceRay(world: EngineWorld, ray: Ray, out: RayHit): boolean {
+  const px = ray.x;
+  const py = ray.y;
+  const dx = ray.dx;
+  const dy = ray.dy;
+
+  // Стартовая ячейка. Начало — не число (луч не задан: createRay() без
+  // аргументов) — ни одна ячейка ему не отвечает: попадания нет сразу, а не
+  // после лимита шагов (NaN | 0 дал бы 0, поэтому проверка до приведения).
+  const cellX0 = Math.floor(px);
+  const cellY0 = Math.floor(py);
+  if (cellX0 !== cellX0 || cellY0 !== cellY0) {
+    out.hit = false;
+    out.steps = MAX_DDA_STEPS;
+    return false;
+  }
+  // Координаты ячеек — целые и держатся как int32: на границе вызова cellAt /
+  // doorAt это гарантированный Smi.
+  let mapX = cellX0 | 0;
+  let mapY = cellY0 | 0;
 
   // Дистанция вдоль луча от одной границы сетки до следующей по каждой оси.
   // 1/0 = Infinity: луч, параллельный оси, никогда не пересечёт её границы.
@@ -98,20 +166,75 @@ export function castRay(
     sideY = (mapY + 1 - py) * deltaY;
   }
 
-  // Стартовая ячейка: луч входит в неё в точке камеры (tEnter = 0) и уходит
-  // через ближайшую границу. Плоскость двери — в половине шага до следующей
-  // границы её оси; знак показывает, впереди она или уже позади камеры.
-  const startDoor = world.doorAt(mapX, mapY);
-  if (startDoor !== null) {
-    const tPlane = startDoor.axis === 'x' ? sideX - deltaX * 0.5 : sideY - deltaY * 0.5;
-    if (crossDoor(out, startDoor, mapX, mapY, px, py, dx, dy, tPlane, 0, Math.min(sideX, sideY), 0)) {
-      return true;
-    }
-  }
+  // Текущая ячейка: луч входит в неё на дистанции tEnter (стартовая — в точке
+  // камеры, tEnter = 0). Выход из ячейки до двери не нужен: он считается на месте,
+  // из sideX / sideY (см. ниже, «выход из ячейки»).
+  let tEnter = 0;
+  // Сторона грани, через которую луч вошёл в текущую ячейку.
+  let side: 0 | 1 = 0;
 
-  for (let steps = 1; steps <= MAX_DDA_STEPS; steps++) {
+  for (let steps = 0; ; steps++) {
+    if (steps > 0) {
+      // Стена: луч вошёл в ячейку через её грань — это ближе любой плоскости внутри.
+      const texture = world.cellAt(mapX, mapY);
+      // Стена — любая непустая ячейка. Id текстуры может быть и негодным
+      // (нецелое, отрицательное, строка): стена от этого не исчезает, а в кадр
+      // она попадает заглушкой-ошибкой — таблица текстур ищется по целому id.
+      if (texture !== 0) {
+        // Координата вдоль грани — точка, где луч вошёл в ячейку.
+        const w = side === 0 ? py + tEnter * dy : px + tEnter * dx;
+        const u = w - Math.floor(w);
+        // С обратной стороны стена видна зеркально.
+        const flip = side === 0 ? dx < 0 : dy > 0;
+        out.hit = true;
+        out.dist = tEnter;
+        out.side = side;
+        out.cellX = mapX;
+        out.cellY = mapY;
+        out.texture = texture;
+        out.isDoor = false;
+        out.along = flip ? 1 - u : u;
+        out.steps = steps;
+        return true;
+      }
+    }
+    const door = world.doorAt(mapX, mapY);
+    if (door !== null) {
+      // Плоскость двери в середине ячейки: в половине шага до следующей границы её оси.
+      const alongX = door.axis === 'x';
+      const tPlane = alongX ? sideX - deltaX * 0.5 : sideY - deltaY * 0.5;
+      // Выход из ячейки — ближайшая из следующих границ. Считается здесь, а не
+      // носится через итерации: double-перемычка цикла, чьё единственное
+      // употребление — сравнение после вызова doorAt, остаётся у V8 в тегированном
+      // виде, и каждая итерация боксила бы её в HeapNumber (SUMWOLF-28).
+      const tExit = sideX < sideY ? sideX : sideY;
+      // Пересечение засчитывается, только если плоскость лежит внутри отрезка луча
+      // в этой ячейке: позже входа и раньше выхода. Выход — ближайшая граница:
+      // до границы СВОЕЙ оси плоскость всегда ближе (половина шага), поэтому
+      // проверка по минимуму равносильна проверке по чужой оси.
+      // NaN (луч параллелен плоскости) сравнением отсекается сам собой.
+      if (tPlane > tEnter && tPlane < tExit) {
+        const w = alongX ? py + tPlane * dy : px + tPlane * dx;
+        const u = w - Math.floor(w); // 0..1 вдоль оси ячейки; полотно занимает [openness, 1]
+        if (u >= door.openness) {
+          // С обратной стороны полотно видно зеркально. Текстура приклеена к материалу:
+          // точка полотна (u − openness) держит свой тексель при любом прогрессе открытия.
+          const flip = alongX ? dx < 0 : dy > 0;
+          out.hit = true;
+          out.dist = tPlane;
+          out.side = alongX ? 0 : 1;
+          out.cellX = mapX;
+          out.cellY = mapY;
+          out.texture = door.texture;
+          out.isDoor = true;
+          out.along = flip ? 1 + door.openness - u : u - door.openness;
+          out.steps = steps;
+          return true;
+        }
+      }
+    }
+    if (steps >= MAX_DDA_STEPS) break;
     // Шаг к ближайшей границе сетки.
-    let side: 0 | 1;
     if (sideX < sideY) {
       mapX += stepX;
       sideX += deltaX;
@@ -121,97 +244,12 @@ export function castRay(
       sideY += deltaY;
       side = 1;
     }
-    // Здесь sideX/sideY — дистанция до СЛЕДУЮЩЕЙ границы; до предыдущей
-    // границы (вход в ячейку) — минус один шаг.
-
-    const texture = world.cellAt(mapX, mapY);
-    if (texture > 0) {
-      const dist = side === 0 ? sideX - deltaX : sideY - deltaY;
-      return finish(out, true, dist, side, mapX, mapY, texture, false, wallAlong(px, py, dx, dy, dist, side), steps);
-    }
-
-    const door = world.doorAt(mapX, mapY);
-    if (door !== null) {
-      const tEnter = side === 0 ? sideX - deltaX : sideY - deltaY; // вход в ячейку
-      const tPlane = door.axis === 'x' ? sideX - deltaX * 0.5 : sideY - deltaY * 0.5; // плоскость в середине
-      const tExit = door.axis === 'x' ? sideY : sideX; // выход из ячейки через боковую грань
-      if (crossDoor(out, door, mapX, mapY, px, py, dx, dy, tPlane, tEnter, tExit, steps)) return true;
-    }
+    // Здесь sideX/sideY — дистанция до СЛЕДУЮЩЕЙ границы; вход в ячейку, где
+    // луч теперь, — на шаг раньше (tEnter), выход — ближайшая из них (tExit).
+    tEnter = side === 0 ? sideX - deltaX : sideY - deltaY;
   }
 
   out.hit = false;
   out.steps = MAX_DDA_STEPS;
   return false;
-}
-
-/**
- * Пересечение луча с плоскостью двери в её ячейке; при попадании заполняет
- * out и возвращает true. tEnter и tExit — дистанции входа луча в ячейку и
- * выхода из неё: плоскость засчитывается только внутри этого отрезка.
- */
-function crossDoor(
-  out: RayHit,
-  door: Door,
-  cellX: number,
-  cellY: number,
-  px: number,
-  py: number,
-  dx: number,
-  dy: number,
-  tPlane: number,
-  tEnter: number,
-  tExit: number,
-  steps: number,
-): boolean {
-  if (!(tPlane > tEnter && tPlane < tExit)) return false; // в т.ч. NaN: луч параллелен плоскости
-  const alongX = door.axis === 'x';
-  const w = alongX ? py + tPlane * dy : px + tPlane * dx;
-  const u = w - Math.floor(w); // 0..1 вдоль оси ячейки; полотно занимает [openness, 1]
-  if (u < door.openness) return false; // открытая часть — проём, луч проходит
-  // С обратной стороны полотно видно зеркально. Текстура приклеена к материалу:
-  // точка полотна (u − openness) держит свой тексель при любом прогрессе открытия.
-  const flip = alongX ? dx < 0 : dy > 0;
-  const along = flip ? 1 + door.openness - u : u - door.openness;
-  out.hit = true;
-  out.dist = tPlane;
-  out.side = alongX ? 0 : 1;
-  out.cellX = cellX;
-  out.cellY = cellY;
-  out.texture = door.texture;
-  out.isDoor = true;
-  out.along = along;
-  out.steps = steps;
-  return true;
-}
-
-/** Координата вдоль стены с учётом стороны обзора. */
-function wallAlong(px: number, py: number, dx: number, dy: number, dist: number, side: 0 | 1): number {
-  const w = side === 0 ? py + dist * dy : px + dist * dx;
-  const u = w - Math.floor(w);
-  const flip = side === 0 ? dx < 0 : dy > 0;
-  return flip ? 1 - u : u;
-}
-
-function finish(
-  out: RayHit,
-  hit: boolean,
-  dist: number,
-  side: 0 | 1,
-  cellX: number,
-  cellY: number,
-  texture: number,
-  isDoor: boolean,
-  along: number,
-  steps: number,
-): boolean {
-  out.hit = hit;
-  out.dist = dist;
-  out.side = side;
-  out.cellX = cellX;
-  out.cellY = cellY;
-  out.texture = texture;
-  out.isDoor = isDoor;
-  out.along = along;
-  out.steps = steps;
-  return hit;
 }

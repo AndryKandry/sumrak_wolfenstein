@@ -8,7 +8,7 @@
  * Данные:      EngineWorld / GridMap / Door (world.ts), Texture (texture.ts),
  *              EngineSprite (sprites.ts), SpriteTable (sprite-table.ts),
  *              RenderStyle (style.ts), Glyph / GlyphAtlas (text.ts).
- * Геометрия:   Camera (camera.ts), castRay (raycast.ts).
+ * Геометрия:   Camera (camera.ts), castRay / traceRay (raycast.ts).
  * Кадр:        FrameBuffer (frame.ts), Viewport — прямоугольник 3D-вида в кадре
  *              (frame.ts, ADR-0005), Raycaster (raycaster.ts).
  * Текст:       drawText / drawGlyph / measureText (text.ts).
@@ -18,11 +18,12 @@
 export { FOV_DEG, CAMERA_PLANE, projectionFocal, Camera } from './camera';
 export { VIEW_W, VIEW_H, FrameBuffer } from './frame';
 export type { Viewport } from './frame';
-export { shadePixel, darkenRgb, ditherRgb, toPixel, pixelToRgb } from './pixel';
+export { shadePixel, shadeInt32, darkenRgb, ditherRgb, toPixel, pixelToRgb } from './pixel';
 export { DistanceShading } from './shading';
+export type { DistanceSample } from './shading';
 export type { Pixel, Rgb } from './pixel';
-export { castRay, createRayHit } from './raycast';
-export type { RayHit } from './raycast';
+export { castRay, createRay, createRayHit, traceRay } from './raycast';
+export type { Ray, RayHit } from './raycast';
 export { onFloor, SpriteRenderer } from './sprites';
 export type { EngineSprite } from './sprites';
 export { NEUTRAL_STYLE, sameStyle } from './style';

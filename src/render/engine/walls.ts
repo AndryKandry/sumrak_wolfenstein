@@ -17,9 +17,19 @@
  * Горизонт — середина вида, высота стены — от фокуса проекции (тот же фокус,
  * что размечает лучи столбцов): клетка на экране квадратная. Столбцы вне вида
  * лучей не получают: в z-буфере там +Infinity, как у луча без попадания.
+ *
+ * Без аллокаций в цикле (SUMWOLF-28). Правило: через границу вызова не проходит
+ * ни одно число вне Smi — V8 боксит такое в HeapNumber, если вызов не инлайнен
+ * (Maglev не инлайнит большие функции; Uint32 пикселя и double этому правилу
+ * не удовлетворяют). Поэтому начало и направление луча лежат в записи Ray
+ * (traceRay), дистанция уходит в затемнение записью попадания (wallFactorAt),
+ * а тексел затемняется как int32 (shadeInt32) и так же пишется в буфер:
+ * непрозрачный пиксель в int32 — отрицательное число, это Smi. Чтение тексела
+ * не выходит за пределы текстуры: чтение «вне границ» помечает узел нагрузки
+ * в V8, и после него каждый тексел боксится (см. texY в цикле).
  */
-import { castRay, createRayHit, type RayHit } from './raycast';
-import { shadePixel } from './pixel';
+import { createRay, createRayHit, traceRay, type Ray, type RayHit } from './raycast';
+import { shadeInt32 } from './pixel';
 import { TEX_SIZE, type Texture } from './texture';
 import type { FrameBuffer, Viewport } from './frame';
 import type { Camera } from './camera';
@@ -56,6 +66,8 @@ export class WallRenderer {
   private readonly depth: Float32Array;
   /** cameraX столбца: -1 — левый край, +1 — правый. Считается один раз. */
   private readonly cameraX: Float64Array;
+  /** Луч столбца — переиспользуемая запись: начало и направление, без аллокаций в цикле. */
+  private readonly ray: Ray = createRay();
   /** Переиспользуемая запись попадания — без аллокаций в цикле. */
   private readonly hit: RayHit = createRayHit();
   /** Текстуры по id: пиксели и маска светящихся текселов. */
@@ -68,6 +80,9 @@ export class WallRenderer {
     this.focal = focal;
     this.viewport = viewport;
     this.horizon = viewport.y + viewport.height / 2;
+    if (missing.width !== TEX_SIZE || missing.height !== TEX_SIZE) {
+      throw new Error(`Заглушка-ошибка должна быть ${TEX_SIZE}×${TEX_SIZE}`);
+    }
     this.missing = prepareWallTexture(missing);
     this.depth = new Float32Array(width);
     // Столбцы вне вида лучей не получают: «стены нет», как у луча без попадания.
@@ -104,8 +119,9 @@ export class WallRenderer {
     const depth = this.depth;
     const cameraX = this.cameraX;
     const hit = this.hit;
-    const px = camera.x;
-    const py = camera.y;
+    const ray = this.ray;
+    ray.x = camera.x;
+    ray.y = camera.y;
     const dirX = camera.dirX;
     const dirY = camera.dirY;
     const planeX = camera.planeX;
@@ -126,7 +142,10 @@ export class WallRenderer {
 
     for (let col = colStart; col < colEnd; col++) {
       const cx = cameraX[col] ?? 0;
-      if (!castRay(world, px, py, dirX + planeX * cx, dirY + planeY * cx, hit)) {
+      // Луч столбца — в записи: dir + plane · cameraX.
+      ray.dx = dirX + planeX * cx;
+      ray.dy = dirY + planeY * cx;
+      if (!traceRay(world, ray, hit)) {
         depth[col] = Number.POSITIVE_INFINITY; // стена не найдена — фон остаётся
         continue;
       }
@@ -142,11 +161,16 @@ export class WallRenderer {
       const y0 = Math.max(rowStart, Math.floor(top));
       const y1 = Math.min(rowEnd, Math.ceil(top + lineHeight));
 
-      const tex = this.textures[hit.texture] ?? this.missing;
+      // Текстура по id; негодный id (нецелое, строка) и отсутствующий слот —
+      // заглушка-ошибка: ячейка остаётся стеной, но рисуется «сбоем», не игрой.
+      const id = hit.texture;
+      const tex = Number.isInteger(id) ? (this.textures[id] ?? this.missing) : this.missing;
       const texels = tex.pixels;
-      const texX = Math.min(lastTexel, (hit.along * TEX_SIZE) | 0);
+      // Тексель вдоль грани — в пределах текстуры с обеих сторон: along ∈ [0, 1],
+      // но чтение вне массива недопустимо ни при каких данных (см. texY ниже).
+      const texX = Math.min(lastTexel, Math.max(0, (hit.along * TEX_SIZE) | 0));
       // Затемнение колонки: дистанция и боковая тень (грань N/S темнее).
-      const factor = shading.wallFactor(dist, hit.side);
+      const factor = shading.wallFactorAt(hit, hit.side);
       // Шаг по текстуре на пиксель экрана.
       const step = TEX_SIZE / lineHeight;
       if (tex.bright === null) {
@@ -155,8 +179,16 @@ export class WallRenderer {
         let texPos = (y0 - top) * step;
         let offset = y0 * width + col;
         for (let y = y0; y < y1; y++) {
-          const texY = Math.min(lastTexel, texPos | 0);
-          buf[offset] = shadePixel(texels[texY * TEX_SIZE + texX] ?? 0, factor);
+          // Нижний предел текселя — не только верхний: первая строка колонки лежит
+          // выше верха стены на дробную часть (y0 = floor(top)), и при шаге > 1
+          // тексела на пиксель (стена дальше 3,85 клетки) накопление уходит ниже −1.
+          // Без ограничителя texY < 0: чтение вне текстуры — чёрная строка по верхнему
+          // краю дальних стен и «вне границ» в обратной связи IC, из-за чего V8 боксит
+          // каждый следующий тексел (SUMWOLF-28).
+          const texY = Math.min(lastTexel, Math.max(0, texPos | 0));
+          // Тексел — как int32 (| 0): так он остаётся Smi и на границе вызова
+          // не боксится; затемнённый int32 пишется в Uint32 теми же битами.
+          buf[offset] = shadeInt32((texels[texY * TEX_SIZE + texX] ?? 0) | 0, factor);
           texPos += step;
           offset += width;
         }
@@ -166,12 +198,18 @@ export class WallRenderer {
         let texPos = (y0 - top) * step;
         let offset = y0 * width + col;
         for (let y = y0; y < y1; y++) {
-          const texY = Math.min(lastTexel, texPos | 0);
+          // Нижний предел текселя — не только верхний: первая строка колонки лежит
+          // выше верха стены на дробную часть (y0 = floor(top)), и при шаге > 1
+          // тексела на пиксель (стена дальше 3,85 клетки) накопление уходит ниже −1.
+          // Без ограничителя texY < 0: чтение вне текстуры — чёрная строка по верхнему
+          // краю дальних стен и «вне границ» в обратной связи IC, из-за чего V8 боксит
+          // каждый следующий тексел (SUMWOLF-28).
+          const texY = Math.min(lastTexel, Math.max(0, texPos | 0));
           const index = texY * TEX_SIZE + texX;
-          const texel = texels[index] ?? 0;
+          const texel = (texels[index] ?? 0) | 0;
           // Прозрачный тексель (пиксель 0) флага не получает: рисуется как прежде —
           // затемнённым чёрным, а не «дырой» в кадре.
-          buf[offset] = texel !== 0 && bright[index] !== 0 ? texel : shadePixel(texel, factor);
+          buf[offset] = texel !== 0 && bright[index] !== 0 ? texel : shadeInt32(texel, factor);
           texPos += step;
           offset += width;
         }
