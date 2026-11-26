@@ -10,6 +10,7 @@
  *
  * Проверка Т-0 держит единственный инвариант, связывающий два источника
  * частоты: TICK_HZ (src/sim/tick.ts) === TICKS_PER_SEC (src/sim/data/stats.ts).
+ * Всего проверок 56: 55 из §8 [К]-спеки (ID/Т/И/О/П/В/Э) + Т-0.
  */
 import { readFileSync } from 'node:fs';
 import { TICKS_PER_SEC, TIMER, PLAYER, COMBAT, AMMO, WEAPONS, PERSEUS, PERSEUS_SCHEMES, CLASSES, CLASS_LOADOUT,
@@ -86,7 +87,7 @@ const route = ['spawn', 'bDoor', 'r1', 'mkB', 'r3', 'amB', 'r2', 'p1', 'cross', 
 let routeCells = 0; for (let i = 0; i < route.length - 1; i++) routeCells += leg(P[route[i]], P[route[i + 1]]);
 const minSpeed = Math.min(...Object.values(CLASSES).map((c) => c.speedPerSec));
 const moveSec = routeCells / minSpeed;
-ok('Т-3', routeCells === 225 && moveSec / sec(TIMER.totalTicks) <= 0.15, `обязательный маршрут ${routeCells} клеток; чистое движение самого медленного класса (Воин Ордена, ${minSpeed} кл/с) = ${moveSec.toFixed(1)} с = ${(100 * moveSec / sec(TIMER.totalTicks)).toFixed(1)} % Таймера (≤ 15 %)`);
+ok('Т-3', routeCells === 229 && moveSec / sec(TIMER.totalTicks) <= 0.15, `обязательный маршрут с обоими секретами — ${routeCells} клеток [К] (SUMWOLF-43); чистое движение самого медленного класса (Воин Ордена, ${minSpeed} кл/с) = ${moveSec.toFixed(1)} с = ${(100 * moveSec / sec(TIMER.totalTicks)).toFixed(1)} % Таймера (≤ 15 %)`);
 const stage = (pct) => sec(TIMER.totalTicks * pct / 100);
 ok('Т-4', near(stage(25), 180) && near(stage(15), 108) && near(stage(7), 50.4) && sec(TIMER.alarmTicks) === 60 && sec(TIMER.alarmTicks) < stage(15) && stage(7) < sec(TIMER.alarmTicks) && sec(TIMER.degradeStartRemainTicks) === 180 && TIMER.warnPct === 50,
   `25 % = ${stage(25)} с, 15 % = ${stage(15)} с, 7 % = ${stage(7)} с, «Тревога» = ${sec(TIMER.alarmTicks)} с; порядок 7 % < 60 с < 15 % < 25 %`);
