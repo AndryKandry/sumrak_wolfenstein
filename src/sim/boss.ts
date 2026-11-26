@@ -25,16 +25,19 @@
  * Подъём — телеграф PUPPETEER.puppetRiseTicks, затем кукла активна.
  * Одновременно активных (в подъёме и действующих) — не больше
  * PUPPETEER.maxActivePuppets: приказанная волна ждёт свободного места.
+ * Любая волна получает приказ и ранением её куклы (О-13, onEnemyDamaged).
  *
  * «Страхующие» куклы (insurance) в Щит рабов не входят — они далеко от Кукловода,
  * но держат его живым: альт-килл требует истребить и их.
  *
- * После гибели Кукловода: волны не активируются (PUPPETEER.wavesAfterDeath),
- * активные куклы возвращаются в ожидание и остаются опасными — подходят на
- * PUPPETEER.puppetRiseRadiusCells, и кукла поднимается.
+ * После гибели Кукловода: приказов волн нет (PUPPETEER.wavesAfterDeath = 0,
+ * ст. 1702), активные куклы возвращаются в ожидание и остаются опасными:
+ * кукла боеспособна и без приказов (PUPPETEER.riseWithoutOrders, ст. 1700) —
+ * поднимается, когда оперативник подходит на PUPPETEER.puppetRiseRadiusCells,
+ * и от попадания.
  */
 import type { EntityState } from './entities';
-import { createAiState, seesPlayerHimself } from './ai';
+import { alertByPain, createAiState, seesPlayerHimself } from './ai';
 import { startDormant, startRise } from './anim';
 import { PUPPETEER, PUPPET_WAVES } from './data/stats';
 import { killEnemy, type PuppeteerDeathCause } from './combat';
@@ -186,7 +189,8 @@ export function stepPuppets(s: SimState): void {
     activatePuppet(s, e);
   }
 
-  // 3. Волны — только пока Кукловод жив: после гибели приказов нет (ст. 1702).
+  // 3. Волны — только пока Кукловод жив: после гибели приказов нет
+  //    (PUPPETEER.wavesAfterDeath = 0, ст. 1702).
   if (!s.bossDead && boss !== null && !boss.dead) {
     for (const wave of PUPPET_WAVES) {
       if (!s.wavesOrdered.has(wave.id) && waveTriggered(s, wave.id)) s.wavesOrdered.add(wave.id);
@@ -208,7 +212,8 @@ export function stepPuppets(s: SimState): void {
   }
 
   // 4. Оперативник подошёл близко (DESIGN §8.4): встаёт любая кукла, и
-  //    «страхующая», и после гибели Кукловода — кукла опасна и без приказов.
+  //    «страхующая», и после гибели Кукловода — кукла опасна и без приказов
+  //    (PUPPETEER.riseWithoutOrders, ст. 1700).
   const near = PUPPETEER.puppetRiseRadiusCells;
   for (const e of s.entities) {
     if (!isLivePuppet(e) || e.puppetState !== 'dormant') continue;
@@ -225,22 +230,30 @@ export function stepPuppets(s: SimState): void {
  * Хук combat.ts: враг получил урон и выжил.
  *  - Кукловод: «первый урон» — триггер волны 1 (спека §6.3); он настораживается
  *    и знает, откуда ударили.
+ *  - Кукла логова, у которой есть волна: ранение — приказ её волне (О-13),
+ *    пока Кукловод жив. Встаёт вся волна, а не только раненая, и Кукловод
+ *    узнаёт позицию оперативника: кукла остаётся под его контролем, а сила
+ *    Кукловода — от числа кукол (ст. 1703). Иначе кукол логова снимали по одной
+ *    издалека бесшумно: семь кукол за 2,8 с при нуле активных, альт-килл без
+ *    боя с волнами. «Страхующие» волн не имеют: они далеко от Кукловода (ст. 1703).
  *  - Кукла в ожидании, в которую попали, поднимается — если есть свободное место.
+ *    Без приказов тоже: кукла боеспособна и после гибели Кукловода
+ *    (PUPPETEER.riseWithoutOrders, ст. 1700) — тогда только она одна, без волны.
  */
 export function onEnemyDamaged(s: SimState, target: EntityState): void {
   if (target === s.boss) {
     s.bossDamaged = true;
     const ai = target.ai;
-    if (ai === null) return;
-    ai.knownX = s.player.x;
-    ai.knownY = s.player.y;
-    ai.knowsPlayer = true;
-    if (ai.mode === 'patrol') ai.alertTick = s.tick;
-    ai.mode = 'chase';
-    target.alerted = true;
+    if (ai !== null) alertByPain(target, ai, s.tick, s.player.x, s.player.y);
     return;
   }
-  if (target.kind === 'puppet' && target.puppetState === 'dormant' && !target.dead) {
+  if (target.kind !== 'puppet' || target.dead) return;
+  const boss = s.boss;
+  if (boss !== null && !boss.dead && !s.bossDead && boss.ai !== null && target.wave !== null && !target.insurance) {
+    s.wavesOrdered.add(target.wave);
+    alertByPain(boss, boss.ai, s.tick, s.player.x, s.player.y);
+  }
+  if (target.puppetState === 'dormant') {
     if (activePuppetCount(s) < PUPPETEER.maxActivePuppets) startPuppetRise(s, target, s.player.x, s.player.y);
   }
 }

@@ -31,6 +31,10 @@
  * в последний раз (knownX, knownY). Иначе услышавший разворачивался бы к
  * невидимому оперативнику за спиной — и сектор alertFovDeg не работал бы.
  *
+ * ПОВОДОК КУКЛОВОДА (PUPPETEER.leashRadiusCells): цель шага — известная
+ * позиция, ограниченная кругом поводка вокруг поста (точка спавна), и в
+ * погоне, и в поиске. Когда удар достаёт, Кукловод стоит и бьёт.
+ *
  * АТАКА — [game]-ПЛЕЙСХОЛДЕР дальней боя (SUMWOLF-5 заменит полноценной
  * боевой системой): замах (телеграф, враг стоит) → снаряд(ы) мгновенным лучом
  * с разбросом atk.spreadDeg → восстановление. Попадание — модель спеки §3.3:
@@ -169,6 +173,11 @@ export interface AiContext {
   readonly rng: Rng;
   /** Дальность обнаружения оперативника, % от дальности зрения врага (И-10: Разведчик — 50). */
   readonly playerDetectionPct: number;
+  /**
+   * Пост Кукловода — точка его спавна: от неё считается поводок
+   * (PUPPETEER.leashRadiusCells). null — Кукловода в Рейде нет.
+   */
+  readonly puppeteerPost: { readonly x: number; readonly y: number } | null;
   /** Луч от (x, y) до оперативника свободен: ни стены, ни закрытой двери. */
   lineOfSightToPlayer(x: number, y: number): boolean;
   /** Направление шага из клетки (cx, cy) к клетке цели (tx, ty): 0..3 из path.ts; STEP_NONE — пути нет. */
@@ -220,6 +229,26 @@ function wakeUp(e: EntityState, ai: AiState, ctx: AiContext, x: number, y: numbe
     if (bySight || !ALARM.shoutOnlyOnSight) ctx.raiseAlarm(e);
   }
   ai.mode = 'chase';
+}
+
+/**
+ * Тревога от урона — без крика: раненый узнаёт позицию оперативника и
+ * вступает в бой (ALARM.painAlertsWithoutShout, спека §6.5, п. 3). Реакция
+ * отсчитывается с удара, если враг был в патруле. Отложенная тревога
+ * снимается: услышанное до удара устарело. Крика нет — крик только по зрению,
+ * поэтому бесшумное оружие снимает одиночку, а не группу.
+ *
+ * Вызывают combat.ts (рядовые) и boss.ts (Кукловод — от своего ранения и от
+ * ранения куклы логова).
+ */
+export function alertByPain(e: EntityState, ai: AiState, tick: number, x: number, y: number): void {
+  ai.wakeTick = -1;
+  ai.knownX = x;
+  ai.knownY = y;
+  ai.knowsPlayer = true;
+  if (ai.mode === 'patrol') ai.alertTick = tick;
+  ai.mode = 'chase';
+  e.alerted = true;
 }
 
 /**
@@ -459,6 +488,27 @@ function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, 
 }
 
 /**
+ * Цель шага Кукловода — известная позиция оперативника, ограниченная кругом
+ * поводка PUPPETEER.leashRadiusCells вокруг поста (спека §6.5, п. 8): дальше
+ * поста не отпускает — точка на окружности поводка в сторону оперативника.
+ *
+ * Без поводка Кукловод шёл за отступившим оперативником через карман прохода
+ * и вставал в дверном проёме логова — в 8 кл от поста, держа под ударом
+ * коридор у двери. С поводком он остаётся в зале: образ канона, ст. 1703 —
+ * Кукловод бережёт себя, держа часть кукол вдали от боёв.
+ */
+function leashTarget(ai: AiState, ctx: AiContext): { x: number; y: number } {
+  const post = ctx.puppeteerPost;
+  if (post === null) return { x: ai.knownX, y: ai.knownY };
+  const dx = ai.knownX - post.x;
+  const dy = ai.knownY - post.y;
+  const radius = PUPPETEER.leashRadiusCells;
+  const len = Math.sqrt(dx * dx + dy * dy);
+  if (len <= radius) return { x: ai.knownX, y: ai.knownY };
+  return { x: post.x + (dx / len) * radius, y: post.y + (dy / len) * radius };
+}
+
+/**
  * Движение по состоянию; true — враг сдвинулся. Решает, куда идти: патруль,
  * к известной позиции (погоня или поиск) или на дистанцию солдата.
  */
@@ -476,16 +526,21 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   // оперативника не видит, не знает, где тот стоит сейчас (спека §6.5, п. 5).
   const dx = ai.knownX - e.x;
   const dy = ai.knownY - e.y;
-  if (ai.mode === 'search') return approach(e, ctx, ai.knownX, ai.knownY);
-  const dist = distance(e.x, e.y, ai.knownX, ai.knownY);
-  if (e.kind === 'soldier') return stepSoldier(e, ai, ctx, dist, dx, dy);
   if (e.kind === 'puppeteer') {
+    // Поводок читается и в поиске: потеряв оперативника из виду, Кукловод
+    // ищет у последней известной позиции — но не дальше поводка от поста.
+    const target = leashTarget(ai, ctx);
+    if (ai.mode === 'search') return approach(e, ctx, target.x, target.y);
     // В дальности психического удара Кукловод стоит и бьёт; без нужной удару
     // видимости (укрытие при PUPPETEER.psychicNeedsLineOfSight) — надвигается.
     const ranged = balance.ranged;
-    if (ranged !== null && dist <= ranged.rangeCells && rangedSightClear(e, ctx)) return false;
-    return approach(e, ctx, ai.knownX, ai.knownY);
+    const reach = distance(e.x, e.y, ai.knownX, ai.knownY);
+    if (ranged !== null && reach <= ranged.rangeCells && rangedSightClear(e, ctx)) return false;
+    return approach(e, ctx, target.x, target.y);
   }
+  if (ai.mode === 'search') return approach(e, ctx, ai.knownX, ai.knownY);
+  const dist = distance(e.x, e.y, ai.knownX, ai.knownY);
+  if (e.kind === 'soldier') return stepSoldier(e, ai, ctx, dist, dx, dy);
   const melee = balance.melee;
   // Ближний бой: в радиусе удара враг стоит и бьёт.
   if (melee !== null && dist <= melee.rangeCells) {

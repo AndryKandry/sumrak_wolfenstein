@@ -71,6 +71,12 @@ export interface SimState extends AiContext {
    * а гибель «лишнего» этап Рейда не открывает.
    */
   readonly boss: EntityState | null;
+  /**
+   * Пост Кукловода — точка его спавна (центр в клетках): от неё считается
+   * поводок PUPPETEER.leashRadiusCells (ai.ts). Хранится состоянием и не
+   * следует за Кукловодом. null — Кукловода в Рейде нет.
+   */
+  readonly puppeteerPost: { x: number; y: number } | null;
   /** Волны, получившие приказ (GLOSSARY «Волна кукол»); после гибели Кукловода не растёт. */
   readonly wavesOrdered: Set<PuppetWaveId>;
   /** Был ли урон Кукловоду — триггер волны 1 (спека §6.3). */
@@ -125,6 +131,7 @@ export function createSimState(seed: number, raid: RaidDataWithEvacPos = createR
     evac,
     outcome: undefined,
     boss: puppeteers[0] ?? null,
+    puppeteerPost: puppeteers[0] !== undefined ? { x: puppeteers[0].x, y: puppeteers[0].y } : null,
     wavesOrdered: new Set<PuppetWaveId>(),
     bossDamaged: false,
     bossDead: false,

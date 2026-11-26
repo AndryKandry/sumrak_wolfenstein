@@ -3,7 +3,8 @@
  *
  * Что здесь есть:
  *  - damageEnemy — попадание по врагу: формула спеки §3.3 (броня → Щит рабов
- *    Кукловода), боль (флинч) и смерть. Вызывает weapon-система оперативника
+ *    Кукловода), боль (флинч), смерть и тревога от урона рядовому
+ *    (ALARM.painAlertsWithoutShout). Вызывает weapon-система оперативника
  *    (SUMWOLF-5): лучи и снаряды приходят сюда с уже посчитанным уроном.
  *  - damagePlayer — урон оперативнику: Броня класса, затем HP; психический
  *    удар Кукловода Броню пропускает. Вызывает ИИ врагов (ai.ts).
@@ -25,7 +26,7 @@
 import type { EntityState } from './entities';
 import { startAnim } from './anim';
 import { ALARM, COMBAT } from './data/stats';
-import { scheduleWake } from './ai';
+import { alertByPain, scheduleWake } from './ai';
 import { lineClear } from './rays';
 import type { SimState } from './state';
 
@@ -69,6 +70,9 @@ export function damageEnemy(s: SimState, target: EntityState, damage: number, hi
     return applied;
   }
   s.onEnemyDamaged(target);
+  // Урон настораживает раненого рядового — без крика (крик только по зрению):
+  // иначе любое бесшумное оружие бьёт патрульного в спину безответно.
+  if (ALARM.painAlertsWithoutShout) painAlert(s, target);
   // Боль: с шансом painChancePct + painBonusPct враг замирает, замах сброшен.
   // Кукла в ожидании и в подъёме не флинчит: у неё нет замаха, а боль сбрасывала
   // бы телеграф подъёма — очередь «Шквала» держала бы встающую куклу вечно.
@@ -84,6 +88,18 @@ export function inflictPain(s: SimState, target: EntityState): void {
   target.ai.attack = null;
   target.ai.painUntilTick = s.tick + COMBAT.painTicks;
   startAnim(target, 'pain', s.tick, COMBAT.painTicks);
+}
+
+/**
+ * Тревога от урона (ALARM.painAlertsWithoutShout, спека §6.5, п. 3): рядовой
+ * (рейдер, солдат), получивший урон и выживший, узнаёт позицию оперативника и
+ * вступает в бой — крика нет. Куклы и Кукловод — не здесь: их тревожит boss.ts
+ * (хук onEnemyDamaged), от своего ранения и от ранения куклы логова.
+ */
+function painAlert(s: SimState, target: EntityState): void {
+  const ai = target.ai;
+  if (ai === null || !isRankAndFile(target)) return;
+  alertByPain(target, ai, s.tick, s.player.x, s.player.y);
 }
 
 /**
