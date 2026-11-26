@@ -1,7 +1,8 @@
 /**
  * Блок «Статика и контракт данных»: в src/sim нет запрещённых вызовов (ADR-0002),
  * частота тика не дублирована, spawnEntities бракует неверные данные, фикстура
- * world.ts жива и на ней собирается Sim, неизвестные команды не ломают шаг.
+ * world.ts жива и на ней собирается Sim; команды боёвки SUMWOLF-5 применяются,
+ * «не к месту» осталась только special (SUMWOLF-6), она не ломает шаг.
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -115,16 +116,40 @@ export async function runStatic(R, m, T) {
     const sim = new Sim(REID, STUB_RAID);
     const s0 = sim.getSnapshot();
     R.ok('new Sim(seed, STUB_RAID): карта — та же ссылка, что world.STUB_MAP; дверей нет; 9 сущностей', s0.map === STUB_MAP && s0.doors.length === 0 && s0.entities.length === 9 && s0.player.x === 1.5 && s0.player.y === 1.5 && s0.player.angle === 0);
-    const before = sim.getSnapshot();
+    // Боёвка SUMWOLF-5 активна: команды применяются. «Не к месту» осталась
+    // только special (способность класса, SUMWOLF-6) — она и проверяется
+    // отдельно, на побайтное совпадение с прогоном без команд.
+    const ref = new Sim(REID, STUB_RAID);
+    const noop = new Sim(REID, STUB_RAID);
+    noop.apply({ kind: 'special' });
+    for (let i = 0; i < 300; i++) {
+      noop.update(1000 / 60);
+      ref.update(1000 / 60);
+    }
+    R.ok('special — единственная команда «не к месту» (SUMWOLF-6): шаг не ломает и побайтно совпадает с прогоном без команд', JSON.stringify(noop.getSnapshot()) === JSON.stringify(ref.getSnapshot()), `тик ${noop.getSnapshot().tick}, исход ${noop.getSnapshot().outcome}`);
+
+    // select: слот со стволом выбирает его, пустой слот ничего не меняет.
+    // Команда применяется на границе тика, поэтому после apply — один шаг.
+    R.ok('select: стартовый ствол «Судья», слот 0 берёт кинжал, пустой слот 3 ничего не меняет', (() => {
+      const k = new Sim(REID, STUB_RAID);
+      k.apply({ kind: 'select', slot: 0 });
+      k.update(1000 / 60);
+      const e = new Sim(REID, STUB_RAID);
+      e.apply({ kind: 'select', slot: 3 });
+      e.update(1000 / 60);
+      return k.getSnapshot().player.weaponId === 'knife' && e.getSnapshot().player.weaponId === 'judge';
+    })());
+
     sim.apply({ kind: 'trigger', held: true });
     sim.apply({ kind: 'select', slot: 3 });
-    sim.apply({ kind: 'special' });
     sim.apply({ kind: 'scheme' });
     sim.apply({ kind: 'angleDelta', delta: 0.1 });
     sim.apply({ kind: 'fire' });
     for (let i = 0; i < 300; i++) sim.update(1000 / 60);
-    const ref = new Sim(REID, STUB_RAID);
-    for (let i = 0; i < 300; i++) ref.update(1000 / 60);
-    R.ok('команды систем SUMWOLF-5/6 (trigger/select/special/scheme/angleDelta/fire) — пока «не к месту»: шаг не ломают и ничего не меняют', sim.getSnapshot().tick > 200 && JSON.stringify(sim.getSnapshot()) === JSON.stringify(ref.getSnapshot()), `тик ${sim.getSnapshot().tick}, исход ${sim.getSnapshot().outcome}`);
+    const after = sim.getSnapshot();
+    // angleDelta 0.1 доворачивает оперативника на первом тике (player.ts);
+    // дальше оба прогона (с командами и ref без них) шагают одинаково, поэтому
+    // расхождение угла остаётся ровно 0.1 — состояние отличимо, шаг не сломан.
+    R.ok('команды боёвки SUMWOLF-5 (trigger/fire/angleDelta; scheme без Персея и select пустого слота — нет) применяются: шаг не ломает, состояние отличимо от прогона без команд', after.tick > 200 && after.outcome === undefined && JSON.stringify(after) !== JSON.stringify(ref.getSnapshot()) && Math.abs(after.player.angle - ref.getSnapshot().player.angle - 0.1) < 1e-9, `тик ${after.tick}, исход ${after.outcome}, Δугла ${(after.player.angle - ref.getSnapshot().player.angle).toFixed(6)}`);
   }
 }
