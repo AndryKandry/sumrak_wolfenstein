@@ -15,13 +15,19 @@
  * клавиши ОС игнорируется: намерение уже активно.
  *
  * Способность класса (SpecialCmd) — G (клавиатурный fallback; ПКМ — в
- * mouse.ts), Схема «Персея» (SchemeCmd) — R. Слоты Арсенала: клавиши 1–6 (и
+ * mouse.ts), Схема Персея (SchemeCmd) — R. Слоты Арсенала: клавиши 1–6 (и
  * продублированный нумпад) → SelectCmd { slot: N } без пересчёта — клавиша «1»
  * выбирает слот 1 (ADR-0004 п. 16).
  *
- * Курок клавиатуры — МНОЖЕСТВО зажатых клавиш (F, Ctrl): курок отпущен, когда
- * отпущены все — иначе отпускание одной из двух снимало курок при зажатой
- * второй (ревью SUMWOLF-8).
+ * Курок — АГРЕГАТ (trigger.ts, ревью SUMWOLF-8): клавиатура сообщает в него
+ * уровень своего множества зажатых клавиш (F, Ctrl — курок отпущен, когда
+ * отпущены все), мышь — уровень ЛКМ; TriggerCmd уходит один, на фронте суммы
+ * «клавиатура ИЛИ мышь». Иначе отпускание F при зажатой ЛКМ снимало курок.
+ *
+ * Поведение браузера глушится на ВСЕХ игровых клавишах, не только на скролле:
+ * курок на Ctrl без preventDefault пропускает Ctrl+R (перезагрузка — потеря
+ * Рейда) и Ctrl+G. Набор выводится из биндингов — новая клавиша не может
+ * «забыться» в отдельном списке.
  *
  * Потеря фокуса окна сбрасывает ВСЁ: намерения движения/поворота и курок —
  * иначе движение и огонь «залипают» до конца Рейда.
@@ -29,6 +35,7 @@
 import type { CommandSink } from '../net/sink';
 import type { ArsenalSlot } from '../sim/types';
 import type { IntentDir } from '../sim/commands';
+import { triggerAggregateOf, type TriggerAggregate } from './trigger';
 
 type ContinuousAction = 'forward' | 'back' | 'turnLeft' | 'turnRight';
 type EdgeAction = 'use' | 'switch' | 'trigger' | 'special' | 'scheme';
@@ -74,17 +81,24 @@ const SLOT_KEYS: Readonly<Record<string, ArsenalSlot>> = {
   Numpad6: 6,
 };
 
-/** Клавиши, чьё поведение браузера (скролл, фокус) надо глушить. */
-const PREVENT_DEFAULT = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab']);
+/**
+ * Поведение браузера глушится на всех игровых клавишах (скролл стрелками и
+ * Space, фокус Tab, перезагрузка Ctrl+R, поиск Ctrl+G): набор выводится из
+ * KEY_MAP и SLOT_KEYS — новый биндинг попадает сюда сам.
+ */
+const PREVENT_DEFAULT = new Set([...Object.keys(KEY_MAP), ...Object.keys(SLOT_KEYS)]);
 
 const intent = (v: number): IntentDir => (v > 0 ? 1 : v < 0 ? -1 : 0);
 
 export class KeyboardController {
   private readonly held = new Set<ContinuousAction>();
-  /** Зажатые клавиши огня: курок отпущен только когда отпущены все. */
+  /** Зажатые клавиши огня: уровень клавиатуры снят, когда отпущены все. */
   private readonly triggerKeys = new Set<string>();
+  /** Общий с мышью агрегат курка (trigger.ts) — канал ввода из точки сборки. */
+  private readonly trigger: TriggerAggregate;
 
   constructor(private readonly sink: CommandSink) {
+    this.trigger = triggerAggregateOf(sink);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
@@ -114,10 +128,11 @@ export class KeyboardController {
         this.emitIntents();
       }
     } else if (binding!.edge === 'trigger') {
-      // Курок — по множеству клавиш: отпускание F при зажатом Ctrl его не снимает.
+      // Уровень клавиатуры — в общий агрегат (trigger.ts): TriggerCmd уйдёт,
+      // только если курок был отпущен целиком (и клавиатура, и мышь).
       if (!this.triggerKeys.has(e.code)) {
         this.triggerKeys.add(e.code);
-        if (this.triggerKeys.size === 1) this.sink.apply({ kind: 'trigger', held: true });
+        this.trigger.set('keyboard', true);
       }
     } else if (binding!.edge) {
       this.sink.apply({ kind: binding!.edge });
@@ -126,7 +141,9 @@ export class KeyboardController {
 
   private onKeyUp = (e: KeyboardEvent): void => {
     if (this.triggerKeys.delete(e.code)) {
-      if (this.triggerKeys.size === 0) this.sink.apply({ kind: 'trigger', held: false });
+      // Агрегат сам решит, фронт ли это: пока зажата ЛКМ или вторая клавиша,
+      // команды не будет.
+      this.trigger.set('keyboard', this.triggerKeys.size > 0);
       return;
     }
     const binding = KEY_MAP[e.code];
@@ -138,7 +155,7 @@ export class KeyboardController {
   private onBlur = (): void => {
     if (this.triggerKeys.size > 0) {
       this.triggerKeys.clear();
-      this.sink.apply({ kind: 'trigger', held: false });
+      this.trigger.set('keyboard', false);
     }
     if (this.held.size === 0) return;
     this.held.clear();

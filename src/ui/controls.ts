@@ -21,7 +21,7 @@ export const CONTROL_ROWS: readonly ControlRow[] = [
   { keys: [['E'], ['Space']], action: '— использовать' },
   { keys: [['Q'], ['Tab']], action: '— сменить ствол' },
   { keys: [['G'], ['ПКМ']], action: '— особая способность класса' },
-  { keys: [['R']], action: '— Схема «Персея» (Оператор)' },
+  { keys: [['R']], action: '— Схема Персея (Оператор)' },
   { keys: [['1'], ['…'], ['6']], action: '— слот Арсенала' },
   { keys: [['Esc']], action: '— пауза, назад' },
 ];

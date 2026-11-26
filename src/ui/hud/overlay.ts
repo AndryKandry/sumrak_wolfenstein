@@ -11,8 +11,11 @@
  *  - primeSeq — курсор событий: в первом снапшоте равен seq последнего события,
  *    историю Рейда до монтирования HUD оверлей не проигрывает (контракт
  *    Snapshot.events);
+ *  - messageCursor, messageRows/messageBorn — курсор и очередь плашек: строки
+ *    держатся дольше окна снапшота (60 тиков), каждая живёт 96 тиков от
+ *    рождения;
  *  - prevResource — предыдущее значение ресурса класса: фронт роста включает
- *    мигание сегмента добора Щита Сил (§4.9.3).
+ *    мигание сегмента добора Щита Сил (§4.9.3); lastGrowTick — тик роста.
  * Всё остальное — производное снапшота: время эффектов считается в тиках
  * (snap.tick − event.tick), мигание — фазой номера тика. Date.now() и
  * performance.now() здесь запрещены: под паузой HUD замирает вместе с сим.
@@ -50,8 +53,14 @@ export function createHudOverlay(ft: FrameText): FrameOverlay {
   let prevResource = -1; // ресурс класса на прошлом кадре (-1 — нет данных)
   /** Тик последнего роста ресурса: сегмент добора мигает после фронта (§4.9.3). */
   let lastGrowTick = -1;
-  /** Очередь плашек: событие живёт в окне снапшота 60 тиков, плашка — 96. */
-  const messageQueue: { readonly row: MsgRow; readonly bornTick: number }[] = [];
+  /**
+   * Очередь плашек: строки и тики рождения — ПАРАЛЛЕЛЬНЫЕ массивы (ревью
+   * SUMWOLF-8: drawMessages получает живой массив по ссылке, без копии на
+   * каждый кадр). Индексы совпадают: push и shift — только парой. Событие
+   * живёт в окне снапшота 60 тиков, плашка — 96.
+   */
+  const messageRows: MsgRow[] = [];
+  const messageBorn: number[] = [];
   /** Курсор очереди плашек: seq последнего поставленного в очередь события. */
   let messageCursor = -1;
 
@@ -79,11 +88,15 @@ export function createHudOverlay(ft: FrameText): FrameOverlay {
         if (e.seq <= messageCursor) continue;
         messageCursor = e.seq;
         const row = messageOf(e);
-        if (row !== null) messageQueue.push({ row, bornTick: e.tick });
+        if (row !== null) {
+          messageRows.push(row);
+          messageBorn.push(e.tick);
+        }
       }
     }
-    while (messageQueue.length > 0 && snap.tick - messageQueue[0]!.bornTick >= MSG_TICKS) {
-      messageQueue.shift();
+    while (messageBorn.length > 0 && snap.tick - messageBorn[0]! >= MSG_TICKS) {
+      messageRows.shift(); // пары «строка + тик рождения» уходят вместе
+      messageBorn.shift();
     }
 
     // Фронт роста ресурса: сегмент добора Щита Сил мигает после роста (§4.9.3).
@@ -99,11 +112,7 @@ export function createHudOverlay(ft: FrameText): FrameOverlay {
     drawReticle(frame);
     drawTargetLine(frame, ft, snap, evacTick);
     drawPuppeteerBar(frame, ft, snap);
-    drawMessages(
-      frame,
-      ft,
-      messageQueue.map((m) => m.row),
-    );
+    drawMessages(frame, ft, messageRows); // живая очередь, без копии на кадр
     // Вспышка урона рисуется последней — поверх сообщений у кромки.
     drawDamageDirection(frame, snap.events, snap, primeSeq);
   };

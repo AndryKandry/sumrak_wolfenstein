@@ -8,9 +8,11 @@
  * — дело ввода: команда несёт готовое приращение в радианах, sim не знает ни
  * пикселей, ни настроек (контракт AngleDeltaCmd).
  *
- * Кнопки: ЛКМ — курок (TriggerCmd, пара mousedown/mouseup), ПКМ — особая
- * способность класса (SpecialCmd, фронт; клавиатурный fallback — G, keyboard.ts).
- * Контекстное меню браузера на ПКМ глушится, пока Рейд идёт.
+ * Кнопки: ЛКМ — курок, ПКМ — особая способность класса (SpecialCmd, фронт;
+ * клавиатурный fallback — G, keyboard.ts). Уровень ЛКМ сообщает в общий с
+ * клавиатурой агрегат (trigger.ts, ревью SUMWOLF-8): TriggerCmd уходит один,
+ * на фронте суммы «клавиатура ИЛИ мышь» — иначе отпускание F при зажатой ЛКМ
+ * снимало курок. Контекстное меню браузера на ПКМ глушится, пока Рейд идёт.
  *
  * БЕЗ POINTER LOCK — осознанное ограничение среза: курсор виден, при упоре в
  * край окна приращений больше нет. Для pointer lock нужен requestPointerLock
@@ -20,6 +22,7 @@
  * Потеря фокуса окна — курок отпускается, приращения сбрасываются.
  */
 import type { CommandSink } from '../net/sink';
+import { triggerAggregateOf, type TriggerAggregate } from './trigger';
 
 /**
  * [К] Чувствительность мыши, радиан на пиксель: 0,0025 ≈ 0,143°/px — поворот
@@ -37,6 +40,8 @@ export class MouseController {
   /** Позиция последнего события: приращение — разница с предыдущим. */
   private lastX: number | null = null;
   private triggerHeld = false;
+  /** Общий с клавиатурой агрегат курка (trigger.ts) — канал ввода точки сборки. */
+  private readonly trigger: TriggerAggregate;
 
   /**
    * @param sink     приёмник команд (loopback, будущий кооп — транспорт);
@@ -49,6 +54,7 @@ export class MouseController {
     private readonly sink: CommandSink,
     private readonly isActive: () => boolean,
   ) {
+    this.trigger = triggerAggregateOf(sink);
     window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
@@ -80,9 +86,11 @@ export class MouseController {
   private onMouseDown = (e: MouseEvent): void => {
     if (!this.isActive()) return;
     if (e.button === FIRE_BUTTON) {
+      // Уровень мыши — в общий агрегат (trigger.ts): TriggerCmd уйдёт, только
+      // если курок был отпущен целиком (и клавиатура, и мышь).
       if (!this.triggerHeld) {
         this.triggerHeld = true;
-        this.sink.apply({ kind: 'trigger', held: true });
+        this.trigger.set('mouse', true);
       }
       return;
     }
@@ -99,7 +107,7 @@ export class MouseController {
   private onMouseUp = (e: MouseEvent): void => {
     if (e.button !== FIRE_BUTTON || !this.triggerHeld) return;
     this.triggerHeld = false;
-    this.sink.apply({ kind: 'trigger', held: false });
+    this.trigger.set('mouse', false); // агрегат шлёт команду, только если это фронт
   };
 
   /** Фокус потерян: курок отпущен (inactivity-сброс делает то же при возврате). */
@@ -112,7 +120,7 @@ export class MouseController {
     this.lastX = null;
     if (this.triggerHeld) {
       this.triggerHeld = false;
-      this.sink.apply({ kind: 'trigger', held: false });
+      this.trigger.set('mouse', false);
     }
   }
 }
