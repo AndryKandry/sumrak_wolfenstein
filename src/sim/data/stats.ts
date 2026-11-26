@@ -34,7 +34,10 @@
 // §1. Единицы и масштабы
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Тиков sim в секунду. Обязано совпадать с TICK_HZ в sim.ts (вынос в leaf-модуль — вопрос architect). */
+/**
+ * Тиков sim в секунду. Обязан совпадать с TICK_HZ в tick.ts (лист-модуль, A-7):
+ * файл баланса ничего не импортирует, сверку ведёт balance-smoke (Т-0).
+ */
 export const TICKS_PER_SEC = 60;
 
 /** Масштабы [game] — справочные: sim их не читает, они объясняют вывод чисел. */
@@ -187,6 +190,14 @@ export interface WeaponBalance {
   /** Слот Арсенала [game]. */
   readonly slot: SlotId;
   readonly fireMode: FireMode;
+  /**
+   * [К] О-8b: автоматический ствол — зажатый курок держит огонь темпом
+   * cooldownTicks. false — один выстрел (взмах) на нажатие: полуавтомат и
+   * ближний бой (commands.ts). Канон даёт стволам режимы стрельбы — «1/3»,
+   * «1/5», «½»; у «Судьи» режима нет — одиночный (ст. 1021). Непрерывный огонь
+   * под зажатым курком — [game] DOOM-темпа.
+   */
+  readonly automatic: boolean;
   /** [К] Урон одного снаряда (пули, дробины, удара), [game]. */
   readonly damage: number;
   /** [К] Снарядов за выстрел. */
@@ -222,58 +233,58 @@ export interface WeaponBalance {
  * Урон — канонное среднее × 1,5 (ближний бой ×2), кроме «Сулеймана» (спека §4.2).
  */
 export const WEAPONS = {
-  /** Кинжал с монозаточкой (канон: 1 действие, 1d5+БС, 2 пробития, Скрытное). О-4. */
+  /** Кинжал с монозаточкой (канон: 1 действие, 1d5+БС, 2 пробития, Скрытное). О-4, О-8b. */
   knife: {
-    slot: 1, fireMode: 'melee', ammo: null,
+    slot: 1, fireMode: 'melee', ammo: null, automatic: false,
     damage: 18, pellets: 1, piercing: 2, cooldownTicks: 36, magazine: null, reloadTicks: null,
     spreadDeg: 0, rangeCells: null, meleeRangeCells: 1.1, meleeArcDeg: 60,
     painBonusPct: 0, noiseRadiusCells: 0,
   },
-  /** Фазовый меч Воина Ордена (канон: 3 действия, двуручное, 3d10+БС, 3 пробития). О-4. */
+  /** Фазовый меч Воина Ордена (канон: 3 действия, двуручное, 3d10+БС, 3 пробития). О-4, О-8b. */
   'phase-sword': {
-    slot: 1, fireMode: 'melee', ammo: null,
+    slot: 1, fireMode: 'melee', ammo: null, automatic: false,
     damage: 55, pellets: 1, piercing: 3, cooldownTicks: 72, magazine: null, reloadTicks: null,
     spreadDeg: 0, rangeCells: null, meleeRangeCells: 1.3, meleeArcDeg: 90,
     painBonusPct: 0, noiseRadiusCells: 0,
   },
-  /** «Судья» (канон: 1 действие, 1d10+3, 2 пробития, обойма 5, крит 9/10, 50 м). О-1, О-3, О-6. */
+  /** «Судья» (канон: 1 действие, 1d10+3, 2 пробития, обойма 5, крит 9/10, 50 м). Одиночный — полуавтомат. О-1, О-3, О-6, О-8b. */
   judge: {
-    slot: 2, fireMode: 'hitscan', ammo: 'pistol',
+    slot: 2, fireMode: 'hitscan', ammo: 'pistol', automatic: false,
     damage: 13, pellets: 1, piercing: 2, cooldownTicks: 24, magazine: 5, reloadTicks: 48,
     spreadDeg: 0.5, rangeCells: 25, meleeRangeCells: null, meleeArcDeg: null,
     painBonusPct: 0, noiseRadiusCells: 10,
   },
-  /** «Шквал» (канон: 2 действия, 1d5+2, 0 пробития, обойма 50, режим 1/5, 50 м). О-2, О-5. */
+  /** «Шквал» (канон: 2 действия, 1d5+2, 0 пробития, обойма 50, режим 1/5, 50 м). О-2, О-5, О-8b. */
   shkval: {
-    slot: 3, fireMode: 'hitscan', ammo: 'light',
+    slot: 3, fireMode: 'hitscan', ammo: 'light', automatic: true,
     damage: 6, pellets: 1, piercing: 0, cooldownTicks: 6, magazine: 50, reloadTicks: 90,
     spreadDeg: 4, rangeCells: 25, meleeRangeCells: null, meleeArcDeg: null,
     painBonusPct: 0, noiseRadiusCells: 12,
   },
-  /** «Марсельеза» (канон: 2 действия, 1d10+5, 0 пробития, обойма 10, режим 1/3, 30 м, Кучное). О-2, О-5. */
+  /** «Марсельеза» (канон: 2 действия, 1d10+5, 0 пробития, обойма 10, режим 1/3, 30 м, Кучное). О-2, О-5, О-8b. */
   marseleza: {
-    slot: 4, fireMode: 'hitscan', ammo: 'shells',
+    slot: 4, fireMode: 'hitscan', ammo: 'shells', automatic: true,
     damage: 8, pellets: 5, piercing: 0, cooldownTicks: 16, magazine: 10, reloadTicks: 120,
     spreadDeg: 4.5, rangeCells: 15, meleeRangeCells: null, meleeArcDeg: null,
     painBonusPct: 0, noiseRadiusCells: 14,
   },
-  /** «Персиваль» (канон: 2 действия, 1d10+5, 1 пробитие, обойма 36, режим 1/3, 100 м). О-1, О-3, О-5. */
+  /** «Персиваль» (канон: 2 действия, 1d10+5, 1 пробитие, обойма 36, режим 1/3, 100 м). О-1, О-3, О-5, О-8b. */
   persival: {
-    slot: 5, fireMode: 'hitscan', ammo: 'rifle',
+    slot: 5, fireMode: 'hitscan', ammo: 'rifle', automatic: true,
     damage: 16, pellets: 1, piercing: 1, cooldownTicks: 8, magazine: 36, reloadTicks: 108,
     spreadDeg: 1.5, rangeCells: 50, meleeRangeCells: null, meleeArcDeg: null,
     painBonusPct: 0, noiseRadiusCells: 12,
   },
-  /** «Птица Рух» (канон: 1 действие, 1d10+3, 1 пробитие, обойма 33, режим 1/3, 100 м). О-3, О-4. */
+  /** «Птица Рух» (канон: 1 действие, 1d10+3, 1 пробитие, обойма 33, режим 1/3, 100 м). О-3, О-4, О-8b. */
   rukh: {
-    slot: 5, fireMode: 'hitscan', ammo: 'rifle',
+    slot: 5, fireMode: 'hitscan', ammo: 'rifle', automatic: true,
     damage: 13, pellets: 1, piercing: 1, cooldownTicks: 5, magazine: 33, reloadTicks: 90,
     spreadDeg: 3, rangeCells: 50, meleeRangeCells: null, meleeArcDeg: null,
     painBonusPct: 0, noiseRadiusCells: 12,
   },
-  /** «Сулейман» (канон: 1 действие, 1d10+6, 2 пробития, обойма 30, большая отдача, 120 м). О-3, О-4. */
+  /** «Сулейман» (канон: 1 действие, 1d10+6, 2 пробития, обойма 30, большая отдача, 120 м). О-3, О-4, О-8b. */
   suleiman: {
-    slot: 6, fireMode: 'hitscan', ammo: 'heavy',
+    slot: 6, fireMode: 'hitscan', ammo: 'heavy', automatic: true,
     damage: 30, pellets: 1, piercing: 2, cooldownTicks: 16, magazine: 30, reloadTicks: 96,
     spreadDeg: 1, rangeCells: 60, meleeRangeCells: null, meleeArcDeg: null,
     painBonusPct: 40, noiseRadiusCells: 14,
@@ -349,20 +360,67 @@ export const PERSEUS_SCHEMES = {
 export const PERSEUS = {
   /** Пробитие «Персея» — канон (15): игнорирует любую броню и Щит рабов Кукловода. */
   piercing: 15,
+  /**
+   * [К] П-8: радиус слышимости выстрела «Персея», клеток — 14 (28 м), как у
+   * «Сулеймана», его категории (слот 6 «Тяжёлое/экспериментальное», GLOSSARY
+   * «Арсенал»): шум — свойство категории, 10 / 12 / 14 (WEAPONS.*.noiseRadiusCells).
+   * Канон шума плазмы не задаёт — [game]. Один на все Схемы: «Шар» взрывается,
+   * но не громче тяжёлого ствола.
+   */
+  noiseRadiusCells: 14,
   /** [К] П-2: максимум шкалы Перегрева, единиц (100 %). Отказ — на выстреле, достигающем максимума. */
   heatMaxUnits: 200,
-  /** [К] П-3: снятие Отказа — оружие доступно строго ниже этого остатка, единиц (DESIGN §4.9.4: < 15 %). */
+  /**
+   * [К] П-3: снятие Отказа — оружие доступно строго ниже этого остатка, единиц
+   * (DESIGN §4.9.4: < 15 %). Отказ = 60 тиков покоя + шаги охлаждения по 5
+   * единиц раз в 3 тика (первый шаг — на 60-м тике покоя), шагов
+   * ⌈(H + 1 − 30) / 5⌉, где H — Перегрев выстрела-Отказа: 162 тика (2,70 с) при
+   * H = 200; при переходе за максимум длиннее — до 192 тиков (3,20 с).
+   */
   heatReleaseUnits: 30,
   /** [К] П-3: охлаждение в покое — столько единиц… */
   coolUnits: 5,
   /** [К] П-3: …за столько тиков (100 единиц в секунду = 50 %/с). */
   coolIntervalTicks: 3,
-  /** [К] П-3: покой — столько тиков подряд без выстрела и без перезарядки до начала охлаждения (1,0 с). Перезарядка — не покой. */
+  /** [К] П-3: покой — столько тиков подряд без выстрела и без перезарядки до начала охлаждения (1,0 с). Перезарядка — не покой. При Отказе перезарядка не идёт: сначала снятие Отказа, затем снаряжение обоймы. */
   coolDelayTicks: 60,
   /** [К] П-6: урон Оператору при Отказе. Не смертелен: HP не ниже 1 (глоссарий «Перегрев»). */
   failSelfDamage: 25,
   /** [К] П-5: пересборка Схемы, тиков: 1,0 с (глоссарий: ~1 сек вместо 2 Действий канона). Огонь заблокирован. */
   schemeSwitchTicks: 60,
+} as const;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// §4.6. Ствол с пола (SUMWOLF-5)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * [К] Правила подбора ствола с пола (спека §4.6) — для arsenal.ts (pickWeapon)
+ * и player.ts (collectWeapon). Подбор — проходом, как у прочих предметов.
+ * «Персей» с пола не подбирается: личное оружие Оператора (GLOSSARY «Персей»).
+ */
+export const WEAPON_PICKUP = {
+  /**
+   * [К] Э-10: ствол, впервые взятый в этом Рейде, входит в Арсенал с полной
+   * обоймой, и её патроны не списываются из запаса типа — подарок находки
+   * (как в DOOM). Не больше одного раза за ствол за Рейд: всего до 159
+   * патронов на пять стволов Рейда, сверх капов запаса.
+   */
+  freeMagazine: true,
+  /**
+   * [К] Э-10b: вошедший ствол сразу становится активным — с той же задержкой,
+   * что ручная смена (COMBAT.weaponSwitchTicks; 9 тиков, если прежний или
+   * новый — «Судья»). Иначе найденный ствол не замечают до первого SwitchCmd.
+   */
+  autoSwitch: true,
+  /**
+   * [К] Э-10c: занятый слот — обмен: новый ствол занимает слот, прежний падает
+   * на пол на место нового, с патронами в своей обойме; обратный подбор — после
+   * выхода из радиуса подбора (иначе обмен по кругу каждый тик). Патроны не
+   * рождаются и не теряются. ИНЕРТНО до реализации sim (SUMWOLF-56): сейчас
+   * предмет в занятом слоте остаётся на полу.
+   */
+  swapOnOccupiedSlot: true,
 } as const;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -583,13 +641,6 @@ export interface EnemyBalance {
   readonly alertFovDeg: number;
   /** [К] Реакция: от обнаружения до первого замаха, тиков. */
   readonly reactionTicks: number;
-  /**
-   * ПЕРЕХОДНОЕ (SUMWOLF-44): радиус крика-КАСКАДА, клеток — combat.ts читает
-   * его, пока крик не перенесён на ALARM.shoutRadiusCells (4, только по прямой
-   * видимости, без каскада). После переноса поле удаляется. У Кукловода
-   * временно дублирует PUPPETEER.linkRadiusCells: он не кричит.
-   */
-  readonly alertRadiusCells: number;
   /** Атака ближнего боя; null — нет. */
   readonly melee: AttackBalance | null;
   /** Атака дальнего боя; null — нет. */
@@ -606,7 +657,7 @@ export const ENEMIES = {
   raider: {
     /** [К] В-1, В-4, В-13. */
     hp: 30, armor: 0, speedPerSec: 2.2, hitRadius: 0.3, painChancePct: 60,
-    sightRangeCells: 12, fovDeg: 110, alertFovDeg: 220, reactionTicks: 30, alertRadiusCells: 8,
+    sightRangeCells: 12, fovDeg: 110, alertFovDeg: 220, reactionTicks: 30,
     melee: { damage: 10, windupTicks: 18, recoveryTicks: 42, burst: 1, burstIntervalTicks: 0, spreadDeg: 0, rangeCells: 1.2 },
     ranged: { damage: 7, windupTicks: 36, recoveryTicks: 84, burst: 1, burstIntervalTicks: 0, spreadDeg: 5, rangeCells: 11 },
   },
@@ -614,7 +665,7 @@ export const ENEMIES = {
   soldier: {
     /** [К] В-1, В-4, В-13; броня 2 — канон «Стандартная пехотная броня 1(5)» × масштаб 1,5. */
     hp: 55, armor: 2, speedPerSec: 1.8, hitRadius: 0.3, painChancePct: 35,
-    sightRangeCells: 14, fovDeg: 110, alertFovDeg: 220, reactionTicks: 36, alertRadiusCells: 8,
+    sightRangeCells: 14, fovDeg: 110, alertFovDeg: 220, reactionTicks: 36,
     melee: null,
     ranged: { damage: 9, windupTicks: 30, recoveryTicks: 90, burst: 3, burstIntervalTicks: 6, spreadDeg: 3.5, rangeCells: 14 },
   },
@@ -622,7 +673,7 @@ export const ENEMIES = {
   puppet: {
     /** [К] В-1, В-2, В-4. Поле зрения всегда полное: куклу ведёт разум Кукловода. */
     hp: 24, armor: 0, speedPerSec: 3.3, hitRadius: 0.3, painChancePct: 50,
-    sightRangeCells: 8, fovDeg: 360, alertFovDeg: 360, reactionTicks: 18, alertRadiusCells: 0,
+    sightRangeCells: 8, fovDeg: 360, alertFovDeg: 360, reactionTicks: 18,
     melee: { damage: 8, windupTicks: 18, recoveryTicks: 48, burst: 1, burstIntervalTicks: 0, spreadDeg: 0, rangeCells: 1.2 },
     ranged: null,
   },
@@ -631,12 +682,6 @@ export const ENEMIES = {
     /** [К] В-1, В-3; броня 4 — канон «Тяжелая броня Ордена 3(12)» × масштаб 1,5. Поле зрения всегда полное: видит глазами кукол. */
     hp: 1200, armor: 4, speedPerSec: 1.2, hitRadius: 0.45, painChancePct: 0,
     sightRangeCells: 18, fovDeg: 360, alertFovDeg: 360, reactionTicks: 0,
-    /**
-     * ВРЕМЕННО = PUPPETEER.linkRadiusCells (40): Кукловод не кричит (combat.ts
-     * его не читает), а boss.ts пока берёт радиус связи с куклами отсюда. После
-     * переноса boss.ts на PUPPETEER.linkRadiusCells (спека §9) — 0, «не кричит».
-     */
-    alertRadiusCells: 40,
     melee: null,
     ranged: { damage: 18, windupTicks: 48, recoveryTicks: 144, burst: 1, burstIntervalTicks: 0, spreadDeg: 0, rangeCells: 18 },
   },
@@ -660,12 +705,28 @@ export const PUPPETEER = {
   shieldMaxPct: 50,
   /** [К] «Персей» пробивает Щит рабов (15 пробитий — канон). */
   shieldPiercedByPerseus: true,
-  /** [К] В-6: все куклы мертвы → Кукловод погибает в тот же тик (канон, ст. 1703). Требует решения оркестратора. */
+  /** [К] В-6: все куклы мертвы → Кукловод погибает в тот же тик (канон, ст. 1703; решение О-1 принято — SPEC «Цель Рейда»). */
   diesWhenAllPuppetsDead: true,
   /** [К] В-5: приказов волн после гибели Кукловода — ноль: куклы остаются в состоянии ожидания (канон, ст. 1702). Активные куклы при его гибели ложатся. */
   wavesAfterDeath: 0,
   /** [К] В-5: кукла опасна и без приказов: после гибели Кукловода её по-прежнему поднимают близость (puppetRiseRadiusCells) и попадание — но только её, без волны (глоссарий «Кукла»; ст. 1700). */
   riseWithoutOrders: true,
+  /**
+   * [К] В-5b: урон любой кукле — и «страхующей» — настораживает хозяина: он
+   * узнаёт позицию оперативника (ст. 1700: видит глазами каждой куклы, без
+   * ограничения расстояния). «Страхующие» волн не имеют — их ранение будит
+   * только хозяина. ИНЕРТНО до переноса sim (SUMWOLF-54): сейчас в boss.ts
+   * условие «не страхующая» зашито в коде.
+   */
+  alertOnAnyPuppetHit: true,
+  /**
+   * [К] В-5c: гибель куклы от оперативника — для хозяина то же, что ранение:
+   * приказ её волне и тревога хозяина. Сила Кукловода — от числа рабов (ст.
+   * 1703): потеря раба ощутима не меньше раны. Иначе однозалповые стволы
+   * («Марсельеза», «Сулейман», «Болт», «Шар») снимали лежащие волны без
+   * приказа. ИНЕРТНО до переноса sim (SUMWOLF-50).
+   */
+  orderWaveOnPuppetDeath: true,
   /**
    * [К] В-10: радиус связи с куклами, клеток: кукла не дальше служит глазами
    * хозяина (ст. 1700). Канон дальности связи не задаёт — [game]: 40 кл
@@ -763,7 +824,8 @@ export const DOORS = {
 
 /**
  * [К] В-12: кто и как передаёт тревогу. Радиус шума выстрела — в своём месте:
- * WEAPONS[ствол].noiseRadiusCells; задержка слуха и поиск — COMBAT.
+ * WEAPONS[ствол].noiseRadiusCells и PERSEUS.noiseRadiusCells; задержка слуха
+ * и поиск — COMBAT.
  * Канон дальности слуха не задаёт — [game]. Крик — только рядовых (рейдер,
  * солдат), и слышат его только рядовые; куклы глухи. Кукловод не кричит,
  * но слышит шум выстрела.
@@ -772,9 +834,8 @@ export const ALARM = {
   /**
    * [К] В-12: радиус крика, клеток (8 м): окрик слышат соседи кричащего.
    * Первый зрительный контакт поднимает группу, а не крыло. Два канала
-   * разведены: крик — 4 кл по прямой, выстрел — 10–14 кл сквозь стены.
-   * Пока combat.ts читает каскад из ENEMIES[kind].alertRadiusCells (переходное),
-   * поле ждёт переноса (спека §9).
+   * разведены: крик — 4 кл по прямой, выстрел — 10–14 кл сквозь стены
+   * (WEAPONS[ствол].noiseRadiusCells, PERSEUS.noiseRadiusCells).
    */
   shoutRadiusCells: 4,
   /** [К] В-12: кричит только тот, кто видит оперативника своими глазами, — один раз, при первом обнаружении. Услышавший крик или выстрел не передаёт их дальше: каскада нет. */
@@ -787,8 +848,8 @@ export const ALARM = {
    * [К] В-12: урон настораживает раненого — он узнаёт позицию оперативника и
    * вступает в бой, но не кричит (крик — только по зрению). Иначе любое
    * бесшумное оружие бьёт патрульного в спину безответно. Найдено при
-   * калибровке тревоги, вне задач ревью: ждёт решения оркестратора (О-16) и
-   * реализации sim — до того поле инертно.
+   * калибровке тревоги (О-16); читает combat.ts damageEnemy → painAlert
+   * (SUMWOLF-51).
    */
   painAlertsWithoutShout: true,
 } as const;
