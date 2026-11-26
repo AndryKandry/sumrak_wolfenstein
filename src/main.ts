@@ -19,7 +19,7 @@
  *
  * Звук (SUMWOLF-12): аудио читает тот же снапшот кадра, что и рендер. Пока
  * Рейд идёт — события и эмбиент Пелены; вне 'game' Рейд молчит, звуки
- * интерфейса остаются.
+ * интерфейса остаются. Экранная машина получает движок как UiAudio.
  */
 import { AudioEngine, type AudioHandle } from './audio';
 import { KeyboardController } from './input/keyboard';
@@ -81,9 +81,8 @@ function main(): void {
   const renderer: Renderer = new CanvasRenderer(canvas); // буфер 320×200
   // Слушатель жеста автоплея движок вешает сам; до первого жеста — тишина.
   const audio: AudioHandle = new AudioEngine();
-  // TODO(ui, SUMWOLF-12): mountScreens(canvas, audio) — ui принимает UiAudio
-  // вторым аргументом (звук кнопок, mute). Пока сигнатура — mountScreens(frame).
-  const screens = mountScreens(canvas); // DOM вокруг кадра
+  // Экраны получают движок как UiAudio: звук кнопок с первого клика, mute.
+  const screens = mountScreens(canvas, audio); // DOM вокруг кадра
 
   /** «Рейд идёт» — единственный предикат ввода; источник один — экранная машина. */
   const raidIsRunning = (): boolean => screens.state === 'game';
