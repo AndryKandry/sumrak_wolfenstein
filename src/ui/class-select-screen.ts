@@ -30,8 +30,6 @@ export function buildClassSelectScreen(deps: ClassSelectDeps): ClassSelectScreen
   head.append(el('h1', 'sw-h1', 'Выбор класса'), el('div', 'sw-ribbon'));
   root.append(head);
 
-  return { root, onShow };
-
   // ── Рейл ────────────────────────────────────────────────────────────────
 
   /** Наполняет рейл карточками; первичный рендер деталей — в buildDetail(). */
@@ -210,4 +208,8 @@ export function buildClassSelectScreen(deps: ClassSelectDeps): ClassSelectScreen
     syncRail();
     cardAt(deps.selected())?.focus({ preventScroll: true });
   }
+
+  // Возврат — в конце: сборка экрана (рейл, панель, syncRail) выше должна
+  // исполниться целиком, иначе onShow читает узлы в TDZ (дефект UI-2).
+  return { root, onShow };
 }

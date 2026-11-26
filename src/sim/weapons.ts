@@ -14,6 +14,11 @@
  *    бьёт всех в секторе, стена закрывает. Боеприпаса и шума нет («Скрытное»).
  *  - ШУМ. Каждый выстрел слышен в радиусе noiseRadiusCells (combat.ts, makeNoise).
  *
+ * АДРЕНАЛИН (Штурмовик, abilities.ts): на всплеске интервал ствола короче —
+ * max(2, round(cd · 3 / 4)), спека §3.3, п. 6 (+1 Действие из 3, канон ст. 14).
+ * Интервал задаётся выстрелу в момент выстрела: начатая пауза не пересчитывается.
+ * Перезарядка и смена ствола от Адреналина не зависят.
+ *
  * КУРОК (commands.ts): TriggerCmd — уровень, FireCmd — пара «зажат → отпущен»
  * в одном тике, то есть нажатие. Автоматические стволы стреляют, пока курок
  * зажат, темпом cooldownTicks; полуавтомат и ближний бой — один раз на нажатие
@@ -42,6 +47,7 @@
  * Отказ, пустая обойма) — события нет. Потребители: звук (SUMWOLF-12), вспышка
  * (DESIGN §2.8), отдача (DESIGN §4.9.5).
  */
+import { adrenalineBurstActive } from './abilities';
 import {
   PERSEUS_ACTIVE,
   PERSEUS_WEAPON_ID,
@@ -61,6 +67,13 @@ import type { SimState } from './state';
 
 /** Градус в радиан. */
 const DEG_TO_RAD = Math.PI / 180;
+
+/**
+ * Нижняя граница интервала ствола на Адреналине, тиков: низ формулы спеки
+ * §3.3, п. 6 — max(2, round(cd · 3 / 4)). Ни один ствол среза до неё не
+ * опускается (минимум даёт «Птица Рух»: 5 → 4); поле — запрос game-designer.
+ */
+const ADRENALINE_MIN_COOLDOWN_TICKS = 2;
 
 /** Что попадание знает о своём снаряде (combat.ts): ствол Арсенала Щит рабов не пробивает. */
 function hitOf(w: WeaponBalance): HitOptions {
@@ -146,6 +159,16 @@ export function stepWeapons(s: SimState): void {
 }
 
 /**
+ * Интервал ствола для выстрела на этом тике: WEAPONS.cooldownTicks, на всплеске
+ * Адреналина — темп ×4/3 (COMBAT.adrenalineRateNum / Den).
+ */
+function cooldownTicks(s: SimState, balance: WeaponBalance): number {
+  if (!adrenalineBurstActive(s.player, s.tick)) return balance.cooldownTicks;
+  const burst = Math.round((balance.cooldownTicks * COMBAT.adrenalineRateDen) / COMBAT.adrenalineRateNum);
+  return Math.max(ADRENALINE_MIN_COOLDOWN_TICKS, burst);
+}
+
+/**
  * Попытка огня стволом Арсенала. Не готов (смена ствола, кулдаун, перезарядка)
  * — выстрела нет. Пустая обойма — автоматическая перезарядка; когда и запас
  * кончился, курок щёлкает вхолостую.
@@ -160,7 +183,7 @@ function tryFire(s: SimState, a: ArsenalState, w: WeaponState): void {
     startReload(a, w, tick);
     return;
   }
-  w.cooldownUntil = tick + w.balance.cooldownTicks;
+  w.cooldownUntil = tick + cooldownTicks(s, w.balance);
   if (w.ammo !== null) w.ammo--;
   s.events.emit(tick + 1, { kind: 'playerShot', playerId: PLAYER_ID, weaponId: w.weaponId });
   if (w.balance.fireMode === 'melee') swingMelee(s, w.balance);

@@ -32,6 +32,11 @@ const CSS = `
   user-select: none;
 }
 .sumwolf-ui[hidden] { display: none; }
+/* Атрибут hidden сильнее любого авторского display: экраны (.sw-menu,
+   .sw-class, .sw-briefing, .sw-pause, .sw-outcome) и внутренние скрытые узлы
+   (.sw-meta, .sw-controls) задают display классом и без !important перекрывают
+   UA-правило [hidden] — экраны ложились стопкой (ревью SUMWOLF-8, CRITICAL). */
+.sumwolf-ui [hidden] { display: none !important; }
 .sumwolf-frame-wrap { position: relative; }
 
 /* Плоскость вёрстки: макет 960×600 (k = 3), масштаб — transform от mount. */
@@ -778,6 +783,90 @@ const CSS = `
   justify-content: flex-end;
   gap: 12px;
   padding: 0 24px 24px;
+}
+
+/* ── Пауза (§4.10): кадр затемнён --bg на 60 %, панель по центру ───────── */
+/* Прозрачность --bg — единственное разрешённое затемнение DOM (§2.4 п. 4). */
+.sw-pause {
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
+}
+.sw-pause-panel { width: 440px; }
+.sw-pause-body { padding: 8px 0 16px; }
+.sw-pause-items { display: flex; flex-direction: column; }
+.sw-pause-items .sw-menu-item { padding-left: 24px; }
+/* Список управления в паузе — тот же, что в брифинге (controls.ts). */
+.sw-pause-controls {
+  margin-top: 8px;
+  padding: 16px 24px 8px;
+  border-top: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 var(--line-hi);
+}
+
+/* ── Исходы Рейда (§4.10): смерть, провал, итоги ──────────────────────── */
+.sw-outcome { display: grid; place-items: center; }
+.sw-outcome-col {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 32px;
+}
+/* H1 экранов смерти и провала — pelena4 (§4.10). */
+.sw-outcome-title { color: var(--danger); }
+.sw-outcome-note { max-width: 56ch; }
+.sw-outcome-rows { width: 360px; margin-top: 8px; }
+.sw-outcome-foot { display: flex; gap: 12px; margin-top: 8px; }
+
+/* Статичный дизер Пелены по краям — признак провала (§4.10). */
+.sw-dither-static,
+.sw-dither-static i { animation: none; }
+
+/* «Отчёт о Рейде»: панель с H1 в полосе g3, строки с пунктиром (§4.10). */
+.sw-report { width: 560px; }
+.sw-report-body {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.sw-report-rows { display: flex; flex-direction: column; }
+.sw-report-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 0;
+}
+.sw-report-row + .sw-report-row {
+  border-top: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 var(--line-hi);
+}
+.sw-report-label { width: 160px; flex: none; color: var(--ink-soft); }
+/* Пунктир g4 между подписью и значением: жёсткие стопы, без размытия (§4.2). */
+.sw-report-leader {
+  flex: 1;
+  height: 1px;
+  align-self: center;
+  background: repeating-linear-gradient(90deg, var(--line-hi) 0 2px, transparent 2px 6px);
+}
+.sw-report-value { flex: none; color: var(--ink-hi); }
+
+/* Штамп «Рейд выполнен»: двойная рамка 3 px и 1 px signal, текст 18 капс
+   signal; осевой, без поворота (§4.10). */
+.sw-stamp {
+  align-self: flex-end;
+  padding: 8px 20px;
+  border: 3px solid var(--success);
+  box-shadow: 0 0 0 3px var(--bg), 0 0 0 4px var(--success);
+  font-family: var(--font-mono);
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--success);
 }
 
 /* ── reduced-motion (§5.5): анимации выключены ─────────────────────────── */

@@ -31,6 +31,17 @@
  * в последний раз (knownX, knownY). Иначе услышавший разворачивался бы к
  * невидимому оперативнику за спиной — и сектор alertFovDeg не работал бы.
  *
+ * МИР ГЛАЗАМИ ВРАГА (ctx.blockers — SimState.blockers, fields.ts): закрытые
+ * двери и Силовые поля Инженера. Для движения, взгляда и лучей врага поле —
+ * стена: он его не обходит телом, не видит сквозь него и бьёт в него. Сам
+ * взгляд подаёт state.ts (lineOfSightToPlayer). Удар в поле не пропадает
+ * бесследно: поле его поглощает (absorbByFieldCell, combat.ts damagePlayer).
+ *
+ * АУРА ХРАМОВНИКА (ctx.enemySpeedPct / enemyWindupPct, abilities.ts): в её
+ * радиусе враги медленнее, и замах у них длиннее. Множитель спрашивается на
+ * каждом тике по клетке врага: вошёл в Ауру — телеграф тянется, вышел —
+ * сокращается. Кадр атаки следует за длинным замахом.
+ *
  * ПОВОДОК КУКЛОВОДА (PUPPETEER.leashRadiusCells): цель шага — известная
  * позиция, ограниченная кругом поводка вокруг поста (точка спавна), и в
  * погоне, и в поиске. Когда удар достаёт, Кукловод стоит и бьёт.
@@ -57,7 +68,7 @@ import type { Body } from './collision';
 import { isWalkableLine, slide } from './collision';
 import type { Rng } from './rng';
 import type { CellBlocks } from './world';
-import { circleAlongRay, lineClear, rayHitsCircle } from './rays';
+import { circleAlongRay, lineClear, rayHitCell, rayHitsCircle } from './rays';
 import { startAnim } from './anim';
 import { TICK_SEC } from './tick';
 import { ALARM, COMBAT, ENEMY_PATROL, PLAYER, PUPPETEER, SOLDIER, type AttackBalance } from './data/stats';
@@ -92,6 +103,12 @@ export interface AttackState {
   /** Баланс атаки (урон, замах, восстановление, очередь, разброс, дальность). */
   readonly atk: AttackBalance;
   phase: 'windup' | 'recover';
+  /**
+   * Тик начала замаха. Длительность замаха — [К] врага с множителем Ауры, и
+   * множитель читается каждый тик: конец замаха считается от начала, а не
+   * копится.
+   */
+  readonly startTick: number;
   /** Тик конца текущей фазы. */
   untilTick: number;
   /** Осталось снарядов очереди и тик следующего. */
@@ -163,11 +180,20 @@ export function createAiState(): AiState {
  * Мир, в котором враг принимает решения, — минимальный интерфейс, который
  * ему даёт sim (state.ts). ai.ts ничего не знает об оперативнике, уроне и
  * списке врагов: всё нужное — вопросы к контексту.
+ *
+ * Это мир ГЛАЗАМИ ВРАГА: преграды здесь — закрытые двери и Силовые поля
+ * Инженера. Оперативнику те же поля прозрачны, поэтому он и его оружие читают
+ * другой список (SimState.doors).
  */
 export interface AiContext {
   readonly tick: number;
   readonly map: MapSnapshot;
-  readonly doors: CellBlocks | null;
+  /**
+   * Ячейки, закрытые для врага: двери (пока не открыты) и Силовые поля. null —
+   * преград нет (юнит-проверки без дверей). Движение, путь, взгляд и лучи
+   * врага читают только его.
+   */
+  readonly blockers: CellBlocks | null;
   readonly solids: readonly Body[];
   readonly playerX: number;
   readonly playerY: number;
@@ -187,9 +213,19 @@ export interface AiContext {
   /**
    * Атака врага достала оперативника — урон (combat.ts). (fromX, fromY) —
    * центр атакующего на тике удара: событие playerHit несёт точку мира,
-   * откуда пришла атака (ADR-0004 п. 19).
+   * откуда пришла атака (ADR-0004 п. 19). `psychic` — психический удар
+   * Кукловода: его Аура Храмовника принимает иначе, чем удар клинка или пули.
    */
-  hitPlayer(damage: number, ignoresArmor: boolean, fromX: number, fromY: number): void;
+  hitPlayer(damage: number, ignoresArmor: boolean, fromX: number, fromY: number, psychic: boolean): void;
+  /**
+   * Луч атаки упёрся в препятствие в клетке (cx, cy). Если там Силовое поле —
+   * оно поглощает атаку (true); стена атаку не считает (false).
+   */
+  absorbByFieldCell(cx: number, cy: number): boolean;
+  /** Скорость врага в точке (x, y), % от его скорости вида: 100, в Ауре Храмовника — меньше. */
+  enemySpeedPct(x: number, y: number): number;
+  /** Длительность замаха врага в точке (x, y), % от [К] его атаки: 100, в Ауре Храмовника — больше. */
+  enemyWindupPct(x: number, y: number): number;
   /** Враг насторожился и окликает союзников (combat.ts: физика крика). Зовёт ai.ts — только зрящий. */
   raiseAlarm(source: EntityState): void;
 }
@@ -332,7 +368,7 @@ function classify(e: EntityState, x0: number, y0: number): StepResult {
 
 /** Пробный шаг: null — тело прошло меньше четверти шага, и позиция возвращена. */
 function tryStep(e: EntityState, ctx: AiContext, dirX: number, dirY: number, x0: number, y0: number, step: number): StepResult | null {
-  slide(e, dirX * step, dirY * step, ctx.map, ctx.solids, ctx.doors);
+  slide(e, dirX * step, dirY * step, ctx.map, ctx.solids, ctx.blockers);
   const travelled = Math.sqrt((e.x - x0) * (e.x - x0) + (e.y - y0) * (e.y - y0));
   if (travelled < step * WALK_MIN_FRACTION) {
     e.x = x0;
@@ -340,6 +376,16 @@ function tryStep(e: EntityState, ctx: AiContext, dirX: number, dirY: number, x0:
     return null;
   }
   return classify(e, x0, y0);
+}
+
+/**
+ * Шаг тела за тик, клеток: скорость вида × множитель Ауры Храмовника в клетке
+ * тела. Без Ауры арифметика прежняя, бит в бит: (speed × 100) / 100 не обязано
+ * равняться speed.
+ */
+function stepLength(e: EntityState, ctx: AiContext): number {
+  const pct = ctx.enemySpeedPct(e.x, e.y);
+  return pct === 100 ? e.speed * TICK_SEC : ((e.speed * pct) / 100) * TICK_SEC;
 }
 
 /**
@@ -355,7 +401,7 @@ function tryStep(e: EntityState, ctx: AiContext, dirX: number, dirY: number, x0:
  * тоже стена, тело остаётся на месте.
  */
 function advance(e: EntityState, ctx: AiContext, dirX: number, dirY: number): StepResult {
-  const step = e.speed * TICK_SEC;
+  const step = stepLength(e, ctx);
   if (step <= 0) return 'blocked';
   const x0 = e.x;
   const y0 = e.y;
@@ -413,8 +459,8 @@ function approach(e: EntityState, ctx: AiContext, tx: number, ty: number): boole
   if (toX * toX + toY * toY < GAZE_FREEZE_CELLS * GAZE_FREEZE_CELLS) return false;
   // Тонкий луч дешевле выборки: закрыт он — тело тем более не пройдёт.
   if (
-    lineClear(ctx.map, ctx.doors, e.x, e.y, tx, ty) &&
-    isWalkableLine(ctx.map, e.x, e.y, tx, ty, e.radius, ctx.doors)
+    lineClear(ctx.map, ctx.blockers, e.x, e.y, tx, ty) &&
+    isWalkableLine(ctx.map, e.x, e.y, tx, ty, e.radius, ctx.blockers)
   ) {
     return stepToward(e, ctx, toX, toY);
   }
@@ -472,7 +518,8 @@ function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, 
     if (!moved) {
       ai.strafe = null;
     } else {
-      strafe.left -= e.speed * TICK_SEC;
+      // Пройдено — тем же шагом, что и advance: в Ауре смещение длиннее по времени.
+      strafe.left -= stepLength(e, ctx);
       if (strafe.left <= 0) ai.strafe = null;
     }
     return moved;
@@ -483,7 +530,7 @@ function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, 
     // иначе стоять и стрелять. Вплотную к позиции — некуда отступать и взгляд замирает.
     const len = Math.sqrt(dx * dx + dy * dy);
     if (len < GAZE_FREEZE_CELLS) return false;
-    const moved = isWalkableLine(ctx.map, e.x, e.y, e.x - (dx / len) * 0.5, e.y - (dy / len) * 0.5, e.radius, ctx.doors)
+    const moved = isWalkableLine(ctx.map, e.x, e.y, e.x - (dx / len) * 0.5, e.y - (dy / len) * 0.5, e.radius, ctx.blockers)
       ? stepToward(e, ctx, -dx, -dy)
       : false;
     faceTarget(e, dx, dy);
@@ -566,10 +613,11 @@ function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, dx: number
   e.angle = base;
   // Удару, которому зрительный контакт не нужен, укрытие не помеха: та же
   // геометрия попадания, но луч не обрывается о стену.
-  const along = rangedNeedsLineOfSight(e)
+  const needsSight = rangedNeedsLineOfSight(e);
+  const along = needsSight
     ? rayHitsCircle(
         ctx.map,
-        ctx.doors,
+        ctx.blockers,
         e.x,
         e.y,
         dirX,
@@ -580,10 +628,17 @@ function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, dx: number
         PLAYER.hitRadius,
       )
     : circleAlongRay(e.x, e.y, dirX, dirY, atk.rangeCells, ctx.playerX, ctx.playerY, PLAYER.hitRadius);
-  if (along < 0) return;
-  // Психический удар Кукловода Броню пропускает (ст. 1467); Щит Сил и Аура — SUMWOLF-6.
-  const ignoresArmor = e.kind === 'puppeteer' && PUPPETEER.psychicIgnoresArmor;
-  ctx.hitPlayer(atk.damage, ignoresArmor, e.x, e.y);
+  if (along < 0) {
+    // Луч не дошёл: промах, стена — или Силовое поле Инженера, которое для врага
+    // та же стена. Поле её поглощает (fields.ts). Удар без
+    // зрительного контакта никуда не летит — ему поля на пути нет.
+    const obstacle = needsSight ? rayHitCell(ctx.map, ctx.blockers, e.x, e.y, dirX, dirY, atk.rangeCells) : null;
+    if (obstacle !== null) ctx.absorbByFieldCell(obstacle.cx, obstacle.cy);
+    return;
+  }
+  // Психический удар Кукловода Броню пропускает (ст. 1467), Щит Сил и Ауру — нет.
+  const psychic = e.kind === 'puppeteer';
+  ctx.hitPlayer(atk.damage, psychic && PUPPETEER.psychicIgnoresArmor, e.x, e.y, psychic);
 }
 
 /** Конец атаки: восстановление, солдату — смещение вбок после очереди. */
@@ -604,8 +659,21 @@ function beginRecovery(e: EntityState, ai: AiState, ctx: AiContext, dx: number, 
 }
 
 /**
+ * Длительность замаха на этом тике: [К] атаки врага × множитель Ауры Храмовника
+ * в его клетке (целые тики). Без Ауры — ровно [К].
+ */
+function windupTicksOf(e: EntityState, ctx: AiContext, atk: AttackBalance): number {
+  const pct = ctx.enemyWindupPct(e.x, e.y);
+  return pct === 100 ? atk.windupTicks : Math.round((atk.windupTicks * pct) / 100);
+}
+
+/**
  * Фазы атаки в ходу. true — атака в замахе или между снарядами очереди: враг
  * стоит и кадр атаки держится.
+ *
+ * Замах длиннее [К], пока враг в Ауре: конец замаха пересчитывается от начала
+ * атаки каждый тик, и кадр атаки тянется вместе с ним — телеграф не
+ * обгоняет выстрел.
  */
 function stepAttack(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   const attack = ai.attack;
@@ -614,13 +682,21 @@ function stepAttack(e: EntityState, ai: AiState, ctx: AiContext): boolean {
     if (ctx.tick >= attack.untilTick) ai.attack = null;
     return false;
   }
+  // Пока очередь не началась, конец замаха следует за Аурой; интервалы очереди
+  // заданы [К] и от Ауры не зависят.
+  if (attack.shotsLeft === attack.atk.burst) {
+    const windup = windupTicksOf(e, ctx, attack.atk);
+    attack.untilTick = attack.startTick + windup;
+    attack.nextShotTick = attack.untilTick;
+    if (e.anim === 'attack') e.animTicks = windup + attack.atk.burstIntervalTicks * (attack.atk.burst - 1);
+  }
   if (ctx.tick < attack.nextShotTick) return true;
   const dx = ctx.playerX - e.x;
   const dy = ctx.playerY - e.y;
   const dist = distance(e.x, e.y, ctx.playerX, ctx.playerY);
   if (attack.kind === 'melee') {
     // Телеграф 0,3 с: оперативник успевает отойти — удар мимо.
-    if (dist <= attack.atk.rangeCells) ctx.hitPlayer(attack.atk.damage, false, e.x, e.y);
+    if (dist <= attack.atk.rangeCells) ctx.hitPlayer(attack.atk.damage, false, e.x, e.y, false);
     beginRecovery(e, ai, ctx, dx, dy);
     return false;
   }
@@ -662,16 +738,18 @@ function tryStartAttack(e: EntityState, ai: AiState, ctx: AiContext): void {
   }
   if (atk === null) return;
   e.angle = Math.atan2(dy, dx);
+  const windup = windupTicksOf(e, ctx, atk);
   ai.attack = {
     kind,
     atk,
     phase: 'windup',
-    untilTick: ctx.tick + atk.windupTicks,
+    startTick: ctx.tick,
+    untilTick: ctx.tick + windup,
     shotsLeft: atk.burst,
-    nextShotTick: ctx.tick + atk.windupTicks,
+    nextShotTick: ctx.tick + windup,
   };
   // Кадр атаки держится весь замах и очередь.
-  startAnim(e, 'attack', ctx.tick, atk.windupTicks + atk.burstIntervalTicks * (atk.burst - 1));
+  startAnim(e, 'attack', ctx.tick, windup + atk.burstIntervalTicks * (atk.burst - 1));
 }
 
 /**

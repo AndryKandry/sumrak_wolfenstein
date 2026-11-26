@@ -7,8 +7,10 @@
  *    (ALARM.painAlertsWithoutShout). Вызывает оружие оперативника (SUMWOLF-5,
  *    weapons.ts и perseus.ts): лучи и снаряды приходят сюда с уже
  *    посчитанным уроном.
- *  - damagePlayer — урон оперативнику: Броня класса, затем HP; психический
- *    удар Кукловода Броню пропускает. Вызывает ИИ врагов (ai.ts).
+ *  - damagePlayer — урон оперативнику (спека §3.3, п. 4): Силовое поле
+ *    Инженера, затем Броня класса, затем Аура Храмовника, затем Щит Сил Воина
+ *    Ордена, остаток — HP; психический удар Кукловода Броню пропускает.
+ *    Вызывает ИИ врагов (ai.ts).
  *  - healPlayer — лечение (аптечка, инъектор): не выше maxHp.
  *  - targetsAlongRay / firstTargetAlongRay — геометрия попадания по лучу
  *    (спека §3.3, п. 2) по списку врагов: кто стоит по лучу до первой стены.
@@ -17,8 +19,9 @@
  *    (WEAPONS.noiseRadiusCells; зовёт weapons.ts).
  *
  * Числа — [К] из data/stats.ts: ALARM (крик), COMBAT (боль, смерть,
- * минимальный урон, задержка слуха). Броню класса и Щит рабов combat.ts
- * спрашивает у состояния (player.ts и boss.ts).
+ * минимальный урон, задержка слуха), AURA и SHIELD_OF_POWER (шаги входящего
+ * урона). Броню и ресурс класса combat.ts спрашивает у состояния оперативника
+ * (player.ts), Щит рабов — у boss.ts, Силовое поле — у fields.ts.
  *
  * Решения о смерти — не здесь: кто погиб (кукла, Кукловод), знает boss.ts.
  * combat.ts лишь сообщает об этом через хуки состояния (state.ts) — иначе
@@ -30,16 +33,18 @@
  *    смертельное тоже; дробовик даёт до пяти за выстрел (по дробине).
  *  - playerHit — в damagePlayer: одна дошедшая атака — одно событие; точка
  *    мира «откуда пришла атака» (fromX, fromY) передаёт ИИ врага (ai.ts).
- * Урона нет (цель уже мертва, Рейд закончен) — события нет. Событие выстрела
- * оперативника (playerShot) — не здесь: его записывает weapons.ts.
+ * Урона нет (цель уже мертва, Рейд закончен; атаку приняло Силовое поле) —
+ * события нет. Событие выстрела оперативника (playerShot) — не здесь: его
+ * записывает weapons.ts.
  *
- * ЕЩЁ НЕ ПОСТРОЕНО (не выдумывать здесь): Аура Храмовника и Щит Сил Воина
- * Ордена как шаги входящего урона, боль оперативника — SUMWOLF-6.
+ * ЕЩЁ НЕ ПОСТРОЕНО (не выдумывать здесь): боль оперативника — в спеке [К] нет
+ * ни шанса, ни длительности.
  */
 import type { EntityState } from './entities';
 import { startAnim } from './anim';
-import { ALARM, COMBAT } from './data/stats';
+import { ALARM, AURA, COMBAT, SHIELD_OF_POWER } from './data/stats';
 import { alertByPain, scheduleWake } from './ai';
+import { absorbAttack } from './fields';
 import { lineClear, rayHitsCircle } from './rays';
 import type { SimState } from './state';
 
@@ -197,30 +202,67 @@ export function killEnemy(s: SimState, target: EntityState, cause: PuppeteerDeat
 }
 
 /**
- * Урон оперативнику. Возвращает снятые HP; 0 — Рейд уже закончен.
+ * Урон оперативнику. Возвращает снятые HP; 0 — Рейд уже закончен либо атаку
+ * приняло Силовое поле или Щит Сил, до HP ничего не дошло.
  *
- * Спека §3.3: floor(dmg × (100 − Броня) / 100), не менее 1. Психический удар
- * пропускает шаг Брони (ст. 1467). HP = 0 — исход Рейда 'death'.
+ * Спека §3.3, п. 4 — шаги по порядку, все доли целые проценты, урон целые:
+ *  1. Силовое поле Инженера на пути атаки поглощает её целиком (fields.ts).
+ *  2. Броня класса: floor(dmg × (100 − Броня) / 100), не менее 1. Психический
+ *     удар Кукловода пропускает этот шаг (ст. 1467: «без учёта стойкости и
+ *     брони»).
+ *  3. Аура Храмовника, если активна: × AURA.damageTakenPct / 100 (от Кукловода
+ *     — × AURA.puppeteerDamageTakenPct / 100), тоже не менее 1: Аура, как
+ *     Броня, не даёт иммунитета.
+ *  4. Щит Сил Воина Ордена поглощает первым, остаток снимается с HP. Удар
+ *     отодвигает регенерацию Щита на SHIELD_OF_POWER.regenDelayTicks.
+ * HP = 0 — исход Рейда 'death'.
  *
  * (fromX, fromY) — центр атакующего на тике удара: событие playerHit несёт
  * точку мира, откуда пришла атака (ADR-0004 п. 19), а не угол экрана. Одна
  * дошедшая атака — одно событие, смертельная — тоже; урон Отказа «Персея» —
  * не здесь (врага-источника нет, его показывает perseusFailed).
+ *
+ * `damage` события — урон атаки после Брони и Ауры (шаги 2–3), не потеря HP:
+ * удар, который целиком принял Щит, всё равно дошёл до оперативника, и отклик
+ * на него (колормап «Урон», направление) должен быть. Потерю HP потребитель
+ * видит по полю hp того же снапшота.
+ *
+ * `psychic` — удар Кукловода: без него Аура не различит, чей урон принимает.
  */
-export function damagePlayer(s: SimState, damage: number, ignoresArmor: boolean, fromX: number, fromY: number): number {
+export function damagePlayer(
+  s: SimState,
+  damage: number,
+  ignoresArmor: boolean,
+  fromX: number,
+  fromY: number,
+  psychic: boolean = false,
+): number {
   const p = s.player;
   if (s.outcome !== undefined || p.hp <= 0) return 0;
+  if (absorbAttack(s, fromX, fromY)) return 0;
   const armorPct = ignoresArmor ? 0 : p.armorPct;
-  const applied = Math.max(COMBAT.minDamage, Math.floor((damage * (100 - armorPct)) / 100));
-  p.hp = Math.max(0, p.hp - applied);
+  let applied = Math.max(COMBAT.minDamage, Math.floor((damage * (100 - armorPct)) / 100));
+  if (p.abilities.auraActive) {
+    const takenPct = psychic ? AURA.puppeteerDamageTakenPct : AURA.damageTakenPct;
+    applied = Math.max(COMBAT.minDamage, Math.floor((applied * takenPct) / 100));
+  }
+  let lost = applied;
+  if (p.resourceKind === 'shield') {
+    const absorbed = Math.min(p.resource, applied);
+    p.resource -= absorbed;
+    lost = applied - absorbed;
+    p.abilities.shieldRegenTick = s.tick + SHIELD_OF_POWER.regenDelayTicks;
+  }
+  if (lost > 0) p.hp = Math.max(0, p.hp - lost);
   s.events.emit(s.tick + 1, { kind: 'playerHit', playerId: PLAYER_ID, damage: applied, fromX, fromY });
   if (p.hp === 0) s.outcome = 'death';
-  return applied;
+  return lost;
 }
 
 /**
- * Лечение оперативника (аптечка — PICKUPS.medkit): не выше maxHp. Возвращает
- * восстановленные HP; 0 — здоровья не прибавилось или Рейд уже закончен.
+ * Лечение оперативника (аптечка — PICKUPS.medkit; инъектор Медика вводит им
+ * по единице — abilities.ts): не выше maxHp. Возвращает восстановленные HP;
+ * 0 — здоровья не прибавилось или Рейд уже закончен.
  */
 export function healPlayer(s: SimState, amount: number): number {
   const p = s.player;

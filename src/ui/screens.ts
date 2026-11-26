@@ -8,29 +8,47 @@
  * (WASD/стрелки/E/F/Q/Tab/Ctrl/Space) не доходят до KeyboardController —
  * глушились на оверлее и в window-capture, если фокус вне оверлея.
  *
- * Контракт для main.ts (architect, SUMWOLF-10/интеграция):
+ * Контракт для main.ts (architect, SUMWOLF-10/интеграция, SUMWOLF-8):
  *   const screens = mountScreens(document.querySelector('#game'));
  *   screens.onStartRaid((classId) => { ...поднять Рейд с классом classId... });
  *   screens.setRaidAvailable(true);   // после того как старт Рейда готов
  *   screens.show('menu');             // или сразу 'game', если Рейд идёт
+ *   // Исход Рейда (по snap.outcome в кадре):
+ *   screens.showOutcome({ outcome: snap.outcome, classId, elapsedMs, kills,
+ *     secretsFound, secretsTotal, passTiers });
+ *   screens.onOutcomeAction((action) => { ...'retry' — новый Рейд, 'menu' — в меню... });
+ *   screens.setOutcomeActionsReady(true); // разблокировать основную кнопку
+ *   // Пауза (SUMWOLF-7/8, DESIGN §4.10): Esc в Рейде ведёт в паузу (уровень ui,
+ *   // capture — контракт «Esc → меню» заменён). «Продолжить» ОБЯЗАТЕЛЬНО
+ *   // переоткрывает вентиль, иначе ввод в Рейде мёртв:
+ *   screens.onResume(() => { if (raid !== null) gate.open(new LoopbackSink(raid.sim)); });
  */
 import { buildClassCards } from './class-cards';
 import { el } from './dom';
 import { buildMenuScreen, type MenuScreen } from './menu-screen';
 import { buildClassSelectScreen, type ClassSelectScreen } from './class-select-screen';
 import { buildBriefingScreen, type BriefingScreen } from './briefing-screen';
+import { buildPauseScreen, type PauseScreen } from './pause-screen';
+import {
+  buildDeathScreen,
+  buildFailScreen,
+  buildSummaryScreen,
+  type OutcomeScreen,
+} from './outcome-screen';
 import { mountStyles } from './styles';
-import type { ScreenState } from './types';
+import type { OutcomeAction, OutcomeData, ScreenState } from './types';
 import type { ClassId } from '../sim/data/stats';
 
 /** Базовый макет оверлея — 960×600 (k = 3, DESIGN §4.1); масштаб = кадр/960. */
 const DESIGN_WIDTH = 960;
 
-/** Игровые клавиши (bindings KeyboardController), глушимые в меню. */
+/** Игровые клавиши (bindings KeyboardController), глушимые вне 'game'. */
 const GAME_KEYS: ReadonlySet<string> = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD',
   'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
   'KeyE', 'Space', 'KeyF', 'ControlLeft', 'ControlRight', 'KeyQ', 'Tab',
+  'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6',
+  'Numpad1', 'Numpad2', 'Numpad3', 'Numpad4', 'Numpad5', 'Numpad6',
 ]);
 
 interface ScreenView {
@@ -49,6 +67,26 @@ export interface ScreensHandle {
   setRaidAvailable(available: boolean): void;
   /** Подписка: игрок подтвердил вход в пузырь (SUMWOLF-10). */
   onStartRaid(listener: (classId: ClassId) => void): void;
+  /**
+   * Показать экран исхода Рейда (SUMWOLF-8, DESIGN §4.10): 'death' | 'fail' |
+   * 'evacuation' → «Смерть» / «Провал» / «Итоги». Данные — снапшот последнего
+   * тика; вызывает точка сборки по snap.outcome, ui исход не выводит сам.
+   */
+  showOutcome(data: OutcomeData): void;
+  /**
+   * Подписка: нажата кнопка исхода («Повторить Рейд»/«Новый Рейд» → 'retry',
+   * «В меню» → 'menu'). Обе кнопки декоративны, пока слушателя нет: основная
+   * заблокирована («призрак», §4.7); setOutcomeActionsReady(true) включает её.
+   */
+  onOutcomeAction(listener: (action: OutcomeAction) => void): void;
+  /**
+   * Подписка: «Продолжить» из паузы (SUMWOLF-7/8, DESIGN §4.10). Обязательна
+   * для точки сборки: вентиль ввода закрывается на каждом кадре вне 'game',
+   * без переоткрытия ввод в Рейде мёртв (main.ts: gate.open на том же транспорте).
+   */
+  onResume(listener: () => void): void;
+  /** Разблокировать основную кнопку исходов (точка сборки готова её обрабатывать). */
+  setOutcomeActionsReady(ready: boolean): void;
   /** Снять всё и вернуть DOM к исходному виду. */
   dispose(): void;
 }
@@ -62,7 +100,6 @@ export function mountScreens(frame: HTMLElement): ScreensHandle {
   // Обёртка поверх кадра: inset 0 совпадает с CSS-боксом canvas.
   const wrap = el('div', 'sumwolf-frame-wrap');
   parent.insertBefore(wrap, frame);
-  frame.style.display = 'block';
   wrap.appendChild(frame);
 
   const root = el('div', 'sumwolf-ui');
@@ -74,6 +111,9 @@ export function mountScreens(frame: HTMLElement): ScreensHandle {
   let selected = 0;
   let state: ScreenState = 'menu';
   let raidListener: ((classId: ClassId) => void) | null = null;
+  let outcomeListener: ((action: OutcomeAction) => void) | null = null;
+  /** «Продолжить» из паузы: точка сборки переоткрывает вентиль ввода. */
+  let resumeListener: (() => void) | null = null;
 
   const menu: MenuScreen = buildMenuScreen(go);
   const classSelect: ClassSelectScreen = buildClassSelectScreen({
@@ -91,12 +131,34 @@ export function mountScreens(frame: HTMLElement): ScreensHandle {
     back: () => go('classSelect'),
     raid: () => raidListener?.(cards[selected]!.id),
   });
+  const pause: PauseScreen = buildPauseScreen({
+    resume: () => resume(),
+    menu: () => go('menu'),
+  });
+
+  // Экраны исхода (SUMWOLF-8): показывают showOutcome, кнопки — в слушатель.
+  const outcomeHandlers = { onAction: (action: OutcomeAction): void => outcomeListener?.(action) };
+  const death: OutcomeScreen = buildDeathScreen(cards, outcomeHandlers);
+  const fail: OutcomeScreen = buildFailScreen(cards, outcomeHandlers);
+  const summary: OutcomeScreen = buildSummaryScreen(cards, outcomeHandlers);
 
   const screens = new Map<ScreenState, ScreenView>([
     ['menu', menu],
     ['classSelect', classSelect],
     ['briefing', briefing],
+    ['pause', pause],
+    ['death', death],
+    ['fail', fail],
+    ['summary', summary],
   ]);
+
+  // Корни экранов — в оверлей сразу при маунте (иначе plane пуст и игрок видит
+  // чёрный кадр без меню): карта экранов сама DOM не наполняет. Все скрыты до
+  // первого show().
+  for (const view of screens.values()) {
+    view.root.hidden = true;
+    plane.appendChild(view.root);
+  }
 
   // Оверлей глушит все клавиши, пока виден: до KeyboardController (window,
   // bubble) они не доходят — игровое движение не «течёт» под меню.
@@ -115,6 +177,25 @@ export function mountScreens(frame: HTMLElement): ScreensHandle {
   };
   window.addEventListener('keydown', guard, true);
 
+  // Esc — пауза/продолжение (§4.10) на capture-фазе: раньше слушателей окна
+  // точки сборки (у которых Esc ведёт в меню — этот контракт заменён паузой).
+  // Вне 'game'/'pause' Esc не трогается: экраны решают сами (модалка меню).
+  const escapeGuard = (event: KeyboardEvent): void => {
+    if (event.key !== 'Escape' || event.repeat) return; // автоповтор — не toggle
+    if (state === 'game') {
+      event.preventDefault();
+      event.stopPropagation();
+      go('pause');
+      return;
+    }
+    if (state === 'pause') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!pause.escape()) resume();
+    }
+  };
+  window.addEventListener('keydown', escapeGuard, true);
+
   // Масштаб плоскости вёрстки = ширина кадра / 960 (целый k даёт 1:1 пиксель).
   const fit = (): void => {
     const width = frame.clientWidth;
@@ -130,6 +211,15 @@ export function mountScreens(frame: HTMLElement): ScreensHandle {
 
   function go(next: ScreenState): void {
     show(next);
+  }
+
+  /**
+   * «Продолжить» из паузы: сначала слушатель точки сборки — он заново открывает
+   * вентиль ввода (тот закрывается на каждом кадре вне 'game'), затем 'game'.
+   */
+  function resume(): void {
+    resumeListener?.();
+    go('game');
   }
 
   function show(next: ScreenState): void {
@@ -162,11 +252,29 @@ export function mountScreens(frame: HTMLElement): ScreensHandle {
     onStartRaid(listener: (classId: ClassId) => void): void {
       raidListener = listener;
     },
+    showOutcome(data: OutcomeData): void {
+      const screen: OutcomeScreen =
+        data.outcome === 'death' ? death : data.outcome === 'fail' ? fail : summary;
+      screen.setData(data);
+      show(data.outcome === 'evacuation' ? 'summary' : (data.outcome as ScreenState));
+    },
+    onOutcomeAction(listener: (action: OutcomeAction) => void): void {
+      outcomeListener = listener;
+    },
+    /** Подписка: «Продолжить» из паузы — точка сборки заново открывает вентиль. */
+    onResume(listener: () => void): void {
+      resumeListener = listener;
+    },
+    setOutcomeActionsReady(ready: boolean): void {
+      death.setActionsReady(ready);
+      fail.setActionsReady(ready);
+      summary.setActionsReady(ready);
+    },
     dispose(): void {
       resizeObserver.disconnect();
       window.removeEventListener('keydown', guard, true);
+      window.removeEventListener('keydown', escapeGuard, true);
       parent.insertBefore(frame, wrap);
-      frame.style.display = '';
       wrap.remove();
     },
   };

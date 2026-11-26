@@ -1,17 +1,16 @@
 /**
  * Брифинг Рейда (DESIGN §4.6): строки «Класс», «Цель», «Таймер
  * необратимости», «Точка эвакуации» (подпись mono 14 капс g5 — значение sans
- * 16 g7), таблица управления клавишами (keycap + действие), кнопки.
- *
- * Вертикальный срез: «Вход в пузырь» заблокирован до интеграции
- * (SUMWOLF-10), включается через setRaidAvailable(); вместо кнопки «Назад» —
- * «К выбору» (возврат к выбору класса), Esc — то же самое.
+ * 16 g7), таблица управления клавишами (keycap + действие — controls.ts),
+ * кнопки. «Вход в пузырь» активен, когда точка сборки подтвердила старт
+ * (setRaidAvailable); «К выбору» — возврат к выбору класса, Esc — то же самое.
  *
  * Канон-инвариант (GLOSSARY «Кукловод»): смерть Кукловода не освобождает
  * кукол; альтернативный путь — истребить всех кукол логова.
  */
 import { TICKS_PER_SEC, TIMER } from '../sim/data/stats';
 import type { ClassCard } from './class-cards';
+import { controlsList } from './controls';
 import { el } from './dom';
 
 export interface BriefingScreen {
@@ -69,22 +68,10 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
   rowValue('Таймер необратимости').append(el('span', 'sw-row-main sw-nums', raidTimerText()));
   rowValue('Точка эвакуации').append(el('span', 'sw-row-main', 'Открыта после гибели Кукловода'));
 
-  const controls = el('div', 'sw-controls');
-  controls.append(
-    controlRow([['W'], ['A'], ['S'], ['D']], 'или стрелки — движение и поворот'),
-    controlRow([['E'], ['Space']], '— использовать'),
-    controlRow([['F'], ['Ctrl']], '— огонь'),
-    controlRow([['Q'], ['Tab']], '— сменить ствол'),
-  );
+  // Таблица управления — один источник с паузой (controls.ts, SUMWOLF-8).
+  const controls = controlsList();
 
-  // Плашка-заглушка вертикального среза (§4.8): маркер формой, не цветом.
-  const notice = el(
-    'p',
-    'sw-notice',
-    'Рейд начнётся после интеграции игрового цикла (SUMWOLF-10).',
-  );
-
-  body.append(controls, notice);
+  body.append(controls);
 
   const enterButton = el('button', 'sw-btn sw-btn-primary', 'Вход в пузырь');
   enterButton.type = 'button';
@@ -101,16 +88,6 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
   root.append(panel);
 
   return { root, onShow, setRaidAvailable };
-
-  function controlRow(keys: readonly (readonly string[])[], action: string): HTMLElement {
-    const element = el('div', 'sw-controls-row');
-    const keycaps = el('span', 'sw-keys');
-    for (const group of keys) {
-      for (const key of group) keycaps.append(el('kbd', 'sw-key', key));
-    }
-    element.append(keycaps, el('span', 'sw-help', action));
-    return element;
-  }
 
   function onShow(): void {
     const card = deps.cards[deps.selected()] as ClassCard;

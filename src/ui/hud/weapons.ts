@@ -1,0 +1,225 @@
+/**
+ * Ячейки «Патроны» (4) и «Оружие / Схемы» (6) статусбара (SUMWOLF-8,
+ * DESIGN v1.2 §4.9.1, §4.9.4, §4.9.5).
+ *
+ * «Патроны»: глиф боеприпаса в строке подписи слева, резерв «/NN» 1× вправо,
+ * число в обойме 2× от x + 3. Клинок (ближний бой — у элемента Арсенала нет
+ * ammo) ячейку не заполняет: расхода нет. Бесконечный запас («Судья»,
+ * «Персей»: ammoReserve = null) резерва не показывает.
+ *
+ * Перезарядка (reloadProgress — поле есть только на её время) — ПРЕДЛОЖЕНИЕ
+ * арт-директору: DESIGN вид полосы не задаёт. Полоса в лице ячейки под числом:
+ * трек g3, заполнение amber слева направо, число на время перезарядки тускнеет
+ * до g5. Только токены, вид читается и без цвета (полоса против пустого трека).
+ *
+ * Ячейка 6: сетка 2×3 глифов оружия 8×8 с шагом 10 px; у Оператора — 2×2
+ * Схем «Персея». Отдача (playerShot, 80 мс) смещает содержимое ячейки
+ * «Патроны» на 1 px вниз — ПРЕДЛОЖЕНИЕ арт-директору (§4.9.5 задаёт отдачу
+ * только оружию от первого лица, которое — отдельная задача).
+ */
+import type { FrameBuffer } from '../../render/engine/frame';
+import type { Rgb } from '../../render/engine/pixel';
+import { P } from '../../render/palette';
+import { PERSEUS_SCHEMES, WEAPONS, type SchemeId } from '../../sim/data/stats';
+import type { Snapshot } from '../../sim/types';
+import type { FrameText } from '../../render/canvas-renderer';
+import { BAR_Y, FACE_TOP, cell, fillRect, type CellIndex } from './geometry';
+import { blink, stateColor } from './values';
+
+/** Ячейка «Патроны» (§4.9.1 таблица, №4). */
+const AMMO_CELL: CellIndex = 3;
+/** Ячейка «Оружие / Схемы» (№6). */
+const WEAPON_CELL: CellIndex = 5;
+
+/** Глиф боеприпаса в строке подписи (§4.9.1): цвет g5. */
+const AMMO_ICON = 'icon:ammo';
+
+/** weaponId → глиф слота (глоссарий «Арсенал»: категории — глифы §4.11). */
+const WEAPON_ICON: Readonly<Record<string, string>> = {
+  knife: 'icon:weapon:knife',
+  'phase-sword': 'icon:weapon:knife',
+  judge: 'icon:weapon:pistol',
+  shkval: 'icon:weapon:smg',
+  marseleza: 'icon:weapon:shotgun',
+  persival: 'icon:weapon:rifle',
+  rukh: 'icon:weapon:rifle',
+  suleiman: 'icon:weapon:heavy',
+};
+
+/** Порядок Схем — словарь Схем (stats.ts: stream, arc, bolt, ball). */
+const SCHEME_ORDER: readonly SchemeId[] = ['stream', 'arc', 'bolt', 'ball'];
+
+/** Ячейка «Патроны». recoil — содержимое смещено на 1 px вниз (отдача). */
+export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot, recoil: boolean): void {
+  const c = cell(AMMO_CELL);
+  const p = snap.player;
+  const active = p.weapons.find((w) => w.weaponId === p.weaponId);
+
+  // Ближний бой: у ствола нет ammo (контракт WeaponSnapshot) — ячейка пустая.
+  if (active !== undefined && active.ammo === undefined) return;
+
+  const labelY = BAR_Y + 8 + (recoil ? 1 : 0);
+  const valueY = BAR_Y + 18 + (recoil ? 1 : 0);
+
+  // Подпись: глиф боеприпаса слева, резерв «/NN» вправо (1×, g5).
+  const icon = ft.icons.get(AMMO_ICON);
+  if (icon !== undefined) ft.drawGlyph(frame, icon, c.x + 4, labelY, { color: P.G5 });
+  if (typeof p.ammoReserve === 'number') {
+    const reserve = `/${p.ammoReserve}`;
+    const width = ft.measure(reserve);
+    ft.draw(frame, reserve, c.faceR - 2 - width, labelY, { color: P.G5 });
+  }
+
+  // Обойма: доля от объёма ствола; «Персей» — обойма активной Схемы.
+  const magazine = magazineOf(p.weaponId, p.schemeId);
+  const reloading = p.reloadProgress !== undefined;
+  const state = ammoState(p.ammo, magazine);
+  const color = reloading ? P.G5 : stateColor(state);
+  const blinkValue = state === 'empty' && blink(snap.tick);
+  if (!blinkValue) {
+    ft.draw(frame, String(p.ammo), c.x + 3, valueY, { color, scale: 2 });
+  }
+
+  // ▲: мало (≤ 25 % обоймы) amber, пусто pelena4 — строка значения (§4.9.1/4.9.2).
+  if (state !== 'norm') {
+    const warnColor = state === 'attention' ? P.AMBER : P.PELENA4;
+    const warnBlink = state !== 'attention' && !blink(snap.tick);
+    if (!warnBlink) drawWarnMark(frame, ft, warnSlotX(c.faceR), valueY, warnColor);
+  }
+
+  // Перезарядка (предложение — см. шапку): трек + заполнение под числом.
+  if (reloading) {
+    const trackL = c.faceL + 2;
+    const trackR = c.faceR - 2;
+    const trackW = trackR - trackL + 1;
+    fillRect(frame, P.G3, trackL, BAR_Y + 33, trackW, 2);
+    const fill = Math.min(trackW, Math.round((p.reloadProgress ?? 0) * trackW));
+    if (fill > 0) fillRect(frame, P.AMBER, trackL, BAR_Y + 33, fill, 2);
+  }
+}
+
+/**
+ * Состояние патронов — ОТДЕЛЬНАЯ шкала (§4.9.2, ревью SUMWOLF-8): у патронов
+ * нет «критично»-фазы общей шкалы — норма g8, мало (≤ 25 % обоймы) amber с ▲,
+ * пусто (0) pelena4 с миганием значения. Неизвестный объём (0) — норма.
+ */
+function ammoState(ammo: number, magazine: number): 'norm' | 'attention' | 'empty' {
+  if (ammo <= 0) return 'empty';
+  if (magazine > 0 && ammo / magazine <= 0.25) return 'attention';
+  return 'norm';
+}
+
+/** Объём обоймы активного ствола: словарь Арсенала либо Схема «Персея». */
+function magazineOf(weaponId: string, schemeId: string | undefined): number {
+  if (weaponId === 'perseus') {
+    return schemeId !== undefined && schemeId in PERSEUS_SCHEMES
+      ? PERSEUS_SCHEMES[schemeId as SchemeId].magazine
+      : 0;
+  }
+  return weaponId in WEAPONS ? (WEAPONS[weaponId as keyof typeof WEAPONS].magazine ?? 0) : 0;
+}
+
+/** Ячейка «Оружие / Схемы»: у Оператора — 2×2 Схем, иначе 2×3 глифов оружия. */
+export function drawWeaponCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
+  const p = snap.player;
+  if (p.classId === 'operator' && p.schemeId !== undefined) {
+    drawSchemes(frame, ft, p.schemeId, p.schemeProgress);
+  } else {
+    drawWeaponsGrid(frame, ft, snap);
+  }
+}
+
+/** Сетка 2×2 Схем «Персея» (§4.9.4): активная plasma2 на plasma1 с рамкой g8. */
+function drawSchemes(
+  frame: FrameBuffer,
+  ft: FrameText,
+  schemeId: string,
+  schemeProgress: number | undefined,
+): void {
+  const c = cell(WEAPON_CELL);
+  const origin = gridOrigin(c.faceL, c.faceR, 2);
+  for (let i = 0; i < SCHEME_ORDER.length; i++) {
+    const id = SCHEME_ORDER[i]!;
+    const col = i % 2;
+    const row = Math.floor(i / 2);
+    const x = origin.x + col * 10;
+    const y = origin.y + row * 10;
+    const active = id === schemeId;
+    if (!active) {
+      fillRect(frame, P.G2, x, y, 8, 8); // неактивная: плитка g2
+      drawIcon(frame, ft, `icon:scheme:${id}`, x, y, P.G4);
+      continue;
+    }
+    // Активная: рамка 1 px g8 вокруг плитки, плитка plasma1, глиф plasma2.
+    fillRect(frame, P.G8, x - 1, y - 1, 10, 10);
+    fillRect(frame, P.PLASMA1, x, y, 8, 8);
+    // Пересборка: плитка цели заполняется plasma2 слева направо четырьмя
+    // ступенями — ЗАЛИВКА ПОД глифом, иначе она его закрашивает (ревью).
+    if (schemeProgress !== undefined) {
+      const steps = Math.max(0, Math.min(4, Math.ceil(schemeProgress * 4)));
+      if (steps > 0) fillRect(frame, P.PLASMA2, x, y, steps * 2, 8);
+    }
+    drawIcon(frame, ft, `icon:scheme:${id}`, x, y, P.PLASMA2);
+  }
+}
+
+/** Сетка 2×3 глифов оружия по слотам Арсенала (§4.9.5). */
+function drawWeaponsGrid(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
+  const c = cell(WEAPON_CELL);
+  const origin = gridOrigin(c.faceL, c.faceR, 3);
+  for (const weapon of snap.player.weapons) {
+    const key = WEAPON_ICON[weapon.weaponId];
+    if (key === undefined) continue; // незнакомый ствол — глифа в наборе нет
+    const col = (weapon.slot - 1) % 2;
+    const row = Math.floor((weapon.slot - 1) / 2);
+    const x = origin.x + col * 10;
+    const y = origin.y + row * 10;
+    if (weapon.weaponId === snap.player.weaponId) {
+      // Активный: глиф g8 на плитке g1, рамка 1 px amber.
+      fillRect(frame, P.AMBER, x - 1, y - 1, 10, 10);
+      fillRect(frame, P.G1, x, y, 8, 8);
+      drawIcon(frame, ft, key, x, y, P.G8);
+    } else {
+      drawIcon(frame, ft, key, x, y, P.G5); // доступный
+    }
+  } // пустой слот — плитки нет (§4.9.5)
+}
+
+/** Начало сетки глифов 8×8 с шагом 10: по центру лица, сверху лица + 2. */
+function gridOrigin(faceL: number, faceR: number, rows: number): { x: number; y: number } {
+  const width = 2 * 10 - 2; // два столбца с шагом 10
+  const height = rows * 10 - 2;
+  return { x: faceL + Math.floor((faceR - faceL + 1 - width) / 2), y: BAR_Y + FACE_TOP + Math.floor((32 - height) / 2) };
+}
+
+/** Иконка 8×8 из атласа HUD; незнакомый ключ молча пропускается (заглушек нет). */
+function drawIcon(
+  frame: FrameBuffer,
+  ft: FrameText,
+  key: string,
+  x: number,
+  y: number,
+  color: Rgb,
+): void {
+  const glyph = ft.icons.get(key);
+  if (glyph !== undefined) ft.drawGlyph(frame, glyph, x, y, { color });
+}
+
+/**
+ * Знак ▲ атласа «М-8» в слоте 8×8 (§4.9.1, §4.11): слот у правого края лица
+ * с отступом 2 px, знак в слоте сдвинут на +1 по x — глиф в 6-px клетке.
+ */
+export function warnSlotX(faceR: number): number {
+  return faceR - 10; // слот faceR-9..faceR-2, глиф со сдвигом +1
+}
+
+export function drawWarnMark(
+  frame: FrameBuffer,
+  ft: FrameText,
+  slotX: number,
+  y: number,
+  color: Rgb,
+): void {
+  const glyph = ft.atlas.glyphs.get('▲');
+  if (glyph !== undefined) ft.drawGlyph(frame, glyph, slotX + 1, y, { color });
+}

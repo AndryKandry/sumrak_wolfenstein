@@ -59,8 +59,11 @@
         grid-auto-flow: row;
       }
 
-      /* Внутренний кадр 320×200 → upscale nearest-neighbor (ADR-0001) */
+      /* Внутренний кадр 320×200 → upscale nearest-neighbor (ADR-0001).
+         display: block — без зазора базовой строки: обёртка и оверлей ui
+         совпадают с кадром (ADR-0006 п. 2 — раскладка страницы, не UI). */
       #game {
+        display: block;
         width: min(95vw, 960px);
         height: auto;
         aspect-ratio: 320 / 200;
@@ -80,7 +83,7 @@
   </head>
   <body>
     <canvas id="game"></canvas>
-    <p id="hint">WASD / стрелки — движение · E — использовать · F — огонь · Q — сменить ствол</p>
+    <p id="hint">WASD / стрелки — движение · мышь — обзор · E — использовать · F / ЛКМ — огонь · Q — сменить ствол · G / ПКМ — способность · R — Схема · Esc — пауза</p>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

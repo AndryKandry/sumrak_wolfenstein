@@ -3,7 +3,7 @@
  *
  * Ядро симуляции — функциональное: состояние (SimState) — один изменяемый
  * объект, системы (ai.ts, boss.ts, combat.ts, player.ts, weapons.ts,
- * arsenal.ts, perseus.ts) — функции над ним.
+ * arsenal.ts, perseus.ts, abilities.ts, fields.ts) — функции над ним.
  * Класс Sim (sim.ts) — тонкая оболочка: очередь команд, аккумулятор времени,
  * снапшот. Поэтому смоуки работают с ядром напрямую и без команд-читов:
  * создали состояние (createSimState), шагают (stepSim) и зовут те же системы,
@@ -15,7 +15,13 @@
  * Детерминизм (ADR-0002): состояние — плоские данные и сид Рейда; ни времени,
  * ни DOM, ни Math.random. Порядок сборки фиксирован: игрок, затем сущности по
  * записям данных — id с единицы, rng отдаёт одно число на сущность, — затем
- * Точка эвакуации (ставит sim, rng не читает).
+ * Точка эвакуации (ставит sim, rng не читает). Силовые поля Инженера —
+ * единственные сущности, появляющиеся в бою: их id продолжает ряд (nextEntityId).
+ *
+ * ДВА СПИСКА ПРЕГРАД. Оперативник и его оружие читают doors (двери); враги —
+ * blockers (те же двери + Силовые поля Инженера, fields.ts). Поле непроходимо
+ * и непрозрачно врагам и прозрачно своим (контракт вида, types.ts, A-5) —
+ * один список на всех этого не выражает.
  */
 import type { EntitySnapshot, MapSnapshot, PlayerSnapshot, RaidOutcome, Snapshot } from './types';
 import type { Body } from './collision';
@@ -34,8 +40,10 @@ import {
   type ItemSpawn,
   type PuppetWaveId,
 } from './entities';
+import { AURA, TIMER } from './data/stats';
 import { createRaidMap } from './data/raid-map';
-import { TIMER } from './data/stats';
+import { gainAdrenalineOnKill, inAura } from './abilities';
+import { EnemyBlocks, absorbFieldAt, fieldBetween } from './fields';
 import { TICK_HZ } from './tick';
 import type { AiContext } from './ai';
 import { raiseAlarm, damagePlayer, type PuppeteerDeathCause } from './combat';
@@ -67,9 +75,24 @@ export interface SimState extends AiContext {
   tick: number;
   readonly map: MapSnapshot;
   readonly doors: RaidDoors;
+  /**
+   * Мир глазами врага (AiContext.blockers): закрытые двери и Силовые поля
+   * Инженера. Оперативнику и его оружию поля прозрачны — они читают doors.
+   * Поля пути (path.ts) считаются по версии этого списка.
+   */
+  readonly blockers: EnemyBlocks;
   readonly player: PlayerState;
-  /** Все сущности Рейда по возрастанию id; порядок не меняется за Рейд. */
+  /**
+   * Все сущности Рейда по возрастанию id; порядок не меняется за Рейд.
+   * Силовое поле Инженера ставится в бой (fields.ts) — в конец списка.
+   */
   readonly entities: EntityState[];
+  /**
+   * Следующий id сущности: вслед за последней сущностью данных (Точка
+   * эвакуации — последняя). Растёт на единицу с каждым Силовым полем; rng не
+   * читает — тот же сид и те же команды дают те же id (ADR-0002).
+   */
+  nextEntityId: number;
   /**
    * Снаряды в полёте («Шар» Персея, perseus.ts). В снапшот попадают списком
    * Snapshot.projectiles (контракт types.ts, ADR-0004 п. 18): id, позиция и
@@ -125,7 +148,10 @@ export interface SimState extends AiContext {
   slaveShieldPct(): number;
   /** Хук combat.ts: враг получил урон и выжил. */
   onEnemyDamaged(target: EntityState): void;
-  /** Хук combat.ts: враг погиб; cause — путь гибели Кукловода. */
+  /**
+   * Хук combat.ts: враг погиб; cause — путь гибели Кукловода. Последствия —
+   * логово (boss.ts) и Заряд Адреналина Штурмовика за килл вблизи (abilities.ts).
+   */
   onEnemyKilled(target: EntityState, cause: PuppeteerDeathCause): void;
 }
 
@@ -146,8 +172,9 @@ export interface SimState extends AiContext {
 export function createSimState(seed: number, raid: RaidDataWithEvacPos = createRaidMap(), classId: string = ''): SimState {
   const map = raid.map;
   const doors = new RaidDoors(raid.doors, map);
+  const blockers = new EnemyBlocks(map, doors);
   const rng = makeRng(seed);
-  const paths = new PathFields(map, doors);
+  const paths = new PathFields(map, blockers);
   const player = createPlayer(raid.playerSpawn, classId);
   if (!isFree(map, player.x, player.y, player.radius, [], null, doors)) {
     throw new Error(`Точка входа оперативника занята стеной или дверью: (${player.x}, ${player.y})`);
@@ -166,8 +193,11 @@ export function createSimState(seed: number, raid: RaidDataWithEvacPos = createR
     tick: 0,
     map,
     doors,
+    blockers,
     player,
     entities,
+    // Точка эвакуации уже в списке: её id — последний из данных.
+    nextEntityId: entities.length + 1,
     projectiles: [],
     nextProjectileId: 1,
     solids,
@@ -187,11 +217,17 @@ export function createSimState(seed: number, raid: RaidDataWithEvacPos = createR
       return player.y;
     },
     playerDetectionPct: classDetectionPct(player.classId),
-    lineOfSightToPlayer: (x, y) => lineClear(map, doors, x, y, player.x, player.y),
+    // Стены и закрытые двери — лучом; Силовое поле МЕЖДУ врагом и оперативником
+    // закрывает взгляд (fields.ts). Клетка под оперативником взгляд не закрывает.
+    lineOfSightToPlayer: (x, y) => lineClear(map, doors, x, y, player.x, player.y) && !fieldBetween(state, x, y, player.x, player.y),
     nextStep: (cx, cy, tx, ty) => paths.nextStep(cx, cy, tx, ty),
-    hitPlayer: (damage, ignoresArmor, fromX, fromY) => {
-      damagePlayer(state, damage, ignoresArmor, fromX, fromY);
+    hitPlayer: (damage, ignoresArmor, fromX, fromY, psychic) => {
+      damagePlayer(state, damage, ignoresArmor, fromX, fromY, psychic);
     },
+    absorbByFieldCell: (cx, cy) => absorbFieldAt(state, cx, cy),
+    // Аура Храмовника замедляет врагов в радиусе и тянет их замах (abilities.ts).
+    enemySpeedPct: (x, y) => (inAura(state, x, y) ? AURA.enemySpeedPct : 100),
+    enemyWindupPct: (x, y) => (inAura(state, x, y) ? AURA.enemyWindupPct : 100),
     raiseAlarm: (source) => {
       raiseAlarm(state, source);
     },
@@ -201,6 +237,7 @@ export function createSimState(seed: number, raid: RaidDataWithEvacPos = createR
     },
     onEnemyKilled: (target, cause) => {
       puppetOnKilled(state, target, cause);
+      gainAdrenalineOnKill(state, target);
     },
   };
   return state;

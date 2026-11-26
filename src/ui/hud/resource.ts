@@ -1,0 +1,192 @@
+/**
+ * Ячейка 3 «Ресурс класса» статусбара (SUMWOLF-8, DESIGN v1.2 §4.9.3, §4.9.4).
+ *
+ * Три формы — шкала (10 сегментов 5×8 px с шагом 6), пипсы (знаки атласа ● и ▪
+ * в слотах 8×8 с шагом 9 px, §4.11: тот же глиф, сдвиг +1 по x) и число
+ * «Убито». Подпись — краткая каноническая форма термина (§4.9.1): «Щит Сил»,
+ * «Адреналин», «Устройства», «Перегрев», «Аура», «Убито».
+ *
+ * ПЕРЕКРЫТИЕ С ДИЗАЙНОМ (вопрос арт-директору): §4.9.3 относит Медика к
+ * «Убито», но ресурс Медика в сим — Инъекторы (stats.ts: resource
+ * 'injectors', событие injectorUsed). Рисуем пипсы ▪ с заливкой pelena3 —
+ * цвет креста Медика/аптечки (§2.6, §2.8). Строку таблицы §4.9.3 дополняет
+ * арт-директор.
+ *
+ * Пипсы Устройств: «активное устройство amber» (§4.9.3) — активных полей на
+ * карте считаются по сущностям kind 'field' (контракт EntitySnapshot) и
+ * помечаются отдельным пипсом правее заполненных.
+ */
+import type { FrameBuffer } from '../../render/engine/frame';
+import type { Rgb } from '../../render/engine/pixel';
+import { P } from '../../render/palette';
+import { CLASSES } from '../../sim/data/stats';
+import type { Snapshot } from '../../sim/types';
+import type { FrameText } from '../../render/canvas-renderer';
+import { BAR_Y, LABEL_ROW, VALUE_ROW, cell, fillRect, type CellIndex } from './geometry';
+import { blink } from './values';
+import { drawWarnMark, warnSlotX } from './weapons';
+
+/** Ячейка 3 (§4.9.1 таблица, №3). */
+const RESOURCE_CELL: CellIndex = 2;
+
+/** Сегментов в шкале и их размер (§4.9.3). */
+const SCALE_SEGS = 10;
+const SEG_W = 5;
+const SEG_STEP = 6;
+const SEG_H = 8;
+
+/** Пипсы: слот 8×8, шаг 9 px (§4.9.3). */
+const PIP_STEP = 9;
+/** Максимум пипсов в лице ячейки (§11.2: до шести). */
+const PIP_MAX = 6;
+
+/** Порядок Схем не нужен здесь — Схемы рисует weapons.ts; тут только классы. */
+
+/** Ячейка «Ресурс класса». regen — ресурс растёт: сегмент добора мигает. */
+export function drawResourceCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot, regen: boolean): void {
+  const p = snap.player;
+  const balance = p.classId in CLASSES ? CLASSES[p.classId as keyof typeof CLASSES] : undefined;
+  const c = cell(RESOURCE_CELL);
+  const labelX = c.x + 4;
+  const labelY = BAR_Y + LABEL_ROW;
+  const valueY = BAR_Y + VALUE_ROW;
+
+  switch (balance?.resource) {
+    case 'shield':
+      scaleCell(frame, ft, c, labelX, labelY, valueY, 'Щит Сил', p.resource, p.resourceMax, P.G8, regen, snap.tick);
+      return;
+    case 'aura':
+      scaleCell(frame, ft, c, labelX, labelY, valueY, 'Аура', p.resource, p.resourceMax, P.G7, false, snap.tick);
+      return;
+    case 'heat':
+      heatCell(frame, ft, c, labelX, labelY, valueY, p, snap.tick);
+      return;
+    case 'adrenaline':
+      pipsCell(frame, ft, c, labelX, labelY, valueY, 'Адреналин', '●', p.resource, p.resourceMax, P.RUST3, 0, 0);
+      return;
+    case 'devices': {
+      const fields = countFields(snap);
+      pipsCell(frame, ft, c, labelX, labelY, valueY, 'Устройства', '▪', p.resource, p.resourceMax, P.G8, fields, P.AMBER);
+      return;
+    }
+    case 'injectors':
+      pipsCell(frame, ft, c, labelX, labelY, valueY, 'Инъекторы', '▪', p.resource, p.resourceMax, P.PELENA3, 0, 0);
+      return;
+    default:
+      // Разведчик, класс не задан (фикстуры): ресурса нет — счётчик «Убито».
+      ft.draw(frame, 'Убито', labelX, labelY, { color: P.G5 });
+      ft.draw(frame, String(p.kills), labelX, valueY, { color: P.G8, scale: 2 });
+  }
+}
+
+/** Шкала из 10 сегментов (Воин Ордена, Храмовник): fill — цвет зажжённого. */
+function scaleCell(
+  frame: FrameBuffer,
+  ft: FrameText,
+  rect: ReturnType<typeof cell>,
+  labelX: number,
+  labelY: number,
+  valueY: number,
+  label: string,
+  value: number,
+  max: number,
+  fill: Rgb,
+  regen: boolean,
+  tick: number,
+): void {
+  ft.draw(frame, label, labelX, labelY, { color: P.G5 });
+  const filled = max > 0 ? Math.min(SCALE_SEGS, Math.ceil((value / max) * SCALE_SEGS)) : 0;
+  for (let i = 0; i < SCALE_SEGS; i++) {
+    const x = rect.faceL + 3 + i * SEG_STEP;
+    if (i >= filled) {
+      fillRect(frame, P.G3, x, valueY, SEG_W, SEG_H); // трек
+      continue;
+    }
+    // Воин Ордена: регенерирующий сегмент мигает g5/g8 (§4.9.3) — последний добора.
+    const regenSeg = regen && i === filled - 1;
+    const color = regenSeg && !blink(tick) ? P.G5 : fill;
+    fillRect(frame, color, x, valueY, SEG_W, SEG_H);
+  }
+}
+
+/** Зональная шкала Перегрева Оператора (§4.9.4): термометр циан → янтарь → багровый. */
+function heatCell(
+  frame: FrameBuffer,
+  ft: FrameText,
+  rect: ReturnType<typeof cell>,
+  labelX: number,
+  labelY: number,
+  valueY: number,
+  p: Snapshot['player'],
+  tick: number,
+): void {
+  const max = p.resourceMax;
+  const ratio = max > 0 ? p.resource / max : 0;
+  const jammed = p.perseusJammed === true;
+  // ≥ 80 % — подпись pelena4 с миганием; Отказ — «Отказ», вся шкала pelena4.
+  const hot = ratio >= 0.8 || jammed;
+  const label = jammed ? 'Отказ' : 'Перегрев';
+  const labelColor = hot ? P.PELENA4 : P.G5;
+  if (!hot || blink(tick)) ft.draw(frame, label, labelX, labelY, { color: labelColor });
+  if (ratio >= 0.5 && !jammed && blink(tick)) {
+    // 50–80 %: ▲ amber у правого края строки подписи (§4.9.4).
+    drawWarnMark(frame, ft, warnSlotX(rect.faceR), labelY, P.AMBER);
+  }
+
+  const filled = max > 0 ? Math.min(SCALE_SEGS, Math.ceil(ratio * SCALE_SEGS)) : 0;
+  for (let i = 0; i < SCALE_SEGS; i++) {
+    const x = rect.faceL + 3 + i * SEG_STEP;
+    // Отказ: все сегменты pelena4 (§4.9.4); норма — зональный цвет зажжённых.
+    const color = jammed ? P.PELENA4 : i < filled ? zoneColor(i) : P.G3;
+    fillRect(frame, color, x, valueY, SEG_W, SEG_H);
+    if (i === 7) fillRect(frame, P.G8, x + SEG_W, valueY, 1, SEG_H); // метка 1 px g8 между 8-м и 9-м
+  }
+}
+
+/** Цвет зажжённого сегмента по зоне (§4.9.4): 1–5 циан, 6–8 янтарь, 9–10 багровый. */
+function zoneColor(index: number): Rgb {
+  return index < 5 ? P.PLASMA2 : index < 8 ? P.AMBER : P.PELENA4;
+}
+
+/** Пипсы ● / ▪ (Штурмовик, Инженер, Медик). active — развёрнутые поля Инженера. */
+function pipsCell(
+  frame: FrameBuffer,
+  ft: FrameText,
+  rect: ReturnType<typeof cell>,
+  labelX: number,
+  labelY: number,
+  valueY: number,
+  label: string,
+  sign: string,
+  value: number,
+  max: number,
+  fill: Rgb,
+  active: number,
+  activeColor: Rgb,
+): void {
+  ft.draw(frame, label, labelX, labelY, { color: P.G5 });
+  const glyph = ft.atlas.glyphs.get(sign);
+  if (glyph === undefined) return;
+  // Ряд пипсов — по максимуму ресурса (§11.2: до шести); пусто — g3.
+  const track = max > 0 ? Math.min(PIP_MAX, max) : Math.min(PIP_MAX, value);
+  // Активные устройства — правее заполненных пипсов, в пределах ряда.
+  const deployed = Math.min(active, Math.max(0, PIP_MAX - Math.max(value, track)));
+  const rows = Math.min(PIP_MAX, Math.max(track, value + deployed));
+  for (let i = 0; i < rows; i++) {
+    const x = rect.faceL + 4 + i * PIP_STEP;
+    if (i < value) {
+      ft.drawGlyph(frame, glyph, x + 1, valueY, { color: fill }); // заполнено
+    } else if (i < value + deployed) {
+      ft.drawGlyph(frame, glyph, x + 1, valueY, { color: activeColor }); // активное устройство
+    } else {
+      ft.drawGlyph(frame, glyph, x + 1, valueY, { color: P.G3 }); // пусто
+    }
+  }
+}
+
+/** Число Силовых полей Инженера на карте (сущности kind 'field'). */
+function countFields(snap: Snapshot): number {
+  let count = 0;
+  for (const e of snap.entities) if (e.kind === 'field' && !e.dead) count++;
+  return count;
+}

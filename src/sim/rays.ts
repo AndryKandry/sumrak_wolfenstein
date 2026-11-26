@@ -11,6 +11,11 @@
  * решает вызывающий код (для взгляда врага союзники прозрачны, для попаданий
  * цель выбирается из списка).
  *
+ * Первое препятствие луча — клетка (rayHitCell): тому, кому препятствия нужно
+ * различать. Для врага стена, закрытая дверь и Силовое поле Инженера обрывают
+ * луч одинаково (CellBlocks — SimState.blockers, fields.ts), но поле ещё и
+ * поглощает атаку (ai.ts). rayDistance — только дистанция до препятствия.
+ *
  * Детерминизм (ADR-0002): только арифметика IEEE-754 и Math.floor; никакой
  * случайности. Луч по диагонали точно через угол решётки (sideX === sideY)
  * читается строго: если хотя бы одна из двух боковых клеток закрыта, луч
@@ -87,6 +92,68 @@ export function lineClear(
   return false;
 }
 
+/** Первое препятствие луча: клетка и дистанция до входа в неё. */
+export interface RayHitCell {
+  /** Дистанция вдоль луча до входа в клетку. */
+  readonly dist: number;
+  readonly cx: number;
+  readonly cy: number;
+}
+
+/**
+ * Первая непрозрачная клетка вдоль луча из (x, y) в направлении (dx, dy) —
+ * единичный вектор; не дальше `maxDist`. null — в пределах дальности луч
+ * препятствия не встретил.
+ *
+ * Клетка нужна тому, кто различает препятствия: для врага стена и Силовое
+ * поле Инженера одинаково обрывают луч, но поле ещё и поглощает атаку
+ * (ai.ts, fields.ts). Сама геометрия — та же, что у rayDistance: одна
+ * последовательность шагов DDA, без второй реализации обхода.
+ */
+export function rayHitCell(
+  map: MapSnapshot,
+  doors: CellBlocks | null,
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+  maxDist: number,
+): RayHitCell | null {
+  const invX = Math.abs(1 / dx);
+  const invY = Math.abs(1 / dy);
+  let mapX = Math.floor(x);
+  let mapY = Math.floor(y);
+  const stepX = dx < 0 ? -1 : 1;
+  const stepY = dy < 0 ? -1 : 1;
+  let sideX = initSide(x, mapX, invX, dx < 0);
+  let sideY = initSide(y, mapY, invY, dy < 0);
+  let enter = 0;
+  for (let steps = 0; steps < MAX_DDA_STEPS; steps++) {
+    if (steps > 0 && isBlockedCell(map, mapX, mapY, doors)) return { dist: enter, cx: mapX, cy: mapY };
+    if (sideX < sideY - CORNER_EPS) {
+      mapX += stepX;
+      enter = sideX;
+      sideX += invX;
+    } else if (sideY < sideX - CORNER_EPS) {
+      mapY += stepY;
+      enter = sideY;
+      sideY += invY;
+    } else {
+      // Угол решётки: боковая клетка закрыта — луч падает в угол. Иначе обе
+      // боковые клетки прозрачны, и луч идёт в диагональную.
+      if (isBlockedCell(map, mapX + stepX, mapY, doors)) return { dist: sideX, cx: mapX + stepX, cy: mapY };
+      if (isBlockedCell(map, mapX, mapY + stepY, doors)) return { dist: sideY, cx: mapX, cy: mapY + stepY };
+      mapX += stepX;
+      mapY += stepY;
+      enter = sideX;
+      sideX += invX;
+      sideY += invY;
+    }
+    if (enter >= maxDist) return null;
+  }
+  return null;
+}
+
 /**
  * Дистанция до входа в первую непрозрачную клетку вдоль луча из (x, y) в
  * направлении (dx, dy) — единичный вектор; не дальше `maxDist`. Нет препятствия
@@ -101,39 +168,7 @@ export function rayDistance(
   dy: number,
   maxDist: number,
 ): number {
-  const invX = Math.abs(1 / dx);
-  const invY = Math.abs(1 / dy);
-  let mapX = Math.floor(x);
-  let mapY = Math.floor(y);
-  const stepX = dx < 0 ? -1 : 1;
-  const stepY = dy < 0 ? -1 : 1;
-  let sideX = initSide(x, mapX, invX, dx < 0);
-  let sideY = initSide(y, mapY, invY, dy < 0);
-  let enter = 0;
-  for (let steps = 0; steps < MAX_DDA_STEPS; steps++) {
-    if (steps > 0 && isBlockedCell(map, mapX, mapY, doors)) return enter;
-    if (sideX < sideY - CORNER_EPS) {
-      mapX += stepX;
-      enter = sideX;
-      sideX += invX;
-    } else if (sideY < sideX - CORNER_EPS) {
-      mapY += stepY;
-      enter = sideY;
-      sideY += invY;
-    } else {
-      // Угол решётки: боковая клетка закрыта — луч падает в угол. Иначе обе
-      // боковые клетки прозрачны, и луч идёт в диагональную.
-      if (isBlockedCell(map, mapX + stepX, mapY, doors)) return sideX;
-      if (isBlockedCell(map, mapX, mapY + stepY, doors)) return sideY;
-      mapX += stepX;
-      mapY += stepY;
-      enter = sideX;
-      sideX += invX;
-      sideY += invY;
-    }
-    if (enter >= maxDist) return maxDist;
-  }
-  return maxDist;
+  return rayHitCell(map, doors, x, y, dx, dy, maxDist)?.dist ?? maxDist;
 }
 
 /**

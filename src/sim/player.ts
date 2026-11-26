@@ -1,13 +1,16 @@
 /**
  * Оперативник МИСП: состояние, шаг, двери, подборы и Точка эвакуации
  * (SUMWOLF-10 — движение по карте Рейда; арсенал, огонь и подборы груза —
- * SUMWOLF-5, способности классов — SUMWOLF-6).
+ * SUMWOLF-5; классы — скорость, ресурс и способности — SUMWOLF-6).
  *
  * Оперативник ходит по той же геометрии, что и враги (collision.ts): скользит
- * вдоль стен и не проходит сквозь живых врагов и закрытые двери. Скорость и
- * поворот — [К] PLAYER (data/stats.ts): пока классы не построены, они базовые
- * для всех. Здоровье и Броня — класса (CLASSES); без класса — заглушка.
- *
+ * вдоль стен и не проходит сквозь живых врагов и закрытые двери. Силовому полю
+ * Инженера он не мешает: оперативник проходит сквозь поле (fields.ts).
+ * Здоровье, Броня, скорость и ресурс — класса (CLASSES, data/stats.ts); без
+ * класса — база: 100 HP, без Брони, скорость PLAYER.moveSpeedPerSec, 0 / 0.
+ * Поворот — общий (PLAYER.turnSpeedRadPerSec). На всплеске Адреналина Штурмовик
+ * быстрее в COMBAT.adrenalineRateNum / Den раз (abilities.ts).
+
  * КЛАСС входит в sim один раз — при создании Рейда (ADR-0006): classId
  * приходит в createPlayer, сеттера нет. Неизвестный id — ошибка данных Рейда,
  * старт падает исключением. '' — Рейд без класса (фикстуры смоуков).
@@ -23,15 +26,22 @@
  * (evacPointSpriteKey): закрытая не светится, открытая — светится знаком.
  * Подбора у неё нет: полезной нагрузки (itemId) сцена не несёт.
  *
- * ЧТО ЗДЕСЬ ЕЩЁ НЕ ПОСТРОЕНО (заглушки, не выдумывать): скорость и ресурс
- * класса, способности (SUMWOLF-6), секреты (SUMWOLF-9).
+ * РЕСУРС КЛАССА (resource / resourceMax в снапшоте) — одно число на класс, и у
+ * каждого класса оно своё: Щит Сил, Заряды Адреналина, Устройства, Перегрев,
+ * Аура, Инъекторы. Отдельных полей «щит» или «заряды» в контракте нет (types.ts
+ * — architect): подпись и форму (шкала, пипсы) задаёт classId. Здесь и в
+ * abilities.ts решено, ЧТО хранит это число; пишут его abilities.ts, fields.ts
+ * и perseus.ts, а Щит снимает combat.ts.
+ *
+ * ЧТО ЗДЕСЬ ЕЩЁ НЕ ПОСТРОЕНО (заглушки, не выдумывать): секреты (SUMWOLF-9).
  */
 import { applyAmmoCrate, createArsenal, pickWeapon, type ArsenalState } from './arsenal';
+import { adrenalineBurstActive, classResource, createAbilities, type AbilityState } from './abilities';
 import type { IntentDir } from './commands';
 import type { Body } from './collision';
 import { BODY_RADIUS, slide } from './collision';
 import { PLAYER_ID, healPlayer } from './combat';
-import { CLASSES, PERSEUS, PICKUPS, PLAYER, SCOUT, type ClassBalance } from './data/stats';
+import { CLASSES, COMBAT, INJECTORS, PICKUPS, PLAYER, SCOUT, type ClassBalance, type ResourceKind } from './data/stats';
 import type { RaidPlayerSpawn } from './data/raid-map';
 import type { EntityState } from './entities';
 import { TICK_SEC } from './tick';
@@ -60,17 +70,25 @@ export function evacPointSpriteKey(bossDead: boolean): string {
 /** Словарь классов для поиска по строковому id (classId приходит строкой). */
 const CLASSES_BY_ID: Readonly<Record<string, ClassBalance | undefined>> = CLASSES;
 
-/** Здоровье без класса: заглушка до системы классов (SUMWOLF-6). */
+/** Здоровье без класса (''): база 100 HP — фикстуры смоуков, не игровой класс. */
 const NO_CLASS_MAX_HP = 100;
 
-/** Броня класса оперативника, %: 0, пока класс не выбран (SUMWOLF-6/7). */
+/** Броня класса оперативника, % (CLASSES.armorPct): 0 без класса. */
 export function classArmorPct(classId: string): number {
   return CLASSES_BY_ID[classId]?.armorPct ?? 0;
+}
+
+/** Скорость класса, клеток/с (CLASSES.speedPerSec — 2,7–3,6): без класса — база PLAYER.moveSpeedPerSec. */
+export function classSpeedPerSec(classId: string): number {
+  return CLASSES_BY_ID[classId]?.speedPerSec ?? PLAYER.moveSpeedPerSec;
 }
 
 /**
  * Дальность обнаружения оперативника врагами, % от их дальности зрения:
  * Разведчика замечают с половины (И-10: SCOUT.detectionPct), остальных — 100.
+ * Особенность Разведчика пассивна: действует на взгляды всех врагов, включая
+ * кукол — «вход в зону волны» читается глазами куклы волны (boss.ts), поэтому
+ * волны включаются для Разведчика позже.
  */
 export function classDetectionPct(classId: string): number {
   return classId === 'scout' ? SCOUT.detectionPct : 100;
@@ -88,9 +106,15 @@ export interface PlayerState extends Body {
   readonly maxHp: number;
   /** Броня класса, % (CLASSES.armorPct): шаг входящего урона (combat.ts). */
   readonly armorPct: number;
-  /** Ресурс класса (SUMWOLF-6): у Оператора — Перегрев в единицах шкалы (perseus.ts). */
+  /** Скорость класса, клеток/с (CLASSES.speedPerSec); без класса — PLAYER.moveSpeedPerSec. */
+  readonly speedPerSec: number;
+  /** Ресурс класса и его максимум: Щит Сил, Заряды Адреналина, Устройства, Перегрев, Аура, Инъекторы (шапка). */
   resource: number;
   readonly resourceMax: number;
+  /** Какой это ресурс (CLASSES.resource) — форма ячейки HUD и то, что делает способность. */
+  readonly resourceKind: ResourceKind;
+  /** Способности класса (SUMWOLF-6): состояние всплеска, Ауры, инъектора и регенерации Щита (abilities.ts). */
+  readonly abilities: AbilityState;
   /** Арсенал: стволы, боеприпасы, курок и «Персей» Оператора (arsenal.ts). */
   readonly arsenal: ArsenalState;
   /** Собранные ключи-пропуска МИСП, id ярусов (SUMWOLF-9). */
@@ -107,6 +131,8 @@ export interface PlayerState extends Body {
  * Оперативник в Точке входа: позицию и направление взгляда задаёт playerSpawn
  * из данных Рейда, класс — третий аргумент конструктора Рейда (ADR-0006).
  * Активен «Судья» (стартовый пистолет), у Оператора — «Персей» (arsenal.ts).
+ * Ресурс на старте — CLASSES.resourceStart: Щит Сил и Аура полны, три Устройства
+ * и три Инъектора при себе, Заряды Адреналина и Перегрев — с нуля.
  */
 export function createPlayer(spawn: RaidPlayerSpawn, classId: string = ''): PlayerState {
   const balance = classId === '' ? undefined : CLASSES_BY_ID[classId];
@@ -127,9 +153,11 @@ export function createPlayer(spawn: RaidPlayerSpawn, classId: string = ''): Play
     hp: maxHp,
     maxHp,
     armorPct: classArmorPct(classId),
-    // У Оператора ресурс — Перегрев: шкала PERSEUS.heatMaxUnits, на старте холодный.
-    resource: 0,
-    resourceMax: arsenal.perseus !== null ? PERSEUS.heatMaxUnits : 0,
+    speedPerSec: classSpeedPerSec(classId),
+    resource: balance?.resourceStart ?? 0,
+    resourceMax: balance?.resourceMax ?? 0,
+    resourceKind: classResource(classId),
+    abilities: createAbilities(),
     arsenal,
     passIds: [],
     passTiers: [],
@@ -139,15 +167,20 @@ export function createPlayer(spawn: RaidPlayerSpawn, classId: string = ''): Play
 
 /**
  * Тик оперативника: поворот (клавиши и mouse-look одним шагом), движение,
- * подборы, Точка эвакуации. Скорость шага за тик меньше радиуса тела (И-3b),
- * поэтому slide() проверяет только цель шага.
+ * подборы, Точка эвакуации. Скорость шага за тик меньше радиуса тела (И-3b) —
+ * и на Адреналине, — поэтому slide() проверяет только цель шага.
+ *
+ * Силовое поле Инженера оперативнику прозрачно: его геометрия читает только
+ * двери (s.doors), поля врагам показывает иной список (SimState.blockers).
  */
 export function stepPlayer(s: SimState): void {
   const p = s.player;
   p.angle += p.turnIntent * PLAYER.turnSpeedRadPerSec * TICK_SEC + p.angleDelta;
   p.angleDelta = 0;
   if (p.moveIntent !== 0) {
-    const dist = p.moveIntent * PLAYER.moveSpeedPerSec * TICK_SEC;
+    // Всплеск Адреналина: скорость ×4/3 (+1 Действие из 3, спека §3.3).
+    const rate = adrenalineBurstActive(p, s.tick) ? COMBAT.adrenalineRateNum / COMBAT.adrenalineRateDen : 1;
+    const dist = p.moveIntent * p.speedPerSec * rate * TICK_SEC;
     slide(p, Math.cos(p.angle) * dist, Math.sin(p.angle) * dist, s.map, s.solids, s.doors);
   }
   collectItems(s);
@@ -211,13 +244,14 @@ function collectPass(s: SimState, e: EntityState): void {
 
 /**
  * Аптечка (PICKUPS.medkit): +heal HP, не выше maxHp. На полном HP не
- * подбирается — остаётся на потом. Прибавка Медика (INJECTORS.medkitBonus) —
- * SUMWOLF-6.
+ * подбирается — остаётся на потом. Медика она лечит сильнее — на
+ * INJECTORS.medkitBonus («Полевой медик»; событие несёт фактически данных HP).
  */
 function collectMedkit(s: SimState, e: EntityState): void {
   const p = s.player;
   if (!PICKUPS.medkit.pickedAtFullHp && p.hp >= p.maxHp) return;
-  const heal = healPlayer(s, PICKUPS.medkit.heal);
+  const bonus = p.resourceKind === 'injectors' ? INJECTORS.medkitBonus : 0;
+  const heal = healPlayer(s, PICKUPS.medkit.heal + bonus);
   if (heal <= 0) return;
   e.removed = true;
   s.events.emit(s.tick + 1, { kind: 'medkitPicked', playerId: PLAYER_ID, heal });

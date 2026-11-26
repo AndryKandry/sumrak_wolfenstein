@@ -1,5 +1,6 @@
 /**
- * Сущности Рейда — враги и предметы: состояние, спавн, анимация, снимок.
+ * Сущности Рейда — враги, предметы и Силовое поле Инженера: состояние, спавн,
+ * анимация, снимок.
  *
  * Сущность — данные плюс то, что sim меняет на тике: позиция (через
  * collision.ts), угол, здоровье и анимация. Решения «куда идти» принимает
@@ -16,7 +17,7 @@ import { BODY_RADIUS, isFree } from './collision';
 import type { CellBlocks } from './world';
 import { createAiState, type AiState } from './ai';
 import { animPhaseAt as animPhaseAtInternal, type AnimState } from './anim';
-import { ENEMIES, PICKUPS, PUPPET_WAVES, WEAPONS, type EnemyBalance, type PuppetWave } from './data/stats';
+import { ENGINEER_DEVICE, ENEMIES, PICKUPS, PUPPET_WAVES, WEAPONS, type EnemyBalance, type PuppetWave } from './data/stats';
 
 /** Анимация сущностей — leaf-модуль anim.ts; здесь переэкспорт для потребителей сущностей. */
 export { startAnim, animPhaseAt, IDLE_PERIOD_TICKS, WALK_PERIOD_TICKS } from './anim';
@@ -124,6 +125,18 @@ const ITEM_IDS: ReadonlySet<string> = new Set([...Object.keys(PICKUPS), ...Objec
 /** Известные виды врагов: ключи ENEMIES (data/stats.ts). */
 const ENEMY_IDS: ReadonlySet<string> = new Set(Object.keys(ENEMIES));
 
+/**
+ * Силовое поле Инженера (вид `field`; контракт — у EntityKind, types.ts, A-5):
+ * то, что sim знает о поле сверх общих полей сущности. Логика — fields.ts:
+ * установка перед оперативником, поглощение атак врагов и распад.
+ */
+export interface FieldState {
+  /** Осталось поглощённых атак врагов (ENGINEER_DEVICE.absorbMax); 0 — поле распалось. */
+  absorbLeft: number;
+  /** Тик распада: время жизни ENGINEER_DEVICE.durationTicks с момента установки. */
+  expireTick: number;
+}
+
 /** Сущность Рейда — внутреннее состояние. Мутирует только sim. */
 export interface EntityState extends Body, AnimState {
   /** Уникальный в Рейде id: выдаётся по порядку спавна и больше не меняется. */
@@ -171,6 +184,11 @@ export interface EntityState extends Body, AnimState {
   readonly passTier: number | null;
   /** Состояние ИИ врага; null — предмет (не ходит и не воюет). Перезаписывается новой записью при сбросе. */
   ai: AiState | null;
+  /**
+   * Силовое поле Инженера: запас поглощённых атак и тик распада; null — не
+   * поле. Имеет смысл только для kind 'field' (ставит fields.ts по SpecialCmd).
+   */
+  readonly field: FieldState | null;
 }
 
 /** Твёрдое ли тело: живой враг блокирует движение, предмет и убитый — нет. */
@@ -311,6 +329,7 @@ export function spawnEntities(
       itemId,
       passTier,
       ai: enemy ? createAiState() : null,
+      field: null,
     };
     entities.push(e);
     if (isSolidBody(e)) solids.push(e);
@@ -361,6 +380,58 @@ export function createEvacPoint(id: number, x: number, y: number, spriteKey: str
     itemId: null,
     passTier: null,
     ai: null,
+    field: null,
+  };
+}
+
+/**
+ * Силовое поле Инженера — сущность, которую ставит оперативник командой
+ * special (fields.ts), а не запись спавна в данных (A-5).
+ *
+ * НЕ ТЕЛО: оперативник проходит сквозь поле, его выстрелы и взгляд — тоже
+ * (solid = false, в solids его нет). Для врагов клетка поля непроходима и
+ * непрозрачна — не телом, а списком преград (EnemyBlocks, fields.ts): их
+ * движение, взгляд и лучи читают его как стену.
+ *
+ * Позиция — центр клетки (целое + 0.5); угол смысла не имеет (0); ключ спрайта
+ * — имя вида `field`, как у врагов (объявляет src/assets). Анимация циклическая
+ * (idle): сдвиг фазы 0, rng НЕ читается — поле ставит игрок, и случайная
+ * последовательность Рейда остаётся последовательностью данных. hp/maxHp,
+ * alerted и puppetState полю не выдаются (toEntitySnapshot: enemy = null).
+ *
+ * `id` выдаёт состояние Рейда (nextEntityId): вслед за последней сущностью,
+ * по возрастанию. Исчерпанное или истёкшее поле убирается с карты (removed) —
+ * поля с dead = true не бывает (контракт EntityKind).
+ */
+export function createFieldEntity(id: number, cx: number, cy: number, tick: number): EntityState {
+  return {
+    id,
+    kind: 'field',
+    spriteKey: 'field',
+    x: cx + 0.5,
+    y: cy + 0.5,
+    radius: BODY_RADIUS,
+    angle: 0,
+    speed: 0,
+    hitRadius: 0,
+    solid: false,
+    anim: 'idle',
+    animTick: tick,
+    animTicks: 0,
+    phaseOffset: 0,
+    puppetState: null,
+    dead: false,
+    removed: false,
+    enemy: null,
+    hp: 0,
+    maxHp: 0,
+    alerted: false,
+    wave: null,
+    insurance: false,
+    itemId: null,
+    passTier: null,
+    ai: null,
+    field: { absorbLeft: ENGINEER_DEVICE.absorbMax, expireTick: tick + ENGINEER_DEVICE.durationTicks },
   };
 }
 
@@ -371,7 +442,8 @@ export function createEvacPoint(id: number, x: number, y: number, spriteKey: str
  * EntitySnapshot.dead), поэтому для него фаза — ровно 1.
  *
  * Видовые поля — по контракту (types.ts): hp/maxHp и alerted — только живому
- * врагу и парой; puppetState — только живой кукле.
+ * врагу и парой; puppetState — только живой кукле. У Силового поля (kind
+ * 'field') их нет: кадр получает вид, центр клетки и циклическую фазу.
  *
  * `spriteKey` — ключ спрайта в снимке; по умолчанию — ключ самой сущности.
  * Переименовывает только state.ts, и только Точку эвакуации: её ключ называет
