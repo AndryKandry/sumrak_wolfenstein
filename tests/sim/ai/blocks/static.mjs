@@ -2,7 +2,8 @@
  * Блок «Статика и контракт данных»: в src/sim нет запрещённых вызовов (ADR-0002),
  * частота тика не дублирована, spawnEntities бракует неверные данные, фикстура
  * world.ts жива и на ней собирается Sim; команды боёвки SUMWOLF-5 применяются,
- * «не к месту» осталась только special (SUMWOLF-6), она не ломает шаг.
+ * special (SUMWOLF-6) применяется классам со способностью, а без класса — no-op
+ * по решению: шаг не ломает.
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -123,9 +124,12 @@ export async function runStatic(R, m, T) {
     R.ok('Точка эвакуации — последняя сущность: id 10, ключ закрытого состояния, evacPos (2.5; 1.5)',
       evac.id === 10 && evac.spriteKey === 'item:evac-closed' && evac.x === 2.5 && evac.y === 1.5, `#${evac.id} ${evac.spriteKey} (${evac.x}; ${evac.y})`);
     R.ok('слоты Арсенала 1..6: кинжал в слоте 1, «Судья» в слоте 2 — стартовый', JSON.stringify(s0.player.weapons.map((w) => `${w.weaponId}@${w.slot}`)) === '["knife@1","judge@2"]' && s0.player.weaponSlot === 2, JSON.stringify(s0.player.weapons));
-    // Боёвка SUMWOLF-5 активна: команды применяются. «Не к месту» осталась
-    // только special (способность класса, SUMWOLF-6) — она и проверяется
-    // отдельно, на побайтное совпадение с прогоном без команд.
+    // Боёвка SUMWOLF-5 активна: команды применяются. Special (SUMWOLF-6)
+    // применяется классам со способностью; у пассивных (Воин Ордена, Разведчик),
+    // Оператора и Рейда без класса — no-op по решению: ресурса нет, команда не
+    // применяется и ресурс не тратится (abilities.ts, «НЕ К МЕСТУ»). Здесь Sim
+    // без класса: шаг не должен ломаться, состояние — побайтно как без команды.
+    // Полные прогоны по всем классам — tests/sim/abilities-smoke.mjs.
     const ref = new Sim(REID, STUB_RAID);
     const noop = new Sim(REID, STUB_RAID);
     noop.apply({ kind: 'special' });
@@ -133,7 +137,7 @@ export async function runStatic(R, m, T) {
       noop.update(1000 / 60);
       ref.update(1000 / 60);
     }
-    R.ok('special — единственная команда «не к месту» (SUMWOLF-6): шаг не ломает и побайтно совпадает с прогоном без команд', JSON.stringify(noop.getSnapshot()) === JSON.stringify(ref.getSnapshot()), `тик ${noop.getSnapshot().tick}, исход ${noop.getSnapshot().outcome}`);
+    R.ok('special без класса — no-op по решению (SUMWOLF-6): шаг не ломает и побайтно совпадает с прогоном без команд', JSON.stringify(noop.getSnapshot()) === JSON.stringify(ref.getSnapshot()), `тик ${noop.getSnapshot().tick}, исход ${noop.getSnapshot().outcome}`);
 
     // select: слот со стволом выбирает его, пустой слот ничего не меняет.
     // Команда применяется на границе тика, поэтому после apply — один шаг.

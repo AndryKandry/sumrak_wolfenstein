@@ -8,6 +8,9 @@
  *    сущности и их порядок; другой сид → другие маршруты врагов;
  *  - независимость от частоты кадров: неровный dt → то же состояние на том же тике;
  *  - коллизии: тела не бывают в стенах и друг в друге; игрок упирается в тело врага;
+ *  - вид field (SUMWOLF-6): Силовое поле Инженера — сущность sim, не тело:
+ *    порядок id не ломает, оперативник проходит, срок по ENGINEER_DEVICE,
+ *    детерминизм с полем на карте держит;
  *  - боёвка (SUMWOLF-5) активна: команды trigger/fire/switch/select/angleDelta/
  *    scheme применяются к состоянию и видны в снапшотах (ствол, обойма, угол).
  *    Сам оперативник в смоук-сценах по цели не стреляет: курок оставляет след
@@ -55,6 +58,7 @@ async function bundle() {
           rng: 'src/sim/rng.ts',
           world: 'src/sim/world.ts',
           assets: 'src/assets/sprites.ts',
+          stats: 'src/sim/data/stats.ts',
         },
         formats: ['es'],
         fileName: (_format, entryName) => `${entryName}.mjs`,
@@ -85,6 +89,7 @@ async function bundle() {
     rng: await load('rng'),
     world: await load('world'),
     assets: await load('assets'),
+    stats: await load('stats'),
   };
 }
 
@@ -118,7 +123,7 @@ const phaseNear = (label, actual, expected) => {
   report(err <= 1e-9, label, `ожидалось ${expected} (mod 1), получено ${actual}`);
 };
 
-const { sim, simMin, entities, collision, rng, world, assets } = await bundle();
+const { sim, simMin, entities, collision, rng, world, assets, stats } = await bundle();
 const { Sim, TICK_MS } = sim;
 const {
   spawnEntities,
@@ -354,7 +359,14 @@ function wallClearance(map, x, y) {
   return best;
 }
 
-const isEnemy = (e) => e.kind !== 'item' && !e.dead;
+/**
+ * Живой враг — единственное твёрдое тело sim (entities.ts isSolidBody: solid,
+ * не убит и не убран). Виды перечислены по контракту EntityKind, а не «всё, что
+ * не предмет»: вид field (Силовое поле Инженера, SUMWOLF-6) — сущность sim, но
+ * не тело, и смоук не должен считать его стеной (секция 8b).
+ */
+const ENEMY_KINDS = ['raider', 'soldier', 'puppet', 'puppeteer'];
+const isEnemy = (e) => ENEMY_KINDS.includes(e.kind) && !e.dead;
 
 function newAcc() {
   return {
@@ -794,6 +806,76 @@ function pursuit(seed, ticks) {
 }
 pursuit(REID, 2400);
 pursuit(777, 2400);
+
+console.log('\n== 8b. Вид field: Силовое поле Инженера — сущность sim, не тело (интеграция) ==');
+{
+  // Поле (SUMWOLF-6, fields.ts) — сущность вида field: врагу клетка непроходима,
+  // оперативник проходит сквозь неё. Смоук обязан не считать её телом — иначе
+  // инвариант «твёрдые тела не пересекаются» краснел бы на оперативнике, вошедшем
+  // в клетку поля (solids здесь — по контракту isSolidBody: только живые враги).
+  const DURATION = stats.ENGINEER_DEVICE.durationTicks;
+  const scene = () => {
+    const s = new Sim(REID, QUIET_RAID, 'engineer');
+    s.apply({ kind: 'special' }); // поле — в клетке перед оперативником
+    stepTicks(s, 1);
+    return s;
+  };
+  const placed = scene();
+  const f = placed.getSnapshot().entities.find((e) => e.kind === 'field');
+  isTrue('special Инженера ставит поле: сущность вида field в клетке перед оперативником (2.5; 1.5)', f !== undefined && f.x === 2.5 && f.y === 1.5, f ? `#${f.id} (${f.x}; ${f.y}) ${f.spriteKey}` : 'нет');
+  isTrue('ключ вида field по контракту (spriteKey = kind) и есть в словаре src/assets; dead = false', f !== undefined && spriteKeyOk(f) && f.dead === false, f ? f.spriteKey : 'нет');
+  const ids = placed.getSnapshot().entities.map((e) => e.id);
+  isTrue('порядок id не ломается: поле — последняя сущность, id продолжает список', ids.every((id, i) => Number.isInteger(id) && (i === 0 || id > ids[i - 1])) && f !== undefined && f.id === ids[ids.length - 1], `ids: ${ids.join(',')}`);
+
+  // Прогон с полем на карте держит инварианты кадра; оперативник входит в клетку.
+  const acc = newAcc();
+  let prev = null;
+  let entered = -1;
+  const w = scene();
+  for (let t = 0; t < 90; t++) {
+    w.apply({ kind: 'move', dir: 1 });
+    stepTicks(w, 1);
+    const snap = w.getSnapshot();
+    if (entered < 0 && f !== undefined && Math.floor(snap.player.x) === Math.floor(f.x) && Math.floor(snap.player.y) === Math.floor(f.y)) entered = snap.tick;
+    checkFrame(snap, acc);
+    if (prev !== null) {
+      checkEntities(prev, snap, acc);
+      checkPlayer(prev, snap, acc);
+    }
+    prev = snap;
+  }
+  isTrue('поле — не тело: оперативник проходит сквозь него и стоит в его клетке', entered > 0, `клетка поля занята на тике ${entered}`);
+  reportAcc(acc, 'поле на карте: инварианты');
+
+  // Срок: снимается ровно через durationTicks после установки, в снапшоте его нет.
+  const q = scene();
+  const placedTick = tickOf(q);
+  let removedTick = -1;
+  while (q.getSnapshot().outcome === undefined && removedTick < 0 && tickOf(q) < placedTick + DURATION + 10) {
+    stepTicks(q, 1);
+    if (!q.getSnapshot().entities.some((e) => e.kind === 'field')) removedTick = tickOf(q);
+  }
+  isTrue(`поле снято ровно через ENGINEER_DEVICE.durationTicks (${DURATION} тиков = 20 с): в снапшоте вида field нет`, removedTick === placedTick + DURATION, `поставка на тике ${placedTick}, снятие на тике ${removedTick}`);
+
+  // Детерминизм с полем: тот же сид + те же команды → побайтно те же снапшоты.
+  const runFieldLog = () => {
+    const s = scene();
+    const log = [JSON.stringify(s.getSnapshot())];
+    let k = 0;
+    for (let t = tickOf(s); t <= 600; t++) {
+      if (s.getSnapshot().outcome !== undefined) break;
+      let due;
+      [k, due] = takeDue(SCRIPT, k, t - 1);
+      for (const cmd of due) s.apply(cmd);
+      stepTicks(s, 1);
+      log.push(JSON.stringify(s.getSnapshot()));
+    }
+    return log;
+  };
+  const la = runFieldLog();
+  const lb = runFieldLog();
+  isTrue('детерминизм с полем на карте: два прогона побайтно совпадают', la.length === lb.length && la.every((j, i) => j === lb[i]), `${la.length} снапшотов, sha ${createHash('sha256').update(`${la.join('\n')}\n`).digest('hex').slice(0, 12)}`);
+}
 
 console.log('\n== 9. Таймер необратимости до нуля: исход «fail» замораживает мир ==');
 {

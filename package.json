@@ -8,10 +8,11 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "npm run test:engine && npm run test:sim && npm run test:ai && npm run test:wiring && npm run test:balance",
+    "test": "npm run test:engine && npm run test:sim && npm run test:ai && npm run test:abilities && npm run test:wiring && npm run test:balance",
     "test:engine": "node tests/render/engine-smoke.mjs",
     "test:sim": "node tests/sim/determinism-smoke.mjs",
     "test:ai": "node tests/sim/ai-smoke.mjs",
+    "test:abilities": "node tests/sim/abilities-smoke.mjs",
     "test:wiring": "node --max-semi-space-size=1 tests/render/wiring-smoke.mjs",
     "test:balance": "node tests/sim/balance-smoke.mjs"
   },
