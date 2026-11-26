@@ -1,0 +1,101 @@
+/**
+ * Главное меню (DESIGN §4.4): титул, лента-разметка, пункты, «Об игре».
+ * Фон — чёрный, по краям спокойный дизер Пелены (g0/pelena1/pelena2, ≤ 15 %).
+ */
+import { el } from './dom';
+import type { ScreenState } from './types';
+
+export interface MenuScreen {
+  readonly root: HTMLElement;
+  onShow(): void;
+}
+
+const ABOUT_LINES: readonly string[] = [
+  'Планету накрыла Пелена — аномалия, искажающая разум и материю. Люди внутри её пузыря перестают быть собой.',
+  'МИСП — Международная Инициатива Сдерживания Пелены. Её оперативники входят в пузырь, пока отметка держит разум.',
+  'Цель Рейда — Кукловод: тварь Пелены, порабощающая людей. Смерть Кукловода не освобождает кукол.',
+];
+
+const VERSION_LINE = 'Сумрак: Рейд · вертикальный срез v0.1.0';
+
+export function buildMenuScreen(go: (state: ScreenState) => void): MenuScreen {
+  const root = el('section', 'sw-screen sw-menu');
+  root.setAttribute('aria-label', 'Главное меню');
+
+  // Дизер Пелены по краям (§4.4): по две полосы на кромку, шаг 100 мс.
+  for (const edge of ['top', 'bottom', 'left', 'right'] as const) {
+    const zone = el('div', `sw-dither sw-dither-${edge}`);
+    zone.append(el('i'), el('i'));
+    root.append(zone);
+  }
+
+  const col = el('div', 'sw-menu-col');
+  col.append(
+    el('h1', 'sw-title', 'Сумрак: Рейд'),
+    el('div', 'sw-ribbon sw-menu-ribbon'),
+    el('p', 'sw-menu-tagline', 'МИСП · отчёт о Рейде · пузырь Пелены'),
+  );
+
+  const items = el('div', 'sw-menu-items');
+  const startButton = menuItem('Начать Рейд', () => go('classSelect'));
+  const aboutButton = menuItem('Об игре', () => openAbout());
+  items.append(startButton, aboutButton);
+  col.append(items);
+
+  // Модалка «Об игре»: панель §4.3, три строки о мире.
+  const modal = el('div', 'sw-modal');
+  modal.hidden = true;
+  const aboutBody = el('div', 'sw-about-body');
+  for (const line of ABOUT_LINES) aboutBody.append(el('p', 'sw-body', line));
+  const closeButton = el('button', 'sw-btn sw-btn-secondary', 'Закрыть');
+  closeButton.type = 'button';
+  closeButton.addEventListener('click', () => closeAbout());
+  const aboutPanel = el('div', 'sw-panel sw-bevel-out sw-about');
+  const aboutHead = el('div', 'sw-panel-head');
+  aboutHead.append(el('h2', 'sw-h2', 'Об игре'));
+  const aboutBodyWrap = el('div', 'sw-panel-body');
+  aboutBodyWrap.append(aboutBody);
+  const aboutFoot = el('div', 'sw-panel-foot');
+  aboutFoot.append(closeButton);
+  aboutPanel.append(aboutHead, aboutBodyWrap, aboutFoot);
+  modal.append(aboutPanel);
+  col.append(modal);
+
+  col.append(el('p', 'sw-menu-version', VERSION_LINE));
+  root.append(col);
+
+  function openAbout(): void {
+    modal.hidden = false;
+    closeButton.focus({ preventScroll: true });
+  }
+  function closeAbout(): void {
+    modal.hidden = true;
+    aboutButton.focus({ preventScroll: true });
+  }
+
+  // Esc закрывает модалку; остальное — уровень экранной машины (screens.ts).
+  root.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !modal.hidden) {
+      event.preventDefault();
+      closeAbout();
+    }
+  });
+
+  return {
+    root,
+    onShow(): void {
+      modal.hidden = true;
+      startButton.focus({ preventScroll: true });
+    },
+  };
+}
+
+/** Пункт меню: курсор ▶/▷ формой (clip-path), состояние — цветом текста. */
+function menuItem(label: string, action: () => void): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'sw-menu-item';
+  button.append(el('span', 'sw-cursor'), el('span', 'sw-menu-text', label));
+  button.addEventListener('click', action);
+  return button;
+}
