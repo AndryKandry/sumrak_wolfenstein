@@ -18,11 +18,18 @@
  * COMBAT.enemySearchTicks у последней известной позиции, затем патруль.
  * «Насторожен» в снапшоте (alerted) — chase и search.
  *
- * ТРЕВОГА. Заметить — своими глазами: дальность и поле зрения из ENEMIES,
- * прямая видимость (rays.ts; стены и закрытые двери закрывают). Услышать —
- * крик союзника (радиус alertRadiusCells) и шум выстрела (combat.ts): оба
- * приходят с задержкой COMBAT.hearingDelayTicks и дают «известную позицию».
- * Реакция: от обнаружения до первого замаха — ENEMIES.reactionTicks.
+ * ТРЕВОГА (ALARM, спека баланса §6.5). Заметить — своими глазами: дальность
+ * и поле зрения из ENEMIES, прямая видимость (rays.ts; стены и закрытые
+ * двери закрывают). Поле зрения — по состоянию: патруль fovDeg (первое
+ * обнаружение), погоня и поиск alertFovDeg (сзади остаётся слепой сектор).
+ * Услышать — крик того, кто видит своими глазами, и шум выстрела (combat.ts):
+ * оба приходят с задержкой COMBAT.hearingDelayTicks и дают «известную
+ * позицию». Реакция: от обнаружения до первого замаха — ENEMIES.reactionTicks.
+ *
+ * ИЗВЕСТНАЯ ПОЗИЦИЯ. Пока враг не видит оперативника, он не читает его
+ * истинную позицию: идёт и смотрит на ту точку, где оперативника видели
+ * в последний раз (knownX, knownY). Иначе услышавший разворачивался бы к
+ * невидимому оперативнику за спиной — и сектор alertFovDeg не работал бы.
  *
  * АТАКА — [game]-ПЛЕЙСХОЛДЕР дальней боя (SUMWOLF-5 заменит полноценной
  * боевой системой): замах (телеграф, враг стоит) → снаряд(ы) мгновенным лучом
@@ -47,7 +54,7 @@ import type { CellBlocks } from './world';
 import { circleAlongRay, lineClear, rayHitsCircle } from './rays';
 import { startAnim } from './anim';
 import { TICK_SEC } from './tick';
-import { COMBAT, ENEMY_PATROL, PLAYER, PUPPETEER, SOLDIER, type AttackBalance } from './data/stats';
+import { ALARM, COMBAT, ENEMY_PATROL, PLAYER, PUPPETEER, SOLDIER, type AttackBalance } from './data/stats';
 import { STEP_NONE, stepDx, stepDy } from './path';
 import type { EntityState } from './entities';
 
@@ -168,7 +175,7 @@ export interface AiContext {
   nextStep(cx: number, cy: number, tx: number, ty: number): number;
   /** Атака врага достала оперативника — урон (combat.ts). */
   hitPlayer(damage: number, ignoresArmor: boolean): void;
-  /** Враг насторожился и поднимает тревогу среди союзников (combat.ts). */
+  /** Враг насторожился и окликает союзников (combat.ts: физика крика). Зовёт ai.ts — только зрящий. */
   raiseAlarm(source: EntityState): void;
 }
 
@@ -197,16 +204,20 @@ export function scheduleWake(ai: AiState, wakeTick: number, x: number, y: number
 
 /**
  * Насторожить врага известной позицией оперативника. Первый переход из патруля
- * запускает отсчёт реакции и крик (тревогу союзникам); уже настороженный лишь
- * узнаёт позицию поновее.
+ * запускает отсчёт реакции; уже настороженный лишь узнаёт позицию поновее.
+ *
+ * `bySight` — повод тревоги: true — увидел своими глазами, false — услышал
+ * (крик или шум). Кричит союзникам только зрящий, один раз — при первом
+ * обнаружении (ALARM.shoutOnlyOnSight): услышавший не передаёт тревогу дальше,
+ * иначе один контакт поднимал бы всех рядовых Рейда через стены и замки.
  */
-function wakeUp(e: EntityState, ai: AiState, ctx: AiContext, x: number, y: number): void {
+function wakeUp(e: EntityState, ai: AiState, ctx: AiContext, x: number, y: number, bySight: boolean): void {
   ai.knownX = x;
   ai.knownY = y;
   ai.knowsPlayer = true;
   if (ai.mode === 'patrol') {
     ai.alertTick = ctx.tick;
-    ctx.raiseAlarm(e);
+    if (bySight || !ALARM.shoutOnlyOnSight) ctx.raiseAlarm(e);
   }
   ai.mode = 'chase';
 }
@@ -577,15 +588,17 @@ export function stepEnemy(e: EntityState, ctx: AiContext): void {
   // Боль: стоит до конца; замах уже сброшен тем, кто её нанёс (combat.ts).
   if (tick < ai.painUntilTick) return;
 
-  // Отложенная тревога сработала: враг насторожен и знает, куда идти.
+  // Отложенная тревога сработала: враг услышал крик или шум — насторожен и
+  // знает, куда идти. Сам он не кричит.
   if (ai.wakeTick >= 0 && tick >= ai.wakeTick) {
     ai.wakeTick = -1;
-    wakeUp(e, ai, ctx, ai.wakeX, ai.wakeY);
+    wakeUp(e, ai, ctx, ai.wakeX, ai.wakeY, false);
   }
 
-  perceive(ai, seesPlayerHimself(e, ctx, ai.mode !== 'patrol'));
+  const seesHimself = seesPlayerHimself(e, ctx, ai.mode !== 'patrol');
+  perceive(ai, seesHimself);
   if (ai.seesPlayer) {
-    wakeUp(e, ai, ctx, ctx.playerX, ctx.playerY);
+    wakeUp(e, ai, ctx, ctx.playerX, ctx.playerY, seesHimself);
   } else if (ai.mode === 'chase') {
     // Потерял из виду: поиск у последней известной позиции.
     ai.mode = 'search';

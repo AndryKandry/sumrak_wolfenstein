@@ -7,12 +7,13 @@
  *    (SUMWOLF-5): лучи и снаряды приходят сюда с уже посчитанным уроном.
  *  - damagePlayer — урон оперативнику: Броня класса, затем HP; психический
  *    удар Кукловода Броню пропускает. Вызывает ИИ врагов (ai.ts).
- *  - raiseAlarm / makeNoise — тревога: крик насторожившегося врага и шум
- *    выстрела (WEAPONS.noiseRadiusCells; вызовет SUMWOLF-5).
+ *  - raiseAlarm / makeNoise — тревога (ALARM, спека баланса §6.5): крик того,
+ *    кто впервые увидел оперативника, и шум выстрела
+ *    (WEAPONS.noiseRadiusCells; вызовет SUMWOLF-5).
  *
- * Числа — [К] из data/stats.ts: COMBAT (боль, смерть, минимальный урон,
- * задержка слуха). Броню класса и Щит рабов combat.ts спрашивает у состояния
- * (player.ts и boss.ts).
+ * Числа — [К] из data/stats.ts: ALARM (крик), COMBAT (боль, смерть,
+ * минимальный урон, задержка слуха). Броню класса и Щит рабов combat.ts
+ * спрашивает у состояния (player.ts и boss.ts).
  *
  * Решения о смерти — не здесь: кто погиб (кукла, Кукловод), знает boss.ts.
  * combat.ts лишь сообщает об этом через хуки состояния (state.ts) — иначе
@@ -23,8 +24,9 @@
  */
 import type { EntityState } from './entities';
 import { startAnim } from './anim';
-import { COMBAT } from './data/stats';
+import { ALARM, COMBAT } from './data/stats';
 import { scheduleWake } from './ai';
+import { lineClear } from './rays';
 import type { SimState } from './state';
 
 /** Причина гибели Кукловода — та же пара, что у события puppeteerKilled. */
@@ -116,30 +118,45 @@ export function damagePlayer(s: SimState, damage: number, ignoresArmor: boolean)
   return applied;
 }
 
-/** Слышит ли враг тревогу и шум: живой рейдер, солдат или Кукловод. */
+/** Рядовой — рейдер или солдат: только они кричат и слышат крик. Куклы глухи, Кукловод не кричит. */
+function isRankAndFile(e: EntityState): boolean {
+  return e.kind === 'raider' || e.kind === 'soldier';
+}
+
+/** Слышит ли враг шум и крик: живой рейдер, солдат или Кукловод. */
 function canHear(e: EntityState): boolean {
   return e.enemy !== null && e.ai !== null && !e.dead && !e.removed && e.kind !== 'puppet';
 }
 
 /**
- * Крик: враг насторожился — союзники в радиусе его alertRadiusCells услышат
- * через COMBAT.hearingDelayTicks и пойдут к позиции, которую он видел.
+ * Крик (спека §6.5, п. 1): рядовой, впервые увидевший оперативника своими
+ * глазами, окликает соседей — те через COMBAT.hearingDelayTicks услышат
+ * позицию, которую он видел.
  *
- * Кукловод НЕ кричит рейдерам и солдатам: его alertRadiusCells (40) — радиус
- * связи с куклами, которыми он видит (boss.ts), а не тревога на всю карту —
- * иначе первый контакт в логове поднимал бы все крылья Рейда.
+ * КТО кричит, решает ai.ts (переход из патруля в погоню зрением): услышавший
+ * и раненый не передают тревогу дальше — каскада нет. Здесь — физика крика:
+ * слышат рядовые не дальше ALARM.shoutRadiusCells от кричащего и на прямой
+ * видимости от него (стена и закрытая дверь глушат, открытая — пропускает).
+ * Два канала разведены по физике источника: окрик — ближний, по прямой;
+ * выстрел — дальний, сквозь стены (makeNoise).
+ *
+ * Кукловод не кричит: его связь с куклами — PUPPETEER.linkRadiusCells
+ * (boss.ts), а не тревога на карту; иначе первый контакт в логове поднимал бы
+ * все крылья Рейда.
  */
 export function raiseAlarm(s: SimState, source: EntityState): void {
-  if (source.enemy === null || source.ai === null || source.kind === 'puppeteer') return;
-  const radius = source.enemy.alertRadiusCells;
+  const sourceAi = source.ai;
+  if (sourceAi === null || !isRankAndFile(source)) return;
+  const radius = ALARM.shoutRadiusCells;
   if (radius <= 0) return;
-  const x = source.ai.knownX;
-  const y = source.ai.knownY;
+  const x = sourceAi.knownX;
+  const y = sourceAi.knownY;
   for (const e of s.entities) {
-    if (e === source || !canHear(e)) continue;
+    if (e === source || !isRankAndFile(e) || !canHear(e)) continue;
     const dx = e.x - source.x;
     const dy = e.y - source.y;
     if (dx * dx + dy * dy > radius * radius) continue;
+    if (ALARM.shoutNeedsLineOfSight && !lineClear(s.map, s.doors, source.x, source.y, e.x, e.y)) continue;
     const ai = e.ai;
     if (ai !== null) scheduleWake(ai, s.tick + COMBAT.hearingDelayTicks, x, y);
   }
@@ -147,8 +164,10 @@ export function raiseAlarm(s: SimState, source: EntityState): void {
 
 /**
  * Шум (выстрел оперативника): враги в радиусе настороживаются через
- * COMBAT.hearingDelayTicks и идут к источнику. Кукол шум не поднимает — те
- * встают только по приказу волны или когда оперативник подходит близко.
+ * COMBAT.hearingDelayTicks и идут к источнику. Шум проходит сквозь стены и
+ * закрытые двери (ALARM.noisePassesWalls): выстрел собирает крыло и часть
+ * соседнего. Кукол шум не поднимает — те встают только по приказу волны или
+ * когда оперативник подходит близко.
  * Вызывает weapon-система (SUMWOLF-5) с WEAPONS[ствол].noiseRadiusCells.
  */
 export function makeNoise(s: SimState, x: number, y: number, radiusCells: number): void {
@@ -158,6 +177,7 @@ export function makeNoise(s: SimState, x: number, y: number, radiusCells: number
     const dx = e.x - x;
     const dy = e.y - y;
     if (dx * dx + dy * dy > radiusCells * radiusCells) continue;
+    if (!ALARM.noisePassesWalls && !lineClear(s.map, s.doors, x, y, e.x, e.y)) continue;
     const ai = e.ai;
     if (ai !== null) scheduleWake(ai, s.tick + COMBAT.hearingDelayTicks, x, y);
   }
