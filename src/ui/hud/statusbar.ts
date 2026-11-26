@@ -1,5 +1,5 @@
 /**
- * Статусбар HUD — нижние 40 px кадра (SUMWOLF-8, DESIGN v1.2 §4.9, §4.9.1–4.9.3).
+ * Статусбар HUD — нижние 40 px кадра (SUMWOLF-8, DESIGN v1.3 §4.9, §4.9.1–4.9.3).
  *
  * Панель g2, лицевая часть — шахматка g1/g2; сверху линия g4 и под ней g3,
  * снизу — g0. Ячейка — углубление 34 px (ряды 3–36 бара): тёмные верхняя и
@@ -56,21 +56,21 @@ const CLASS_ICON: Readonly<Record<string, string>> = {
 
 /**
  * Рисует весь статусбар по снапшоту. Чистая функция от (frame, snap) плюс
- * флаги презентации: recoil — отдача в ячейке «Патроны» (playerShot, 80 мс),
- * regen — ресурс класса на доборе (мигающий сегмент шкалы, §4.9.3).
+ * флаг презентации regen — ресурс класса на доборе (мигающий сегмент шкалы,
+ * §4.9.3). Ячейки стабильны: отдача только у оружия от первого лица
+ * (§4.9.5 v1.3).
  */
 export function drawStatusBar(
   frame: FrameBuffer,
   ft: FrameText,
   snap: Snapshot,
-  recoil: boolean,
   regen: boolean,
 ): void {
   drawPanel(frame);
   drawTimerCell(frame, ft, snap);
   drawHealthCell(frame, ft, snap);
   drawResourceCell(frame, ft, snap, regen);
-  drawAmmoCell(frame, ft, snap, recoil);
+  drawAmmoCell(frame, ft, snap);
   drawPassCell(frame, ft, snap);
   drawWeaponCell(frame, ft, snap);
   drawPortraitCell(frame, ft, snap);

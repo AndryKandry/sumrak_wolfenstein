@@ -39,8 +39,6 @@ import {
   messageOf,
 } from './view';
 
-/** Отдача в ячейке «Патроны»: 80 мс = 5 тиков (темп §4.9.5). */
-export const RECOIL_TICKS = 5;
 /** Мигание сегмента добора — одна фаза --t-alarm = 200 мс = 12 тиков (§5.1). */
 export const REGEN_BLINK_TICKS = 12;
 
@@ -67,13 +65,10 @@ export function createHudOverlay(ft: FrameText): FrameOverlay {
   return (frame, snap) => {
     const p = snap.player;
     let maxSeq = 0;
-    let recoil = false;
     let evacTick: number | undefined;
     for (const e of snap.events) {
       if (e.seq > maxSeq) maxSeq = e.seq;
-      const age = snap.tick - e.tick;
-      if (e.kind === 'playerShot' && age < RECOIL_TICKS) recoil = true;
-      if (e.kind === 'puppeteerKilled' && age < EVAC_BLINK_TICKS) evacTick = e.tick;
+      if (e.kind === 'puppeteerKilled' && snap.tick - e.tick < EVAC_BLINK_TICKS) evacTick = e.tick;
     }
     // Первый снапшот: курсор = seq последнего события — историю не проигрывают.
     if (primeSeq < 0) {
@@ -108,7 +103,7 @@ export function createHudOverlay(ft: FrameText): FrameOverlay {
       snap.tick - lastGrowTick <= REGEN_BLINK_TICKS;
     prevResource = p.resource;
 
-    drawStatusBar(frame, ft, snap, recoil, regen);
+    drawStatusBar(frame, ft, snap, regen);
     drawReticle(frame);
     drawTargetLine(frame, ft, snap, evacTick);
     drawPuppeteerBar(frame, ft, snap);

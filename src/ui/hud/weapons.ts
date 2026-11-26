@@ -1,21 +1,20 @@
 /**
  * Ячейки «Патроны» (4) и «Оружие / Схемы» (6) статусбара (SUMWOLF-8,
- * DESIGN v1.2 §4.9.1, §4.9.4, §4.9.5).
+ * DESIGN v1.3 §4.9.1, §4.9.2, §4.9.4, §4.9.5).
  *
  * «Патроны»: глиф боеприпаса в строке подписи слева, резерв «/NN» 1× вправо,
- * число в обойме 2× от x + 3. Клинок (ближний бой — у элемента Арсенала нет
- * ammo) ячейку не заполняет: расхода нет. Бесконечный запас («Судья»,
- * «Персей»: ammoReserve = null) резерва не показывает.
+ * число в обойме 2× от x + 3. Пустой клетки нет: у клинка обоймы нет — в
+ * строке значения тире «—» g5 2× («нет величины», §4.9.2 v1.3); у бесконечного
+ * запаса («Судья», «Персей»: ammoReserve = null) на месте резерва — то же
+ * тире 1×. Прибор стабилен: ячейки статусбара не реагируют на выстрел —
+ * отдача только у оружия от первого лица (§4.9.5 v1.3).
  *
- * Перезарядка (reloadProgress — поле есть только на её время) — ПРЕДЛОЖЕНИЕ
- * арт-директору: DESIGN вид полосы не задаёт. Полоса в лице ячейки под числом:
- * трек g3, заполнение amber слева направо, число на время перезарядки тускнеет
- * до g5. Только токены, вид читается и без цвета (полоса против пустого трека).
+ * Перезарядка (reloadProgress — поле есть только на её время, §4.9.2 v1.3):
+ * трек g3 высотой 2 px под числом, заполнение amber слева направо; число на
+ * время перезарядки — g5.
  *
  * Ячейка 6: сетка 2×3 глифов оружия 8×8 с шагом 10 px; у Оператора — 2×2
- * Схем «Персея». Отдача (playerShot, 80 мс) смещает содержимое ячейки
- * «Патроны» на 1 px вниз — ПРЕДЛОЖЕНИЕ арт-директору (§4.9.5 задаёт отдачу
- * только оружию от первого лица, которое — отдельная задача).
+ * Схем «Персея».
  */
 import type { FrameBuffer } from '../../render/engine/frame';
 import type { Rgb } from '../../render/engine/pixel';
@@ -23,7 +22,7 @@ import { P } from '../../render/palette';
 import { PERSEUS_SCHEMES, WEAPONS, type SchemeId } from '../../sim/data/stats';
 import type { Snapshot } from '../../sim/types';
 import type { FrameText } from '../../render/canvas-renderer';
-import { BAR_Y, FACE_TOP, cell, fillRect, type CellIndex } from './geometry';
+import { BAR_Y, FACE_TOP, LABEL_ROW, VALUE_ROW, cell, fillRect, type CellIndex } from './geometry';
 import { blink, stateColor } from './values';
 
 /** Ячейка «Патроны» (§4.9.1 таблица, №4). */
@@ -49,26 +48,30 @@ const WEAPON_ICON: Readonly<Record<string, string>> = {
 /** Порядок Схем — словарь Схем (stats.ts: stream, arc, bolt, ball). */
 const SCHEME_ORDER: readonly SchemeId[] = ['stream', 'arc', 'bolt', 'ball'];
 
-/** Ячейка «Патроны». recoil — содержимое смещено на 1 px вниз (отдача). */
-export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot, recoil: boolean): void {
+/** Ячейка «Патроны». Стабильна: на выстрел не реагирует (§4.9.5 v1.3). */
+export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
   const c = cell(AMMO_CELL);
   const p = snap.player;
   const active = p.weapons.find((w) => w.weaponId === p.weaponId);
+  const labelY = BAR_Y + LABEL_ROW;
+  const valueY = BAR_Y + VALUE_ROW;
 
-  // Ближний бой: у ствола нет ammo (контракт WeaponSnapshot) — ячейка пустая.
-  if (active !== undefined && active.ammo === undefined) return;
+  // Ближний бой: у ствола нет ammo (контракт WeaponSnapshot). Обоймы нет —
+  // тире «—» g5 2× в строке значения: «нет величины», а не пустая ячейка,
+  // которую читают как отказ индикатора (§4.9.2 v1.3). Глифа боеприпаса нет:
+  // клинок его не носит.
+  if (active !== undefined && active.ammo === undefined) {
+    ft.draw(frame, '—', c.x + 3, valueY, { color: P.G5, scale: 2 });
+    return;
+  }
 
-  const labelY = BAR_Y + 8 + (recoil ? 1 : 0);
-  const valueY = BAR_Y + 18 + (recoil ? 1 : 0);
-
-  // Подпись: глиф боеприпаса слева, резерв «/NN» вправо (1×, g5).
+  // Подпись: глиф боеприпаса слева; резерв вправо (1×, g5) — «/NN», у
+  // бесконечного запаса тире «—» (§4.9.1 v1.3: пустой клетки нет).
   const icon = ft.icons.get(AMMO_ICON);
   if (icon !== undefined) ft.drawGlyph(frame, icon, c.x + 4, labelY, { color: P.G5 });
-  if (typeof p.ammoReserve === 'number') {
-    const reserve = `/${p.ammoReserve}`;
-    const width = ft.measure(reserve);
-    ft.draw(frame, reserve, c.faceR - 2 - width, labelY, { color: P.G5 });
-  }
+  const reserve = typeof p.ammoReserve === 'number' ? `/${p.ammoReserve}` : '—';
+  const reserveW = ft.measure(reserve);
+  ft.draw(frame, reserve, c.faceR - 2 - reserveW, labelY, { color: P.G5 });
 
   // Обойма: доля от объёма ствола; «Персей» — обойма активной Схемы.
   const magazine = magazineOf(p.weaponId, p.schemeId);
@@ -87,7 +90,7 @@ export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot, 
     if (!warnBlink) drawWarnMark(frame, ft, warnSlotX(c.faceR), valueY, warnColor);
   }
 
-  // Перезарядка (предложение — см. шапку): трек + заполнение под числом.
+  // Перезарядка (§4.9.2 v1.3): трек + заполнение под числом.
   if (reloading) {
     const trackL = c.faceL + 2;
     const trackR = c.faceR - 2;
