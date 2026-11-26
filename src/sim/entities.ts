@@ -142,10 +142,14 @@ export interface EntityState extends Body, AnimState {
   readonly kind: EntityKind;
   /**
    * Canonical-ключ спрайта: имя вида у врага, ключ предмета — из записи спавна.
-   * Единственное исключение — Точка эвакуации: её ключ в снимке каждый кадр
-   * называет Этап Рейда (state.ts), поле для неё sim не читает.
+   * Меняет его на месте только обмен в занятом слоте (Э-10c, player.ts
+   * dropSwappedWeapon): предмет на полу становится вытесненным стволом — тот же
+   * id и место, другой вид.
+   *
+   * Точка эвакуации — исключение в снимке: её ключ каждый кадр называет Этап
+   * Рейда (state.ts), поле для неё sim не читает.
    */
-  readonly spriteKey: string;
+  spriteKey: string;
   /** Куда смотрит и идёт, радианы; конвенция PlayerSnapshot.angle. */
   angle: number;
   /** Скорость шага, клеток/сек: ENEMIES[kind].speedPerSec; у предмета 0. */
@@ -176,8 +180,27 @@ export interface EntityState extends Body, AnimState {
   readonly wave: PuppetWaveId | null;
   /** «Страхующая» кукла (GLOSSARY): в Щит рабов не входит, но держит Кукловода. */
   readonly insurance: boolean;
-  /** Полезная нагрузка предмета (ItemSpawn.itemId); null — нет (сцена, враг). */
-  readonly itemId: string | null;
+  /**
+   * Полезная нагрузка предмета (ItemSpawn.itemId); null — нет (сцена, враг).
+   * Меняется на месте вместе с видом — только при обмене в занятом слоте
+   * (Э-10c, player.ts dropSwappedWeapon).
+   */
+  itemId: string | null;
+  /**
+   * Патроны в обойме ствола НА ПОЛУ (Э-10c): столько осталось в стволе,
+   * вытесненном на пол при обмене. null — обойма полная: у предмета из данных
+   * Рейда (Э-10: находка с полной обоймой) и у всего, что не ствол с
+   * боеприпасом. Имеет смысл только у kind 'item' со itemId — стволом.
+   * Пишет dropSwappedWeapon, читает подбор (arsenal.ts, pickWeapon).
+   */
+  itemAmmo: number | null;
+  /**
+   * Подбор закрыт (Э-10c): вытесненный при обмене ствол нельзя взять, пока
+   * оперативник не вышел из PLAYER.pickupRadius — иначе обмен шёл бы по кругу
+   * каждый тик. Ставит dropSwappedWeapon, снимает unlockDroppedItems (обе —
+   * player.ts). В снапшот не попадает: для кадра это обычный предмет.
+   */
+  pickupLocked: boolean;
   /** Ярус пропуска; null — не пропуск. */
   readonly passTier: number | null;
   /** Состояние ИИ врага; null — предмет (не ходит и не воюет). Перезаписывается новой записью при сбросе. */
@@ -194,8 +217,12 @@ export function isSolidBody(e: EntityState): boolean {
   return e.solid && !e.dead && !e.removed;
 }
 
-/** Приставка canonical-ключа предмета (контракт EntityKind). */
-const ITEM_KEY_PREFIX = 'item:';
+/**
+ * Приставка canonical-ключа предмета (контракт EntityKind). По ней sim
+ * собирает ключ ствола, вытесненного на пол при обмене (Э-10c, конвенция A-12:
+ * `item:` + weaponId — тот же ключ, что у находки в данных Рейда).
+ */
+export const ITEM_KEY_PREFIX = 'item:';
 
 /** Ключ предмета по контракту: `item:` и непустое имя. */
 function isItemKey(key: unknown): key is string {
@@ -325,6 +352,9 @@ export function spawnEntities(
       wave,
       insurance,
       itemId,
+      // Предмет из данных Рейда: обойма находки полная (Э-10), подбора не закрывали.
+      itemAmmo: null,
+      pickupLocked: false,
       passTier,
       ai: enemy ? createAiState() : null,
       field: null,
@@ -376,6 +406,8 @@ export function createEvacPoint(id: number, x: number, y: number, spriteKey: str
     wave: null,
     insurance: false,
     itemId: null,
+    itemAmmo: null,
+    pickupLocked: false,
     passTier: null,
     ai: null,
     field: null,
@@ -427,6 +459,8 @@ export function createFieldEntity(id: number, cx: number, cy: number, tick: numb
     wave: null,
     insurance: false,
     itemId: null,
+    itemAmmo: null,
+    pickupLocked: false,
     passTier: null,
     ai: null,
     field: { absorbLeft: ENGINEER_DEVICE.absorbMax, expireTick: tick + ENGINEER_DEVICE.durationTicks },

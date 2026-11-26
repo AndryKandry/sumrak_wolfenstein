@@ -29,7 +29,17 @@
  * в PlayerSnapshot.weapons не входит (контракт types.ts). Номер его слота —
  * PERSEUS_SLOT: им определяется клавиша выбора и weaponSlot, и больше ничего.
  */
-import { AMMO, CLASS_LOADOUT, COMBAT, WEAPONS, type AmmoId, type ClassLoadout, type WeaponBalance, type WeaponId } from './data/stats';
+import {
+  AMMO,
+  CLASS_LOADOUT,
+  COMBAT,
+  WEAPON_PICKUP,
+  WEAPONS,
+  type AmmoId,
+  type ClassLoadout,
+  type WeaponBalance,
+  type WeaponId,
+} from './data/stats';
 import type { ArsenalSlot, PlayerSnapshot, WeaponSnapshot } from './types';
 import { createPerseus, type PerseusState } from './perseus';
 
@@ -285,27 +295,74 @@ export function applyAmmoCrate(a: ArsenalState): boolean {
 }
 
 /**
- * Подобрать ствол с пола (ItemSpawn.itemId — ключ WEAPONS): встаёт в свой слот
- * с полной обоймой, запас — общий пул типа. false — предмет остаётся на полу:
- *  - Оператор не подбирает чужие стволы (GLOSSARY «Персей»; О-10);
- *  - ствол уже в Арсенале;
- *  - слот занят другим стволом: обмен не решён (вопрос game-designer, О-18), а
- *    тихо терять имеющийся ствол нельзя.
+ * Исход подбора ствола с пола (pickWeapon).
  */
-export function pickWeapon(a: ArsenalState, weaponId: string): boolean {
-  if (a.perseus !== null || WEAPONS_BY_ID[weaponId] === undefined) return false;
+export type WeaponPick =
+  /** Взяли в свободный слот: предмет уходит с пола. */
+  | { readonly kind: 'taken' }
+  /**
+   * Обмен в занятом слоте (WEAPON_PICKUP.swapOnOccupiedSlot, Э-10c): вошедший
+   * ствол занял слот, прежний вытеснен — `dropped` с патронами своей обоймы
+   * (ammo). Что с ним делает пол — решает player.ts (dropSwappedWeapon).
+   */
+  | { readonly kind: 'swapped'; readonly dropped: WeaponState };
+
+/**
+ * Подобрать ствол с пола (ItemSpawn.itemId — ключ WEAPONS): встаёт в свой слот,
+ * запас — общий пул типа. null — предмет остаётся на полу:
+ *  - Оператор не подбирает чужие стволы (GLOSSARY «Персей»; О-10);
+ *  - ствол уже в Арсенале (в слоте может стоять только он);
+ *  - слот занят другим стволом, а обмена нет (WEAPON_PICKUP.swapOnOccupiedSlot
+ *    = false) — тогда тихо терять имеющийся ствол нельзя.
+ *
+ * ОБМЕН (Э-10c): в занятом слоте вошедший встаёт НА МЕСТО прежнего — слот тот
+ * же, порядок стволов по слотам не меняется, индексы прочих и активного не
+ * сдвигаются. Прежний возвращается вызвавшему коду (ammo — что осталось).
+ *
+ * ПАТРОНЫ. `magazine` — обойма предмета на полу (EntityState.itemAmmo): null —
+ * полная, подарок находки сверх запаса типа (WEAPON_PICKUP.freeMagazine, Э-10;
+ * один раз за ствол за Рейд); число — столько и входит (возвратившийся с пола
+ * ствол). Патроны не рождаются и не теряются.
+ *
+ * В РУКАХ. Вошедший ствол сразу активен — с той же задержкой, что ручная
+ * смена (WEAPON_PICKUP.autoSwitch, Э-10b; О-8). Если слот был активного
+ * ствола, в руках неизбежно вошедший: прежний Арсенал покинул.
+ */
+export function pickWeapon(a: ArsenalState, weaponId: string, magazine: number | null, tick: number): WeaponPick | null {
+  if (a.perseus !== null || WEAPONS_BY_ID[weaponId] === undefined) return null;
   const id = weaponId as WeaponId;
   const slot = WEAPONS[id].slot;
-  if (a.weapons.some((w) => w.weaponId === id || WEAPONS[w.weaponId].slot === slot)) return false;
+  const at = a.weapons.findIndex((w) => WEAPONS[w.weaponId].slot === slot);
+  if (at >= 0 && a.weapons[at]?.weaponId === id) return null;
+  if (at >= 0 && !WEAPON_PICKUP.swapOnOccupiedSlot) return null;
+  const previousId = activeWeaponId(a);
+  // Слот активного ствола: после обмена a.active указывает на вошедший, и
+  // activate не отличит его от «уже активного» — задержку выставляет ветка ниже.
+  const replacedActive = at >= 0 && a.active === at;
   const weapon = newWeapon(id);
-  const at = a.weapons.findIndex((w) => WEAPONS[w.weaponId].slot > slot);
-  if (at < 0) a.weapons.push(weapon);
-  else {
-    a.weapons.splice(at, 0, weapon);
-    // Индекс активного ствола сдвинулся вправо — активен тот же ствол.
-    if (a.active >= at && a.active !== PERSEUS_ACTIVE) a.active++;
+  weapon.ammo = magazine ?? weapon.ammo;
+  let index: number;
+  let dropped: WeaponState | null = null;
+  if (at >= 0) {
+    dropped = a.weapons.splice(at, 1, weapon)[0] ?? null;
+    index = at;
+  } else {
+    index = a.weapons.findIndex((w) => WEAPONS[w.weaponId].slot > slot);
+    if (index < 0) {
+      index = a.weapons.length;
+      a.weapons.push(weapon);
+    } else {
+      a.weapons.splice(index, 0, weapon);
+      // Индекс активного ствола сдвинулся вправо — активен тот же ствол.
+      if (a.active >= index && a.active !== PERSEUS_ACTIVE) a.active++;
+    }
   }
-  return true;
+  if (replacedActive) {
+    a.readyTick = tick + switchTicks(previousId, id);
+  } else if (WEAPON_PICKUP.autoSwitch) {
+    activate(a, index, tick);
+  }
+  return dropped === null ? { kind: 'taken' } : { kind: 'swapped', dropped };
 }
 
 /** Поля снапшота оперативника, которые описывает Арсенал. */

@@ -19,7 +19,8 @@
  * порядке id сущностей. Полезная нагрузка предмета — ItemSpawn.itemId, а не
  * вид (spriteKey): ствол на полу и пропуск видом не отличаются. Подбирается
  * только то, что даёт эффект: аптечка на полном HP и ящик без конечных
- * патронов остаются на полу.
+ * патронов остаются на полу. Ствол идёт в свой слот и в руки (Э-10b), а если
+ * слот занят — меняется со стоявшим в нём местами (Э-10c, dropSwappedWeapon).
  *
  * ТОЧКА ЭВАКУАЦИИ — сущность Рейда, одна на Рейд (SimState.evacPoint; ставит
  * sim при сборке — state.ts). Её ключ спрайта называет Этап Рейда
@@ -35,7 +36,7 @@
  *
  * ЧТО ЗДЕСЬ ЕЩЁ НЕ ПОСТРОЕНО (заглушки, не выдумывать): секреты (SUMWOLF-9).
  */
-import { applyAmmoCrate, createArsenal, pickWeapon, type ArsenalState } from './arsenal';
+import { applyAmmoCrate, createArsenal, pickWeapon, type ArsenalState, type WeaponState } from './arsenal';
 import { adrenalineBurstActive, classResource, createAbilities, type AbilityState } from './abilities';
 import type { IntentDir } from './commands';
 import type { Body } from './collision';
@@ -43,7 +44,7 @@ import { BODY_RADIUS, slide } from './collision';
 import { PLAYER_ID, healPlayer } from './combat';
 import { CLASSES, COMBAT, INJECTORS, PICKUPS, PLAYER, SCOUT, type ClassBalance, type ResourceKind } from './data/stats';
 import type { RaidPlayerSpawn } from './data/raid-map';
-import type { EntityState } from './entities';
+import { ITEM_KEY_PREFIX, type EntityState } from './entities';
 import { TICK_SEC } from './tick';
 import type { SimState } from './state';
 
@@ -183,6 +184,7 @@ export function stepPlayer(s: SimState): void {
     const dist = p.moveIntent * p.speedPerSec * rate * TICK_SEC;
     slide(p, Math.cos(p.angle) * dist, Math.sin(p.angle) * dist, s.map, s.solids, s.doors);
   }
+  unlockDroppedItems(s);
   collectItems(s);
   checkEvacuation(s);
 }
@@ -202,12 +204,16 @@ export function useDoor(s: SimState): void {
   s.doors.open(door, s.tick);
 }
 
-/** Предметы под ногами (PLAYER.pickupRadius, центр — центр): эффект по itemId, в порядке id сущностей. */
+/**
+ * Предметы под ногами (PLAYER.pickupRadius, центр — центр): эффект по itemId, в
+ * порядке id сущностей. Предмет с закрытым подбором (pickupLocked — ствол,
+ * вытесненный обменом, пока оперативник не отошёл) пропускается.
+ */
 function collectItems(s: SimState): void {
   const p = s.player;
   const radius = PLAYER.pickupRadius;
   for (const e of s.entities) {
-    if (e.removed || e.kind !== 'item' || e.itemId === null) continue;
+    if (e.removed || e.kind !== 'item' || e.itemId === null || e.pickupLocked) continue;
     const dx = e.x - p.x;
     const dy = e.y - p.y;
     if (dx * dx + dy * dy > radius * radius) continue;
@@ -264,12 +270,62 @@ function collectAmmoCrate(s: SimState, e: EntityState): void {
   s.events.emit(s.tick + 1, { kind: 'ammoPicked', playerId: PLAYER_ID });
 }
 
-/** Ствол с пола (itemId — ключ WEAPONS): в свой слот, событие weaponPicked (arsenal.ts). */
+/**
+ * Ствол с пола (itemId — ключ WEAPONS): в свой слот и в руки, событие
+ * weaponPicked (arsenal.ts). null от pickWeapon — предмет остаётся на полу:
+ * Оператор, ствол уже в Арсенале, слот занят другим стволом.
+ *
+ * Занятый слот — обмен (WEAPON_PICKUP.swapOnOccupiedSlot, Э-10c): предмет на
+ * полу становится прежним стволом слота (dropSwappedWeapon), а не исчезает.
+ */
 function collectWeapon(s: SimState, e: EntityState): void {
   const weaponId = e.itemId;
-  if (weaponId === null || !pickWeapon(s.player.arsenal, weaponId)) return;
-  e.removed = true;
+  if (weaponId === null) return;
+  const pick = pickWeapon(s.player.arsenal, weaponId, e.itemAmmo, s.tick);
+  if (pick === null) return;
+  if (pick.kind === 'swapped') dropSwappedWeapon(e, pick.dropped);
+  else e.removed = true;
   s.events.emit(s.tick + 1, { kind: 'weaponPicked', playerId: PLAYER_ID, weaponId });
+}
+
+/**
+ * Обмен в занятом слоте (Э-10c): предмет на полу становится вытесненным
+ * стволом — тот же id и место, другой вид и нагрузка. Новых сущностей и id
+ * нет, порядок в entities не меняется.
+ *
+ * Патроны прежнего ствола остаются в его обойме на полу (itemAmmo): что
+ * осталось, то и вернётся при обратном подборе — патроны не рождаются и не
+ * теряются (у ближнего боя боеприпаса нет — null, как у находки).
+ *
+ * Вид — по конвенции A-12: ключ предмета-ствола = `item:` + weaponId, тот же,
+ * что у находки в данных Рейда. Словарь спрайтов sim не импортирует (ADR-0004
+ * п. 3): ключ объявляет src/assets.
+ *
+ * pickupLocked: обратно ствол берётся только после выхода оперативника из
+ * PLAYER.pickupRadius (unlockDroppedItems) — иначе обмен по кругу каждый тик.
+ */
+function dropSwappedWeapon(e: EntityState, dropped: WeaponState): void {
+  e.itemId = dropped.weaponId;
+  e.spriteKey = ITEM_KEY_PREFIX + dropped.weaponId;
+  e.itemAmmo = dropped.ammo;
+  e.pickupLocked = true;
+}
+
+/**
+ * Открыть подбор вытесненных стволов, от которых оперативник отошёл дальше
+ * PLAYER.pickupRadius (Э-10c). Границы не пересекаются: открытие — строго за
+ * радиусом, подбор (collectItems) — внутри него, поэтому в одном тике ствол не
+ * открывается и не берётся.
+ */
+function unlockDroppedItems(s: SimState): void {
+  const p = s.player;
+  const radius = PLAYER.pickupRadius;
+  for (const e of s.entities) {
+    if (!e.pickupLocked || e.removed) continue;
+    const dx = e.x - p.x;
+    const dy = e.y - p.y;
+    if (dx * dx + dy * dy > radius * radius) e.pickupLocked = false;
+  }
 }
 
 /**
