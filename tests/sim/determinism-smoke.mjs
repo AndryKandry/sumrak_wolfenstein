@@ -406,9 +406,11 @@ function checkEntities(prev, snap, acc) {
     const p = prev && prev.entities.find((q) => q.id === e.id);
     if (!ANIMS.includes(e.anim)) acc.badAnim.push(`${snap.tick}:${e.id}:${e.anim}`);
     // Циклические (idle/walk) — строго в [0, 1); разовые (attack/pain/death) —
-    // ровно 1 на последнем кадре: анимация замирает на конце (anim.ts).
+    // ровно 1 на последнем кадре; кукла в подъёме — телеграф, тоже замирает на 1
+    // (anim.ts: startRise), anim при этом остаётся idle.
     const oneShot = e.anim !== 'idle' && e.anim !== 'walk';
-    if (!(e.animPhase >= 0 && (e.animPhase < 1 || (oneShot && e.animPhase === 1)))) acc.badPhase.push(`${snap.tick}:${e.id}:${e.anim}:${e.animPhase}`);
+    const holdsAtOne = oneShot || e.puppetState === 'rising';
+    if (!(e.animPhase >= 0 && (e.animPhase < 1 || (holdsAtOne && e.animPhase === 1)))) acc.badPhase.push(`${snap.tick}:${e.id}:${e.anim}:${e.animPhase}`);
     if (!spriteKeyOk(e)) acc.badKey.push(`${snap.tick}:${e.id}:${e.spriteKey}`);
     if (e.dead) acc.deadSeen++;
     if (!isEnemy(e)) continue;
@@ -421,7 +423,9 @@ function checkEntities(prev, snap, acc) {
     if ((e.anim === 'walk') !== moved) acc.walkMismatch.push(`${snap.tick}:${e.id}:${e.anim}`);
     const step = Math.hypot(e.x - p.x, e.y - p.y);
     if (step > ENEMY_WALK_SPEED / TICK_HZ + EPS) acc.tooFast.push(`${snap.tick}:${e.id}:${step}`);
-    if (p.anim === e.anim && (e.anim === 'walk' || e.anim === 'idle')) {
+    // Подъём куклы идёт своим темпом (puppetRiseTicks) и меняет состояние —
+    // линейность проверяем только у обычной ходьбы/стояния вне подъёма.
+    if (p.anim === e.anim && (e.anim === 'walk' || e.anim === 'idle') && e.puppetState !== 'rising' && p.puppetState === e.puppetState) {
       const period = e.anim === 'walk' ? WALK_PERIOD_TICKS : IDLE_PERIOD_TICKS;
       const d = e.animPhase - p.animPhase - 1 / period;
       if (Math.abs(d - Math.round(d)) > 1e-9) acc.phaseJump.push(`${snap.tick}:${e.id}:${d}`);
@@ -598,8 +602,10 @@ for (const seed of [REID, 1, 4242]) {
     prevA = a;
   });
   const outcome = r.a.getSnapshot().outcome;
-  isTrue('с врагами: Рейд завершается исходом «death» — враги бьют игрока', r.frozenAt > 0 && outcome === 'death', `тиков до исхода ${r.frozenAt - 1}, outcome ${outcome}`);
-  isTrue('с врагами: до исхода снапшоты побайтно равны на каждом тике', r.same === r.ticks && r.firstDiff < 0, `${r.same}/${r.ticks}, первое расхождение: ${r.firstDiff}`);
+  // Урон от врагов идёт, но исхода за 600 тиков нет: тревога больше не каскадит
+  // через стены (ALARM: крик — 4 кл по прямой), толпа на оперативника не сходится.
+  isTrue('с врагами: урон наносится, исхода за 600 тиков нет', accA.hpDrops > 0 && r.frozenAt < 0 && outcome === undefined, `${accA.hpDrops} тиков с уроном, outcome ${outcome}, тик ${r.a.getSnapshot().tick}`);
+  isTrue('с врагами: снапшоты побайтно равны на каждом тике', r.same === r.ticks && r.firstDiff < 0, `${r.same}/${r.ticks}, первое расхождение: ${r.firstDiff}`);
   isTrue('с врагами: hp оперативника падает (числа урона)', accA.hpDrops > 0, `${accA.hpDrops} тиков с уроном`);
   reportAcc(accA, 'с врагами: инварианты до исхода');
   isTrue('враги и ходят, и стоят (обе ветки ИИ работают)', accA.animSeen.has('walk') && accA.animSeen.has('idle'), `${accA.walkTicks}/${accA.idleTicks}`);

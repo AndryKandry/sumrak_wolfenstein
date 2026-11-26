@@ -209,24 +209,25 @@ export async function runEnemyAi(R, m, T) {
     R.ok('тот же рейдер, другой класс: замечен первым тиком', near.e.alerted);
   }
 
-  // ── 7. Тревога: крик союзника и шум выстрела (В-8) ──
+  // ── 7. Тревога: крик союзника и шум выстрела (В-8/В-12) ──
   {
     const s = bare('raider');
     const [a, b, c] = ofKind(s, 'raider');
     for (const e of ofKind(s, 'raider').slice(3)) kill(s, e);
-    a.x = 5.5; a.y = 1.5; a.angle = 0;
-    b.x = 10.5; b.y = 1.5; b.angle = 0; // спиной: сам не видит
-    c.x = 20.5; c.y = 1.5; c.angle = 0; // дальше радиуса тревоги 8 кл
-    T.teleport(s, 8.5, 1.5);
+    a.x = 4.5; a.y = 1.5; a.angle = 0;
+    b.x = 8.5; b.y = 1.5; b.angle = 0; // в радиусе крика 4 кл и по прямой, но спиной: сам не видит
+    c.x = 20.5; c.y = 1.5; c.angle = 0; // дальше радиуса крика 4 кл
+    T.teleport(s, 7.5, 1.5);
     stepSim(s, []);
     R.ok('первый рейдер увидел и насторожился; два других (спиной, за радиусом) — нет', a.alerted && !b.alerted && !c.alerted);
     step(s, COMBAT.hearingDelayTicks - 1);
     R.ok(`крик поднимает соседнюю группу не мгновенно: за тик до ${COMBAT.hearingDelayTicks} т союзник ещё спокоен`, !b.alerted && s.tick === COMBAT.hearingDelayTicks, `тик ${s.tick}`);
     step(s, 1);
-    // Настороженный следит за целью без поля зрения: у союзника есть луч на оперативника — chase.
-    R.ok('через 0,5 с союзник в 5 кл от кричавшего (радиус 8) насторожен и знает позицию оперативника', b.alerted && b.ai.mode === 'chase' && b.ai.knownX === 8.5 && b.ai.knownY === 1.5, `${b.ai.mode}, (${b.ai.knownX}; ${b.ai.knownY})`);
+    // Услышавший знает позицию, которую видел кричавший; с сектором alertFovDeg 220°
+    // стоящий спиной сам оперативника не видит — режим search, повернулся — chase.
+    R.ok('через 0,5 с союзник в 4 кл от кричавшего (ALARM.shoutRadiusCells, по прямой) насторожен и знает позицию оперативника', b.alerted && (b.ai.mode === 'search' || b.ai.mode === 'chase') && b.ai.knownX === 7.5 && b.ai.knownY === 1.5, `${b.ai.mode}, (${b.ai.knownX}; ${b.ai.knownY})`);
     step(s, 120);
-    R.ok('за радиусом тревоги (15 кл) рейдер так и не насторожен', !c.alerted);
+    R.ok('за радиусом крика (16 кл) рейдер так и не насторожен', !c.alerted);
     const n = bare('raider');
     const [na, nb, nc] = ofKind(n, 'raider');
     for (const e of ofKind(n, 'raider').slice(3)) kill(n, e);

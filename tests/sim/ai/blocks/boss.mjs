@@ -13,6 +13,17 @@ export async function runBoss(R, m, T) {
 
   const lairOf = (s) => ofKind(s, 'puppet').filter((e) => !e.insurance && !e.dead);
   const insuranceOf = (s) => ofKind(s, 'puppet').filter((e) => e.insurance && !e.dead);
+  /** Цель шага Кукловода по правилу поводка (ai.ts leashTarget): известная
+   * позиция оперативника, сжатая в круг PUPPETEER.leashRadiusCells вокруг поста. */
+  const leashTargetOf = (s, ai) => {
+    const post = s.puppeteerPost;
+    if (post === null) return { x: ai.knownX, y: ai.knownY };
+    const dx = ai.knownX - post.x;
+    const dy = ai.knownY - post.y;
+    const len = Math.hypot(dx, dy);
+    if (len <= PUPPETEER.leashRadiusCells) return { x: ai.knownX, y: ai.knownY };
+    return { x: post.x + (dx / len) * PUPPETEER.leashRadiusCells, y: post.y + (dy / len) * PUPPETEER.leashRadiusCells };
+  };
 
   // ── 1. Щит рабов и формула урона (спека §3.3) ──
   const s = createSimState(REID);
@@ -125,8 +136,22 @@ export async function runBoss(R, m, T) {
     track(WIND + 10);
     R.ok('укрытие: контакт прерван в телеграфе — удара нет, замах сорван', hits.length === hitsBefore && q.lineOfSightToPlayer(bo.x, bo.y) === false, `${q.tick}: ударов ${hits.length}`);
     const x0 = bo.x;
+    const y0 = bo.y;
+    const dPost0 = Math.hypot(x0 - q.puppeteerPost.x, y0 - q.puppeteerPost.y);
     track(60);
-    R.ok('без контакта Кукловод надвигается на известную позицию (≤ 1,2 кл/с)', bo.x > x0 + 1.0 && bo.x - x0 <= 1.2 * (61 / 60) + 1e-6 && bo.alerted, `сместился на ${(bo.x - x0).toFixed(3)} кл за 60 тиков`);
+    // Цель шага без контакта — ИЗВЕСТНАЯ позиция, сжатая поводком в круг 3 кл
+    // вокруг поста (ai.ts leashTarget): из Тамбура это путь К Посту, поэтому
+    // смещение по x меньше шага (геометрия коридора), но цель поводка ближе.
+    const target = leashTargetOf(q, bo.ai);
+    const moved = Math.hypot(bo.x - x0, bo.y - y0);
+    const dPost1 = Math.hypot(bo.x - q.puppeteerPost.x, bo.y - q.puppeteerPost.y);
+    R.ok(
+      `без контакта Кукловод надвигается на цель поводка (известная позиция ≤ ${PUPPETEER.leashRadiusCells} кл от поста)`,
+      moved > 0.5 && moved <= ENEMIES.puppeteer.speedPerSec * (61 / 60) + 1e-6 && bo.alerted
+        && Math.hypot(bo.x - target.x, bo.y - target.y) < Math.hypot(x0 - target.x, y0 - target.y)
+        && dPost1 < dPost0,
+      `сместился на ${moved.toFixed(3)} кл за 60 тиков; до цели поводка ${Math.hypot(bo.x - target.x, bo.y - target.y).toFixed(2)} кл, до поста ${dPost0.toFixed(2)} → ${dPost1.toFixed(2)}`,
+    );
 
     // Дальность: 20 кл > зрения 18 — не видит; шум приводит в движение.
     const f = createSimState(REID);
@@ -146,8 +171,21 @@ export async function runBoss(R, m, T) {
     // позицией источника: насторожен, знает, куда идти.
     R.ok('услышал — насторожен и ищет у источника шума (search, позиция известна)', fb.alerted && fb.ai.mode === 'search' && fb.ai.knowsPlayer && fb.ai.knownX === 25.5 && fb.ai.knownY === 1.5, `${fb.ai.mode}, позиция (${fb.ai.knownX}; ${fb.ai.knownY})`);
     const nx = fb.x;
+    const ny = fb.y;
+    const dPostN0 = Math.hypot(nx - f.puppeteerPost.x, ny - f.puppeteerPost.y);
     step(f, 60);
-    R.ok('идёт к источнику шума', fb.x > nx + 1.0, `сместился на ${(fb.x - nx).toFixed(3)} кл за 60 тиков`);
+    // Тот же поводок и в поиске: цель — известная позиция шума, сжатая в круг 3 кл
+    // вокруг поста (ai.ts leashTarget). Путь в логово — по маршруту карты.
+    const targetN = leashTargetOf(f, fb.ai);
+    const movedN = Math.hypot(fb.x - nx, fb.y - ny);
+    const dPostN1 = Math.hypot(fb.x - f.puppeteerPost.x, fb.y - f.puppeteerPost.y);
+    R.ok(
+      'идёт к источнику шума — к цели поводка, не дальше круга от поста',
+      movedN > 0.5 && movedN <= ENEMIES.puppeteer.speedPerSec * (61 / 60) + 1e-6
+        && Math.hypot(fb.x - targetN.x, fb.y - targetN.y) < Math.hypot(nx - targetN.x, ny - targetN.y)
+        && dPostN1 < dPostN0,
+      `сместился на ${movedN.toFixed(3)} кл за 60 тиков; до цели поводка ${Math.hypot(fb.x - targetN.x, fb.y - targetN.y).toFixed(2)} кл, до поста ${dPostN0.toFixed(2)} → ${dPostN1.toFixed(2)}`,
+    );
   }
 
   // ── 5. Глаза кукол: «страхующие» в техзоне настораживают хозяина ──
