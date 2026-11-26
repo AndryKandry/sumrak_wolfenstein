@@ -19,7 +19,8 @@
  *  6. счёт тика, окно событий, исход Рейда.
  *
  * СТРОЕНИЕ. Ядро — функциональное: состояние (state.ts, SimState) и системы над
- * ним (ai.ts, boss.ts, combat.ts, player.ts, weapons.ts, arsenal.ts). Класс Sim — оболочка: очередь команд, аккумулятор времени,
+ * ним (ai.ts, boss.ts, combat.ts, player.ts, weapons.ts, arsenal.ts,
+ * perseus.ts). Класс Sim — оболочка: очередь команд, аккумулятор времени,
  * снапшот. Смоуки работают с ядром напрямую.
  *
  * Исход Рейда (A-4) замораживает мир: с тика, когда он наступил, команды не
@@ -39,7 +40,7 @@ import { isSolidBody } from './entities';
 import { stepEnemy } from './ai';
 import { stepPuppets } from './boss';
 import { stepPlayer, useDoor } from './player';
-import { applyFire, applySelect, applySwitch, applyTrigger, stepWeapons } from './weapons';
+import { applyFire, applyScheme, applySelect, applySwitch, applyTrigger, stepWeapons } from './weapons';
 import { createSimState, snapshotOf, type SimState } from './state';
 
 /** Частота тиков симуляции — из листового модуля tick.ts (A-7); здесь только переэкспорт. */
@@ -105,12 +106,15 @@ function applyCommand(s: SimState, cmd: Command): void {
     case 'fire':
       applyFire(s);
       break;
+    case 'scheme':
+      applyScheme(s);
+      break;
     case 'angleDelta':
       // Mouse-look складывается с поворотом клавишами на том же тике (player.ts).
       if (Number.isFinite(cmd.delta)) s.player.angleDelta += cmd.delta;
       break;
     default:
-      // special и scheme — способность класса и Схемы Персея, SUMWOLF-6.
+      // special — способность класса, SUMWOLF-6.
       break;
   }
 }

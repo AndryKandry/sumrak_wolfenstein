@@ -23,8 +23,10 @@
  * Ручная перезарядка не решена game-designer — команды нет.
  *
  * СМЕНА СТВОЛА — arsenal.ts (SwitchCmd, SelectCmd, задержка COMBAT, О-8).
+ * «Персей» Оператора — perseus.ts; здесь только его команды и порядок тика.
  *
- * ПОРЯДОК ТИКА фиксирован: перезарядка активного ствола → попытка огня.
+ * ПОРЯДОК ТИКА фиксирован: охлаждение «Персея» → перезарядка активного ствола
+ * → попытка огня → снаряды «Шара».
  *
  * ЕЩЁ НЕ ЗАВЕДЕНО — ждёт контракта architect (ADR-0004 п. 15: вид события идёт
  * вместе с потребителем): события выстрела и попадания. Потребители названы:
@@ -33,6 +35,7 @@
  * несколько тиков, а у клинка состояния нет.
  */
 import {
+  PERSEUS_ACTIVE,
   cycleWeapon,
   finishReload,
   isAutomatic,
@@ -44,6 +47,8 @@ import {
 import { damageEnemy, firstTargetAlongRay, isEnemyTarget, makeNoise, type HitOptions } from './combat';
 import { COMBAT, type WeaponBalance, type WeaponId } from './data/stats';
 import { lineClear } from './rays';
+import { PLAYER_ID } from './player';
+import { coolPerseus, nextScheme, stepPerseus, stepProjectiles } from './perseus';
 import type { SimState } from './state';
 
 /** Градус в радиан. */
@@ -84,14 +89,40 @@ export function applySelect(s: SimState, slot: number): void {
   selectSlot(s.player.arsenal, slot, s.tick);
 }
 
+/**
+ * SchemeCmd: следующая Схема Персея — по кругу, в порядке словаря. «Не к
+ * месту» (Персея нет, пересборка идёт) sim просто не применяет. Событие — в
+ * тик пересборки: schemeId в снапшоте с этого же тика новый (контракт types.ts).
+ */
+export function applyScheme(s: SimState): void {
+  const ps = s.player.arsenal.perseus;
+  if (ps === null) return;
+  const scheme = nextScheme(ps, s.tick);
+  if (scheme !== null) s.events.emit(s.tick + 1, { kind: 'schemeSwitched', playerId: PLAYER_ID, schemeId: scheme });
+}
+
 /** Тик оружия: идёт после шага оперативника — луч уходит из позиции и под углом этого тика. */
 export function stepWeapons(s: SimState): void {
   const a = s.player.arsenal;
-  const weapon = a.weapons[a.active];
-  if (weapon === undefined) return;
-  finishReload(a, weapon, s.tick);
-  const pressed = a.triggerPressTick === s.tick;
-  if (pressed || (a.triggerHeld && isAutomatic(weapon.weaponId))) tryFire(s, a, weapon);
+  const perseus = a.perseus;
+  const tick = s.tick;
+  if (perseus !== null) coolPerseus(s, perseus);
+  const activePerseus = a.active === PERSEUS_ACTIVE;
+  if (activePerseus) {
+    if (perseus !== null && stepPerseus(s, perseus, true) === 'failed') {
+      s.events.emit(tick + 1, { kind: 'perseusFailed', playerId: PLAYER_ID });
+    }
+  } else {
+    // «Персей» опущен: покой идёт, шкала остывает.
+    if (perseus !== null) stepPerseus(s, perseus, false);
+    const weapon = a.weapons[a.active];
+    if (weapon !== undefined) {
+      finishReload(a, weapon, tick);
+      const pressed = a.triggerPressTick === tick;
+      if (pressed || (a.triggerHeld && isAutomatic(weapon.weaponId))) tryFire(s, a, weapon);
+    }
+  }
+  stepProjectiles(s);
 }
 
 /**

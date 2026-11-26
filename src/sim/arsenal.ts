@@ -2,7 +2,7 @@
  * Арсенал оперативника (SUMWOLF-5): что он несёт и правила обращения — слоты,
  * боеприпасы, смена ствола, перезарядка.
  *
- * Огонь (курок, лучи, ближний бой) — weapons.ts, следующая часть SUMWOLF-5.
+ * Огонь (курок, лучи, ближний бой) — weapons.ts; «Персей» Оператора — perseus.ts.
  * Числа — [К] из data/stats.ts: WEAPONS (стволы), AMMO (капы и ящик), COMBAT
  * (смена ствола), CLASS_LOADOUT (стартовая экипировка класса).
  *
@@ -23,12 +23,32 @@
  * ПЕРЕЗАРЯДКА — автоматическая: пустая обойма и попытка огня (weapons.ts).
  * Ручной перезарядки нет: команда не решена game-designer (commands.ts).
  *
+ * «Персей» вне слотов: активен — ArsenalState.active === PERSEUS_ACTIVE, в
+ * список PlayerSnapshot.weapons не входит (контракт types.ts).
  */
 import { AMMO, CLASS_LOADOUT, COMBAT, WEAPONS, type AmmoId, type ClassLoadout, type WeaponBalance, type WeaponId } from './data/stats';
 import type { PlayerSnapshot, WeaponSnapshot } from './types';
+import { createPerseus, type PerseusState } from './perseus';
 
 /** Слотов в Арсенале [game] (GLOSSARY): индексы 0..WEAPON_SLOTS-1. */
 export const WEAPON_SLOTS = 6;
+
+/** Активен «Персей» — вне слотов Арсенала, индекса не имеет. */
+export const PERSEUS_ACTIVE = -1;
+
+/** Id «Персея» в PlayerSnapshot.weaponId: он активен, когда active === PERSEUS_ACTIVE. */
+export const PERSEUS_WEAPON_ID = 'perseus';
+
+/**
+ * Индекс слота, под которым «Персей» виден в PlayerSnapshot.weaponSlot и
+ * SelectCmd: категория 6 «Тяжёлое/экспериментальное оружие» (GLOSSARY
+ * «Арсенал»; канон: «Персей» — экспериментальное). Оператор чужие стволы не
+ * подбирает (GLOSSARY «Персей»), поэтому слот у него всегда свободен.
+ *
+ * ПРОМЕЖУТОЧНОЕ правило (SUMWOLF-5): как обозначить активный «Персей» в
+ * снапшоте, контракт не говорит — закрепить за architect.
+ */
+export const PERSEUS_SLOT_INDEX = WEAPON_SLOTS - 1;
 
 /** Словарь стволов для поиска по строковому id (itemId предмета приходит строкой). */
 const WEAPONS_BY_ID: Readonly<Record<string, WeaponBalance | undefined>> = WEAPONS;
@@ -69,9 +89,11 @@ export interface Reserve {
 export interface ArsenalState {
   /** Стволы по возрастанию слота. */
   readonly weapons: WeaponState[];
-  /** Активный ствол: индекс в weapons. */
+  /** Активный ствол: индекс в weapons либо PERSEUS_ACTIVE («Персей»). */
   active: number;
   readonly reserve: Reserve;
+  /** «Персей» — только у Оператора; null — его нет. */
+  readonly perseus: PerseusState | null;
   /** Курок зажат (TriggerCmd, уровень). */
   triggerHeld: boolean;
   /** Тик последнего перехода курка «отпущен → зажат»; -1 — курка не было. */
@@ -112,7 +134,8 @@ function newWeapon(weaponId: WeaponId): WeaponState {
 /**
  * Собрать Арсенал по экипировке класса (CLASS_LOADOUT): стволы по слотам с
  * полными обоймами («обойма снаряжается по стволу»), стартовый запас по типам,
- * Активен «Судья» — стартовый пистолет.
+ * «Персей» — только у Оператора. Активен «Судья» (стартовый пистолет), у
+ * Оператора — «Персей».
  *
  * Ошибка данных роняет старт Рейда: неизвестный ствол или тип боеприпаса в
  * экипировке не подменяется.
@@ -139,11 +162,13 @@ export function createArsenal(classId: string): ArsenalState {
   weapons.sort((x, y) => slotIndexOf(x.weaponId) - slotIndexOf(y.weaponId));
   const first = weapons[0];
   if (first === undefined) throw new Error(`Экипировка класса «${classId}»: Арсенал пуст`);
+  const perseus = loadout.perseus ? createPerseus() : null;
   const judgeAt = weapons.findIndex((w) => w.weaponId === 'judge');
   return {
     weapons,
-    active: judgeAt >= 0 ? judgeAt : 0,
+    active: perseus !== null ? PERSEUS_ACTIVE : (judgeAt >= 0 ? judgeAt : 0),
     reserve,
+    perseus,
     triggerHeld: false,
     triggerPressTick: -1,
     readyTick: 0,
@@ -152,6 +177,7 @@ export function createArsenal(classId: string): ArsenalState {
 
 /** Id активного ствола — тот же ключ, что PlayerSnapshot.weaponId. */
 export function activeWeaponId(a: ArsenalState): string {
+  if (a.active === PERSEUS_ACTIVE) return PERSEUS_WEAPON_ID;
   return a.weapons[a.active]?.weaponId ?? '';
 }
 
@@ -160,22 +186,25 @@ function switchTicks(from: string, to: string): number {
   return from === 'judge' || to === 'judge' ? COMBAT.weaponSwitchPistolTicks : COMBAT.weaponSwitchTicks;
 }
 
-/** Сделать активным ствол с индексом `target` в weapons. false — ничего не менялось. */
+/** Сделать активным ствол `target` (индекс в weapons либо PERSEUS_ACTIVE). false — ничего не менялось. */
 function activate(a: ArsenalState, target: number, tick: number): boolean {
   if (target === a.active) return false;
-  const next = a.weapons[target];
-  if (next === undefined) return false;
-  const current = a.weapons[a.active];
+  const current = a.active === PERSEUS_ACTIVE ? undefined : a.weapons[a.active];
+  const next = target === PERSEUS_ACTIVE ? undefined : a.weapons[target];
+  if (target !== PERSEUS_ACTIVE && next === undefined) return false;
   // Перезарядка брошенного ствола снимается: вернёшься — начнётся заново.
   if (current !== undefined) current.reloadEndTick = -1;
+  else if (a.perseus !== null) a.perseus.reloadEndTick = -1;
+  const from = activeWeaponId(a);
   a.active = target;
-  a.readyTick = tick + switchTicks(current?.weaponId ?? '', next.weaponId);
+  a.readyTick = tick + switchTicks(from, next?.weaponId ?? PERSEUS_WEAPON_ID);
   return true;
 }
 
-/** SwitchCmd: следующий по кругу из имеющихся — слоты Арсенала по порядку. */
+/** SwitchCmd: следующий по кругу из имеющихся — слоты Арсенала по порядку, у Оператора затем «Персей». */
 export function cycleWeapon(a: ArsenalState, tick: number): boolean {
   const order: number[] = a.weapons.map((_w, index) => index);
+  if (a.perseus !== null) order.push(PERSEUS_ACTIVE);
   if (order.length < 2) return false;
   const at = order.indexOf(a.active);
   return activate(a, order[(at + 1) % order.length] ?? a.active, tick);
@@ -183,10 +212,11 @@ export function cycleWeapon(a: ArsenalState, tick: number): boolean {
 
 /**
  * SelectCmd: прямой выбор слота Арсенала. Индекс вне 0..5 и пустой слот ничего
- * не меняют (commands.ts).
+ * не меняют (commands.ts); у Оператора индекс PERSEUS_SLOT_INDEX выбирает «Персей».
  */
 export function selectSlot(a: ArsenalState, slot: number, tick: number): boolean {
   if (!Number.isInteger(slot) || slot < 0 || slot >= WEAPON_SLOTS) return false;
+  if (a.perseus !== null && slot === PERSEUS_SLOT_INDEX) return activate(a, PERSEUS_ACTIVE, tick);
   const at = a.weapons.findIndex((w) => slotIndexOf(w.weaponId) === slot);
   return at >= 0 && activate(a, at, tick);
 }
@@ -244,6 +274,16 @@ export function arsenalSnapshot(a: ArsenalState): ArsenalSnapshot {
     }
     return snap;
   });
+  const perseus = a.perseus;
+  if (a.active === PERSEUS_ACTIVE && perseus !== null) {
+    return {
+      weaponId: PERSEUS_WEAPON_ID,
+      weaponSlot: PERSEUS_SLOT_INDEX,
+      ammo: perseus.magazine[perseus.scheme],
+      ammoReserve: null,
+      weapons,
+    };
+  }
   const w = a.weapons[a.active];
   if (w === undefined) return { weaponId: '', weaponSlot: 0, ammo: 0, ammoReserve: null, weapons };
   const type = w.balance.ammo;

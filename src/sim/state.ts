@@ -3,7 +3,7 @@
  *
  * Ядро симуляции — функциональное: состояние (SimState) — один изменяемый
  * объект, системы (ai.ts, boss.ts, combat.ts, player.ts, weapons.ts,
- * arsenal.ts) — функции над ним.
+ * arsenal.ts, perseus.ts) — функции над ним.
  * Класс Sim (sim.ts) — тонкая оболочка: очередь команд, аккумулятор времени,
  * снапшот. Поэтому смоуки работают с ядром напрямую и без команд-читов:
  * создали состояние (createSimState), шагают (stepSim) и зовут те же системы,
@@ -36,6 +36,7 @@ import {
   slaveShieldPct,
 } from './boss';
 import { arsenalSnapshot } from './arsenal';
+import { perseusSnapshotFields, type ProjectileState } from './perseus';
 import { classDetectionPct, createPlayer, findEvacPoint, type PlayerState } from './player';
 import { EVAC_SPRITE_KEY, isBlockedCell, type EvacPos, type RaidDataWithEvacPos } from './world';
 
@@ -53,6 +54,11 @@ export interface SimState extends AiContext {
   readonly player: PlayerState;
   /** Все сущности Рейда по возрастанию id; порядок не меняется за Рейд. */
   readonly entities: EntityState[];
+  /**
+   * Снаряды в полёте («Шар» Персея, perseus.ts): внутреннее состояние sim, в
+   * снапшот не входит — вида сущности для снаряда в контракте пока нет.
+   */
+  readonly projectiles: ProjectileState[];
   /** Твёрдые тела текущего тика: оперативник и живые враги. Массив переиспользуется. */
   readonly solids: Body[];
   /** ЕДИНСТВЕННЫЙ источник случайности Рейда (ADR-0002). */
@@ -131,6 +137,7 @@ export function createSimState(seed: number, raid: RaidDataWithEvacPos = createR
     doors,
     player,
     entities,
+    projectiles: [],
     solids,
     rng,
     events: new EventLog(),
@@ -228,7 +235,7 @@ export function snapshotOf(s: SimState): Snapshot {
     map: s.map,
     doors: s.doors.toSnapshots(tick),
     entities,
-    player: playerSnapshotOf(s),
+    player: playerSnapshotOf(s, tick),
     events: s.events.inWindow(tick),
     secretsFound: 0, // секреты — SUMWOLF-9
     secretsTotal: 0,
@@ -242,9 +249,11 @@ export function snapshotOf(s: SimState): Snapshot {
 
 /**
  * Оперативник в снапшоте. Активный ствол, патроны и весь Арсенал — из
- * arsenal.ts (weaponId первичен, слот — производное).
+ * arsenal.ts (weaponId первичен, слот — производное). Блок Оператора (Схема,
+ * Отказ, ход пересборки) выдаётся ТОЛЬКО у Оператора и всегда вместе —
+ * контракт types.ts; у остальных класса-поля в снимке нет.
  */
-function playerSnapshotOf(s: SimState): PlayerSnapshot {
+function playerSnapshotOf(s: SimState, tick: number): PlayerSnapshot {
   const p = s.player;
   const player: { -readonly [K in keyof PlayerSnapshot]: PlayerSnapshot[K] } = {
     x: p.x,
@@ -260,6 +269,13 @@ function playerSnapshotOf(s: SimState): PlayerSnapshot {
     passIds: [...p.passIds], // устаревшее: всегда пусто
     kills: p.kills,
   };
+  const perseus = p.arsenal.perseus;
+  if (perseus !== null) {
+    const fields = perseusSnapshotFields(perseus, tick);
+    player.schemeId = fields.schemeId;
+    player.perseusJammed = fields.perseusJammed;
+    if (fields.schemeProgress !== undefined) player.schemeProgress = fields.schemeProgress;
+  }
   return player;
 }
 

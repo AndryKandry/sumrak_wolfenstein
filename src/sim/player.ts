@@ -19,7 +19,7 @@ import { createArsenal, type ArsenalState } from './arsenal';
 import type { IntentDir } from './commands';
 import type { Body } from './collision';
 import { BODY_RADIUS, slide } from './collision';
-import { CLASSES, PLAYER, SCOUT, type ClassBalance } from './data/stats';
+import { CLASSES, PERSEUS, PLAYER, SCOUT, type ClassBalance } from './data/stats';
 import type { RaidPlayerSpawn } from './data/raid-map';
 import { EVAC_SPRITE_KEY, type EvacPos } from './world';
 import { TICK_SEC } from './tick';
@@ -59,10 +59,10 @@ export interface PlayerState extends Body {
   readonly maxHp: number;
   /** Броня класса, % (CLASSES.armorPct): шаг входящего урона (combat.ts). */
   readonly armorPct: number;
-  /** Ресурс класса (SUMWOLF-6). */
+  /** Ресурс класса (SUMWOLF-6): у Оператора — Перегрев в единицах шкалы (perseus.ts). */
   resource: number;
   readonly resourceMax: number;
-  /** Арсенал: стволы, боеприпасы и курок (arsenal.ts). */
+  /** Арсенал: стволы, боеприпасы, курок и «Персей» Оператора (arsenal.ts). */
   readonly arsenal: ArsenalState;
   /** Собранные ключи-пропуска МИСП, id ярусов (SUMWOLF-9). */
   readonly passIds: string[];
@@ -77,7 +77,7 @@ export interface PlayerState extends Body {
 /**
  * Оперативник в Точке входа: позицию и направление взгляда задаёт playerSpawn
  * из данных Рейда, класс — третий аргумент конструктора Рейда (ADR-0006).
- * Активен «Судья» — стартовый пистолет (arsenal.ts).
+ * Активен «Судья» (стартовый пистолет), у Оператора — «Персей» (arsenal.ts).
  */
 export function createPlayer(spawn: RaidPlayerSpawn, classId: string = ''): PlayerState {
   const balance = classId === '' ? undefined : CLASSES_BY_ID[classId];
@@ -98,8 +98,9 @@ export function createPlayer(spawn: RaidPlayerSpawn, classId: string = ''): Play
     hp: maxHp,
     maxHp,
     armorPct: classArmorPct(classId),
+    // У Оператора ресурс — Перегрев: шкала PERSEUS.heatMaxUnits, на старте холодный.
     resource: 0,
-    resourceMax: 0,
+    resourceMax: arsenal.perseus !== null ? PERSEUS.heatMaxUnits : 0,
     arsenal,
     passIds: [],
     passTiers: [],
