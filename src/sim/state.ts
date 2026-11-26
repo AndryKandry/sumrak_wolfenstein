@@ -1,0 +1,200 @@
+/**
+ * Состояние Рейда — всё, чем владеет sim, и его сборка из данных (SUMWOLF-10).
+ *
+ * Ядро симуляции — функциональное: состояние (SimState) — один изменяемый
+ * объект, системы (ai.ts, boss.ts, combat.ts, player.ts) — функции над ним.
+ * Класс Sim (sim.ts) — тонкая оболочка: очередь команд, аккумулятор времени,
+ * снапшот. Поэтому смоуки работают с ядром напрямую и без команд-читов:
+ * создали состояние (createSimState), шагают (stepSim) и зовут те же системы,
+ * что и сам sim, — например, урон врагу (combat.ts) для сценария альт-килла.
+ *
+ * ИГРА собирает Рейд из createRaidMap() (data/raid-map.ts). Та же форма данных
+ * у фикстуры world.ts (STUB_RAID) — для смоуков без авторской карты.
+ *
+ * Детерминизм (ADR-0002): состояние — плоские данные и сид Рейда; ни времени,
+ * ни DOM, ни Math.random. Порядок сборки фиксирован: игрок, затем сущности по
+ * записям данных — id с единицы, rng отдаёт одно число на сущность.
+ */
+import type { EntitySnapshot, MapSnapshot, RaidOutcome, Snapshot } from './types';
+import type { Body } from './collision';
+import { isFree } from './collision';
+import { makeRng, type Rng } from './rng';
+import { RaidDoors } from './doors';
+import { EventLog } from './events';
+import { PathFields } from './path';
+import { lineClear } from './rays';
+import { spawnEntities, toEntitySnapshot, type EntityState, type PuppetWaveId } from './entities';
+import { createRaidMap, type RaidMapData } from './data/raid-map';
+import { TIMER } from './data/stats';
+import { TICK_HZ } from './tick';
+import type { AiContext } from './ai';
+import { raiseAlarm, damagePlayer, type PuppeteerDeathCause } from './combat';
+import {
+  onEnemyDamaged as puppetOnDamaged,
+  onEnemyKilled as puppetOnKilled,
+  slaveShieldPct as lairShieldPct,
+} from './boss';
+import { classDetectionPct, createPlayer, findEvacPoint, type PlayerState } from './player';
+
+/**
+ * Состояние Рейда. Расширяет AiContext: враги спрашивают мир через те же
+ * функции (луч, путь, урон, тревога), что перечислены в ai.ts.
+ */
+export interface SimState extends AiContext {
+  /** Сид Рейда: он же задаёт сдвиги фаз, патруль и разброс врагов. */
+  readonly seed: number;
+  /** Номер тика: 0 до первого шага. */
+  tick: number;
+  readonly map: MapSnapshot;
+  readonly doors: RaidDoors;
+  readonly player: PlayerState;
+  /** Все сущности Рейда по возрастанию id; порядок не меняется за Рейд. */
+  readonly entities: EntityState[];
+  /** Твёрдые тела текущего тика: оперативник и живые враги. Массив переиспользуется. */
+  readonly solids: Body[];
+  /** ЕДИНСТВЕННЫЙ источник случайности Рейда (ADR-0002). */
+  readonly rng: Rng;
+  /** Журнал событий sim → ui / audio / render. */
+  readonly events: EventLog;
+  /** Позиция Точки эвакуации; null — в данных Рейда её нет. */
+  readonly evac: { readonly x: number; readonly y: number } | null;
+  /**
+   * Исход Рейда (A-4): появляется, когда Рейд закончен, и держится до конца
+   * снапшотов. undefined — Рейд идёт. С этого тика мир замерает: команды не
+   * принимаются, время не идёт — финальный снимок стабилен.
+   */
+  outcome: RaidOutcome | undefined;
+  /** Кукловод Рейда; null — в данных его нет. */
+  readonly boss: EntityState | null;
+  /** Волны, получившие приказ (GLOSSARY «Волна кукол»); после гибели хозяина не растёт. */
+  readonly wavesOrdered: Set<PuppetWaveId>;
+  /** Был ли урон Кукловоду — триггер волны 1 (спека §6.3). */
+  bossDamaged: boolean;
+  /** Кукловод погиб: Точка эвакуации открыта, волны больше не активируются. */
+  bossDead: boolean;
+  /** Щит рабов, % (boss.ts) — читает combat.ts при уроне Кукловоду. */
+  slaveShieldPct(): number;
+  /** Хук combat.ts: враг получил урон и выжил. */
+  onEnemyDamaged(target: EntityState): void;
+  /** Хук combat.ts: враг погиб; cause — путь гибели Кукловода. */
+  onEnemyKilled(target: EntityState, cause: PuppeteerDeathCause): void;
+}
+
+/**
+ * Собрать Рейд: мир из данных, оперативник в Точке входа, сущности по записям.
+ * Ошибка данных роняет старт исключением (spawnEntities, RaidDoors), а не
+ * подменяется: повторяемость важнее «тихо починить».
+ */
+export function createSimState(seed: number, raid: RaidMapData = createRaidMap()): SimState {
+  const map = raid.map;
+  const doors = new RaidDoors(raid.doors, map);
+  const rng = makeRng(seed);
+  const paths = new PathFields(map, doors);
+  const player = createPlayer(raid.playerSpawn);
+  if (!isFree(map, player.x, player.y, player.radius, [], null, doors)) {
+    throw new Error(`Точка входа оперативника занята стеной или дверью: (${player.x}, ${player.y})`);
+  }
+  const solids: Body[] = [player];
+  const entities = spawnEntities(raid.spawns, map, solids, rng, doors);
+
+  const state: SimState = {
+    seed,
+    tick: 0,
+    map,
+    doors,
+    player,
+    entities,
+    solids,
+    rng,
+    events: new EventLog(),
+    evac: findEvacPoint(raid.spawns),
+    outcome: undefined,
+    boss: entities.find((e) => e.kind === 'puppeteer') ?? null,
+    wavesOrdered: new Set<PuppetWaveId>(),
+    bossDamaged: false,
+    bossDead: false,
+    get playerX(): number {
+      return player.x;
+    },
+    get playerY(): number {
+      return player.y;
+    },
+    playerDetectionPct: classDetectionPct(player.classId),
+    lineOfSightToPlayer: (x, y) => lineClear(map, doors, x, y, player.x, player.y),
+    nextStep: (cx, cy, tx, ty) => paths.nextStep(cx, cy, tx, ty),
+    hitPlayer: (damage, ignoresArmor) => {
+      damagePlayer(state, damage, ignoresArmor);
+    },
+    raiseAlarm: (source) => {
+      raiseAlarm(state, source);
+    },
+    slaveShieldPct: () => lairShieldPct(state),
+    onEnemyDamaged: (target) => {
+      puppetOnDamaged(state, target);
+    },
+    onEnemyKilled: (target, cause) => {
+      puppetOnKilled(state, target, cause);
+    },
+  };
+  return state;
+}
+
+/** Остаток Таймера необратимости на тике: целые мс, не меньше нуля (контракт). */
+export function remainMsAt(tick: number): number {
+  return Math.round((Math.max(0, TIMER.totalTicks - tick) * 1000) / TICK_HZ);
+}
+
+/**
+ * Свежий иммутабельный снапшот для render/audio/ui (контракт — types.ts).
+ *
+ * Всё, что меняется, копируется: сущности, игрок, двери, события. Единственное
+ * общее место — карта: она неизменяема за Рейд, и адаптер движка опознаёт её
+ * по ссылочному равенству, чтобы не пересобирать мир на каждом кадре.
+ *
+ * Сущности идут по возрастанию id, убранные с карты в список не попадают —
+ * порядок стабилен от кадра к кадру.
+ */
+export function snapshotOf(s: SimState): Snapshot {
+  const tick = s.tick;
+  const p = s.player;
+  const entities: EntitySnapshot[] = [];
+  for (const e of s.entities) {
+    if (!e.removed) entities.push(toEntitySnapshot(e, tick));
+  }
+  const snap: {
+    -readonly [K in keyof Snapshot]: Snapshot[K];
+  } = {
+    tick,
+    map: s.map,
+    doors: s.doors.toSnapshots(tick),
+    entities,
+    player: {
+      x: p.x,
+      y: p.y,
+      angle: p.angle,
+      weaponSlot: p.weaponSlot,
+      classId: p.classId,
+      hp: p.hp,
+      maxHp: p.maxHp,
+      resource: p.resource,
+      resourceMax: p.resourceMax,
+      weaponId: p.weaponId,
+      ammo: p.ammo,
+      ammoReserve: p.ammoReserve,
+      // ЗАГЛУШКИ обязательных полей (контракты SUMWOLF-36): системы, которые
+      // их наполнят, ещё не построены. Значения названы у полей в types.ts.
+      weapons: [], // арсенал — SUMWOLF-5
+      passTiers: [...p.passTiers], // пропуска — SUMWOLF-9 (носитель — SUMWOLF-10)
+      passIds: [...p.passIds], // устаревшее: всегда пусто
+      kills: p.kills,
+    },
+    events: s.events.inWindow(tick),
+    secretsFound: 0, // секреты — SUMWOLF-9
+    secretsTotal: 0,
+    timerRemainMs: remainMsAt(tick),
+    timerTotalMs: TIMER.totalMs,
+  };
+  if (s.outcome !== undefined) snap.outcome = s.outcome;
+  return snap;
+}
+

@@ -2,18 +2,24 @@
  * Сущности Рейда — враги и предметы: состояние, спавн, анимация, снимок.
  *
  * Сущность — данные плюс то, что sim меняет на тике: позиция (через
- * collision.ts), угол и анимация. Решения «куда идти» принимает ai.ts; урон,
- * боль и смерть — SUMWOLF-5. Наружу уходит только снимок: каждое
- * getSnapshot() строит новые объекты, ссылок на внутреннее состояние нет.
+ * collision.ts), угол, здоровье и анимация. Решения «куда идти» принимает
+ * ai.ts; урон, боль и смерть — combat.ts; куклы и Кукловод — boss.ts. Наружу
+ * уходит только снимок: каждое getSnapshot() строит новые объекты, ссылок на
+ * внутреннее состояние нет.
  *
- * Анимация считается в тиках sim, а не по времени кадра (ADR-0002): одна и та
- * же история тиков даёт те же фазы при любой частоте кадров. Какие кадры
- * соответствуют ключу и фазе, решает рендер по данным src/assets (ADR-0004).
+ * Анимация считается в тиках sim, а не по времени кадра (ADR-0002) — anim.ts.
  */
-import type { EnemyKind, EntityAnim, EntityKind, EntitySnapshot, MapSnapshot } from './types';
+import type { EnemyKind, EntityKind, EntitySnapshot, MapSnapshot } from './types';
 import type { Rng } from './rng';
-import { BODY_RADIUS, isFree, type Body } from './collision';
-import { createWander, type WanderState } from './ai';
+import type { Body } from './collision';
+import { BODY_RADIUS, isFree } from './collision';
+import type { CellBlocks } from './world';
+import { createAiState, type AiState } from './ai';
+import { animPhaseAt as animPhaseAtInternal, type AnimState } from './anim';
+import { ENEMIES, PICKUPS, PUPPET_WAVES, WEAPONS, type EnemyBalance, type PuppetWave } from './data/stats';
+
+/** Анимация сущностей — leaf-модуль anim.ts; здесь переэкспорт для потребителей сущностей. */
+export { startAnim, animPhaseAt, IDLE_PERIOD_TICKS, WALK_PERIOD_TICKS } from './anim';
 
 /**
  * Спавн врага: вид — это поведение (контракт EntityKind), canonical-ключ
@@ -69,7 +75,7 @@ export interface ItemSpawn {
    * ('medkit', 'ammoCrate', 'pass') либо WEAPONS — ствол на полу ('shkval',
    * 'persival', …).
    *
-   * ПРЕХОДНОЕ `?`: пока content не проставил itemId во всех записях, запись
+   * ПЕРЕХОДНОЕ `?`: пока content не проставил itemId во всех записях, запись
    * без него sim разбирает по spriteKey — прежнее правило. Снимается, когда
    * itemId стоит у каждого предмета подбора; с этого момента spriteKey
    * источником эффекта перестаёт быть. У Точки входа и Точки эвакуации
@@ -88,21 +94,27 @@ export interface ItemSpawn {
 /** Запись о спавне в данных Рейда: центр в клетках и кто это. */
 export type EntitySpawn = EnemySpawn | ItemSpawn;
 
-/**
- * ЗАГЛУШКА [К]: скорость врагов равна скорости оперативника, пока нет таблицы
- * врагов (content) и stats.ts (game-designer) — SUMWOLF-10.
- */
-export const ENEMY_WALK_SPEED = 3; // клеток/сек
+/** Id волны кукол — из словаря PUPPET_WAVES (data/stats.ts). */
+export type PuppetWaveId = PuppetWave['id'];
 
 /**
- * Период циклической анимации, тики. ЗАГЛУШКА таймингов: число кадров зададут
- * src/assets (SUMWOLF-10); период остаётся в тиках sim.
+ * Самый быстрый враг Рейда, клеток/сек — верхняя граница шага любой сущности
+ * (смоуки проверяют по ней скорость). Было ЗАГЛУШКОЙ [К] «3 для всех»; теперь
+ * скорость каждого вида — ENEMIES[kind].speedPerSec (data/stats.ts), а это
+ * максимум по словарю: Кукла, 3,3 (И-3).
  */
-export const IDLE_PERIOD_TICKS = 90;
-export const WALK_PERIOD_TICKS = 20;
+export const ENEMY_WALK_SPEED: number = Math.max(
+  ...Object.values(ENEMIES).map((enemy) => enemy.speedPerSec),
+);
+
+/** Известные id волн: тег спавна куклы обязан быть из словаря PUPPET_WAVES. */
+const WAVE_IDS: ReadonlySet<string> = new Set(PUPPET_WAVES.map((wave) => wave.id));
+
+/** Известные id полезной нагрузки: PICKUPS и WEAPONS (data/stats.ts). */
+const ITEM_IDS: ReadonlySet<string> = new Set([...Object.keys(PICKUPS), ...Object.keys(WEAPONS)]);
 
 /** Сущность Рейда — внутреннее состояние. Мутирует только sim. */
-export interface EntityState extends Body {
+export interface EntityState extends Body, AnimState {
   /** Уникальный в Рейде id: выдаётся по порядку спавна и больше не меняется. */
   readonly id: number;
   readonly kind: EntityKind;
@@ -110,22 +122,40 @@ export interface EntityState extends Body {
   readonly spriteKey: string;
   /** Куда смотрит и идёт, радианы; конвенция PlayerSnapshot.angle. */
   angle: number;
-  /** Скорость шага, клеток/сек. */
+  /** Скорость шага, клеток/сек: ENEMIES[kind].speedPerSec; у предмета 0. */
   readonly speed: number;
+  /**
+   * Радиус ПОПАДАНИЯ, клеток (ENEMIES[kind].hitRadius): полширины фигуры, его
+   * спрашивают лучи урона (rays.ts). Радиус коллизии — Body.radius, он другой.
+   */
+  readonly hitRadius: number;
   /** Живой враг — твёрдое тело и блокирует движение; предмет и убитый — нет. */
   readonly solid: boolean;
-  anim: EntityAnim;
-  /** Тик входа в текущую анимацию. */
-  animTick: number;
-  /** Длительность разовой анимации (attack/pain/death), тиков. */
-  animTicks: number;
-  /** Сдвиг циклической анимации 0..1 из сида Рейда: сущности не двигаются в ногу. */
-  readonly phaseOffset: number;
+  /** Убит (контракт EntitySnapshot.dead): тройка dead + anim 'death' + animPhase 1. */
   dead: boolean;
   /** Убрано с карты (подобрано): в снапшот не попадает, порядок остальных не меняется. */
   removed: boolean;
-  /** Состояние заглушки-ИИ; null — сущность не ходит (предмет). */
-  readonly wander: WanderState | null;
+  /** Баланс вида врага (data/stats.ts); null — предмет. */
+  readonly enemy: EnemyBalance | null;
+  /** Здоровье врага и его максимум (A-3): выдаются парой только живому. */
+  hp: number;
+  readonly maxHp: number;
+  /**
+   * Насторожен (A-3): видит оперативника или ищет его по тревоге, а не
+   * патрулирует и не ждёт. Держит ai.ts (для Кукловода — boss.ts: он видит
+   * глазами кукол).
+   */
+  alerted: boolean;
+  /** Тег волны куклы; null — не кукла волны (не кукла или «страхующая»). */
+  readonly wave: PuppetWaveId | null;
+  /** «Страхующая» кукла (GLOSSARY): в Щит рабов не входит, но держит хозяина. */
+  readonly insurance: boolean;
+  /** Полезная нагрузка предмета (ItemSpawn.itemId); null — нет (сцена, враг). */
+  readonly itemId: string | null;
+  /** Ярус пропуска; null — не пропуск. */
+  readonly passTier: number | null;
+  /** Состояние ИИ врага; null — предмет (не ходит и не воюет). Перезаписывается новой записью при сбросе. */
+  ai: AiState | null;
 }
 
 /** Твёрдое ли тело: живой враг блокирует движение, предмет и убитый — нет. */
@@ -141,17 +171,27 @@ function isItemKey(key: unknown): key is string {
   return typeof key === 'string' && key.length > ITEM_KEY_PREFIX.length && key.startsWith(ITEM_KEY_PREFIX);
 }
 
+/** Снимок с черновика: те же поля, но записываемые — sim заполняет их по частям. */
+type SnapshotDraft = { -readonly [K in keyof EntitySnapshot]: EntitySnapshot[K] };
+
 /**
  * Поставить сущности на карту в порядке записей: id с единицы, по возрастанию.
  *
- * Спавн обязан быть свободным — стена или другое тело на месте спавна значит
- * ошибку данных Рейда, и sim не стартует: тихо подвинуть сущность нельзя,
- * это ломало бы повторяемость. Твёрдые сущности добавляются в `solids` по ходу,
- * поэтому следующие спавны проверяются уже и против них.
+ * Спавн обязан быть свободным — стена, закрытая дверь или другое тело на месте
+ * спавна значит ошибку данных Рейда, и sim не стартует: тихо подвинуть
+ * сущность нельзя, это ломало бы повторяемость. Твёрдые сущности добавляются
+ * в `solids` по ходу, поэтому следующие спавны проверяются уже и против них.
  *
  * Ключ предмета проверяется по форме (`item:имя`), а не по словарю: словарь
  * спрайтов — в src/assets, и sim его не импортирует (контракт MapSnapshot).
- * Карта может прийти не из TypeScript (JSON), поэтому типы не спасают.
+ *
+ * КОНТРАКТ СПАВНА (SUMWOLF-10; проверяется здесь — ошибка роняет старт):
+ *  - кукла: РОВНО ОДНО из `wave` / `insurance`; тег волны — из PUPPET_WAVES;
+ *  - не кукла: ни `wave`, ни `insurance`;
+ *  - предмет: itemId 'pass' ⇔ passTier (целое ≥ 1); itemId — из PICKUPS или
+ *    WEAPONS;
+ *  - у врага не бывает itemId/passTier (карта может прийти JSON-ом — типы
+ *    не спасают, поэтому поле проверяется и там, где его нет в типе).
  *
  * Из rng на сущность берётся одно число — сдвиг фазы анимации.
  */
@@ -160,39 +200,95 @@ export function spawnEntities(
   map: MapSnapshot,
   solids: Body[],
   rng: Rng,
+  doors: CellBlocks | null = null,
 ): EntityState[] {
   const entities: EntityState[] = [];
   for (const spawn of spawns) {
     const id = entities.length + 1;
+    const raw = spawn as unknown as Record<string, unknown>;
+    let wave: PuppetWaveId | null = null;
+    let insurance = false;
+    let itemId: string | null = null;
+    let passTier: number | null = null;
+    if (spawn.kind === 'item') {
+      if (!isItemKey(spawn.spriteKey)) {
+        throw new Error(
+          `Спавн предмета #${id} без ключа вида (${spawn.x}, ${spawn.y}): spriteKey должен быть «item:имя»`,
+        );
+      }
+      const isPass = spawn.itemId === 'pass';
+      if (isPass !== (spawn.passTier !== undefined)) {
+        throw new Error(
+          `Спавн предмета #${id} (${spawn.x}, ${spawn.y}): itemId 'pass' и passTier задаются только вместе`,
+        );
+      }
+      if (spawn.passTier !== undefined && !(Number.isInteger(spawn.passTier) && spawn.passTier >= 1)) {
+        throw new Error(`Спавн предмета #${id} (${spawn.x}, ${spawn.y}): passTier — целое число ≥ 1`);
+      }
+      if (spawn.itemId !== undefined && !ITEM_IDS.has(spawn.itemId)) {
+        throw new Error(
+          `Спавн предмета #${id} (${spawn.x}, ${spawn.y}): неизвестный itemId «${spawn.itemId}»`,
+        );
+      }
+      itemId = spawn.itemId ?? null;
+      passTier = spawn.passTier ?? null;
+    } else {
+      if (raw['itemId'] !== undefined || raw['passTier'] !== undefined) {
+        throw new Error(`Спавн врага #${id} «${spawn.kind}» несёт itemId/passTier — это поля предмета`);
+      }
+      const hasWave = spawn.wave !== undefined;
+      insurance = spawn.insurance === true;
+      if (spawn.kind !== 'puppet' && (hasWave || insurance)) {
+        throw new Error(`Спавн врага #${id} «${spawn.kind}» несёт wave/insurance — это поля куклы`);
+      }
+      if (spawn.kind === 'puppet' && hasWave === insurance) {
+        throw new Error(
+          `Спавн куклы #${id} (${spawn.x}, ${spawn.y}): нужно РОВНО ОДНО из wave или insurance`,
+        );
+      }
+      if (spawn.wave !== undefined && !WAVE_IDS.has(spawn.wave)) {
+        throw new Error(
+          `Спавн куклы #${id} (${spawn.x}, ${spawn.y}): тег волны «${spawn.wave}» не из PUPPET_WAVES`,
+        );
+      }
+      if (spawn.wave !== undefined) wave = spawn.wave as PuppetWaveId;
+    }
+    if (!isFree(map, spawn.x, spawn.y, BODY_RADIUS, solids, null, doors)) {
+      throw new Error(
+        `Спавн «${spawn.kind}» #${id} в занятом месте (${spawn.x}, ${spawn.y}): стена, закрытая дверь или другое тело`,
+      );
+    }
     const enemy = spawn.kind !== 'item';
-    if (spawn.kind === 'item' && !isItemKey(spawn.spriteKey)) {
-      throw new Error(
-        `Спавн предмета #${id} без ключа вида (${spawn.x}, ${spawn.y}): spriteKey должен быть «item:имя»`,
-      );
-    }
-    if (!isFree(map, spawn.x, spawn.y, BODY_RADIUS, solids)) {
-      throw new Error(
-        `Спавн «${spawn.kind}» #${id} в занятом месте (${spawn.x}, ${spawn.y}): стена или другое тело`,
-      );
-    }
+    const balance: EnemyBalance | null = enemy ? ENEMIES[spawn.kind] : null;
+    const isPuppet = spawn.kind === 'puppet';
     const e: EntityState = {
       id,
       kind: spawn.kind,
-      spriteKey: spawn.kind === 'item' ? spawn.spriteKey : spawn.kind,
+      spriteKey: enemy ? spawn.kind : (spawn as ItemSpawn).spriteKey,
       x: spawn.x,
       y: spawn.y,
       radius: BODY_RADIUS,
       // Предмет никуда не смотрит: у его записи спавна нет угла.
-      angle: spawn.kind === 'item' ? 0 : (spawn.angle ?? 0),
-      speed: enemy ? ENEMY_WALK_SPEED : 0,
+      angle: enemy ? ((spawn as EnemySpawn).angle ?? 0) : 0,
+      speed: balance ? balance.speedPerSec : 0,
+      hitRadius: balance ? balance.hitRadius : 0,
       solid: enemy,
       anim: 'idle',
       animTick: 0,
       animTicks: 0,
       phaseOffset: rng(),
+      puppetState: isPuppet ? 'dormant' : null,
       dead: false,
       removed: false,
-      wander: enemy ? createWander() : null,
+      enemy: balance,
+      hp: balance ? balance.hp : 0,
+      maxHp: balance ? balance.hp : 0,
+      alerted: false,
+      wave,
+      insurance,
+      itemId,
+      passTier,
+      ai: enemy ? createAiState() : null,
     };
     entities.push(e);
     if (isSolidBody(e)) solids.push(e);
@@ -201,45 +297,16 @@ export function spawnEntities(
 }
 
 /**
- * Войти в анимацию. Циклическая (idle/walk) не перезапускается, пока идёт, —
- * фаза непрерывна от тика к тику. Разовая (attack/pain/death) начинается
- * заново с каждым вызовом: повторный удар перезапускает боль.
- *
- * `durationTicks` — длительность разовой анимации; задаёт система, которая её
- * запускает (SUMWOLF-5).
- */
-export function startAnim(e: EntityState, anim: EntityAnim, tick: number, durationTicks = 0): void {
-  const looping = anim === 'idle' || anim === 'walk';
-  if (looping && e.anim === anim) return;
-  e.anim = anim;
-  e.animTick = tick;
-  e.animTicks = durationTicks;
-}
-
-/** Фаза циклической анимации 0..1: прошло `ticks` с её начала. */
-function loopPhase(ticks: number, period: number, offset: number): number {
-  return (ticks / period + offset) % 1;
-}
-
-/**
- * Прогресс анимации 0..1 на тике sim. Циклические идут по кругу с периодом;
- * разовая доходит до 1 и замирает, пока сущность не выйдет из состояния.
- */
-export function animPhaseAt(e: EntityState, tick: number): number {
-  const t = tick - e.animTick;
-  if (e.anim === 'idle') return loopPhase(t, IDLE_PERIOD_TICKS, e.phaseOffset);
-  if (e.anim === 'walk') return loopPhase(t, WALK_PERIOD_TICKS, e.phaseOffset);
-  return e.animTicks > 0 ? Math.min(1, t / e.animTicks) : 1;
-}
-
-/**
  * Снимок сущности для кадра: новый объект, только данные.
  *
  * Убитый рисуется последним кадром смерти и не анимируется (контракт
  * EntitySnapshot.dead), поэтому для него фаза — ровно 1.
+ *
+ * Видовые поля — по контракту (types.ts): hp/maxHp и alerted — только живому
+ * врагу и парой; puppetState — только живой кукле.
  */
 export function toEntitySnapshot(e: EntityState, tick: number): EntitySnapshot {
-  return {
+  const snap: SnapshotDraft = {
     id: e.id,
     kind: e.kind,
     x: e.x,
@@ -247,7 +314,14 @@ export function toEntitySnapshot(e: EntityState, tick: number): EntitySnapshot {
     angle: e.angle,
     spriteKey: e.spriteKey,
     anim: e.dead ? 'death' : e.anim,
-    animPhase: e.dead ? 1 : animPhaseAt(e, tick),
+    animPhase: e.dead ? 1 : animPhaseAtInternal(e, tick),
     dead: e.dead,
   };
+  if (e.enemy !== null && !e.dead) {
+    snap.hp = e.hp;
+    snap.maxHp = e.maxHp;
+    snap.alerted = e.alerted;
+    if (e.puppetState !== null) snap.puppetState = e.puppetState;
+  }
+  return snap;
 }

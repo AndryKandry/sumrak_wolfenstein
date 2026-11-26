@@ -1,31 +1,75 @@
 /**
- * ЗАГЛУШКА поведения врагов — блуждание. Настоящий ИИ (патруль, тревога,
- * преследование, атаки; куклы при Кукловоде) — задача SUMWOLF-10, он заменит
- * этот модуль целиком.
+ * ИИ врагов Рейда (SUMWOLF-10): рейдер, солдат, кукла, Кукловод.
  *
- * Что делает заглушка: враг попеременно стоит и идёт в случайном направлении;
- * упёршись в стену или тело — останавливается и через паузу выбирает новое
- * направление; скользя вдоль стены — поворачивает вдоль свободной оси.
+ * Заменяет заглушку-блуждание: теперь у врага есть восприятие, тревога и
+ * атака. Числа — [К] из data/stats.ts (ENEMIES, COMBAT, PUPPETEER, PLAYER),
+ * поведение — словами спеки баланса §6.1:
+ *  - РЕЙДЕР сближается; при прямой видимости до 11 кл стреляет с остановкой
+ *    на замах; в радиусе 1,2 кл бьёт в ближнем бою.
+ *  - СОЛДАТ держит 6–12 кл, стреляет очередями, после очереди смещается вбок.
+ *  - КУКЛА в ожидании лежит, поднимается по приказу волны или когда оперативник
+ *    подходит на 3 кл (boss.ts), затем бежит и бьёт в ближнем бою.
+ *  - КУКЛОВОД бьёт на расстоянии психическим ударом только при зрительном
+ *    контакте (укрытие защищает); без контакта надвигается.
  *
- * Детерминизм (ADR-0002): случайность — только через сид Рейда (rng.ts), тот
- * же сид даёт те же маршруты. Решения принимаются на тиках sim, не по времени.
- * Модуль ничего не знает о сущностях: только своё состояние и маску осей.
+ * СОСТОЯНИЯ (AiMode): patrol — патруль/ожидание, не насторожен; chase —
+ * насторожен и знает, где оперативник; search — потерял из виду и ищет
+ * COMBAT.enemySearchTicks у последней известной позиции, затем патруль.
+ * «Насторожен» в снапшоте (alerted) — chase и search.
+ *
+ * ТРЕВОГА. Заметить — своими глазами: дальность и поле зрения из ENEMIES,
+ * прямая видимость (rays.ts; стены и закрытые двери закрывают). Услышать —
+ * крик союзника (радиус alertRadiusCells) и шум выстрела (combat.ts): оба
+ * приходят с задержкой COMBAT.hearingDelayTicks и дают «известную позицию».
+ * Реакция: от обнаружения до первого замаха — ENEMIES.reactionTicks.
+ *
+ * АТАКА — [game]-ПЛЕЙСХОЛДЕР дальней боя (SUMWOLF-5 заменит полноценной
+ * боевой системой): замах (телеграф, враг стоит) → снаряд(ы) мгновенным лучом
+ * с разбросом atk.spreadDeg → восстановление. Попадание — модель спеки §3.3:
+ * перпендикуляр от центра оперативника до луча не больше PLAYER.hitRadius,
+ * луч обрывается о стену. Один вызов rng на снаряд (детерминизм, ADR-0002).
+ * Замах, прерванный укрытием, впустую уходит в восстановление.
+ *
+ * ПУТЬ. Прямая проходима для тела — враг идёт напрямую; иначе шагает по полю
+ * пути (path.ts). Тела союзников поле не учитывает — их обходит скольжение и
+ * шаг вбок (advance).
+ *
+ * ПОРЯДОК ВНУТРИ ТИКА фиксирован: боль → отложенная тревога → восприятие →
+ * смена состояния → фазы атаки → новый замах (начав, враг стоит) → шаг →
+ * анимация. Число обращений к rng зависит только от состояния врага.
  */
+import type { MapSnapshot } from './types';
+import type { Body } from './collision';
+import { isWalkableLine, slide } from './collision';
 import type { Rng } from './rng';
-import { MOVED_X, MOVED_Y, type MoveResult } from './collision';
+import type { CellBlocks } from './world';
+import { lineClear, rayHitsCircle } from './rays';
+import { startAnim } from './anim';
+import { TICK_HZ } from './tick';
+import { COMBAT, PLAYER, PUPPETEER, type AttackBalance } from './data/stats';
+import { STEP_NONE, stepDx, stepDy } from './path';
+import type { EntityState } from './entities';
 
-type WanderMode = 'stand' | 'walk';
+/** Секунд в тике: скорости заданы «в секунду», а sim живёт тиками. */
+const TICK_SEC = 1 / TICK_HZ;
 
-/** Состояние блуждания одного врага; живёт, пока жив враг. */
-export interface WanderState {
-  mode: WanderMode;
-  /** Направление шага, радианы; имеет смысл только в режиме walk. */
-  heading: number;
-  /** Тиков до следующего решения. */
-  ticksLeft: number;
-}
+/** Градус в радиан. */
+const DEG_TO_RAD = Math.PI / 180;
 
-/** Длительности фаз, тиков. ЗАГЛУШКА поведения, не баланс [К]. */
+/** Полный круг зрения, градусы. */
+const FULL_FOV_DEG = 360;
+
+/**
+ * [К] СОЛДАТА — из спеки баланса §6.1 («держит 6–12 кл … смещается вбок на
+ * 1–2 клетки [К]»). ЗАГЛУШКА размещения: в data/stats.ts этих полей ещё нет —
+ * запрос game-designer (ENEMIES.soldier: keep*, strafe*), куда они и переедут.
+ */
+const SOLDIER_KEEP_MIN_CELLS = 6;
+const SOLDIER_KEEP_MAX_CELLS = 12;
+const SOLDIER_STRAFE_MIN_CELLS = 1;
+const SOLDIER_STRAFE_MAX_CELLS = 2;
+
+/** Длительности фаз патруля-блуждания, тики. ЗАГЛУШКА поведения, не баланс [К]. */
 const WALK_TICKS_MIN = 30;
 const WALK_TICKS_MAX = 150;
 const STAND_TICKS_MIN = 30;
@@ -37,46 +81,528 @@ const BLOCKED_TICKS_MAX = 30;
 const TWO_PI = Math.PI * 2;
 const HALF_PI = Math.PI / 2;
 
+export type AiMode = 'patrol' | 'chase' | 'search';
+
+type WanderMode = 'stand' | 'walk';
+
+/** Патруль-блуждание: попеременно стоит и идёт в случайном направлении. */
+export interface WanderState {
+  mode: WanderMode;
+  /** Направление шага, радианы; имеет смысл только в режиме walk. */
+  heading: number;
+  /** Тиков до следующего решения. */
+  ticksLeft: number;
+}
+
+/** Атака врага в ходу: замах (телеграф) и восстановление. */
+export interface AttackState {
+  kind: 'melee' | 'ranged';
+  /** Баланс атаки (урон, замах, восстановление, очередь, разброс, дальность). */
+  readonly atk: AttackBalance;
+  phase: 'windup' | 'recover';
+  /** Тик конца текущей фазы. */
+  untilTick: number;
+  /** Осталось снарядов очереди и тик следующего. */
+  shotsLeft: number;
+  nextShotTick: number;
+}
+
+/** Смещение солдата вбок после очереди. */
+export interface StrafeState {
+  /** Куда идти: единичный вектор, перпендикуляр к направлению на оперативника. */
+  readonly dirX: number;
+  readonly dirY: number;
+  /** Осталось клеток. */
+  left: number;
+}
+
+/** Состояние ИИ одного врага; живёт, пока жив враг. */
+export interface AiState {
+  mode: AiMode;
+  /** Патруль: блуждание. */
+  wander: WanderState;
+  /** Видит оперативника на этом тике — своими глазами или чужими (linkedSight). */
+  seesPlayer: boolean;
+  /** Видит чужими глазами: Кукловод — глазами кукол (boss.ts). */
+  linkedSight: boolean;
+  /** Есть известная позиция оперативника. */
+  knowsPlayer: boolean;
+  knownX: number;
+  knownY: number;
+  /** Тик настороженности: с него отсчитывается реакция (до первого замаха). */
+  alertTick: number;
+  /** Поиск: до этого тика, затем патруль. */
+  searchUntilTick: number;
+  /** Отложенная тревога: тик срабатывания; < 0 — тревоги нет. */
+  wakeTick: number;
+  /** Позиция, к которой ведёт отложенная тревога. */
+  wakeX: number;
+  wakeY: number;
+  /** Атака в ходу; null — враг не атакует. */
+  attack: AttackState | null;
+  /** Боль (флинч): до этого тика враг стоит, замах сброшен. */
+  painUntilTick: number;
+  /** Смещение солдата вбок; null — не смещается. */
+  strafe: StrafeState | null;
+}
+
+/** Новое состояние: не насторожен, патруль решает с первого тика. */
+export function createAiState(): AiState {
+  return {
+    mode: 'patrol',
+    wander: { mode: 'stand', heading: 0, ticksLeft: 0 },
+    seesPlayer: false,
+    linkedSight: false,
+    knowsPlayer: false,
+    knownX: 0,
+    knownY: 0,
+    alertTick: 0,
+    searchUntilTick: 0,
+    wakeTick: -1,
+    wakeX: 0,
+    wakeY: 0,
+    attack: null,
+    painUntilTick: 0,
+    strafe: null,
+  };
+}
+
+/**
+ * Мир, в котором враг принимает решения, — минимальный интерфейс, который
+ * ему даёт sim (state.ts). ai.ts ничего не знает об оперативнике, уроне и
+ * списке врагов: всё нужное — вопросы к контексту.
+ */
+export interface AiContext {
+  readonly tick: number;
+  readonly map: MapSnapshot;
+  readonly doors: CellBlocks | null;
+  readonly solids: readonly Body[];
+  readonly playerX: number;
+  readonly playerY: number;
+  /** ЕДИНСТВЕННЫЙ источник случайности Рейда (ADR-0002). */
+  readonly rng: Rng;
+  /** Дальность обнаружения оперативника, % от дальности зрения врага (И-10: Разведчик — 50). */
+  readonly playerDetectionPct: number;
+  /** Луч от (x, y) до оперативника свободен: ни стены, ни закрытой двери. */
+  lineOfSightToPlayer(x: number, y: number): boolean;
+  /** Направление шага из клетки (cx, cy) к клетке цели (tx, ty): STEP_* из path.ts. */
+  nextStep(cx: number, cy: number, tx: number, ty: number): number;
+  /** Атака врага достала оперативника — урон (combat.ts). */
+  hitPlayer(damage: number, ignoresArmor: boolean): void;
+  /** Враг насторожился и поднимает тревогу среди союзников (combat.ts). */
+  raiseAlarm(source: EntityState): void;
+}
+
 /** Равновероятное целое в [min, max]. */
 function randInt(rng: Rng, min: number, max: number): number {
   return min + Math.floor(rng() * (max - min + 1));
 }
 
-/** Новое состояние: решение принимается на первом же тике. */
-export function createWander(): WanderState {
-  return { mode: 'stand', heading: 0, ticksLeft: 0 };
-}
-
-/** Сменить фазу: после ходьбы — постоять, после стояния — идти в новую сторону. */
-function decide(w: WanderState, rng: Rng): void {
-  if (w.mode === 'walk') {
-    w.mode = 'stand';
-    w.ticksLeft = randInt(rng, STAND_TICKS_MIN, STAND_TICKS_MAX);
-    return;
-  }
-  w.mode = 'walk';
-  w.heading = rng() * TWO_PI;
-  w.ticksLeft = randInt(rng, WALK_TICKS_MIN, WALK_TICKS_MAX);
+/** Дистанция центр — центр. */
+function distance(x0: number, y0: number, x1: number, y1: number): number {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  return Math.sqrt(dx * dx + dy * dy);
 }
 
 /**
- * Тик решения. true — враг идёт в этом тике по `w.heading`. Число обращений
- * к rng на тик зависит только от состояния, поэтому поток сида детерминирован.
+ * Запланировать тревогу: враг услышит её на тике `wakeTick` и пойдёт к (x, y).
+ * Более ранняя тревога не откладывается поздней.
  */
-export function wanderStep(w: WanderState, rng: Rng): boolean {
-  if (w.ticksLeft <= 0) decide(w, rng);
+export function scheduleWake(ai: AiState, wakeTick: number, x: number, y: number): void {
+  if (ai.wakeTick >= 0 && ai.wakeTick <= wakeTick) return;
+  ai.wakeTick = wakeTick;
+  ai.wakeX = x;
+  ai.wakeY = y;
+}
+
+/**
+ * Насторожить врага известной позицией оперативника. Первый переход из патруля
+ * запускает отсчёт реакции и крик (тревогу союзникам); уже настороженный лишь
+ * узнаёт позицию поновее.
+ */
+function wakeUp(e: EntityState, ai: AiState, ctx: AiContext, x: number, y: number): void {
+  ai.knownX = x;
+  ai.knownY = y;
+  ai.knowsPlayer = true;
+  if (ai.mode === 'patrol') {
+    ai.alertTick = ctx.tick;
+    ctx.raiseAlarm(e);
+  }
+  ai.mode = 'chase';
+}
+
+/**
+ * Видит ли враг оперативника СВОИМИ глазами: дальность (с поправкой класса
+ * оперативника), свободный луч и — только при ПЕРВОМ обнаружении — поле зрения.
+ * Чужие глаза (linkedSight) здесь не учитываются — их прибавляет восприятие
+ * в stepEnemy и boss.ts.
+ *
+ * `alerted` (враг уже насторожен): настороженный следит за оперативником,
+ * пока тот у него на луче, как бы он ни стоял. Поле зрения отсеивает лишь то,
+ * чего враг не заметил: иначе солдат, смещаясь вбок боком к цели, каждый тик
+ * «терял» бы её и переставал стрелять.
+ */
+export function seesPlayerHimself(e: EntityState, ctx: AiContext, alerted = false): boolean {
+  if (e.enemy === null) return false;
+  const dx = ctx.playerX - e.x;
+  const dy = ctx.playerY - e.y;
+  // И-10: Разведчика замечают с половины дальности (SCOUT.detectionPct).
+  const range = (e.enemy.sightRangeCells * ctx.playerDetectionPct) / 100;
+  if (dx * dx + dy * dy > range * range) return false;
+  if (!alerted && e.enemy.fovDeg < FULL_FOV_DEG) {
+    const diff = Math.atan2(dy, dx) - e.angle;
+    const half = (e.enemy.fovDeg * DEG_TO_RAD) / 2;
+    const turned = Math.atan2(Math.sin(diff), Math.cos(diff));
+    if (turned > half || turned < -half) return false;
+  }
+  return ctx.lineOfSightToPlayer(e.x, e.y);
+}
+
+/** Восприятие тика: свои глаза или чужие (Кукловод видит глазами кукол). */
+function perceive(ai: AiState, seesHimself: boolean): void {
+  ai.seesPlayer = ai.linkedSight || seesHimself;
+}
+
+/**
+ * Доля шага, ниже которой сдвиг считается «упёрся», а не «идёт»: прижимаясь к
+ * союзнику, враг ползёт вдоль него на доли процента шага. [game]-эвристика
+ * представления, не баланс [К].
+ */
+const WALK_MIN_FRACTION = 0.25;
+
+/** Итог шага тела: идёт, скользит вдоль препятствия по одной оси или упёрся. */
+type StepResult = 'moved' | 'slidX' | 'slidY' | 'blocked';
+
+/** Сдвиг по результату slide(): ось, по которой тело реально пошло. */
+function classify(e: EntityState, x0: number, y0: number): StepResult {
+  const mx = e.x !== x0;
+  const my = e.y !== y0;
+  if (mx && my) return 'moved';
+  return mx ? 'slidX' : 'slidY';
+}
+
+/** Пробный шаг: null — тело прошло меньше четверти шага, и позиция возвращена. */
+function tryStep(e: EntityState, ctx: AiContext, dirX: number, dirY: number, x0: number, y0: number, step: number): StepResult | null {
+  slide(e, dirX * step, dirY * step, ctx.map, ctx.solids, ctx.doors);
+  const travelled = Math.sqrt((e.x - x0) * (e.x - x0) + (e.y - y0) * (e.y - y0));
+  if (travelled < step * WALK_MIN_FRACTION) {
+    e.x = x0;
+    e.y = y0;
+    return null;
+  }
+  return classify(e, x0, y0);
+}
+
+/**
+ * Шаг тела в направлении (единичный вектор dirX, dirY). Упёршемуся скольжение
+ * всё равно двигает вдоль препятствия на доли шага — такая поза не ходьба, а
+ * стояние: сдвиг меньше четверти шага ВОЗВРАЩАЕТСЯ. Поэтому «walk ⇔ сдвинулся»
+ * выполняется точно.
+ *
+ * Упёршись, тело не застывает, а соскользняет ВДОЛЬ препятствия: шаг боком
+ * (сначала слева от направления, потом справа) — так оно огибает простенок,
+ * угол и союзника. Без этого идущий напрямую мог навсегда застыть у угла стены:
+ * шаг по одной оси заблокирован, по другой — крупицы. В теснине, где боком
+ * тоже стена, тело остаётся на месте.
+ */
+function advance(e: EntityState, ctx: AiContext, dirX: number, dirY: number): StepResult {
+  const step = e.speed * TICK_SEC;
+  if (step <= 0) return 'blocked';
+  const x0 = e.x;
+  const y0 = e.y;
+  const head = tryStep(e, ctx, dirX, dirY, x0, y0, step);
+  if (head !== null) return head;
+  // Боком: поворот направления на +90° (влево), затем на −90° (вправо).
+  for (let side = 1; side >= -1; side -= 2) {
+    const along = tryStep(e, ctx, -dirY * side, dirX * side, x0, y0, step);
+    if (along !== null) {
+      e.angle = Math.atan2(dirX * side, -dirY * side);
+      return along;
+    }
+  }
+  return 'blocked';
+}
+
+/** Шаг врага в направлении (dx, dy); true — идёт. Смотрит туда же и упёршийся. */
+function stepToward(e: EntityState, ctx: AiContext, dx: number, dy: number): boolean {
+  const len = Math.sqrt(dx * dx + dy * dy);
+  if (len === 0) return false;
+  e.angle = Math.atan2(dy, dx);
+  return advance(e, ctx, dx / len, dy / len) !== 'blocked';
+}
+
+/**
+ * Идти к цели (tx, ty): напрямую, если прямая проходима для тела, иначе по
+ * полю пути — к центру следующей клетки. Пути нет — напрямую (скольжение
+ * вдоль стены остаётся последним средством).
+ */
+function approach(e: EntityState, ctx: AiContext, tx: number, ty: number): boolean {
+  // Тонкий луч дешевле выборки: закрыт он — тело тем более не пройдёт.
+  if (
+    lineClear(ctx.map, ctx.doors, e.x, e.y, tx, ty) &&
+    isWalkableLine(ctx.map, e.x, e.y, tx, ty, e.radius, ctx.doors)
+  ) {
+    return stepToward(e, ctx, tx - e.x, ty - e.y);
+  }
+  const cx = Math.floor(e.x);
+  const cy = Math.floor(e.y);
+  const dir = ctx.nextStep(cx, cy, Math.floor(tx), Math.floor(ty));
+  if (dir === STEP_NONE) return stepToward(e, ctx, tx - e.x, ty - e.y);
+  const nx = cx + stepDx(dir);
+  const ny = cy + stepDy(dir);
+  return stepToward(e, ctx, nx + 0.5 - e.x, ny + 0.5 - e.y);
+}
+
+/** Патруль-блуждание (заглушка поведения времён SUMWOLF-1, теперь — патруль). */
+function stepWander(e: EntityState, ai: AiState, ctx: AiContext): boolean {
+  const w = ai.wander;
+  const rng = ctx.rng;
+  if (w.ticksLeft <= 0) {
+    if (w.mode === 'walk') {
+      w.mode = 'stand';
+      w.ticksLeft = randInt(rng, STAND_TICKS_MIN, STAND_TICKS_MAX);
+    } else {
+      w.mode = 'walk';
+      w.heading = rng() * TWO_PI;
+      w.ticksLeft = randInt(rng, WALK_TICKS_MIN, WALK_TICKS_MAX);
+    }
+  }
   w.ticksLeft--;
-  return w.mode === 'walk';
+  if (w.mode !== 'walk') return false;
+  const moved = advance(e, ctx, Math.cos(w.heading), Math.sin(w.heading));
+  if (moved === 'blocked') {
+    // Упёрся: стоит и через паузу передумывает.
+    w.mode = 'stand';
+    w.ticksLeft = randInt(rng, BLOCKED_TICKS_MIN, BLOCKED_TICKS_MAX);
+    return false;
+  }
+  if (moved === 'slidX') w.heading = Math.cos(w.heading) >= 0 ? 0 : Math.PI;
+  else if (moved === 'slidY') w.heading = Math.sin(w.heading) >= 0 ? HALF_PI : -HALF_PI;
+  // Скользит вдоль стены: идти и смотреть вдоль свободной оси, а не в стену.
+  e.angle = w.heading;
+  return true;
 }
 
-/** Не смог сдвинуться (стена или тело): стоит и через паузу передумывает. */
-export function wanderBlocked(w: WanderState, rng: Rng): void {
-  w.mode = 'stand';
-  w.ticksLeft = randInt(rng, BLOCKED_TICKS_MIN, BLOCKED_TICKS_MAX);
+/** Солдат: держит дистанцию, отходит лишнего, после очереди смещается вбок. */
+function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, dx: number, dy: number): boolean {
+  const strafe = ai.strafe;
+  if (strafe !== null) {
+    const moved = stepToward(e, ctx, strafe.dirX, strafe.dirY);
+    if (!moved) {
+      ai.strafe = null;
+    } else {
+      strafe.left -= e.speed * TICK_SEC;
+      if (strafe.left <= 0) ai.strafe = null;
+    }
+    return moved;
+  }
+  if (dist > SOLDIER_KEEP_MAX_CELLS) return approach(e, ctx, ai.knownX, ai.knownY);
+  if (dist < SOLDIER_KEEP_MIN_CELLS) {
+    // Слишком близко: отойти прочь от оперативника, если там проходимо;
+    // иначе стоять и стрелять.
+    const len = Math.sqrt(dx * dx + dy * dy);
+    const ux = len > 0 ? -dx / len : 0;
+    const uy = len > 0 ? -dy / len : 0;
+    if (len === 0) {
+      e.angle = ai.wander.heading;
+      return false;
+    }
+    if (isWalkableLine(ctx.map, e.x, e.y, e.x + ux * 0.5, e.y + uy * 0.5, e.radius, ctx.doors)) {
+      return stepToward(e, ctx, ux, uy);
+    }
+  }
+  e.angle = Math.atan2(dy, dx);
+  return false;
 }
 
-/** Сдвинулся только по одной оси: идти и смотреть вдоль неё, а не в стену. */
-export function wanderSlid(w: WanderState, axis: MoveResult): void {
-  if (axis === MOVED_X) w.heading = Math.cos(w.heading) >= 0 ? 0 : Math.PI;
-  else if (axis === MOVED_Y) w.heading = Math.sin(w.heading) >= 0 ? HALF_PI : -HALF_PI;
+/**
+ * Движение по состоянию; true — враг сдвинулся. Решает, куда идти: патруль,
+ * к известной позиции (погоня или поиск) или на дистанцию солдата.
+ */
+function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
+  if (ai.mode === 'patrol') {
+    // Бродят только рейдеры и солдаты; активная кукла без цели и Кукловод в
+    // ожидании стоят на месте.
+    if (e.kind !== 'raider' && e.kind !== 'soldier') return false;
+    return stepWander(e, ai, ctx);
+  }
+  if (!ai.knowsPlayer) return false;
+  const balance = e.enemy;
+  if (balance === null) return false;
+  const dx = ctx.playerX - e.x;
+  const dy = ctx.playerY - e.y;
+  if (ai.mode === 'search') return approach(e, ctx, ai.knownX, ai.knownY);
+  const dist = distance(e.x, e.y, ai.knownX, ai.knownY);
+  if (e.kind === 'soldier') return stepSoldier(e, ai, ctx, dist, dx, dy);
+  if (e.kind === 'puppeteer') {
+    // Психический удар требует зрительного контакта: без него — надвигаться.
+    const ranged = balance.ranged;
+    if (ranged !== null && dist <= ranged.rangeCells && ctx.lineOfSightToPlayer(e.x, e.y)) return false;
+    return approach(e, ctx, ai.knownX, ai.knownY);
+  }
+  const melee = balance.melee;
+  // Ближний бой: в радиусе удара враг стоит и бьёт.
+  if (melee !== null && dist <= melee.rangeCells) {
+    e.angle = Math.atan2(dy, dx);
+    return false;
+  }
+  return approach(e, ctx, ai.knownX, ai.knownY);
+}
+
+/** Выстрел врага по оперативнику: луч с разбросом, модель спеки §3.3. */
+function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, dx: number, dy: number): void {
+  const base = Math.atan2(dy, dx);
+  // Разброса нет — и вызова rng нет: число обращений зависит только от состояния.
+  const theta = atk.spreadDeg > 0 ? (ctx.rng() - 0.5) * 2 * atk.spreadDeg * DEG_TO_RAD : 0;
+  const dirX = Math.cos(base + theta);
+  const dirY = Math.sin(base + theta);
+  e.angle = base;
+  const along = rayHitsCircle(
+    ctx.map,
+    ctx.doors,
+    e.x,
+    e.y,
+    dirX,
+    dirY,
+    atk.rangeCells,
+    ctx.playerX,
+    ctx.playerY,
+    PLAYER.hitRadius,
+  );
+  if (along < 0) return;
+  // Психический удар Кукловода Броню пропускает (ст. 1467); Щит Сил и Аура — SUMWOLF-6.
+  const ignoresArmor = e.kind === 'puppeteer' && PUPPETEER.psychicIgnoresArmor;
+  ctx.hitPlayer(atk.damage, ignoresArmor);
+}
+
+/** Конец атаки: восстановление, солдату — смещение вбок после очереди. */
+function beginRecovery(e: EntityState, ai: AiState, ctx: AiContext, dx: number, dy: number): void {
+  const attack = ai.attack;
+  if (attack === null) return;
+  attack.phase = 'recover';
+  attack.untilTick = ctx.tick + attack.atk.recoveryTicks;
+  if (e.kind === 'soldier' && attack.kind === 'ranged') {
+    // Сторона и дальность — из сида: два обращения к rng на очередь.
+    const side = ctx.rng() < 0.5 ? -1 : 1;
+    const left = SOLDIER_STRAFE_MIN_CELLS + Math.floor(ctx.rng() * (SOLDIER_STRAFE_MAX_CELLS - SOLDIER_STRAFE_MIN_CELLS + 1));
+    const len = Math.sqrt(dx * dx + dy * dy);
+    const ux = len > 0 ? dx / len : 1;
+    const uy = len > 0 ? dy / len : 0;
+    ai.strafe = { dirX: -uy * side, dirY: ux * side, left };
+  }
+}
+
+/**
+ * Фазы атаки в ходу. true — атака в замахе или между снарядами очереди: враг
+ * стоит и кадр атаки держится.
+ */
+function stepAttack(e: EntityState, ai: AiState, ctx: AiContext): boolean {
+  const attack = ai.attack;
+  if (attack === null) return false;
+  if (attack.phase === 'recover') {
+    if (ctx.tick >= attack.untilTick) ai.attack = null;
+    return false;
+  }
+  if (ctx.tick < attack.nextShotTick) return true;
+  const dx = ctx.playerX - e.x;
+  const dy = ctx.playerY - e.y;
+  const dist = distance(e.x, e.y, ctx.playerX, ctx.playerY);
+  if (attack.kind === 'melee') {
+    // Телеграф 0,3 с: оперативник успевает отойти — удар мимо.
+    if (dist <= attack.atk.rangeCells) ctx.hitPlayer(attack.atk.damage, false);
+    beginRecovery(e, ai, ctx, dx, dy);
+    return false;
+  }
+  // Дальняя атака: укрытие или выход из дальности срывает замах.
+  if (dist > attack.atk.rangeCells || !ctx.lineOfSightToPlayer(e.x, e.y)) {
+    beginRecovery(e, ai, ctx, dx, dy);
+    return false;
+  }
+  fireShot(e, attack.atk, ctx, dx, dy);
+  attack.shotsLeft--;
+  if (attack.shotsLeft > 0) {
+    attack.nextShotTick += attack.atk.burstIntervalTicks;
+    return true;
+  }
+  beginRecovery(e, ai, ctx, dx, dy);
+  return false;
+}
+
+/** Начать замах, если пришло время реакции и цель в досягаемости. */
+function tryStartAttack(e: EntityState, ai: AiState, ctx: AiContext): void {
+  if (ai.attack !== null || !ai.seesPlayer) return;
+  const balance = e.enemy;
+  if (balance === null) return;
+  if (ctx.tick - ai.alertTick < balance.reactionTicks) return;
+  const dx = ctx.playerX - e.x;
+  const dy = ctx.playerY - e.y;
+  const dist = distance(e.x, e.y, ctx.playerX, ctx.playerY);
+  const melee = balance.melee;
+  let kind: 'melee' | 'ranged' = 'melee';
+  let atk: AttackBalance | null = null;
+  if (melee !== null && dist <= melee.rangeCells) {
+    atk = melee;
+  } else {
+    const ranged = balance.ranged;
+    if (ranged !== null && dist <= ranged.rangeCells && ctx.lineOfSightToPlayer(e.x, e.y)) {
+      atk = ranged;
+      kind = 'ranged';
+    }
+  }
+  if (atk === null) return;
+  e.angle = Math.atan2(dy, dx);
+  ai.attack = {
+    kind,
+    atk,
+    phase: 'windup',
+    untilTick: ctx.tick + atk.windupTicks,
+    shotsLeft: atk.burst,
+    nextShotTick: ctx.tick + atk.windupTicks,
+  };
+  // Кадр атаки держится весь замах и очередь.
+  startAnim(e, 'attack', ctx.tick, atk.windupTicks + atk.burstIntervalTicks * (atk.burst - 1));
+}
+
+/**
+ * Тик врага: восприятие, решения, шаг, атака, анимация. Вызывается только для
+ * живых врагов, которые действуют: кукла в ожидании и подъёме стоит (boss.ts).
+ */
+export function stepEnemy(e: EntityState, ctx: AiContext): void {
+  const ai = e.ai;
+  if (ai === null || e.dead || e.removed) return;
+  const tick = ctx.tick;
+
+  // Боль: стоит до конца; замах уже сброшен тем, кто её нанёс (combat.ts).
+  if (tick < ai.painUntilTick) return;
+
+  // Отложенная тревога сработала: враг насторожен и знает, куда идти.
+  if (ai.wakeTick >= 0 && tick >= ai.wakeTick) {
+    ai.wakeTick = -1;
+    wakeUp(e, ai, ctx, ai.wakeX, ai.wakeY);
+  }
+
+  perceive(ai, seesPlayerHimself(e, ctx, ai.mode !== 'patrol'));
+  if (ai.seesPlayer) {
+    wakeUp(e, ai, ctx, ctx.playerX, ctx.playerY);
+  } else if (ai.mode === 'chase') {
+    // Потерял из виду: поиск у последней известной позиции.
+    ai.mode = 'search';
+    ai.searchUntilTick = tick + COMBAT.enemySearchTicks;
+  }
+  if (ai.mode === 'search' && tick >= ai.searchUntilTick) {
+    ai.mode = 'patrol';
+    ai.knowsPlayer = false;
+  }
+  e.alerted = ai.mode !== 'patrol';
+
+  if (ai.attack !== null && stepAttack(e, ai, ctx)) return;
+
+  // Замах начинается ДО шага: начавши его, враг в этом тике стоит — кадр
+  // атаки никогда не совпадает с движением (walk ⇔ сдвинулся, pain/attack — нет).
+  tryStartAttack(e, ai, ctx);
+  if (ai.attack !== null && ai.attack.phase === 'windup') return;
+
+  const moved = moveByMode(e, ai, ctx);
+  startAnim(e, moved ? 'walk' : 'idle', tick);
 }

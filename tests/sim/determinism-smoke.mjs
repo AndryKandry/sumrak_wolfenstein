@@ -8,10 +8,18 @@
  *    сущности и их порядок; другой сид → другие маршруты врагов;
  *  - независимость от частоты кадров: неровный dt → то же состояние на том же тике;
  *  - коллизии: тела не бывают в стенах и друг в друге; игрок упирается в тело врага;
- *  - анимация: фазы считаются от тика, walk ⇔ сущность сдвинулась;
- *  - таймер, поля оперативника, отсутствие живых ссылок;
+ *  - ИИ (SUMWOLF-10): враги бьют оперативника, Рейд завершается исходом «death»;
+ *  - анимация: фазы считаются от тика, walk ⇔ сущность сдвинулась, разовая
+ *    анимация замирает на фазе 1;
+ *  - таймер: исход «fail» на тике 43 200 замораживает мир побайтно;
+ *  - поля оперативника, отсутствие живых ссылок;
  *  - статически: в src/sim нет Math.random/Date.now/performance.now/DOM.
  * Юнит-проверки геометрии и анимации — на экспортах модулей бандла.
+ *
+ * Мир — фикстура STUB_RAID из src/sim/world.ts (SUMWOLF-10): карта-заглушка
+ * 16×16 и спавны всех видов. Для длинных прогонов (детерминизм 3600 тиков,
+ * Таймер до нуля) из неё выводится «тихий» Рейд без врагов — оперативник
+ * доживает до исхода «fail» по Таймеру.
  */
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -120,7 +128,13 @@ const {
 } = entities;
 const { slide, isFree, BODY_RADIUS, MOVED_NONE, MOVED_X, MOVED_Y, MOVED_XY } = collision;
 const { makeRng } = rng;
-const { STUB_MAP, MAP_W, MAP_H, PLAYER_SPAWN, STUB_SPAWNS } = world;
+const { STUB_MAP, MAP_W, MAP_H, PLAYER_SPAWN, STUB_SPAWNS, STUB_RAID } = world;
+/**
+ * Тихий Рейд: та же фикстура без врагов (только предметы). Оперативника никто
+ * не бьёт, исход приходит от Таймера — «fail» на тике 43 200. Выводится из
+ * STUB_RAID, а не копится в tests/: данные карты остаются в src/sim/world.ts.
+ */
+const QUIET_RAID = { ...STUB_RAID, spawns: STUB_RAID.spawns.filter((sp) => sp.kind === 'item') };
 
 const TICK_HZ = 60;
 /** Чуть меньше тика: один update() даёт не больше одного тика. */
@@ -148,12 +162,14 @@ function spriteKeyOk(e) {
 // ---------- управление sim через публичный API ----------
 const tickOf = (s) => s.getSnapshot().tick;
 
-/** Ровно n тиков. */
+/** Ровно n тиков. Рейд с наступившим исходом не шагает — это ошибка теста. */
 function stepTicks(s, n) {
   for (let i = 0; i < n; i++) {
     const t = tickOf(s);
     let guard = 0;
     while (tickOf(s) === t) {
+      const outcome = s.getSnapshot().outcome;
+      if (outcome !== undefined) throw new Error(`Рейд завершился («${outcome}») на тике ${t}: мир заморожен, update() тик не продвигает`);
       s.update(DT);
       if (++guard > 64) throw new Error('update() не продвигает тик');
     }
@@ -207,20 +223,31 @@ function takeDue(script, k, tick) {
 
 /**
  * Два независимых sim, шаги чередуются (один экземпляр не влияет на другой);
- * оба получают одни и те же команды на тех же тиках.
+ * оба получают одни и те же команды на тех же тиках. Прогон останавливается на
+ * исходе Рейда — мир заморожен, дальше сравнивать нечего; frozenAt — тик останова
+ * (−1, если за total исхода не было).
  */
-function runPaired(seedA, seedB, total, script, onTick) {
-  const a = new Sim(seedA);
-  const b = new Sim(seedB);
+function runPaired(seedA, seedB, total, script, raid, onTick) {
+  const a = new Sim(seedA, raid);
+  const b = new Sim(seedB, raid);
   const ha = createHash('sha256');
   const hb = createHash('sha256');
   let same = 0;
   let samePlayer = 0;
   let firstDiff = -1;
+  let frozenAt = -1;
   let k = 0;
   let due;
   if (onTick) onTick(0, a.getSnapshot(), b.getSnapshot());
   for (let t = 1; t <= total; t++) {
+    const oa = a.getSnapshot().outcome;
+    const ob = b.getSnapshot().outcome;
+    if (oa !== undefined || ob !== undefined) {
+      // Исход обязан наступить у обоих на одном тике и быть одним и тем же.
+      if (oa !== ob && firstDiff < 0) firstDiff = t;
+      frozenAt = t;
+      break;
+    }
     [k, due] = takeDue(script, k, t - 1);
     for (const cmd of due) {
       a.apply(cmd);
@@ -241,15 +268,16 @@ function runPaired(seedA, seedB, total, script, onTick) {
     if (JSON.stringify(pa) === JSON.stringify(pb)) samePlayer++;
     if (onTick) onTick(t, JSON.parse(ja), JSON.parse(jb));
   }
-  return { a, b, same, samePlayer, firstDiff, hashA: ha.digest('hex'), hashB: hb.digest('hex') };
+  return { a, b, same, samePlayer, firstDiff, frozenAt, ticks: frozenAt < 0 ? total : frozenAt - 1, hashA: ha.digest('hex'), hashB: hb.digest('hex') };
 }
 
-/** Один sim, лог снапшота на каждом тике (index = тик). */
-function runCanonical(seed, total, script, SimClass = Sim) {
-  const s = new SimClass(seed);
+/** Один sim, лог снапшота на каждом тике (index = тик); стоп — на исходе Рейда. */
+function runCanonical(seed, total, script, raid, SimClass = Sim) {
+  const s = new SimClass(seed, raid);
   const log = [JSON.stringify(s.getSnapshot())];
   let k = 0;
   for (let t = 1; t <= total; t++) {
+    if (s.getSnapshot().outcome !== undefined) break;
     let due;
     [k, due] = takeDue(script, k, t - 1);
     for (const cmd of due) s.apply(cmd);
@@ -267,6 +295,7 @@ function advanceChunked(s, n, stat) {
   let done = 0;
   let i = 0;
   while (done < n) {
+    if (s.getSnapshot().outcome !== undefined) return; // исход заморозил мир
     const left = n - done;
     if (left < 32) {
       stepTicks(s, left);
@@ -285,8 +314,8 @@ function advanceChunked(s, n, stat) {
 }
 
 /** Тот же сценарий, но время идёт неровными кусками; лог — на границах сегментов. */
-function runChunked(seed, total, script) {
-  const s = new Sim(seed);
+function runChunked(seed, total, script, raid) {
+  const s = new Sim(seed, raid);
   const log = new Map();
   const stat = { updates: 0, ticks: 0, multi: 0 };
   let k = 0;
@@ -298,6 +327,7 @@ function runChunked(seed, total, script) {
     for (const cmd of due) s.apply(cmd);
     const next = k < script.length ? Math.min(script[k][0], total) : total;
     advanceChunked(s, next - t, stat);
+    if (s.getSnapshot().outcome !== undefined) break;
     t = next;
     log.set(t, JSON.stringify(s.getSnapshot()));
   }
@@ -339,6 +369,7 @@ function newAcc() {
     phaseJump: [],
     itemMoved: 0,
     deadSeen: 0,
+    hpDrops: 0,
     animSeen: new Set(),
     walkTicks: 0,
     idleTicks: 0,
@@ -374,7 +405,10 @@ function checkEntities(prev, snap, acc) {
   for (const e of snap.entities) {
     const p = prev && prev.entities.find((q) => q.id === e.id);
     if (!ANIMS.includes(e.anim)) acc.badAnim.push(`${snap.tick}:${e.id}:${e.anim}`);
-    if (!(e.animPhase >= 0 && e.animPhase < 1)) acc.badPhase.push(`${snap.tick}:${e.id}:${e.animPhase}`);
+    // Циклические (idle/walk) — строго в [0, 1); разовые (attack/pain/death) —
+    // ровно 1 на последнем кадре: анимация замирает на конце (anim.ts).
+    const oneShot = e.anim !== 'idle' && e.anim !== 'walk';
+    if (!(e.animPhase >= 0 && (e.animPhase < 1 || (oneShot && e.animPhase === 1)))) acc.badPhase.push(`${snap.tick}:${e.id}:${e.anim}:${e.animPhase}`);
     if (!spriteKeyOk(e)) acc.badKey.push(`${snap.tick}:${e.id}:${e.spriteKey}`);
     if (e.dead) acc.deadSeen++;
     if (!isEnemy(e)) continue;
@@ -399,6 +433,7 @@ function checkEntities(prev, snap, acc) {
 function checkPlayer(prev, snap, acc) {
   const p = snap.player;
   acc.weaponSlots.add(p.weaponSlot);
+  if (prev && p.hp < prev.player.hp) acc.hpDrops++;
   if (prev) {
     const step = Math.hypot(p.x - prev.player.x, p.y - prev.player.y);
     if (step > 3 / TICK_HZ + EPS) acc.tooFast.push(`${snap.tick}:player:${step}`);
@@ -420,7 +455,7 @@ function reportAcc(acc, title) {
   isTrue('порядок массива entities стабилен по тикам', acc.idsStable);
   isTrue('spriteKey по контракту и есть в словаре src/assets', acc.badKey.length === 0, `${acc.badKey.length} ${acc.badKey[0] ?? ''}`);
   isTrue('anim из набора контракта', acc.badAnim.length === 0, `${acc.badAnim.length}`);
-  isTrue('animPhase в [0, 1)', acc.badPhase.length === 0, `${acc.badPhase.length}`);
+  isTrue('animPhase: циклические в [0, 1), разовые — ровно 1 на последнем кадре', acc.badPhase.length === 0, `${acc.badPhase.length} ${acc.badPhase[0] ?? ''}`);
   isTrue("anim 'walk' ⇔ сущность сдвинулась за тик", acc.walkMismatch.length === 0, acc.walkMismatch[0] ?? '');
   isTrue('фаза анимации линейна по тику (период в тиках)', acc.phaseJump.length === 0, acc.phaseJump[0] ?? '');
   isTrue('предметы стоят на месте', acc.itemMoved === 0);
@@ -455,11 +490,12 @@ console.log('== 1. RNG: makeRng (mulberry32) ==');
 
 console.log('\n== 2. Снапшот на тике 0: форма и стартовые значения ==');
 {
-  const s0 = new Sim(REID).getSnapshot();
+  const s0 = new Sim(REID, STUB_RAID).getSnapshot();
   isTrue('tick = 0', s0.tick === 0);
-  isTrue('map — карта-заглушка 16×16 (та же ссылка, что и world.STUB_MAP)', s0.map === STUB_MAP && s0.map.width === MAP_W && s0.map.height === MAP_H);
+  isTrue('map — карта-фикстура 16×16 (та же ссылка, что и world.STUB_MAP)', s0.map === STUB_MAP && s0.map.width === MAP_W && s0.map.height === MAP_H);
   isTrue('MAP_W/MAP_H/STUB_MAP/PLAYER_SPAWN на месте (смоук движка импортирует их)', MAP_W === 16 && MAP_H === 16 && STUB_MAP.cells.length === 256 && STUB_MAP.cells[0] === 1 && STUB_MAP.cells[MAP_W + 1] === 0 && JSON.stringify(PLAYER_SPAWN) === JSON.stringify({ x: 1.5, y: 1.5, angle: 0 }));
-  isTrue('doors — массив, пока пустой', Array.isArray(s0.doors) && s0.doors.length === 0);
+  isTrue('doors — массив (в фикстуре STUB_RAID дверей нет)', Array.isArray(s0.doors) && s0.doors.length === 0);
+  isTrue('outcome на старте не задан (Рейд идёт)', s0.outcome === undefined, String(s0.outcome));
   isTrue('entities — массив', Array.isArray(s0.entities) && s0.entities.length > 0, `${s0.entities.length} сущностей`);
   const kinds = new Set(s0.entities.map((e) => e.kind));
   isTrue('все 5 видов на карте: raider, soldier, puppet, puppeteer, item', KINDS.every((k) => kinds.has(k)), [...kinds].join(', '));
@@ -494,14 +530,16 @@ console.log('\n== 2. Снапшот на тике 0: форма и старто�
   stepTicks(s1t, 2);
   near('Таймер: на тике 3 остаток = Math.round(43197 × 1000 / 60) = 719950', s1t.getSnapshot().timerRemainMs, 719950, 0);
   const keys = Object.keys(s0).sort();
-  isTrue('все необязательные поля Snapshot выдаются', ['doors', 'entities', 'map', 'player', 'tick', 'timerRemainMs', 'timerTotalMs'].every((k) => keys.includes(k)), keys.join(','));
+  isTrue('события — пустой массив (в фикстуре ничего не происходит)', Array.isArray(s0.events) && s0.events.length === 0, String(s0.events.length));
+  isTrue('секреты: найдено 0 из 0 в фикстуре', s0.secretsFound === 0 && s0.secretsTotal === 0, `${s0.secretsFound}/${s0.secretsTotal}`);
+  isTrue('все необязательные поля Snapshot выдаются', ['doors', 'entities', 'events', 'map', 'player', 'secretsFound', 'secretsTotal', 'tick', 'timerRemainMs', 'timerTotalMs'].every((k) => keys.includes(k)), keys.join(','));
   const pk = Object.keys(p).sort();
-  isTrue('все необязательные поля PlayerSnapshot выдаются', ['ammo', 'ammoReserve', 'angle', 'classId', 'hp', 'kills', 'maxHp', 'passIds', 'resource', 'resourceMax', 'weaponId', 'weaponSlot', 'x', 'y'].every((k) => pk.includes(k)), pk.join(','));
+  isTrue('все необязательные поля PlayerSnapshot выдаются', ['ammo', 'ammoReserve', 'angle', 'classId', 'hp', 'kills', 'maxHp', 'passIds', 'passTiers', 'resource', 'resourceMax', 'weaponId', 'weaponSlot', 'weapons', 'x', 'y'].every((k) => pk.includes(k)), pk.join(','));
 }
 
 console.log('\n== 3. Снапшот без живых ссылок ==');
 {
-  const s = new Sim(REID);
+  const s = new Sim(REID, STUB_RAID);
   stepTicks(s, 30);
   const s1 = s.getSnapshot();
   const s2 = s.getSnapshot();
@@ -521,13 +559,14 @@ console.log('\n== 3. Снапшот без живых ссылок ==');
 }
 
 console.log('\n== 4. Детерминизм: тот же сид + те же команды → те же снапшоты ==');
+// Тихий Рейд (без врагов): 1800 тиков без исхода — чистая проверка детерминизма.
 const accs = [];
 for (const seed of [REID, 1, 4242]) {
   const accA = newAcc();
   const accB = newAcc();
   let prevA = null;
   let prevB = null;
-  const r = runPaired(seed, seed, 1800, SCRIPT, (t, a, b) => {
+  const r = runPaired(seed, seed, 1800, SCRIPT, QUIET_RAID, (t, a, b) => {
     checkFrame(a, accA);
     checkFrame(b, accB);
     if (t > 0) {
@@ -545,7 +584,26 @@ for (const seed of [REID, 1, 4242]) {
   reportAcc(accA, `${title}: инварианты`);
   accs.push(accA);
 }
-isTrue('враги и ходят, и стоят (обе ветки заглушки-ИИ работают)', accs.every((a) => a.animSeen.has('walk') && a.animSeen.has('idle')), accs.map((a) => `${a.walkTicks}/${a.idleTicks}`).join(' | '));
+// С врагами (STUB_RAID): Рейд заканчивается исходом «death» — враги бьют
+// оперативника; инварианты обязаны держаться до исхода, ИИ — обе ветки.
+{
+  const accA = newAcc();
+  let prevA = null;
+  const r = runPaired(REID, REID, 600, SCRIPT, STUB_RAID, (t, a) => {
+    checkFrame(a, accA);
+    if (t > 0) {
+      checkEntities(prevA, a, accA);
+      checkPlayer(prevA, a, accA);
+    }
+    prevA = a;
+  });
+  const outcome = r.a.getSnapshot().outcome;
+  isTrue('с врагами: Рейд завершается исходом «death» — враги бьют игрока', r.frozenAt > 0 && outcome === 'death', `тиков до исхода ${r.frozenAt - 1}, outcome ${outcome}`);
+  isTrue('с врагами: до исхода снапшоты побайтно равны на каждом тике', r.same === r.ticks && r.firstDiff < 0, `${r.same}/${r.ticks}, первое расхождение: ${r.firstDiff}`);
+  isTrue('с врагами: hp оперативника падает (числа урона)', accA.hpDrops > 0, `${accA.hpDrops} тиков с уроном`);
+  reportAcc(accA, 'с врагами: инварианты до исхода');
+  isTrue('враги и ходят, и стоят (обе ветки ИИ работают)', accA.animSeen.has('walk') && accA.animSeen.has('idle'), `${accA.walkTicks}/${accA.idleTicks}`);
+}
 
 console.log('\n== 5. Другой сид → другие маршруты врагов ==');
 {
@@ -555,7 +613,7 @@ console.log('\n== 5. Другой сид → другие маршруты вр�
   const accB = newAcc();
   let prevA = null;
   let prevB = null;
-  const r = runPaired(REID, REID + 1, 1800, SCRIPT, (t, a, b) => {
+  const r = runPaired(REID, REID + 1, 600, SCRIPT, STUB_RAID, (t, a, b) => {
     checkFrame(a, accA);
     checkFrame(b, accB);
     if (t > 0) {
@@ -572,27 +630,30 @@ console.log('\n== 5. Другой сид → другие маршруты вр�
   isTrue('маршруты врагов различаются (сид влияет через rng)', JSON.stringify(ea) !== JSON.stringify(eb));
   isTrue('хеши логов различаются', r.hashA !== r.hashB);
   isTrue('состав и порядок id одинаковы (сид не меняет состав)', ea.map((e) => e.id).join() === eb.map((e) => e.id).join());
-  info('тики, где сущности разошлись', String(1800 - r.same));
+  info('тики, где сущности разошлись', String(r.ticks - r.same));
   reportAcc(accB, `сид ${REID + 1}: инварианты`);
   // Ранний прогон: игрок не берёт ничего из rng, и враги не успевают его коснуться.
   let playerSame = 0;
   let entitiesDiffer = 0;
-  runPaired(REID, REID + 1, 60, EARLY, (t, a, b) => {
-    if (JSON.stringify(a.player) === JSON.stringify(b.player)) playerSame++;
+  runPaired(REID, REID + 1, 60, EARLY, STUB_RAID, (t, a, b) => {
+    // Траектория (позиция и взгляд): hp в сравнение не входит — урон врагов
+    // зависит от сида и к траектории оперативника отношения не имеет.
+    const flat = (p) => JSON.stringify([p.x, p.y, p.angle, p.weaponSlot]);
+    if (flat(a.player) === flat(b.player)) playerSame++;
     if (JSON.stringify(a.entities) !== JSON.stringify(b.entities)) entitiesDiffer++;
   });
   isTrue('игрок не берёт ничего из rng: на свободном пути его траектория не зависит от сида', playerSame === 61, `${playerSame}/61`);
   isTrue('сущности при этом различаются почти каждый тик', entitiesDiffer >= 59, `${entitiesDiffer}/61`);
-  const pa = new Sim(REID).getSnapshot().entities;
-  const pb0 = new Sim(REID + 1).getSnapshot().entities;
+  const pa = new Sim(REID, STUB_RAID).getSnapshot().entities;
+  const pb0 = new Sim(REID + 1, STUB_RAID).getSnapshot().entities;
   isTrue('сдвиг фазы простоя — из сида', pa.some((e, i) => e.animPhase !== pb0[i].animPhase));
 }
 
 console.log('\n== 6. Независимость от частоты кадров (неровный dt) ==');
 {
   const total = 3600;
-  const canonical = runCanonical(REID, total, SCRIPT);
-  const { log, stat } = runChunked(REID, total, SCRIPT);
+  const canonical = runCanonical(REID, total, SCRIPT, QUIET_RAID);
+  const { log, stat } = runChunked(REID, total, SCRIPT, QUIET_RAID);
   let equal = 0;
   let firstDiff = -1;
   for (const [t, j] of log) {
@@ -602,26 +663,26 @@ console.log('\n== 6. Независимость от частоты кадров
   isTrue('тот же тик + те же команды → то же состояние при неровном dt', firstDiff < 0 && equal === log.size, `${equal}/${log.size} точек, первое расхождение: ${firstDiff}`);
   info('режим неровного времени', `${stat.updates} update(), ${stat.ticks} тиков, из них multi-tick: ${stat.multi}`);
   isTrue('update(0) не двигает sim', (() => {
-    const s = new Sim(REID);
+    const s = new Sim(REID, STUB_RAID);
     const t0 = tickOf(s);
     for (let i = 0; i < 100; i++) s.update(0);
     return tickOf(s) === t0;
   })());
   isTrue('дробный остаток не теряется: 60 × TICK_MS/2 → 30 тиков', (() => {
-    const s = new Sim(REID);
+    const s = new Sim(REID, STUB_RAID);
     for (let i = 0; i < 60; i++) s.update(TICK_MS / 2);
     return tickOf(s) === 30;
   })());
-  info('sha256 канонического прогона (сид 20261125, 3600 тиков)', createHash('sha256').update(`${canonical.join('\n')}\n`).digest('hex').slice(0, 32));
+  info('sha256 канонического прогона (сид 20261125, 3600 тиков, тихий Рейд)', createHash('sha256').update(`${canonical.join('\n')}\n`).digest('hex').slice(0, 32));
   // Прод-сборка (minify): другая компиляция, та же арифметика — тот же прогон.
-  const prod = runCanonical(REID, total, SCRIPT, simMin.Sim);
+  const prod = runCanonical(REID, total, SCRIPT, QUIET_RAID, simMin.Sim);
   const h = (log) => createHash('sha256').update(`${log.join('\n')}\n`).digest('hex');
   isTrue('бандл с minify (прод-сборка) даёт побайтно тот же прогон', canonical.length === prod.length && canonical.every((j, t) => j === prod[t]) && h(canonical) === h(prod), `${h(prod).slice(0, 32)}`);
 }
 
 console.log('\n== 7. Движение игрока: стены и скольжение (ранние тики, враги не мешают) ==');
 {
-  const s = new Sim(REID);
+  const s = new Sim(REID, STUB_RAID);
   const snaps = [s.getSnapshot()];
   let k = 0;
   for (let t = 1; t <= 90; t++) {
@@ -643,19 +704,20 @@ console.log('\n== 7. Движение игрока: стены и скольже
   isTrue('скольжение вдоль стены: y растёт каждый тик 46..59', Array.from({ length: 14 }, (_, i) => P(46 + i).y < P(47 + i).y).every(Boolean), `y: ${P(45).y.toFixed(4)} → ${P(60).y.toFixed(4)}`);
   isTrue('намерение держится, пока не отпущено', P(60).y > P(46).y + 0.1);
   isTrue('после move=0 стоит 30 тиков (x и y не меняются)', P(60).x === P(90).x && P(60).y === P(90).y);
-  const b = new Sim(REID);
+  isTrue('враги наносят урон издалека: hp за 90 тиков упал, оперативник жив', P(90).hp < P(0).hp && P(90).hp > 0, `${P(0).hp} → ${P(90).hp}`);
+  const b = new Sim(REID, STUB_RAID);
   b.apply({ kind: 'move', dir: -1 });
   stepTicks(b, 3);
   near('назад 3 тика: x = 1.5 − 3 × 0.05', b.getSnapshot().player.x, 1.35);
-  const f = new Sim(REID);
+  const f = new Sim(REID, STUB_RAID);
   f.apply({ kind: 'move', dir: 1 });
   stepTicks(f, 10);
   near('вперёд 10 тиков: x = 1.5 + 10 × 0.05', f.getSnapshot().player.x, 2.0);
-  const l = new Sim(REID);
+  const l = new Sim(REID, STUB_RAID);
   l.apply({ kind: 'turn', dir: -1 });
   stepTicks(l, 20);
   near('поворот против часовой: −90°', l.getSnapshot().player.angle, -Math.PI / 2);
-  const sw = new Sim(REID);
+  const sw = new Sim(REID, STUB_RAID);
   const slots = [];
   for (let i = 0; i < 7; i++) {
     sw.apply({ kind: 'switch' });
@@ -667,13 +729,14 @@ console.log('\n== 7. Движение игрока: стены и скольже
 
 console.log('\n== 8. Игрок давит на врага: тело блокирует (интеграция) ==');
 function pursuit(seed, ticks) {
-  const s = new Sim(seed);
+  const s = new Sim(seed, STUB_RAID);
   const acc = newAcc();
   let prev = s.getSnapshot();
   checkFrame(prev, acc);
   let events = 0;
   let minDist = Infinity;
   for (let t = 1; t <= ticks; t++) {
+    if (s.getSnapshot().outcome !== undefined) break; // исход: мир заморожен
     const p = s.getSnapshot();
     const target = p.entities
       .filter(isEnemy)
@@ -697,15 +760,19 @@ function pursuit(seed, ticks) {
     checkPlayer(prev, q, acc);
     prev = q;
   }
+  const end = s.getSnapshot();
   isTrue(`сид ${seed}: игрок не заходит в тело врага (давит вплотную и стоит)`, events >= 10 && minDist >= 2 * BODY_RADIUS - EPS, `событий ${events}, мин. дистанция ${minDist.toFixed(4)} (норма ≥ 0.4)`);
+  isTrue(`сид ${seed}: враги наносят урон до исхода «death»`, end.player.hp === 0 && end.outcome === 'death', `hp ${end.player.hp}, outcome ${end.outcome}, тик ${end.tick}`);
+  isTrue(`сид ${seed}: Таймер не виноват (исход раньше 43 200)`, end.tick < TIMER_TOTAL_TICKS, `${end.tick} < ${TIMER_TOTAL_TICKS}`);
   reportAcc(acc, `сид ${seed}: инварианты`);
 }
 pursuit(REID, 2400);
 pursuit(777, 2400);
 
-console.log('\n== 9. Таймер необратимости до нуля ==');
+console.log('\n== 9. Таймер необратимости до нуля: исход «fail» замораживает мир ==');
 {
-  const s = new Sim(REID);
+  // Тихий Рейд: никто не мешает — Рейд доходит до Таймера и проваливается.
+  const s = new Sim(REID, QUIET_RAID);
   let guard = 0;
   // Один update(250) — до 16 тиков: запас 40, чтобы не перескочить границу.
   while (tickOf(s) < TIMER_TOTAL_TICKS - 40) {
@@ -716,11 +783,14 @@ console.log('\n== 9. Таймер необратимости до нуля ==');
   near('за тик до конца остаток = Math.round(1 × 1000 / 60) = 17', s.getSnapshot().timerRemainMs, Math.round(1000 / TICK_HZ), 0);
   stepTicks(s, 1);
   const end = s.getSnapshot();
-  isTrue('на тике 43200 остаток = ровно 0', tickOf(s) === TIMER_TOTAL_TICKS && end.timerRemainMs === 0, `${tickOf(s)} / ${end.timerRemainMs}`);
-  const x0 = end.entities.map((e) => e.x);
-  stepTicks(s, 100);
+  isTrue('на тике 43200 остаток = ровно 0, исход «fail»', tickOf(s) === TIMER_TOTAL_TICKS && end.timerRemainMs === 0 && end.outcome === 'fail', `${tickOf(s)} / ${end.timerRemainMs} / ${end.outcome}`);
+  const frozen = JSON.stringify(end);
+  // Мир заморожен: команды не принимаются, время не идёт, снапшот тот же.
+  for (const cmd of [{ kind: 'move', dir: 1 }, { kind: 'turn', dir: 1 }, { kind: 'fire' }, { kind: 'use' }]) s.apply(cmd);
+  for (let i = 0; i < 50; i++) s.update(250);
   const after = s.getSnapshot();
-  isTrue('после нуля не уходит в минус, sim продолжает работать', after.timerRemainMs === 0 && tickOf(s) === TIMER_TOTAL_TICKS + 100 && after.entities.some((e, i) => e.x !== x0[i]));
+  isTrue('после исхода снапшот побайтно заморожен: тик стоит, ввод не влияет', JSON.stringify(after) === frozen && tickOf(s) === TIMER_TOTAL_TICKS, `тиков после исхода: ${tickOf(s) - TIMER_TOTAL_TICKS}`);
+  isTrue('…Таймер на итогах не уходит в минус', after.timerRemainMs === 0 && after.outcome === 'fail', `${after.timerRemainMs} / ${after.outcome}`);
 }
 
 console.log('\n== 10. Юнит: анимация (фазы от тика) ==');
@@ -840,7 +910,7 @@ console.log('\n== 12. Юнит: спавн, занятость и ключ пр�
   throws('спавн в стене — ошибка', () => spawnEntities([{ kind: 'raider', x: 7.5, y: 1.5 }], STUB_MAP, [], r()), BUSY);
   throws('спавн вне карты — ошибка', () => spawnEntities([{ kind: 'raider', x: -0.5, y: 1.5 }], STUB_MAP, [], r()), BUSY);
   throws('спавн на другом теле — ошибка', () => spawnEntities([RAIDER, { kind: 'soldier', x: 5.6, y: 4.5 }], STUB_MAP, [], r()), BUSY);
-  throws('спавн на оперативнике — ошибка (Точка входа занята)', () => spawnEntities([{ kind: 'puppet', x: 1.6, y: 1.5 }], STUB_MAP, [{ x: PLAYER_SPAWN.x, y: PLAYER_SPAWN.y, radius: BODY_RADIUS }], r()), BUSY);
+  throws('спавн на оперативнике — ошибка (Точка входа занята)', () => spawnEntities([{ kind: 'puppet', x: 1.6, y: 1.5, wave: 'wave-1' }], STUB_MAP, [{ x: PLAYER_SPAWN.x, y: PLAYER_SPAWN.y, radius: BODY_RADIUS }], r()), BUSY);
   throws('заглушка карты: спавн, наложенный на уже стоящего врага, ловится', () => spawnEntities([...STUB_SPAWNS, { kind: 'raider', x: 5.5, y: 1.5 }], STUB_MAP, [], makeRng(REID)), BUSY);
   isTrue('спавн рядом (0.45 > сумма радиусов) допустим', spawnEntities([RAIDER, { kind: 'soldier', x: 5.95, y: 4.5 }], STUB_MAP, [], r()).length === 2);
   const solids = [];
