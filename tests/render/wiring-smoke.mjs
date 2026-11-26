@@ -106,6 +106,10 @@ const VIEW_END = VIEW_3D.y + VIEW_3D.height; // 160 — первая строк�
 const HORIZON = VIEW_3D.y + VIEW_3D.height / 2; // 80
 
 const PLANE = Math.tan(((FOV_DEG * Math.PI) / 180) / 2);
+/** Фокус проекции (DESIGN.md §11.5, ADR-0005 п. 4): W / (2·PLANE) — один на обеих осях; на кадре 320 ≈ 246.4. */
+const FOCAL = W / (2 * PLANE);
+/** Высота глаз над полом, px: половина высоты стены с дистанции 1 (≈ 123.2). */
+const EYE = FOCAL / 2;
 /** cameraX столбца: -1 — левый край кадра, +1 — правый. */
 const cameraX = (col) => (2 * (col + 0.5)) / W - 1;
 /** Затемнение DESIGN.md §2.7, независимый пересчёт: фактор 0..256 по дистанции. */
@@ -140,7 +144,7 @@ const shown = (state) => new Uint32Array(state.image.data.buffer, state.image.by
 const playerAt = (x, y, angle) => ({ x, y, angle, weaponSlot: 1 });
 const entity = (id, x, y, key) => ({ id, kind: 'item', x, y, angle: 0, spriteKey: key, anim: 'idle', animPhase: 0, dead: false });
 const snap = (map, player, doors, entities) => ({ tick: 0, map, doors, entities, player });
-const MISSING = toPixel(P.PELENA3);
+let MISSING; // текстура заглушки — из движка, ниже (шахматка §2.8)
 /** Номер задачи SUMWOLF о найденных аллокациях в WallRenderer.draw (справочная строка A). */
 const KNOWN_ALLOC_TASK = '28';
 
@@ -150,6 +154,17 @@ const { canvas, state } = makeCanvas();
 const game = new CanvasRenderer(canvas);
 // Белый ящик: private-поля TS в рантайме — обычные свойства.
 const rc = game.raycaster;
+/** Заглушка-ошибка точки сборки (DESIGN §2.8): шахматка pelena4 / g8, клетка 16×16 текселов. */
+const MISSING_TEXTURE = rc.sprites.missing;
+MISSING = MISSING_TEXTURE.pixels;
+/** Тексель заглушки в пикселе (col, row) стены с дистанции dist (грань E/W, along — вдоль грани). */
+const stubTexel = (col, row, dist, along) => {
+  const lineHeight = FOCAL / dist;
+  const top = HORIZON - lineHeight / 2;
+  const texX = Math.min(63, Math.floor(along * 64));
+  const texY = Math.min(63, Math.max(0, Math.floor((row - top) * (64 / lineHeight))));
+  return shadePixel(MISSING[texY * 64 + texX], shade(dist));
+};
 const world = game.world;
 const px = (col, row) => shown(state)[row * W + col];
 
@@ -184,10 +199,10 @@ game.draw(real);
   // двери — строки 30..129, спрайт рейдера — 67..105; чистые пол/потолок —
   // только за их пределами.
   for (const row of [159, 150, 140, 135]) {
-    checks.push([`пол, строка ${row}`, buf[row * W + CENTER] === shadePixel(toPixel(P.G2), shade(100 / (row + 0.5 - HORIZON)))]);
+    checks.push([`пол, строка ${row}`, buf[row * W + CENTER] === shadePixel(toPixel(P.G2), shade(EYE / (row + 0.5 - HORIZON)))]);
   }
   for (const row of [0, 10, 20, 25]) {
-    checks.push([`потолок, строка ${row}`, buf[row * W + CENTER] === shadePixel(toPixel(P.G1), shade(100 / (HORIZON - (row + 0.5))))]);
+    checks.push([`потолок, строка ${row}`, buf[row * W + CENTER] === shadePixel(toPixel(P.G1), shade(EYE / (HORIZON - (row + 0.5))))]);
   }
   allOf('W2 кадр из точки входа: пол g2 и потолок g1 с затемнением §2.7 построчно (внутри вида)', checks);
   equal(
@@ -220,12 +235,14 @@ const unknownWall = { ...room, cells: room.cells.map((v, i) => (i === 4 * room.w
   near('W3 ячейка с id 99: z-буфер центрального столбца 3.5', rc.zBuffer[CENTER], 3.5);
   const buf = shown(state);
   const checks = [];
-  // Стена с 3.5: колонка 57 px, верх = 80 − 28.57 = 51.43 → строки 52..108; 80 — строка
+  // Стена с 3.5: колонка 70.4 px, верх = 80 − 35.2 = 44.8 → строки 44..115; 80 — строка
   // горизонта (тексель 31/32 плавает, SUMWOLF-30) — выборки смещены от границ.
-  for (const row of [55, 75, 105]) checks.push([`строка ${row}`, buf[row * W + CENTER] === shadePixel(MISSING, shade(3.5))]);
-  allOf('W3 …рисуется заглушкой-ошибкой с затемнением дистанции 3.5', checks);
-  equal('W3 …цвет заглушки — P.PELENA3, заливка опасности (§2.2 --danger-fill)', rgbHex(pixelToRgb(MISSING)), rgbHex(P.PELENA3));
-  isTrue('W3 …не pelena4: живой багровый на стенах запрещён (§2.5)', pixelToRgb(MISSING) !== P.PELENA4);
+  // Заглушка — шахматка (§2.8): пиксель — её тексель в этой точке колонки, с затемнением дистанции.
+  const alongWall = (4.5 + 3.5 * PLANE * cameraX(CENTER)) % 1; // грань x = 6 при камере в (2.5, 4.5), взгляд на восток
+  for (const row of [55, 75, 105]) checks.push([`строка ${row}`, buf[row * W + CENTER] === stubTexel(CENTER, row, 3.5, alongWall)]);
+  allOf('W3 …рисуется заглушкой-ошибкой с затемнением дистанции 3.5: тексель шахматки', checks);
+  equal('W3 …цвета заглушки — ровно pelena4 и g8 (шахматка §2.8)', [...new Set(Array.from(MISSING, pixelToRgb))].map(rgbHex).sort().join('/'), `${rgbHex(P.PELENA4)}/${rgbHex(P.G8)}`);
+  isTrue('W3 …клетка шахматки 16×16 текселов, чередование по обеим осям', [[0, 0], [16, 0], [0, 16], [15, 15], [31, 31], [48, 32]].every(([x, y]) => MISSING[y * 64 + x] === toPixel(((x >> 4) + (y >> 4)) & 1 ? P.G8 : P.PELENA4)));
 
   const unknown = entity(99, 4.5, 4.5, 'no-such-key');
   game.draw(snap(room, playerAt(2.5, 4.5, 0), undefined, [unknown]));
@@ -233,9 +250,9 @@ const unknownWall = { ...room, cells: room.cells.map((v, i) => (i === 4 * room.w
   equal('W4 ключа нет в таблице: id текстуры не задан', list[0].texture, -1);
   equal('W4 …размер — целая клетка на уровне глаз', `${list[0].width}x${list[0].height}/${list[0].vMove}`, '1x1/0');
   equal('W4 …позиция сущности сохранена', `${list[0].x},${list[0].y}`, '4.5,4.5');
-  // 1×1 с дистанции 2: 124×100 px, столбцы 98..221, строки 30..129 (горизонт 80).
+  // 1×1 с дистанции 2: 124×123 px, столбцы 98..221, строки 19..141 (горизонт 80).
   const frame = shown(state);
-  const spot = shadePixel(MISSING, shade(2.0));
+  const spots = new Set([P.PELENA4, P.G8].map((token) => shadePixel(toPixel(token), shade(2.0)))); // оба цвета шахматки × затемнение 2
   let count = 0;
   let minX = W;
   let maxX = -1;
@@ -243,7 +260,7 @@ const unknownWall = { ...room, cells: room.cells.map((v, i) => (i === 4 * room.w
   let maxY = -1;
   for (let row = 0; row < H; row++) {
     for (let col = 0; col < W; col++) {
-      if (frame[row * W + col] !== spot) continue;
+      if (!spots.has(frame[row * W + col])) continue;
       count++;
       minX = Math.min(minX, col);
       maxX = Math.max(maxX, col);
@@ -251,8 +268,8 @@ const unknownWall = { ...room, cells: room.cells.map((v, i) => (i === 4 * room.w
       maxY = Math.max(maxY, row);
     }
   }
-  equal('W4 …в кадре заглушка 1×1 с дистанции 2: столбцы / строки', `${minX}..${maxX} / ${minY}..${maxY}`, '98..221 / 30..129');
-  equal('W4 …целиком залита pelena3 с затемнением дистанции 2: пикселей', count, 124 * 100);
+  equal('W4 …в кадре заглушка 1×1 с дистанции 2: столбцы / строки', `${minX}..${maxX} / ${minY}..${maxY}`, '98..221 / 19..141');
+  equal('W4 …целиком шахматка pelena4 / g8 с затемнением дистанции 2: пикселей', count, 124 * 123);
 }
 
 // ============================================================================
@@ -264,7 +281,7 @@ const doorTex = wallTex[assets.DOOR_TEXTURE];
 const stoneTex = wallTex[assets.WALL_STONE];
 /** Ожидаемый пиксель колонки: независимая проекция грани E/W (стена или дверь). */
 function expectedColumnPixel(tex, dist, along, row) {
-  const lineHeight = H / dist;
+  const lineHeight = FOCAL / dist;
   const top = HORIZON - lineHeight / 2;
   const texX = Math.min(63, Math.floor(along * 64));
   const texY = Math.min(63, Math.floor((row - top) * (64 / lineHeight)));
@@ -296,8 +313,8 @@ const doorFrames = [];
     isTrue('D1 …не текстура каменной стены', buf[95 * W + CENTER] !== expectedColumnPixel(stoneTex, 2.0, 0.5, 95));
     isTrue(
       'D1 …над полотном потолок, под ним пол',
-      buf[29 * W + CENTER] === shadePixel(toPixel(P.G1), shade(100 / (HORIZON - 29.5))) &&
-        buf[130 * W + CENTER] === shadePixel(toPixel(P.G2), shade(100 / (130.5 - HORIZON))),
+      buf[17 * W + CENTER] === shadePixel(toPixel(P.G1), shade(EYE / (HORIZON - 17.5))) &&
+        buf[142 * W + CENTER] === shadePixel(toPixel(P.G2), shade(EYE / (142.5 - HORIZON))),
     );
   }
   report(world.doorAt(3, 1) === closed.doors[0], 'D1 doorAt отдаёт ЗАПИСЬ СНАПШОТА как есть (без копирования)');
@@ -316,7 +333,7 @@ const doorFrames = [];
     // эталонные тексели «сдвинут» и «закрыт» оба непрозрачны и различаются.
     const u = (1.5 + 2.0 * PLANE * cameraX(200)) % 1;
     const shiftRow = (() => {
-      for (let row = 128; row > 30; row--) {
+      for (let row = 141; row > 18; row--) {
         const a = expectedColumnPixel(doorTex, 2.0, u - 0.5, row);
         const b = expectedColumnPixel(doorTex, 2.0, u, row);
         if (a !== 0 && b !== 0 && a !== b) return row;
@@ -507,16 +524,16 @@ function expectedBounds(sprite, asset, player, depth) {
   const sin = Math.sin(player.angle);
   const invDet = 1 / (-sin * PLANE * sin - cos * cos * PLANE);
   const lateral = (sin * (sprite.x - player.x) - cos * (sprite.y - player.y)) * invDet;
-  const hpx = (H * asset.height) / depth;
+  const hpx = (FOCAL * asset.height) / depth;
   const wpx = (W * asset.width) / (2 * PLANE * depth);
-  const top = HORIZON + (asset.vMove * H) / depth - hpx / 2;
+  const top = HORIZON + (asset.vMove * FOCAL) / depth - hpx / 2;
   const center = ((lateral / depth + 1) * W) / 2;
   return { x0: Math.floor(center - wpx / 2) - 1, x1: Math.ceil(center + wpx / 2) + 1, y0: Math.floor(top) - 1, y1: Math.ceil(top + hpx) + 1 };
 }
 /** Строки спрайта на экране (lodev): верх и высота в пикселях. */
 function spriteRows(asset, depth) {
-  const hpx = (H * asset.height) / depth;
-  const top = HORIZON + (asset.vMove * H) / depth - hpx / 2;
+  const hpx = (FOCAL * asset.height) / depth;
+  const top = HORIZON + (asset.vMove * FOCAL) / depth - hpx / 2;
   return { top, hpx };
 }
 /** Независимая проекция (lodev) спрайта точно по взгляду: пиксель в строке row. */
@@ -549,7 +566,7 @@ function expectedAheadPixel(texture, asset, depth, row) {
     let diff = 0;
     let outside = 0;
     const bounds = expectedBounds(e, view, real.player, depth);
-    const source = asset ? spriteTex[asset.texture] : { pixels: [MISSING] };
+    const source = asset ? spriteTex[asset.texture] : MISSING_TEXTURE;
     const colors = new Set();
     for (const v of source.pixels) if (v !== 0) colors.add(shadePixel(v, shade(depth)));
     for (let row = 0; row < H; row++) {
@@ -620,7 +637,7 @@ const poseFrames = [];
     near(`S5 ${pose.name} по взгляду: глубина 2`, depth, 2, 1e-9);
     const expected = asset
       ? expectedAheadPixel(spriteTex[asset.texture], asset, depth, row)
-      : { pixel: shadePixel(MISSING, shade(depth)), texel: 1, texY: 0 };
+      : expectedAheadPixel(MISSING_TEXTURE, view, depth, row);
     isTrue('S5 …опорный тексель непрозрачен', expected.texel !== 0);
     equal(`S5 …пиксель (160,${row}) — ${asset ? 'тексель спрайта' : 'заглушка-ошибка'} с затемнением дистанции 2`, px(CENTER, row), expected.pixel);
     poseFrames.push(new Uint32Array(shown(state)));
@@ -986,9 +1003,20 @@ let msText = 0;
     ['Убито 12', 120, 176, P.G8, 1],
     ['Цель: уничтожить Кукловода', 80, 4, P.G7, 1],
   ];
-  for (let i = 0; i < 200; i++) for (const [text, x, y, color, scale] of lines) frameText.draw(textFrame, text, x, y, { color, scale });
+  // Индексный цикл по готовому массиву записей: for-of с деструктуризацией в
+  // Maglev аллоцирует на каждой итерации — мусор самого теста, тиры плавают.
+  const rows = lines.map(([text, x, y, color, scale]) => [text, x, y, { color, scale }]);
+  const drawHud = (n) => {
+    for (let i = 0; i < n; i++)
+      for (let k = 0; k < rows.length; k++) {
+        const row = rows[k];
+        frameText.draw(textFrame, row[0], row[1], row[2], row[3]);
+      }
+  };
+  drawHud(200);
   t0 = performance.now();
-  for (let i = 0; i < frames; i++) for (const [text, x, y, color, scale] of lines) frameText.draw(textFrame, text, x, y, { color, scale });
+  drawHud(frames);
+  msText = (performance.now() - t0) / frames;
   msText = (performance.now() - t0) / frames;
   isTrue('U3 скорость: 8 строк HUD кириллицей и цифрами, среднее < 0.5 мс/кадр', msText < 0.5, `${msText.toFixed(4)} мс/кадр`);
 }
@@ -1002,7 +1030,13 @@ console.log('\n== A. Аллокации: число GC за большой пр�
 //  - прогрев — тем же замыканием, что и замер: компиляция нового замыкания
 //    внутри окна сама даёт GC;
 //  - никаких литералов объектов в теле измеряемого цикла: опции создаются
-//    заранее, иначе считается мусор самого теста.
+//    заранее, иначе считается мусор самого теста;
+//  - ни for-of, ни деструктуризаций в теле измеряемого цикла: for-of по
+//    массиву с деструктуризацией аллоцирует в Maglev на каждой итерации
+//    (в TurboFan тот же цикл чистый — отсюда плавающие результаты).
+// Эталон 16 Б/вызов на N = 400 000 ловится, пока молодое поколение мало:
+// после аллоцирующего цикла new space растёт и метод слепнет. Поэтому смоук
+// запускается с --max-semi-space-size=1 (npm run test:wiring).
 // Сэмплирующий профилировщик здесь не годится: он не видит inline-аллокации
 // скомпилированного кода и занижает объём в сотни раз.
 let gcEvents = 0;
@@ -1131,7 +1165,14 @@ async function noGC(label, run, n) {
   await noGC(
     `A8 набор из 8 строк HUD × ${M} кадров`,
     (n) => {
-      for (let i = 0; i < n; i++) for (const [text, x, y, options] of hud) frameText.draw(textFrame, text, x, y, options);
+      // Индексный цикл по готовым записям: for-of с деструктуризацией в Maglev
+      // аллоцирует на каждой итерации — это мусор теста, а не движка (плавающий
+      // «[2 GC]» ловился именно на нём).
+      for (let i = 0; i < n; i++)
+        for (let k = 0; k < hud.length; k++) {
+          const row = hud[k];
+          frameText.draw(textFrame, row[0], row[1], row[2], row[3]);
+        }
     },
     M,
   );

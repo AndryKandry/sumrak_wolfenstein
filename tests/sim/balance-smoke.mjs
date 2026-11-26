@@ -1,0 +1,272 @@
+/**
+ * Смоук баланса [К] (SUMWOLF-11): сверяет docs/balance-slice-v1.md §8 с
+ * src/sim/data/stats.ts и картой Рейда (src/sim/data/raid-map.ts) — константы,
+ * а не поведение: сим-логика здесь не запускается, поэтому модуль не зависит
+ * от браузера и DOM. Запуск: `npm run test:balance` (exit 1, если есть FAIL).
+ *
+ * Модели (попадание, урон, TTK, DPS, тепло «Персея», маршруты BFS) пересчитаны
+ * здесь независимо от sim — как в tests/render/*-smoke.mjs ожидаемые пиксели:
+ * сбой значит «константа разошлась с каноном [К]», а не «сим врёт».
+ *
+ * Проверка Т-0 держит единственный инвариант, связывающий два источника
+ * частоты: TICK_HZ (src/sim/tick.ts) === TICKS_PER_SEC (src/sim/data/stats.ts).
+ */
+import { readFileSync } from 'node:fs';
+import { TICKS_PER_SEC, TIMER, PLAYER, COMBAT, AMMO, WEAPONS, PERSEUS, PERSEUS_SCHEMES, CLASSES, CLASS_LOADOUT,
+  SHIELD_OF_POWER, ADRENALINE, ENGINEER_DEVICE, AURA, INJECTORS, SCOUT, ENEMIES, PUPPETEER, PUPPET_WAVES,
+  PUPPET_INSURANCE_COUNT, PICKUPS, RAID_PLAN, RAID_SECRETS, SCALE } from '../../src/sim/data/stats.ts';
+import { TICK_HZ } from '../../src/sim/tick.ts';
+
+let fails = 0, oks = 0;
+const ok = (id, cond, text) => { if (cond) oks++; else fails++; console.log(`${cond ? '  ok  ' : ' FAIL '} ${id}: ${text}`); };
+const sec = (t) => t / TICKS_PER_SEC;
+const near = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps;
+const rad = Math.PI / 180;
+
+// ── модель попадания (спека §3.3): угол отклонения равномерен в ±σ; попадание, если |θ| ≤ asin(r/d)
+const hitP = (r, d, sigma) => (d <= r ? 1 : Math.min(1, Math.asin(Math.min(1, r / d)) / (sigma * rad)));
+// урон с учётом брони и пробития (спека §3.3)
+const eff = (dmg, pierce, armor) => Math.max(COMBAT.minDamage, dmg - Math.max(0, armor - pierce));
+
+function ttk(w, e) { // все попадания; выстрелы в t = 0, cd, 2cd…; перезарядка после каждой обоймы
+  const per = eff(w.damage, w.piercing, e.armor) * w.pellets;
+  const n = Math.ceil(e.hp / per);
+  let t = 0;
+  for (let i = 2; i <= n; i++) { t += w.cooldownTicks; if ((i - 1) % w.magazine === 0) t += w.reloadTicks; }
+  return { n, t };
+}
+function sustained(w, seconds) { // одиночная цель, все попадания
+  let shots = 0, t = 0, m = w.magazine;
+  const end = seconds * TICKS_PER_SEC;
+  while (t < end) { shots++; m--; t += w.cooldownTicks; if (m === 0) { t += w.reloadTicks; m = w.magazine; } }
+  return shots * w.damage * w.pellets / seconds;
+}
+
+console.log('\n== Идентификаторы (контракт для content) ==');
+const ascii = (t) => [...t].every((ch) => ch.charCodeAt(0) < 128);
+const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+ok('ID-1', same(Object.keys(WEAPONS), ['knife', 'phase-sword', 'judge', 'shkval', 'marseleza', 'persival', 'rukh', 'suleiman']) && Object.keys(WEAPONS).every(ascii), `стволы: ${Object.keys(WEAPONS).join(', ')}`);
+ok('ID-2', same(Object.keys(CLASSES), ['warrior', 'assault', 'scout', 'engineer', 'operator', 'templar', 'medic']) && same(Object.keys(PERSEUS_SCHEMES), ['stream', 'arc', 'bolt', 'ball']) && Object.keys(CLASSES).every(ascii) && Object.keys(PERSEUS_SCHEMES).every(ascii), `классы: ${Object.keys(CLASSES).join(', ')}; Схемы: ${Object.keys(PERSEUS_SCHEMES).join(', ')}`);
+const design = readFileSync(new URL('../../docs/design/DESIGN.md', import.meta.url), 'utf8');
+const iconClasses = [...new Set([...design.matchAll(/icon:class:([a-z]+)/g)].map((m) => m[1]))].sort();
+const iconSchemes = [...new Set([...design.matchAll(/icon:scheme:([a-z]+)/g)].map((m) => m[1]))].sort();
+ok('ID-3', same(Object.keys(CLASSES).slice().sort(), iconClasses) && same(Object.keys(PERSEUS_SCHEMES).slice().sort(), iconSchemes), `ключи классов и Схем = canonical-ключам глифов DESIGN.md §4.11 (${iconClasses.join(', ')}; ${iconSchemes.join(', ')})`);
+const raidSrc = readFileSync(new URL('../../src/sim/data/raid-map.ts', import.meta.url), 'utf8');
+const kinds = [...new Set([...raidSrc.matchAll(/kind: '(raider|soldier|puppet|puppeteer)'/g)].map((m) => m[1]))].sort();
+ok('ID-4', same(Object.keys(ENEMIES).slice().sort(), kinds), `враги = EntityKind и спавнам карты: ${kinds.join(', ')}`);
+
+console.log('\n== Т. Таймер необратимости ==');
+ok('Т-0', TICK_HZ === TICKS_PER_SEC, `частота тиков едина: TICK_HZ (sim/tick.ts) = TICKS_PER_SEC (sim/data/stats.ts) = ${TICKS_PER_SEC} Гц`);
+ok('Т-1', TIMER.totalTicks === 43200 && TIMER.totalMs === 720000, `43 200 тиков = 12:00, timerTotalMs = ${TIMER.totalMs} (снимок: ${Math.round((43200 - 0) * 1000 / 60)})`);
+const parSum = RAID_PLAN.reduce((s, w) => s + w.parSec, 0);
+ok('Т-2', TIMER.parTicks === 32400 && parSum * TICKS_PER_SEC === TIMER.parTicks && near(TIMER.parTicks / TIMER.totalTicks, 0.75), `пар ${(TIMER.parTicks / TICKS_PER_SEC).toFixed(0)} с = 75 %; сумма пар-времени крыльев ${parSum} с; запас до Деградации ${(sec(TIMER.parTicks - TIMER.degradeStartRemainTicks)).toFixed(0)} с`);
+// ── маршрут по реальной карте (src/sim/data/raid-map.ts)
+const src = readFileSync(new URL('../../src/sim/data/raid-map.ts', import.meta.url), 'utf8');
+const ROWS = [...src.match(/const ROWS: readonly string\[\] = \[([\s\S]*?)\];/)[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+const W = 32, H = 32;
+const passable = (x, y) => x >= 0 && y >= 0 && x < W && y < H && !'#M'.includes(ROWS[y][x]);
+const DOORS = { '9,5': 0, '25,6': 0, '5,16': 0, '20,27': 0, '16,8': 1, '16,22': 2 };
+function bfs(sx, sy, openTier) {
+  const dist = new Int32Array(W * H).fill(-1); const q = [[sx, sy]]; dist[sy * W + sx] = 0;
+  while (q.length) {
+    const [x, y] = q.shift();
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy; const k = ny * W + nx;
+      const tier = DOORS[`${nx},${ny}`] ?? 0;
+      if (!passable(nx, ny) || dist[k] >= 0 || tier > openTier) continue;
+      dist[k] = dist[y * W + x] + 1; q.push([nx, ny]);
+    }
+  }
+  return dist;
+}
+const P = { spawn: [11, 3], evac: [12, 3], bDoor: [9, 5], r1: [4, 7], mkB: [3, 6], r3: [6, 12], amB: [4, 12], r2: [11, 9], p1: [12, 12], cross: [15, 15], d1: [16, 8], s1: [19, 4], mkW: [21, 4], sec2: [25, 4], s2: [26, 8], p2: [27, 12], s3: [21, 11], amW2: [22, 9], amW: [18, 12], d2: [16, 22], pu1: [20, 18], mkL: [27, 18], pu2: [26, 23], boss: [23, 25], pu3: [21, 25], sec1: [19, 27] };
+const full = bfs(...P.spawn, 2);
+const leg = (a, b) => bfs(a[0], a[1], 2)[b[1] * W + b[0]];
+const route = ['spawn', 'bDoor', 'r1', 'mkB', 'r3', 'amB', 'r2', 'p1', 'cross', 'd1', 's1', 'mkW', 'sec2', 's2', 'p2', 's3', 'amW2', 'amW', 'cross', 'd2', 'pu1', 'mkL', 'pu2', 'boss', 'pu3', 'sec1', 'd2', 'cross', 'evac'];
+let routeCells = 0; for (let i = 0; i < route.length - 1; i++) routeCells += leg(P[route[i]], P[route[i + 1]]);
+const minSpeed = Math.min(...Object.values(CLASSES).map((c) => c.speedPerSec));
+const moveSec = routeCells / minSpeed;
+ok('Т-3', routeCells === 225 && moveSec / sec(TIMER.totalTicks) <= 0.15, `обязательный маршрут ${routeCells} клеток; чистое движение самого медленного класса (Воин Ордена, ${minSpeed} кл/с) = ${moveSec.toFixed(1)} с = ${(100 * moveSec / sec(TIMER.totalTicks)).toFixed(1)} % Таймера (≤ 15 %)`);
+const stage = (pct) => sec(TIMER.totalTicks * pct / 100);
+ok('Т-4', near(stage(25), 180) && near(stage(15), 108) && near(stage(7), 50.4) && sec(TIMER.alarmTicks) === 60 && sec(TIMER.alarmTicks) < stage(15) && stage(7) < sec(TIMER.alarmTicks) && sec(TIMER.degradeStartRemainTicks) === 180 && TIMER.warnPct === 50,
+  `25 % = ${stage(25)} с, 15 % = ${stage(15)} с, 7 % = ${stage(7)} с, «Тревога» = ${sec(TIMER.alarmTicks)} с; порядок 7 % < 60 с < 15 % < 25 %`);
+
+console.log('\n== И. Классы ==');
+const names = Object.keys(CLASSES);
+ok('И-1', names.every((k) => CLASSES[k].maxHp >= 70 && CLASSES[k].maxHp <= 100), `maxHp: ${names.map((k) => `${k} ${CLASSES[k].maxHp}`).join(', ')} — все в 0–100 (HUD)`);
+const ehp = (k) => { const c = CLASSES[k]; return (c.maxHp + (c.resource === 'shield' ? c.resourceMax : 0)) / ((100 - c.armorPct) / 100); };
+ok('И-2', ehp('warrior') >= 2 * ehp('assault') && ehp('scout') <= ehp('assault'), `эффективная стойкость: ${names.map((k) => `${k} ${ehp(k).toFixed(0)}`).join(', ')}; Орден ≥ 2 × Штурмовик`);
+const sp = Object.fromEntries(names.map((k) => [k, CLASSES[k].speedPerSec]));
+ok('И-3', Math.min(...Object.values(sp)) > ENEMIES.raider.speedPerSec && Math.min(...Object.values(sp)) > ENEMIES.soldier.speedPerSec && sp.scout > ENEMIES.puppet.speedPerSec && near(sp.assault, ENEMIES.puppet.speedPerSec) && Math.max(...Object.values(sp).filter((v) => v !== sp.scout)) <= ENEMIES.puppet.speedPerSec,
+  `скорости: ${names.map((k) => `${k} ${sp[k]}`).join(', ')}; рейдер ${ENEMIES.raider.speedPerSec}, солдат ${ENEMIES.soldier.speedPerSec}, кукла ${ENEMIES.puppet.speedPerSec}`);
+ok('И-3b', names.every((k) => sp[k] * (CLASSES[k].resource === 'adrenaline' ? COMBAT.adrenalineRateNum / COMBAT.adrenalineRateDen : 1) / TICKS_PER_SEC < 0.2), 'шаг за тик < радиуса тела 0,2 даже на Адреналине (предусловие slide, collision.ts)');
+{ let hp = CLASSES.warrior.maxHp, shield = CLASSES.warrior.resourceMax, rest = 1e9, dead = -1;
+  for (let t = 0; t < 6000 && dead < 0; t++) {
+    if (rest >= SHIELD_OF_POWER.regenDelayTicks && (rest - SHIELD_OF_POWER.regenDelayTicks) % SHIELD_OF_POWER.regenIntervalTicks === 0) shield = Math.min(CLASSES.warrior.resourceMax, shield + 1);
+    const cycle = ENEMIES.puppeteer.ranged.windupTicks + ENEMIES.puppeteer.ranged.recoveryTicks;
+    if (t >= ENEMIES.puppeteer.ranged.windupTicks && (t - ENEMIES.puppeteer.ranged.windupTicks) % cycle === 0) { let d = ENEMIES.puppeteer.ranged.damage; const a = Math.min(shield, d); shield -= a; d -= a; hp -= d; rest = 0; if (hp <= 0) dead = t; }
+    rest++;
+  }
+  ok('И-4', CLASSES.warrior.resourceMax === 50 && sec(CLASSES.warrior.resourceMax * SHIELD_OF_POWER.regenIntervalTicks) === 5 && sec(SHIELD_OF_POWER.regenDelayTicks) === 2 && sec(ENEMIES.puppeteer.ranged.windupTicks + ENEMIES.puppeteer.ranged.recoveryTicks) > sec(SHIELD_OF_POWER.regenDelayTicks), `Щит Сил 50: +1 за ${SHIELD_OF_POWER.regenIntervalTicks} тиков — полный за ${sec(CLASSES.warrior.resourceMax * SHIELD_OF_POWER.regenIntervalTicks).toFixed(1)} с после ${sec(SHIELD_OF_POWER.regenDelayTicks).toFixed(1)} с без урона; под ударами Кукловода (цикл ${sec(ENEMIES.puppeteer.ranged.windupTicks + ENEMIES.puppeteer.ranged.recoveryTicks).toFixed(1)} с) Воин Ордена держит ${sec(dead).toFixed(1)} с, без Щита — 16,8 с`);
+}ok('И-5', ADRENALINE.cost === 3 && near(ADRENALINE.killRadiusCells * SCALE.cellMeters, 5) && CLASSES.assault.resourceMax === 6 && CLASSES.assault.resourceMax / ADRENALINE.cost === 2 && CLASSES.assault.resourceMax <= 9 && sec(ADRENALINE.durationTicks) === 4 && near(COMBAT.adrenalineRateNum / COMBAT.adrenalineRateDen, 4 / 3),
+  `Адреналин: килл ≤ ${ADRENALINE.killRadiusCells} кл (${ADRENALINE.killRadiusCells * SCALE.cellMeters} м, канон 5 м) → 1 заряд; ${ADRENALINE.cost} заряда → всплеск ${sec(ADRENALINE.durationTicks)} с (темп ×${(COMBAT.adrenalineRateNum / COMBAT.adrenalineRateDen).toFixed(2)}); максимум ${CLASSES.assault.resourceMax} ≤ канонных 9 = 2 всплеска`);
+const adr = Object.fromEntries(Object.entries(WEAPONS).map(([k, w]) => [k, Math.max(2, Math.round(w.cooldownTicks * COMBAT.adrenalineRateDen / COMBAT.adrenalineRateNum))]));
+ok('И-5b', Object.entries(WEAPONS).every(([k, w]) => adr[k] < w.cooldownTicks), `кулдаун на Адреналине (round(cd × 3/4), мин. 2): ${Object.entries(adr).map(([k, v]) => `${k} ${WEAPONS[k].cooldownTicks}→${v}`).join('; ')}`);
+ok('И-6', CLASSES.templar.resourceMax === 100 && sec(CLASSES.templar.resourceMax * AURA.drainIntervalTicks) === 20 && sec(CLASSES.templar.resourceMax * AURA.regenIntervalTicks) === 25 && AURA.radiusCells === 4, `Аура: 1 ед. за ${AURA.drainIntervalTicks} тиков — ${sec(CLASSES.templar.resourceMax * AURA.drainIntervalTicks)} с активна; 1 ед. за ${AURA.regenIntervalTicks} тиков — ${sec(CLASSES.templar.resourceMax * AURA.regenIntervalTicks)} с до полного; радиус ${AURA.radiusCells} кл (${AURA.radiusCells * SCALE.cellMeters} м)`);ok('И-7', CLASSES.medic.resourceMax * INJECTORS.heal === 90 && sec(INJECTORS.heal * INJECTORS.healIntervalTicks) === 1 && sec(INJECTORS.cooldownTicks) === 20 && PICKUPS.medkit.heal + INJECTORS.medkitBonus === 40, `Инъекторы: ${CLASSES.medic.resourceMax} × ${INJECTORS.heal} = ${CLASSES.medic.resourceMax * INJECTORS.heal} HP за Рейд (1 HP за ${INJECTORS.healIntervalTicks} тика — ввод ${sec(INJECTORS.heal * INJECTORS.healIntervalTicks)} с), кулдаун ${sec(INJECTORS.cooldownTicks)} с; аптечка Медика +${PICKUPS.medkit.heal + INJECTORS.medkitBonus}`);ok('И-8', CLASSES.engineer.resourceMax === 3 && sec(ENGINEER_DEVICE.durationTicks) === 20, `Устройства: ${CLASSES.engineer.resourceMax} силовых поля (канон: 3 устройства), каждое ${sec(ENGINEER_DEVICE.durationTicks)} с / ${ENGINEER_DEVICE.absorbMax} атак`);
+
+ok('И-10', SCOUT.detectionPct === 50 && ENEMIES.raider.sightRangeCells * SCOUT.detectionPct / 100 === 6 && SCOUT.darkFarCells > 18, `Разведчик: враги замечают с ${ENEMIES.raider.sightRangeCells * SCOUT.detectionPct / 100} кл вместо ${ENEMIES.raider.sightRangeCells} (маскировочный костюм); dark-far ${SCOUT.darkFarCells} кл против нормы 18 (DESIGN §2.7)`);
+ok('И-9', Object.values(CLASS_LOADOUT).every((l) => l.weapons.includes('judge') && l.weapons.filter((w) => WEAPONS[w].slot === 1).length === 1) && !Object.values(CLASS_LOADOUT).some((l) => l.weapons.includes('knife') && l.weapons.includes('phase-sword')) && Object.entries(CLASS_LOADOUT).filter(([k, l]) => l.perseus).map(([k]) => k).join() === 'operator',
+  `стартовая экипировка: ${names.map((k) => `${k}: ${CLASS_LOADOUT[k].weapons.join('+')}${CLASS_LOADOUT[k].perseus ? '+Персей' : ''}${Object.entries(CLASS_LOADOUT[k].reserve).map(([a, n]) => ` (${a} ${n})`).join('')}`).join('; ')} — «Судья» у всех, слот 1 один, «Персей» только у Оператора`);
+ok('И-9b', ['light', 'shells', 'rifle', 'heavy'].every((a) => Object.values(CLASS_LOADOUT).every((l) => (l.reserve[a] ?? 0) <= AMMO[a].maxReserve)), 'стартовые запасы не превышают капов');
+
+console.log('\n== О. Арсенал ==');
+const { raider: R, puppet: PU, soldier: S, puppeteer: B } = ENEMIES;
+const guns = Object.fromEntries(Object.entries(WEAPONS).filter(([, w]) => w.fireMode !== 'melee'));
+const ttkStr = (w, e) => { const r = ttk(w, e); return `${r.n}/${sec(r.t).toFixed(2)}с`; };
+const J = WEAPONS.judge, K = WEAPONS.shkval, M = WEAPONS.marseleza, V = WEAPONS.persival, RH = WEAPONS.rukh, L = WEAPONS.suleiman;
+const jr = ttk(J, R);
+ok('О-1', jr.n === 3 && sec(jr.t) <= 0.8, `рейдер: «Судья» ${ttkStr(J, R)} (крит: ${(() => { const c = J.damage * COMBAT.critMult; return c + J.damage >= R.hp ? '2 при критe во 2-м выстреле' : '—'; })()}); «Шквал» ${ttkStr(K, R)}; «Персиваль» ${ttkStr(V, R)}; «Марсельеза» ${ttkStr(M, R)}; «Сулейман» ${ttkStr(L, R)}; нож ${ttkStr(WEAPONS.knife, R)}`);
+ok('О-2', ttk(J, PU).n <= 2 && ttk(M, PU).n === 1 && ttk(L, PU).n === 1 && ttk(V, PU).n <= 2, `кукла: «Судья» ${ttkStr(J, PU)}; «Шквал» ${ttkStr(K, PU)}; «Персиваль» ${ttkStr(V, PU)}; «Марсельеза» ${ttkStr(M, PU)}; «Сулейман» ${ttkStr(L, PU)}`);
+ok('О-3', ttk(J, S).n === 5 && ttk(V, S).n === 4 && ttk(K, S).n === 14 && ttk(M, S).n === 2 && ttk(L, S).n === 2, `солдат (броня ${S.armor}): «Судья» ${ttkStr(J, S)}; «Шквал» ${ttkStr(K, S)}; «Персиваль» ${ttkStr(V, S)}; «Птица Рух» ${ttkStr(RH, S)}; «Марсельеза» ${ttkStr(M, S)}; «Сулейман» ${ttkStr(L, S)}`);
+const sus = Object.fromEntries(Object.entries(WEAPONS).map(([k, w]) => [k, sustained(w, 60)]));
+ok('О-4', sus.judge < sus.shkval && sus.shkval < sus.persival && sus.persival < sus.suleiman && L.damage >= 2 * V.damage * 0.9 && ttk(L, S).n * 2 <= ttk(V, S).n && ttk(L, S).t < ttk(V, S).t,
+  `sustained DPS (все попадания, 60 с): ${Object.entries(sus).map(([k, v]) => `${k} ${v.toFixed(1)}`).join(', ')}`);
+ok('О-4b', eff(J.damage, J.piercing, S.armor) === J.damage && eff(V.damage, V.piercing, S.armor) < V.damage && eff(K.damage, K.piercing, S.armor) < K.damage, `пробитие (канон): «Судья» (2) не теряет урона по солдату (${eff(J.damage, J.piercing, S.armor)}), «Персиваль» (1) — ${eff(V.damage, V.piercing, S.armor)}, «Шквал» (0) — ${eff(K.damage, K.piercing, S.armor)}`);
+const p8 = (w) => hitP(R.hitRadius, 8, w.spreadDeg);
+const pelletsAt = (d) => M.pellets * Math.min(1, Math.asin(Math.min(1, R.hitRadius / d)) / (M.spreadDeg * rad));
+ok('О-5', p8(V) >= 0.95 && p8(K) >= 0.45 && p8(K) <= 0.6 && pelletsAt(4) >= 4 && pelletsAt(8) <= 3 && eff(M.damage, M.piercing, R.armor) * pelletsAt(4) >= R.hp && eff(M.damage, M.piercing, R.armor) * pelletsAt(8) < R.hp,
+  `P(попадание) на 8 кл: «Персиваль» ${p8(V).toFixed(2)}, «Шквал» ${p8(K).toFixed(2)}, «Птица Рух» ${p8(RH).toFixed(2)}, «Сулейман» ${p8(L).toFixed(2)}; «Марсельеза»: дробин попадает на 4 кл ${pelletsAt(4).toFixed(1)} (${(eff(M.damage, M.piercing, R.armor) * pelletsAt(4)).toFixed(0)} урона, рейдер ${R.hp} — 1 выстрел), на 8 кл ${pelletsAt(8).toFixed(1)} (${(eff(M.damage, M.piercing, R.armor) * pelletsAt(8)).toFixed(0)} — 2 выстрела)`);
+const canonMag = { judge: 5, shkval: 50, marseleza: 10, persival: 36, rukh: 33, suleiman: 30 };
+ok('О-6', Object.entries(canonMag).every(([k, m]) => WEAPONS[k].magazine === m) && PERSEUS_SCHEMES.bolt.magazine === 3, `обоймы = канон: ${Object.entries(canonMag).map(([k, m]) => `${k} ${WEAPONS[k].magazine}`).join(', ')}; «Персей»/«Болт» ${PERSEUS_SCHEMES.bolt.magazine}`);
+ok('О-6b', AMMO.light.maxReserve === 3 * WEAPONS.shkval.magazine && AMMO.shells.maxReserve === 3 * WEAPONS.marseleza.magazine && AMMO.rifle.maxReserve === 3 * WEAPONS.persival.magazine && AMMO.heavy.maxReserve === 2 * WEAPONS.suleiman.magazine && AMMO.pistol.maxReserve === null && AMMO.plasma.maxReserve === null, `капы запаса: лёгкие ${AMMO.light.maxReserve} (3 обоймы «Шквала»), дробь ${AMMO.shells.maxReserve} (3 × «Марсельеза»), винтовочные ${AMMO.rifle.maxReserve} (3 × «Персиваль»), тяжёлые ${AMMO.heavy.maxReserve} (2 × «Сулейман»); «Судья» и «Персей» — бесконечны`);
+ok('О-7', sec(COMBAT.weaponSwitchTicks) === 0.3 && sec(COMBAT.weaponSwitchPistolTicks) === 0.15, `смена ствола ${sec(COMBAT.weaponSwitchTicks)} с, к «Судье» ${sec(COMBAT.weaponSwitchPistolTicks)} с`);
+const canonRange = { judge: 50, shkval: 50, marseleza: 30, persival: 100, rukh: 100, suleiman: 120 };
+ok('О-7b', Object.entries(canonRange).every(([k, m]) => WEAPONS[k].rangeCells * SCALE.cellMeters === m), `дальности = канон: ${Object.entries(canonRange).map(([k, m]) => `${k} ${WEAPONS[k].rangeCells} кл = ${m} м`).join('; ')}`);
+// гранулярность прицела при повороте клавишами: шаг за тик
+const turnStep = PLAYER.turnSpeedRadPerSec / TICKS_PER_SEC / rad;
+const reachable = (d) => Math.min(1, 2 * Math.asin(Math.min(1, R.hitRadius / d)) / rad / turnStep);
+console.log(`  инфо   шаг прицела клавиатурным поворотом ${turnStep.toFixed(2)}°/тик (TURN_SPEED ${(PLAYER.turnSpeedRadPerSec / rad).toFixed(0)}°/с): доля позиций цели, достижимых прицелом — 6 кл ${(reachable(6) * 100).toFixed(0)} %, 8 кл ${(reachable(8) * 100).toFixed(0)} %, 12 кл ${(reachable(12) * 100).toFixed(0)} %, 15 кл ${(reachable(15) * 100).toFixed(0)} % (без mouse-look)`);
+ok('О-7c', WEAPONS.knife.noiseRadiusCells === 0 && WEAPONS['phase-sword'].noiseRadiusCells === 0 && Object.values(guns).every((w) => w.noiseRadiusCells > 0), 'ближний бой бесшумный (канон «Скрытное»), выстрел слышен');
+
+console.log('\n== П. Персей ==');
+ok('П-1', near(PERSEUS_SCHEMES.bolt.damage[0] / J.damage, 65 / 13) && Math.abs(PERSEUS_SCHEMES.bolt.damage[0] / J.damage - 43.5 / 8.5) / (43.5 / 8.5) < 0.03 && PERSEUS.piercing === 15, `«Болт» ${PERSEUS_SCHEMES.bolt.damage[0]} = ×${(PERSEUS_SCHEMES.bolt.damage[0] / J.damage).toFixed(2)} «Судьи» (канон 43,5/8,5 = 5,12); пробитие ${PERSEUS.piercing}`);
+function heatSim(s, seconds, HI, LO) {
+  let t = 0, heat = 0, cd = 0, mag = s.magazine, rel = 0, rest = 1e9, dmg = 0, fired = 0, fails = 0, resting = false, failed = false;
+  while (t < seconds * TICKS_PER_SEC) {
+    if (rest >= PERSEUS.coolDelayTicks && (rest - PERSEUS.coolDelayTicks) % PERSEUS.coolIntervalTicks === 0) heat = Math.max(0, heat - PERSEUS.coolUnits);
+    if (failed && heat < PERSEUS.heatReleaseUnits) failed = false;
+    if (resting && heat <= LO) resting = false;
+    const ready = cd <= 0 && rel <= 0 && !failed && !resting;
+    if (ready && mag <= 0) { rel = s.reloadTicks; mag = s.magazine; }
+    if (ready && rel <= 0) {
+      heat += s.heatUnits; dmg += s.damage[0]; fired++; cd = s.cooldownTicks; mag--; rest = 0;
+      if (heat >= PERSEUS.heatMaxUnits) { fails++; failed = true; resting = true; }
+      else if (heat + s.heatUnits > HI) resting = true;
+    }
+    if (cd > 0) cd--; if (rel > 0) { rel--; rest = 0; } rest++; t++;
+  }
+  return { dps: dmg / seconds, fired, fails };
+}
+function autoFire(s) { // непрерывная стрельба с автоматическими перезарядками: на каком выстреле Отказ
+  let t = 0, heat = 0, cd = 0, mag = s.magazine, rel = 0, rest = 1e9, fired = 0;
+  while (t < 600 * TICKS_PER_SEC) {
+    if (rest >= PERSEUS.coolDelayTicks && (rest - PERSEUS.coolDelayTicks) % PERSEUS.coolIntervalTicks === 0) heat = Math.max(0, heat - PERSEUS.coolUnits);
+    const ready = cd <= 0 && rel <= 0;
+    if (ready && mag <= 0) { rel = s.reloadTicks; mag = s.magazine; }
+    if (ready && rel <= 0) {
+      heat += s.heatUnits; fired++; rest = 0;
+      if (heat >= PERSEUS.heatMaxUnits) return { safe: fired - 1, at: sec(t) };
+      cd = s.cooldownTicks; mag--;
+    }
+    if (cd > 0) cd--; if (rel > 0) { rel--; rest = 0; } rest++; t++;
+  }
+  return { safe: Infinity, at: Infinity };
+}
+const af = Object.fromEntries(Object.entries(PERSEUS_SCHEMES).map(([k, s]) => [k, autoFire(s)]));
+ok('П-2', af.stream.safe === 39 && af.arc.safe === 8 && af.bolt.safe === 4 && af.ball.safe === 2, `безопасных выстрелов при непрерывной стрельбе (Отказ на следующем): ${Object.entries(af).map(([k, v]) => `${k} ${v.safe} (Отказ на ${v.safe + 1}-м, через ${v.at.toFixed(1)} с)`).join('; ')}; «Болт»: Отказ на 5-м = каноническое матожидание ~5 выстрелов`);
+const coolEvents = Math.ceil((PERSEUS.heatMaxUnits - PERSEUS.heatReleaseUnits + 1) / PERSEUS.coolUnits); // шагов охлаждения до снятия Отказа
+const failSec = sec(PERSEUS.coolDelayTicks + coolEvents * PERSEUS.coolIntervalTicks);
+ok('П-3', failSec <= 3, `Отказ: ${failSec.toFixed(2)} с (покой ${sec(PERSEUS.coolDelayTicks).toFixed(1)} с + ${coolEvents} шагов охлаждения по ${PERSEUS.coolUnits} ед. раз в ${PERSEUS.coolIntervalTicks} тика — до < 15 %)`);
+const s80 = Object.fromEntries(Object.entries(PERSEUS_SCHEMES).map(([k, s]) => [k, heatSim(s, 120, 160, 40)]));
+ok('П-4', s80.stream.dps >= 50 && s80.arc.dps >= 35 && s80.bolt.dps >= 40 && s80.ball.dps >= 40 && s80.stream.dps < sus.persival, `устойчивый DPS (политика 80/20, 120 с): ${Object.entries(s80).map(([k, v]) => `${k} ${v.dps.toFixed(1)} (отказов ${v.fails})`).join('; ')}; «Дуга» ×3 цели ≈ ${(s80.arc.dps * 78 / 36).toFixed(0)}, «Шар» ×3 ≈ ${(s80.ball.dps * 242 / 110).toFixed(0)}; «Персиваль» ${sus.persival.toFixed(1)}`);
+ok('П-5', sec(PERSEUS.schemeSwitchTicks) === 1, `пересборка Схемы ${sec(PERSEUS.schemeSwitchTicks)} с`);
+ok('П-6', PERSEUS.failSelfDamage === 25 && PERSEUS.failSelfDamage < Math.min(...names.map((k) => CLASSES[k].maxHp)), `урон себе ${PERSEUS.failSelfDamage} (< min maxHp ${Math.min(...names.map((k) => CLASSES[k].maxHp))}); не смертелен по правилу (HP ≥ 1)`);
+ok('П-7', PERSEUS.heatMaxUnits === 200 && near(PERSEUS.heatMaxUnits / 20, 10) && near(PERSEUS_SCHEMES.bolt.heatUnits / 10, 4) && Math.abs(43.5 / 10 - 4.35) < 0.01, `шкала: ${PERSEUS.heatMaxUnits} единиц = 20 очков канона (1 очко = 10 единиц = 5 %); «Болт» = ${PERSEUS_SCHEMES.bolt.heatUnits / 10} очка (канон 4,35 за выстрел 6d10+10)`);
+console.log('\n== В. Враги ==');
+function ttd(hp, first, cycle, n) { return n <= 0 ? Infinity : sec(first) + (n - 1) * sec(cycle); }
+const rows = names.map((k) => {
+  const c = CLASSES[k]; const net = (d) => Math.max(1, Math.floor(d * (100 - c.armorPct) / 100));
+  const rm = ttd(c.maxHp, R.melee.windupTicks, R.melee.windupTicks + R.melee.recoveryTicks, Math.ceil(c.maxHp / net(R.melee.damage)));
+  const ps = ttd(c.maxHp, PU.melee.windupTicks, PU.melee.windupTicks + PU.melee.recoveryTicks, Math.ceil(c.maxHp / net(PU.melee.damage)));
+  const per = S.ranged.damage * S.ranged.burst * hitP(PLAYER.hitRadius, 8, S.ranged.spreadDeg);
+  const so = ttd(c.maxHp, S.ranged.windupTicks, S.ranged.windupTicks + S.ranged.recoveryTicks, Math.ceil(c.maxHp / net(per)));
+  const bo = ttd(c.maxHp, B.ranged.windupTicks, B.ranged.windupTicks + B.ranged.recoveryTicks, Math.ceil(c.maxHp / B.ranged.damage));
+  return { k, rm, ps, so, bo };
+});
+ok('В-1', rows.every((r) => r.rm >= 6 && r.ps >= 9 && r.so >= 12 && r.bo >= 10) && sec(B.ranged.windupTicks + (Math.ceil((CLASSES.warrior.maxHp + CLASSES.warrior.resourceMax) / B.ranged.damage) - 1) * (B.ranged.windupTicks + B.ranged.recoveryTicks)) === 26.4, `время до смерти (стоит, без лечения и без ресурса класса): ${rows.map((r) => `${r.k}: рейдер(бб) ${r.rm.toFixed(1)}, кукла ${r.ps.toFixed(1)}, солдат(8 кл) ${r.so.toFixed(1)}, Кукловод ${r.bo.toFixed(1)}`).join(' | ')}`);
+const pack = (k, n) => { const c = CLASSES[k]; const need = Math.ceil(c.maxHp / Math.max(1, Math.floor(PU.melee.damage * (100 - c.armorPct) / 100))); return sec(PU.melee.windupTicks + (Math.ceil(need / n) - 1) * (PU.melee.windupTicks + PU.melee.recoveryTicks)); };
+ok('В-2', Math.min(...names.map((k) => pack(k, PUPPETEER.maxActivePuppets))) >= 2.5 && (ttk(K, PU).n - 1) * K.cooldownTicks <= 18, `стая ${PUPPETEER.maxActivePuppets} кукол: TTD ${names.map((k) => `${k} ${pack(k, 4).toFixed(1)}с`).join(', ')}; кукла с «Шквала» — ${ttk(K, PU).n} пули за ${sec((ttk(K, PU).n - 1) * K.cooldownTicks).toFixed(2)} с`);
+ok('В-4', ENEMIES.puppet.speedPerSec > ENEMIES.raider.speedPerSec && ENEMIES.soldier.speedPerSec < ENEMIES.raider.speedPerSec && ENEMIES.puppeteer.speedPerSec < ENEMIES.soldier.speedPerSec, `скорости: кукла ${ENEMIES.puppet.speedPerSec} > рейдер ${ENEMIES.raider.speedPerSec} > солдат ${ENEMIES.soldier.speedPerSec} > Кукловод ${ENEMIES.puppeteer.speedPerSec}`);
+// модель боя с Кукловодом (спека §6.2): волна 1 → волна 2 → босс 100→50 % при Щите 20 % → волна 3 → босс 50→0 % без Щита
+function bossFight(dpsRaw, pierced, uptime, waveSec) {
+  let t = 2 * waveSec(3);
+  const dr1 = pierced ? 0 : Math.min(PUPPETEER.shieldMaxPct, 2 * PUPPETEER.shieldPerPuppetPct);
+  t += B.hp * 0.5 / (dpsRaw * uptime * (100 - dr1) / 100);
+  t += waveSec(2);
+  t += B.hp * 0.5 / (dpsRaw * uptime);
+  return t;
+}
+const waveSec = (n) => n * 0.5 + 3.0; // подъём, сближение, огонь по куклам, возврат к Кукловоду
+const shieldMid = Math.min(PUPPETEER.shieldMaxPct, 2 * PUPPETEER.shieldPerPuppetPct);
+const fAvg = bossFight(sus.persival, false, 0.4, waveSec), fSkill = bossFight(sus.persival, false, 0.55, waveSec);
+const fP = bossFight(s80.stream.dps, true, 0.5, waveSec), fJ = bossFight(sus.judge, false, 0.6, waveSec);
+ok('В-3', fAvg >= 45 && fAvg <= 75 && fSkill >= 30 && fJ <= 120 && shieldMid === 20 && PUPPETEER.shieldPerPuppetPct * 5 >= PUPPETEER.shieldMaxPct,
+  `бой с Кукловодом (HP ${B.hp}): «Персиваль», время огня по цели 40 % — ${fAvg.toFixed(0)} с, 55 % — ${fSkill.toFixed(0)} с; «Персей»/«Поток» (без Щита рабов), 50 % — ${fP.toFixed(0)} с; один «Судья», 60 % — ${fJ.toFixed(0)} с; Щит рабов в фазе 100→50 % = ${shieldMid} % (2 живые куклы 3-й волны)`);
+ok('В-8', sec(COMBAT.hearingDelayTicks) === 0.5 && sec(COMBAT.enemySearchTicks) === 5, `тревога: реакция на выстрел через ${sec(COMBAT.hearingDelayTicks)} с, поиск после потери видимости ${sec(COMBAT.enemySearchTicks)} с; слух: «Судья» ${WEAPONS.judge.noiseRadiusCells} кл, «Марсельеза» ${WEAPONS.marseleza.noiseRadiusCells} кл, ближний бой 0`);
+ok('В-5', PUPPETEER.wavesAfterDeath === 0, 'после гибели Кукловода новых активаций кукол — 0');
+ok('В-6', PUPPETEER.diesWhenAllPuppetsDead === true && PUPPET_INSURANCE_COUNT === 2, `канон: все куклы мертвы → Кукловод умирает; «страхующих» кукол вне логова: ${PUPPET_INSURANCE_COUNT} (канон: 1–2)`);
+const waveSum = PUPPET_WAVES.reduce((s, w) => s + w.count, 0);
+ok('В-7', waveSum === 11 && PUPPET_WAVES.every((w) => w.count <= PUPPETEER.maxActivePuppets) && PUPPET_WAVES[PUPPET_WAVES.length - 1].count === 2, `волны: ${PUPPET_WAVES.map((w) => `${w.id} ${w.count}`).join(', ')} = ${waveSum}; каждая ≤ ${PUPPETEER.maxActivePuppets} одновременно активных`);
+
+console.log('\n== Э. Экономика ==');
+const mk = RAID_PLAN.reduce((s, w) => s + w.medkits, 0), cr = RAID_PLAN.reduce((s, w) => s + w.ammoCrates, 0);
+const tot = { raiders: RAID_PLAN.reduce((s, w) => s + w.raiders, 0), soldiers: RAID_PLAN.reduce((s, w) => s + w.soldiers, 0), puppets: RAID_PLAN.reduce((s, w) => s + w.puppets, 0) };
+const regularHp = tot.raiders * R.hp + tot.soldiers * S.hp + tot.puppets * PU.hp;
+ok('Э-1', PICKUPS.medkit.heal === 25 && mk === 8, `аптечка +${PICKUPS.medkit.heal}; всего ${mk} = ${mk * PICKUPS.medkit.heal} HP лечения (крылья: ${RAID_PLAN.filter((w) => w.medkits).map((w) => `${w.id} ${w.medkits}`).join(', ')})`);
+const carry = (w, extra = 0) => (w.magazine + Math.min(AMMO[w.ammo].maxReserve, AMMO[w.ammo].maxReserve)) * eff(w.damage, w.piercing, B.armor) * w.pellets;
+const need = (11 * PU.hp) / 0.6 + (B.hp / 0.9) / 0.9;
+const carried = carry(K) + carry(V) + carry(M);
+ok('Э-2', carried >= 1.5 * need, `переносимый запас на входе в логово (Шквал + Персиваль + Марсельеза, с капами, по броне Кукловода): ${carried} урона; потребность (11 кукол при 60 % попаданий + Кукловод при 90 %: силуэт 0,45 кл) ${need.toFixed(0)}; с секретом («Сулейман») +${carry(L)}; ящиков на Рейде ${cr}`);
+const judgeFire = (regularHp + B.hp / 0.9) / (sus.judge * 0.85);
+ok('Э-3', judgeFire <= 300, `одним «Судьёй»: чистое время огня по всему Рейду ${judgeFire.toFixed(0)} с (≤ 300 с) при 85 % попаданий; рядовых HP ${regularHp}`);
+ok('Э-4', Object.values(AMMO).every((a) => a.maxReserve === null || a.maxReserve <= 150) && `/150`.length * 6 <= 36, `капы ≤ 150: резерв «/150» в строке подписки = 4 знака × 6 px = 24 px из 36 px лица ячейки «Патроны»`);
+const d0 = bfs(...P.spawn, 0), d1 = bfs(...P.spawn, 1), at = (d, p) => d[p[1] * W + p[0]] >= 0;
+ok('Э-5', at(d0, P.p1) && !at(d0, P.d1) && !at(d0, P.boss) && at(d1, P.p2) && !at(d1, P.boss) && at(full, P.boss) && at(full, P.evac) && PICKUPS.pass.tiers === 2,
+  `пропуск яруса 1 достижим без замков; склад и логово минуя замки — нет; пропуск яруса 2 — после замка 1; Кукловод — только после замка 2; Точка эвакуации достижима; ярусов ${PICKUPS.pass.tiers}`);
+ok('Э-6', RAID_SECRETS === 2 && (src.match(/id: '[a-z-]+', name:/g) || []).length === 2, `секретов ${RAID_SECRETS} (SPEC), в карте: ${(src.match(/id: '(depot|lair)-cache'/g) || []).length}`);
+const lairPuppets = RAID_PLAN.filter((w) => w.id === 'lair' || w.id === 'boss').reduce((s, w) => s + w.puppets, 0);
+ok('Э-7', tot.raiders === 10 && tot.soldiers === 6 && tot.puppets === 13 && tot.puppets - lairPuppets === PUPPET_INSURANCE_COUNT && lairPuppets === waveSum && RAID_PLAN.filter((w) => w.mandatory).reduce((s, w) => s + w.parSec, 0) === 440,
+  `состав: рейдеры ${tot.raiders}, солдаты ${tot.soldiers}, куклы ${tot.puppets} (${lairPuppets} в логове + ${PUPPET_INSURANCE_COUNT} страхующих), Кукловод 1; пар обязательного маршрута 440 с + опционально 100 с`);
+
+// Э-8: расстановка §8 в карте Рейда — состав по видам, клетки свободны, повторов
+// нет, слот «Сулеймана» зарезервирован. Предложения §7.2 content перенёс в карту,
+// поэтому сверяется САМА карта (raid-map.ts), а не список предложений.
+const raidSpawns = [...raidSrc.matchAll(/kind: '(raider|soldier|puppet|puppeteer|item)', x: ([0-9.]+), y: ([0-9.]+)/g)].map((m) => `${m[2]},${m[3]}`);
+const enemyCells = [...raidSrc.matchAll(/kind: '(raider|soldier|puppet|puppeteer)', x: ([0-9.]+), y: ([0-9.]+)/g)].map((m) => `${m[2]},${m[3]}`);
+const itemCells = [...raidSrc.matchAll(/kind: 'item', x: ([0-9.]+), y: ([0-9.]+)/g)].map((m) => `${m[1]},${m[2]}`);
+const problems = [];
+for (const k of raidSpawns) {
+  const [x, y] = k.split(',').map(Number);
+  if (!passable(Math.floor(x), Math.floor(y))) problems.push(`(${k}) — стена`);
+}
+const dupCells = raidSpawns.filter((k, i) => raidSpawns.indexOf(k) !== i);
+const byKind = {};
+for (const m of raidSrc.matchAll(/kind: '(raider|soldier|puppet|puppeteer)'/g)) byKind[m[1]] = (byKind[m[1]] ?? 0) + 1;
+const mapEnemies = enemyCells.length;
+const mapTot = { raiders: byKind.raider ?? 0, soldiers: byKind.soldier ?? 0, puppets: byKind.puppet ?? 0 };
+const suleimanSlot = itemCells.includes('26.5,4.5');
+ok('Э-8', problems.length === 0 && dupCells.length === 0 && mapEnemies === 30 && mapTot.raiders === tot.raiders && mapTot.soldiers === tot.soldiers && mapTot.puppets === tot.puppets && suleimanSlot,
+  `врагов в карте ${mapEnemies} (29 рядовых и Кукловод): рейдеры ${mapTot.raiders} (план ${tot.raiders}), солдаты ${mapTot.soldiers} (${tot.soldiers}), куклы ${mapTot.puppets} (${tot.puppets}); «Сулейман» — на месте ящика (26,5; 4,5)${suleimanSlot ? ' — слот есть' : ' — СЛОТА НЕТ'} (стволы ставит content, в карте пока временные ящики); все клетки свободны, повторов нет${problems.length ? '; ПРОБЛЕМЫ: ' + problems.join('; ') : ''}${dupCells.length ? '; ПОВТОРЫ: ' + dupCells.join(', ') : ''}`);
+
+console.log(`\nBALANCE CHECK: ${fails === 0 ? 'PASS' : 'FAIL'} (${oks} ok, ${fails} failed)`);
+process.exit(fails === 0 ? 0 : 1);

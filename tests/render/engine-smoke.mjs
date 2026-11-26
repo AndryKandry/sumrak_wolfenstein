@@ -14,6 +14,13 @@
  *  - кадр: текстурные колонки, затемнение, пол/потолок, отсутствие «рыбьего глаза»;
  *  - спрайты: ориентация (право в мире = право на экране), сортировка по глубине
  *    (не по прямой дистанции), обрезка о z-буфер, прозрачность;
+ *  - ISO: изотропия проекции — квадрат клетки на экране, верх дальней стены не
+ *    чёрная строка (SUMWOLF-27/28);
+ *  - FB: светящиеся текселы — без затемнения по дистанции и без боковой тени,
+ *    у того же токена без маски затемнение остаётся (SUMWOLF-21);
+ *  - STB: негодный id ячейки/спрайта — заглушка-ошибка; плохие текстуры и
+ *    параметры затемнения — исключения; стиль наружу отдаётся замороженным
+ *    (SUMWOLF-28);
  *  - устойчивость, детерминизм, скорость.
  * Кадры для визуальной проверки складываются в tmp/engine-smoke/*.png.
  */
@@ -98,6 +105,10 @@ const {
 } = engine;
 /** Длина плоскости камеры (tan(FOV/2)) — как в движке. */
 const PLANE = Math.tan(((engine.FOV_DEG * Math.PI) / 180) / 2);
+/** Фокус проекции (DESIGN.md §11.5, ADR-0005 п. 4): W / (2·PLANE) — один на обеих осях; на кадре 320 ≈ 246.4. */
+const FOCAL = W / (2 * PLANE);
+/** Высота глаз над полом, px: половина высоты стены с дистанции 1 (≈ 123.2). */
+const EYE = FOCAL / 2;
 /** Стиль и заглушка-ошибка приходят извне (ADR-0004): тест задаёт их сам, как точка сборки. */
 const STYLE = { floor: 0x241f2a, ceiling: 0x141217, darkNear: 1, darkFar: 18, darkLevels: 16, darkSideFactor: 0.72 };
 const MISSING_TEXTURE = engine.createTexture(64, 64, () => 0xe74c3c);
@@ -619,7 +630,7 @@ const cameraX = (col) => (2 * (col + 0.5)) / W - 1;
 function expectedWallPixel(map, texture, col, row) {
   const cx = cameraX(col);
   const h = cast(map, cam.x, cam.y, cam.dirX + cam.planeX * cx, cam.dirY + cam.planeY * cx);
-  const lineHeight = H / h.dist;
+  const lineHeight = FOCAL / h.dist;
   const top = H / 2 - lineHeight / 2;
   const texX = Math.min(63, Math.floor(h.along * 64));
   const texY = Math.min(63, Math.floor((row - top) * (64 / lineHeight)));
@@ -712,13 +723,13 @@ function backdrop() {
   let flatEdges = true;
   let brokeAt = -1;
   for (let col = 0; col < W; col++) {
-    if (px(col, 70) !== bg[70] || px(col, 71) === bg[71] || px(col, 128) === bg[128] || px(col, 129) !== bg[129]) {
+    if (px(col, 63) !== bg[63] || px(col, 64) === bg[64] || px(col, 135) === bg[135] || px(col, 136) !== bg[136]) {
       flatEdges = false;
       brokeAt = col;
       break;
     }
   }
-  isTrue('C5 верх и низ стены — ровные строки 71 и 128 во всех столбцах (без «рыбьего глаза»)', flatEdges, brokeAt >= 0 ? `сбой в столбце ${brokeAt}` : '');
+  isTrue('C5 верх и низ стены — ровные строки 64 и 135 во всех столбцах (без «рыбьего глаза»)', flatEdges, brokeAt >= 0 ? `сбой в столбце ${brokeAt}` : '');
 }
 {
   const bg = backdrop();
@@ -730,7 +741,7 @@ function backdrop() {
     lum(pixelToRgb(bg[0])) < lum(pixelToRgb(bg[199])) && lum(pixelToRgb(bg[80])) < lum(pixelToRgb(bg[119])),
     `потолок ${hex(pixelToRgb(bg[0]))} / пол ${hex(pixelToRgb(bg[199]))}`,
   );
-  equal('C6 пол вплотную (строка 199): цвет стиля × затемнение строки', bg[199], shadePixel(toPixel(rc.style.floor), rc.shading.factor(100 / 99.5)));
+  equal('C6 пол вплотную (строка 199): цвет стиля × затемнение строки', bg[199], shadePixel(toPixel(rc.style.floor), rc.shading.factor(EYE / 99.5)));
 }
 {
   // Камера ровно на границе ячеек: западная стена на нулевой дистанции.
@@ -803,19 +814,19 @@ function bounds(color) {
   rc.render(frame, MAP_B, cam, [sprite(tex.SPRITE_MARKER, 5.5, 3.5)]);
   const b = bounds(MARK2);
   equal('S1 маркер 1×1 с дистанции 2: столбцы 98..221 (ширина 124 px)', `${b.minX}..${b.maxX}`, '98..221');
-  equal('S1 …строки 50..149 (высота 100 px = 200 / 2)', `${b.minY}..${b.maxY}`, '50..149');
-  equal('S1 …число пикселей 124×100', b.count, 124 * 100);
-  isTrue('S1 соседние пиксели снаружи — не маркер', px(97, 100) !== MARK2 && px(222, 100) !== MARK2 && px(160, 49) !== MARK2 && px(160, 150) !== MARK2);
+  equal('S1 …строки 39..161 (высота 123 px = focal / 2)', `${b.minY}..${b.maxY}`, '39..161');
+  equal('S1 …число пикселей 124×123', b.count, 124 * 123);
+  isTrue('S1 соседние пиксели снаружи — не маркер', px(97, 100) !== MARK2 && px(222, 100) !== MARK2 && px(160, 38) !== MARK2 && px(160, 162) !== MARK2);
   equal('S1 центр кадра — белый × 239/256 (ступень 14: дистанция 2)', hex(rgb(CENTER, 100)), hex(0xeeeeee));
 
   rc.render(frame, MAP_B, cam, [sprite(tex.SPRITE_MARKER, 5.5, 4.5)]); // юг = справа при взгляде на восток
   const right = bounds(MARK2);
   equal('S2 маркер к ЮГУ от взгляда: только правая половина', `${right.minX}..${right.maxX}`, '222..319');
-  equal('S2 …98 столбцов по 100 строк', right.count, 98 * 100);
+  equal('S2 …98 столбцов по 123 строк', right.count, 98 * 123);
   rc.render(frame, MAP_B, cam, [sprite(tex.SPRITE_MARKER, 5.5, 2.5)]); // север = слева
   const left = bounds(MARK2);
   equal('S2 маркер к СЕВЕРУ: только левая половина', `${left.minX}..${left.maxX}`, '0..97');
-  equal('S2 …98 столбцов по 100 строк — зеркально правому', left.count, 98 * 100);
+  equal('S2 …98 столбцов по 123 строк — зеркально правому', left.count, 98 * 123);
   rc.render(frame, MAP_B, cam, [sprite(tex.SPRITE_MARKER, 2.5, 3.5)]); // за спиной
   equal('S2 маркер за спиной не рисуется', bounds(MARK2).count, 0);
 }
@@ -861,7 +872,7 @@ function bounds(color) {
   cam.set(3.5, 3.5, 0);
   rc.render(frame, MAP_B, cam, [sprite(tex.SPRITE_MARKER, 5.5, 3.5, 1, 0.5, onFloor(0.5))]);
   const b = bounds(MARK2);
-  equal('S5 onFloor(0.5): низ на линии пола (строка 149)', b.maxY, 149);
+  equal('S5 onFloor(0.5): низ на линии пола (строка 161)', b.maxY, 161);
   equal('S5 onFloor(0.5): верх на уровне глаз (строка 100)', b.minY, 100);
 }
 {
@@ -1151,35 +1162,35 @@ console.log('\n== Viewport 3D-вида (V0–V8, ADR-0005) ==');
   drawScene(viewRc, viewFrame, { ...scene('open'), sprites: [] });
   const vrow = (r) => viewFrame.pixels[r * W];
   const vlum = (c) => ((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255);
-  const edge = viewRc.shading.factor(100 / (HORIZON - 0.5));
+  const edge = viewRc.shading.factor(EYE / (HORIZON - 0.5));
   equal('V4 горизонт — середина вида: строки 79 и 80 — чёрные и непрозрачные', `${hex(pixelToRgb(vrow(HORIZON - 1)))}/${hex(pixelToRgb(vrow(HORIZON)))}`, '0x000000/0x000000');
-  equal('V4 нижняя строка вида (159): пол × затемнение дистанции 100/79.5', vrow(VIEW_END - 1), shadePixel(toPixel(viewRc.style.floor), edge));
+  equal('V4 нижняя строка вида (159): пол × затемнение дистанции (focal/2)/79.5', vrow(VIEW_END - 1), shadePixel(toPixel(viewRc.style.floor), edge));
   equal('V4 верхняя строка вида (0): потолок × затемнение той же дистанции', vrow(VIEW_3D.y), shadePixel(toPixel(viewRc.style.ceiling), edge));
   isTrue('V4 пол ярче к нижнему краю: 159 > 121 > 90 (ступени затемнения)', vlum(pixelToRgb(vrow(159))) > vlum(pixelToRgb(vrow(121))) && vlum(pixelToRgb(vrow(121))) > vlum(pixelToRgb(vrow(90))));
   isTrue('V4 потолок темнее пола на симметричных строках (0/159, 60/99)', vlum(pixelToRgb(vrow(0))) < vlum(pixelToRgb(vrow(159))) && vlum(pixelToRgb(vrow(60))) < vlum(pixelToRgb(vrow(99))));
-  equal('V4 строка 100 — пол, а не чернота: прежний горизонт (100) вышел из вида', vrow(100), shadePixel(toPixel(viewRc.style.floor), viewRc.shading.factor(100 / (100.5 - HORIZON))));
+  equal('V4 строка 100 — пол, а не чернота: прежний горизонт (100) вышел из вида', vrow(100), shadePixel(toPixel(viewRc.style.floor), viewRc.shading.factor(EYE / (100.5 - HORIZON))));
 
   // ---------------------------------------------------------------- V5
   drawScene(viewRc, viewFrame, { ...scene('open'), sprites: [] });
   const bg = Array.from({ length: H }, (_, r) => viewFrame.pixels[r * W]); // фон без стен, по строкам вида
   drawScene(viewRc, viewFrame, { ...scene('mapb-marker'), sprites: [] });
-  // Стена с 3.5: 200 / 3.5 = 57.14 px, верх = 80 − 28.57 = 51.43 → строки 52..108
-  // (в полном кадре были 72..128).
+  // Стена с 3.5: focal / 3.5 = 70.39 px, верх = 80 − 35.2 = 44.8 → колонка занимает
+  // каждую задетую строку: 44..115 (в полном кадре 64..135).
   let bounds = true;
   let brokeAt = -1;
   for (let col = 0; col < W; col++) {
-    if (vpx(col, 50) !== bg[50] || vpx(col, 51) === bg[51] || vpx(col, 108) === bg[108] || vpx(col, 109) !== bg[109]) {
+    if (vpx(col, 43) !== bg[43] || vpx(col, 44) === bg[44] || vpx(col, 115) === bg[115] || vpx(col, 116) !== bg[116]) {
       bounds = false;
       brokeAt = col;
       break;
     }
   }
-  isTrue('V5 стена с 3.5: ровные края 51 и 108 во всех столбцах (в полном кадре 71 и 128)', bounds, brokeAt >= 0 ? `сбой в столбце ${brokeAt}` : '');
+  isTrue('V5 стена с 3.5: ровные края 44 и 115 во всех столбцах (в полном кадре 64 и 135)', bounds, brokeAt >= 0 ? `сбой в столбце ${brokeAt}` : '');
   let allSame = true;
   for (let col = 0; col < W; col++) if (Math.abs(viewRc.zBuffer[col] - 3.5) > 1e-6) allSame = false;
   isTrue('V5 …все 320 столбцов бьют в стену на одной дистанции 3.5 — лучи те же, что в полном кадре', allSame);
 
-  // Дверь с 2.0: колонка 100 px, верх = 30 → строки 30..129.
+  // Дверь с 2.0: колонка focal / 2 = 123.2 px, верх = 18.4 → строки 18..141.
   const doorScene = scene('corridor-door-0');
   drawScene(viewRc, viewFrame, { ...doorScene, sprites: [] });
   const doorTex = wallTex[tex.DOOR_TEXTURE];
@@ -1187,18 +1198,18 @@ console.log('\n== Viewport 3D-вида (V0–V8, ADR-0005) ==');
   const expected = (texture, col, r) => {
     const cx = (2 * (col + 0.5)) / W - 1;
     const h = cast(doorScene.world, 1.5, 1.5, 1, PLANE * cx); // взгляд на восток
-    const lineHeight = H / h.dist;
+    const lineHeight = FOCAL / h.dist;
     const top = HORIZON - lineHeight / 2;
     const texX = Math.min(63, Math.floor(h.along * 64));
-    const texY = Math.min(63, Math.floor((r - top) * (64 / lineHeight)));
+    const texY = Math.min(63, Math.max(0, Math.floor((r - top) * (64 / lineHeight)))); // верхняя частичная строка: движок берёт texPos | 0 → тексель 0
     return shadePixel(texture.pixels[texY * 64 + texX], viewRc.shading.wallFactor(h.dist, h.side));
   };
   equal('V5 закрытая дверь с 2.0: пиксель (160, 90) — тексель двери', vpx(160, 90), expected(doorTex, 160, 90));
-  equal('V5 …верх колонки (строка 30)', vpx(160, 30), expected(doorTex, 160, 30));
-  equal('V5 …низ колонки (строка 129)', vpx(160, 129), expected(doorTex, 160, 129));
+  equal('V5 …верх колонки (строка 18)', vpx(160, 18), expected(doorTex, 160, 18));
+  equal('V5 …низ колонки (строка 141)', vpx(160, 141), expected(doorTex, 160, 141));
   isTrue('V5 …и не тексель каменной стены', vpx(160, 90) !== expected(stoneTex, 160, 90));
-  equal('V5 над полотном (строка 29) — потолок', vpx(160, 29) === bg[29], true);
-  equal('V5 под полотном (строка 130) — пол', vpx(160, 130) === bg[130], true);
+  equal('V5 над полотном (строка 17) — потолок', vpx(160, 17) === bg[17], true);
+  equal('V5 под полотном (строка 142) — пол', vpx(160, 142) === bg[142], true);
 
   // ---------------------------------------------------------------- V6
   const isMarker = (v, depth) => v === shadePixel(toPixel(WHITE), viewRc.shading.factor(depth));
@@ -1225,13 +1236,13 @@ console.log('\n== Viewport 3D-вида (V0–V8, ADR-0005) ==');
   drawScene(viewRc, viewFrame, scene('mapb-marker'));
   let b = findPixels((v) => isMarker(v, 2));
   equal('V6 маркер 1×1 с дистанции 2: столбцы 98..221 (как в полном кадре)', `${b.minX}..${b.maxX}`, '98..221');
-  equal('V6 …строки 30..129: высота 100 px = 200 / 2 (в полном кадре 50..149)', `${b.minY}..${b.maxY}`, '30..129');
-  equal('V6 …число пикселей 124×100', b.count, 124 * 100);
+  equal('V6 …строки 19..141: высота 123 px = focal / 2 (в полном кадре 39..161)', `${b.minY}..${b.maxY}`, '19..141');
+  equal('V6 …число пикселей 124×123', b.count, 124 * 123);
 
   viewFrame.fill(SENTINEL);
   drawScene(viewRc, viewFrame, scene('mapb-near'));
   b = findPixels((v) => isMarker(v, 1));
-  equal('V6 маркер с дистанции 1 (200 px при виде 160): строки 0..159 — обрезан сверху и снизу', `${b.minY}..${b.maxY}`, '0..159');
+  equal('V6 маркер с дистанции 1 (246 px при виде 160): строки 0..159 — обрезан сверху и снизу', `${b.minY}..${b.maxY}`, '0..159');
   isTrue('V6 …заполняет вид до краёв: 160 строк в столбце 160', Array.from({ length: VIEW_END }, (_, r) => vpx(160, r)).every((v) => isMarker(v, 1)));
   equal('V6 …под видом метка цела: низ не протёк в статусбар', untouchedOutside(viewFrame, VIEW_3D), 0);
 
@@ -1239,14 +1250,14 @@ console.log('\n== Viewport 3D-вида (V0–V8, ADR-0005) ==');
   drawScene(viewRc, viewFrame, scene('mapb-tall-wide'));
   const stub2 = shadePixel(toPixel(0xe74c3c), viewRc.shading.factor(2));
   b = findPixels((v) => v === stub2);
-  equal('V6 спрайт 4×3 с дистанции 2 (493×300 px): столбцы / строки', `${b.minX}..${b.maxX} / ${b.minY}..${b.maxY}`, '0..319 / 0..159');
+  equal('V6 спрайт 4×3 с дистанции 2 (493×370 px): столбцы / строки', `${b.minX}..${b.maxX} / ${b.minY}..${b.maxY}`, '0..319 / 0..159');
   equal('V6 …число пикселей ровно площадь вида', b.count, W * VIEW_END);
   equal('V6 …вне вида метка', untouchedOutside(viewFrame, VIEW_3D), 0);
 
   viewFrame.fill(SENTINEL);
   drawScene(viewRc, viewFrame, { ...scene('mapb-marker'), sprites: [sp(tex.SPRITE_MARKER, 5.5, 3.5, 1, 0.5, onFloor(0.5))] });
   b = findPixels((v) => isMarker(v, 2));
-  equal('V6 onFloor(0.5) с дистанции 2: верх на уровне глаз (80), низ на линии пола (129)', `${b.minY}..${b.maxY}`, '80..129');
+  equal('V6 onFloor(0.5) с дистанции 2: верх на уровне глаз (80), низ на линии пола (141)', `${b.minY}..${b.maxY}`, '80..141');
 
   // Асимметричная текстура при обрезке: тексель считается от НЕобрезанного верха.
   // Враг 0.7×2 на уровне глаз с дистанции 2: 200 px, верх = −20 → обрезан верхом вида.
@@ -1317,6 +1328,265 @@ console.log('\n== Viewport 3D-вида (V0–V8, ADR-0005) ==');
   for (let i = 0; i < frames; i++) drawScene(viewRc, viewFrame, scene('stub-spawn'));
   viewMs = (performance.now() - t0) / frames;
   isTrue('V8 скорость: вид 320×160 + 16 спрайтов < 8 мс/кадр', viewMs < 8, `вид ${viewMs.toFixed(3)} мс/кадр, полный кадр ${baseMs.toFixed(3)} мс/кадр`);
+}
+
+// ============================================================================
+console.log('\n== ISO. Изотропия проекции (SUMWOLF-27, SUMWOLF-28) ==');
+// Один фокус на обеих осях (DESIGN §11.5, ADR-0005 п. 4): клетка на экране
+// квадратная — грань 1×1 с 2 клеток занимает столько же строк, сколько столбцов,
+// включая частичные крайние. Горизонт полного кадра — H / 2 = 100.
+{
+  const isoTex = createTexture(64, 64, () => 0x2b6777); // сплошная: тексел не важен, важна геометрия
+  const isoRc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, textures: [isoTex, isoTex] });
+  const isoFrame = new FrameBuffer(W, H);
+  const isoPx = (col, row) => isoFrame.pixels[row * W + col];
+
+  // ---------------------------------------------------------------- ISO1
+  // Периметр 9×5 и одинокая стена (6, 2): её грань x = 6 — ровно 2 клетки от камеры.
+  const isoMap = mapFromAscii(['#########', '#.......#', '#.....#.#', '#.......#', '#########']);
+  cam.set(4.0, 2.5, 0);
+  isoRc.render(isoFrame, isoMap, cam, []);
+  const face = shadePixel(toPixel(0x2b6777), isoRc.shading.wallFactor(2.0, 0));
+  let minX = W;
+  let maxX = -1;
+  let minY = H;
+  let maxY = -1;
+  let count = 0;
+  for (let row = 0; row < H; row++) {
+    for (let col = 0; col < W; col++) {
+      if (isoPx(col, row) !== face) continue;
+      count++;
+      if (col < minX) minX = col;
+      if (col > maxX) maxX = col;
+      if (row < minY) minY = row;
+      if (row > maxY) maxY = row;
+    }
+  }
+  // top = 100 − focal/4 = 38.405 → строки floor(top)..ceil(top + focal/2) − 1 = 38..161.
+  equal('ISO1 грань 1×1 с 2 клеток: столбцы / строки (квадрат клетки на экране)', `${minX}..${maxX} / ${minY}..${maxY}`, '98..221 / 38..161');
+  equal('ISO1 …число пикселей 124×124 — частичные крайние ряды тоже клетки стены', count, 124 * 124);
+
+  // ---------------------------------------------------------------- ISO2
+  // Верх дальней стены: первая строка колонки лежит выше верха на дробную часть,
+  // шаг текселов > 1 → раньше texPos | 0 давал texY < 0 и чёрную строку
+  // (SUMWOLF-28, ADR-0005 «Строка горизонта» — другой пункт, не SUMWOLF-30).
+  const topTex = createTexture(64, 64, (x, y) => (y === 0 ? 0xf2f2f2 : 0x2b6777)); // тексель 0 — белый
+  const topRc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, textures: [topTex, topTex] });
+  const topFrame = new FrameBuffer(W, H);
+  const perimeter = mapFromAscii([
+    '################',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '################',
+  ]);
+  cam.set(1.5, 8.5, 0); // дальняя стена x = 15: перпендикулярная дистанция 13.5
+  topRc.render(topFrame, perimeter, cam, []);
+  const dist = 13.5;
+  const lineHeight = FOCAL / dist; // 18.25 px, top = 100 − 9.13 = 90.87
+  const topRow = Math.floor(100 - lineHeight / 2);
+  const farFactor = topRc.shading.wallFactor(dist, 0);
+  const texel0 = shadePixel(toPixel(0xf2f2f2), farFactor);
+  equal('ISO2 верх дальней стены (13.5 кл): первая строка колонки', topRow, 90);
+  equal('ISO2 …пиксель первой строки — тексел 0 текстуры с затемнением дистанции (не чёрная строка)', topFrame.pixels[topRow * W + CENTER], texel0);
+  let badTop = 0;
+  for (let col = 0; col < W; col++) {
+    if (Math.abs(topRc.zBuffer[col] - dist) > 1e-3) continue; // только грань x = 15
+    if (topFrame.pixels[topRow * W + col] !== texel0) badTop++;
+  }
+  equal('ISO2 …во всех столбцах грани x = 15: пикселей не с текселом 0', badTop, 0);
+  isTrue('ISO2 …тексел 0 не чёрный даже за порогом выборки (фактор затемнения > 0)', texel0 !== 0, `фактор ${farFactor}`);
+}
+
+// ============================================================================
+console.log('\n== FB. Светящиеся текселы (SUMWOLF-21, DESIGN §2.7) ==');
+// Полный bright-тексел стены — токен без дистанционного затемнения и без боковой
+// тени; обычный тексел той же текстуры темнеет. Токен signal «П-32» (§2.2) —
+// 0x7dbb4e: тот же знак на рукаве солдата и в маяке, светится только по маске.
+{
+  const SIGNAL = 0x7dbb4e; // токен signal (§2.2)
+  const PELENA4 = 0xf2656b; // токен pelena4 (§2.5) — глаза кукол
+  const fbTex = createTexture(64, 64, () => SIGNAL, () => true); // вся текстура светится
+  const plainTex = createTexture(64, 64, () => SIGNAL); // та же заливка, маски нет
+  const fbRc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, textures: [fbTex, fbTex] });
+  const plainRc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, textures: [plainTex, plainTex] });
+  const fbFrame = new FrameBuffer(W, H);
+  const pure = toPixel(SIGNAL);
+  const hallEW = mapFromAscii(['######', '#....#', '#....#', '#....#', '######']);
+  const hallNS = mapFromAscii(['###', '#.#', '#.#', '#.#', '###']);
+
+  // ---------------------------------------------------------------- FB1
+  // Грани E/W и N/S с одной дистанции: боковая тень не действует на светящийся.
+  cam.set(2.5, 1.5, 0); // грань x = 4, дистанция 1.5
+  fbRc.render(fbFrame, hallEW, cam, []);
+  const pxEW = fbFrame.pixels[100 * W + CENTER];
+  cam.set(1.5, 2.5, Math.PI / 2); // грань y = 4, дистанция 1.5
+  fbRc.render(fbFrame, hallNS, cam, []);
+  const pxNS = fbFrame.pixels[100 * W + CENTER];
+  equal('FB1 светящийся тексел на грани E/W — чистый токен', pixelToRgb(pxEW), SIGNAL);
+  equal('FB1 …на грани N/S — тот же чистый токен (боковая тень не действует)', pixelToRgb(pxNS), SIGNAL);
+  cam.set(2.5, 1.5, 0);
+  plainRc.render(fbFrame, hallEW, cam, []);
+  const plainEW = pixelToRgb(fbFrame.pixels[100 * W + CENTER]);
+  cam.set(1.5, 2.5, Math.PI / 2);
+  plainRc.render(fbFrame, hallNS, cam, []);
+  const plainNS = pixelToRgb(fbFrame.pixels[100 * W + CENTER]);
+  isTrue('FB1 …без маски та же заливка темнеет и по дистанции, и по боковой тени', plainEW !== SIGNAL && plainNS !== SIGNAL && lum(plainNS) < lum(plainEW), `E/W ${plainEW.toString(16)}, N/S ${plainNS.toString(16)}`);
+
+  // ---------------------------------------------------------------- FB2
+  // За dark-far (дистанция 20 > dark-far 18): светящийся тексел — чистый токен,
+  // обычный — чистый чёрный (§2.7: «дальше dark-far — чистый чёрный»).
+  const farMap = mapFromAscii(Array.from({ length: 24 }, (row, y) => Array.from({ length: 24 }, (col, x) => (x === 0 || y === 0 || x === 23 || y === 23 ? '#' : '.')).join('')));
+  cam.set(3.0, 12.5, 0); // дальняя стена x = 23 — 20 клеток
+  fbRc.render(fbFrame, farMap, cam, []);
+  equal('FB2 стена с 20 кл (за dark-far 18): светящийся тексел — чистый токен', pixelToRgb(fbFrame.pixels[100 * W + CENTER]), SIGNAL);
+  plainRc.render(fbFrame, farMap, cam, []);
+  equal('FB2 …та же заливка без маски — чистый чёрный', pixelToRgb(fbFrame.pixels[100 * W + CENTER]), 0);
+
+  // ---------------------------------------------------------------- FB3
+  // Глаза кукол за dark-far: текстуры assets, маска художника (ADR-0004 п. 10).
+  // Кукловод — два глаза 3×3 тексела (18 светящихся текселов), у прочих нет.
+  const puppeteerId = spriteTex.findIndex((t) => t.fullbright && [...t.fullbright].reduce((s, v) => s + v, 0) === 18);
+  cam.set(2.5, 1.5, 0);
+  rc.render(frame, MAP_OPEN, cam, [sprite(puppeteerId, 2.5 + 20, 1.5, 0.9, 0.9)]);
+  let pureEyes = 0;
+  let shadedEyes = 0;
+  for (let row = 0; row < H; row++) {
+    for (let col = 0; col < W; col++) {
+      const v = pixelToRgb(px(col, row));
+      if (v === PELENA4) pureEyes++;
+      else if (v === pixelToRgb(shadePixel(toPixel(PELENA4), rc.shading.factor(20)))) shadedEyes++;
+    }
+  }
+  isTrue('FB3 глаза Кукловода с 20 кл (за dark-far): в кадре есть чистый pelena4', pureEyes >= 1, `${pureEyes} px`);
+
+  // ---------------------------------------------------------------- FB3b
+  // Тот же токен на спрайте: с маской — чистый токен, без маски — затемнён
+  // (флаг в данных текстуры, а не таблица «ярких цветов»; слот 0 здесь — своя
+  // текстура теста, в игре слот 0 пуст).
+  const eyeTex = createTexture(32, 32, () => PELENA4, () => true);
+  const plainEyeTex = createTexture(32, 32, () => PELENA4);
+  const pureCount = (spriteTextures) => {
+    const rcLocal = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, spriteTextures });
+    cam.set(2.5, 1.5, 0);
+    rcLocal.render(frame, MAP_OPEN, cam, [sprite(0, 2.5 + 8, 1.5, 0.75, 0.75)]);
+    let n = 0;
+    for (let row = 0; row < H; row++) for (let col = 0; col < W; col++) if (pixelToRgb(px(col, row)) === PELENA4) n++;
+    return n;
+  };
+  const maskedPx = pureCount([eyeTex]);
+  isTrue('FB3b спрайт с маской: чистый pelena4 с 8 кл (дистанционное затемнение не действует)', maskedPx > 0, `${maskedPx} px`);
+  equal('FB3b …та же заливка без маски: чистых pelena4 нет — весь токен затемнён', pureCount([plainEyeTex]), 0);
+
+  // ---------------------------------------------------------------- FB4
+  // Знак signal на рукаве солдата не светится: тот же токен затемняется (§2.7:
+  // «один и тот же токен в одном месте светится, в другом темнеет»).
+  const soldierId = spriteTex.findIndex((t) => !t.fullbright && t.width === 32 && t.pixels.includes(toPixel(SIGNAL)));
+  isTrue('FB4 у солдата (32×32, без маски) есть текселы signal', soldierId > 0, `слот ${soldierId}`);
+  cam.set(2.5, 1.5, 0);
+  rc.render(frame, MAP_OPEN, cam, [sprite(soldierId, 2.5 + 8, 1.5, 0.75, 0.75)]);
+  const shaded = pixelToRgb(shadePixel(toPixel(SIGNAL), rc.shading.factor(8)));
+  let pureSignal = 0;
+  let shadedSignal = 0;
+  for (let row = 0; row < H; row++) {
+    for (let col = 0; col < W; col++) {
+      const v = pixelToRgb(px(col, row));
+      if (v === SIGNAL) pureSignal++;
+      if (v === shaded) shadedSignal++;
+    }
+  }
+  equal('FB4 знак signal с 8 кл: чистых текселов токена в кадре нет', pureSignal, 0);
+  isTrue('FB4 …знак затемнён по дистанции (фактор 8 клеток)', shadedSignal > 0, `${shadedSignal} px × ${shaded.toString(16)}`);
+
+  // ---------------------------------------------------------------- FB5
+  // Светящийся тексел не бывает прозрачным: противоречие в данных художника —
+  // исключение при создании текстуры, а не маска, которая ничего не светит.
+  let threw = null;
+  try {
+    createTexture(8, 8, (x, y) => (x === 0 ? null : 0x101010), (x) => x === 0);
+  } catch (e) {
+    threw = e;
+  }
+  isTrue('FB5 createTexture: светящийся прозрачный тексел — исключение', threw !== null, threw ? String(threw.message).slice(0, 60) : 'не бросил');
+}
+
+// ============================================================================
+console.log('\n== STB. Заглушка-ошибка и защита от плохих данных (SUMWOLF-28) ==');
+// Негодный id ячейки/спрайта не роняет кадр и не рисуется «игрой»: движок рисует
+// заглушку-ошибку. Плохие параметры стиля и текстур — исключением при создании,
+// не молчаливой подменой. Заглушка — MISSING_TEXTURE (сплошная 0xe74c3c).
+{
+  const stubPx = (rcLocal, dist, side) => shadePixel(toPixel(0xe74c3c), rcLocal.shading.wallFactor(dist, side));
+  /** Мир-одна-стена: id отдаётся только ячейкой (4, 2) — грань x = 4, дистанция 2. */
+  const oneCell = (id) => ({ cellAt: (x, y) => (x === 4 && y === 2 ? id : 0), doorAt: () => null });
+  const stubFrame = new FrameBuffer(W, H);
+
+  // ---------------------------------------------------------------- STB1
+  const badIds = [-1, 2.5, NaN, 'x'];
+  const badResults = badIds.map((id) => {
+    cam.set(2.0, 2.5, 0);
+    rc.render(stubFrame, oneCell(id), cam, []);
+    return stubFrame.pixels[100 * W + CENTER];
+  });
+  equal('STB1 негодный id ячейки (−1 / 2.5 / NaN / «x»): пиксель — заглушка с затемнением дистанции 2', badResults.map((v) => pixelToRgb(v)).join('/'), badIds.map(() => pixelToRgb(stubPx(rc, 2.0, 0))).join('/'));
+  isTrue('STB1 …это тексел заглушки, а не фон и не чёрный', badResults.every((v) => v === stubPx(rc, 2.0, 0) && pixelToRgb(v) !== 0), pixelToRgb(badResults[0]).toString(16));
+
+  // ---------------------------------------------------------------- STB2
+  const badSpriteIds = [-1, 2.5, NaN, 'x'];
+  const spriteResults = badSpriteIds.map((id) => {
+    cam.set(2.0, 2.5, 0);
+    rc.render(stubFrame, MAP_OPEN, cam, [{ texture: id, x: 4.0, y: 2.5, width: 1, height: 1, vMove: 0 }]);
+    return stubFrame.pixels[100 * W + CENTER];
+  });
+  equal('STB2 негодный id текстуры спрайта (−1 / 2.5 / NaN / «x»): пиксель — заглушка', spriteResults.map((v) => pixelToRgb(v)).join('/'), badSpriteIds.map(() => pixelToRgb(shadePixel(toPixel(0xe74c3c), rc.shading.factor(2.0)))).join('/'));
+
+  // ---------------------------------------------------------------- STB3
+  const throwing = (label, fn) => {
+    let err = null;
+    try {
+      fn();
+    } catch (e) {
+      err = e;
+    }
+    isTrue(label, err !== null, err ? String(err.message).slice(0, 70) : 'не бросил');
+  };
+  throwing('STB3 заглушка не 64×64 — исключение при создании движка', () => new Raycaster({ width: W, height: H, missingTexture: createTexture(32, 32, () => 1) }));
+  throwing('STB3 …текстура стены не 64×64 — исключение в setTextures', () => new Raycaster({ width: W, height: H }).setTextures([createTexture(48, 48, () => 1)]));
+
+  // ---------------------------------------------------------------- STB4
+  throwing('STB4 затемнение: side-shade NaN — исключение', () => new DistanceShading(1, 18, 16, NaN));
+  throwing('STB4 …side-shade Infinity — исключение', () => new DistanceShading(1, 18, 16, Infinity));
+  throwing('STB4 …dark-near NaN — исключение', () => new DistanceShading(NaN, 18, 16, 0.72));
+  throwing('STB4 …dark-far NaN — исключение', () => new DistanceShading(1, NaN, 16, 0.72));
+  throwing('STB4 …dark-levels NaN — исключение', () => new DistanceShading(1, 18, NaN, 0.72));
+
+  // ---------------------------------------------------------------- STB5
+  // Стиль, отданный наружу, заморожен: мутация извне не разошлась бы с
+  // производными (таблица ступеней, цвета строк), пересчитанными на смену стиля.
+  isTrue('STB5 rc.style заморожен', Object.isFrozen(rc.style));
+  let mutateErr = null;
+  try {
+    rc.style.floor = 0xff00ff;
+  } catch (e) {
+    mutateErr = e;
+  }
+  isTrue('STB5 …мутация стиля наружу не проходит', mutateErr !== null && rc.style.floor === STYLE.floor, mutateErr ? String(mutateErr.message).slice(0, 50) : 'не бросил');
+  cam.set(3.5, 3.5, 0.7);
+  rc.render(frame, MAP_B, cam, []);
+  const before = Array.from(frame.pixels);
+  rc.render(stubFrame, MAP_B, cam, []);
+  isTrue('STB5 …кадр после неудавшейся мутации — побайтно тот же', before.every((v, i) => v === stubFrame.pixels[i]));
 }
 
 // ============================================================================
