@@ -108,12 +108,22 @@ const BAYER4: readonly (readonly number[])[] = [
 ];
 
 /**
+ * Порог матрицы Байера 4×4 в точке (x, y), 0..15: доля точек `t` покрывает
+ * значения меньше 16·t (порог клетки — (значение + 0.5) / 16). Аргументы
+ * берутся по модулю 4: матрица периодична. Единственное место, где она
+ * читается, — дизеринг здесь и полоса Деградации (degradation.ts).
+ */
+export function bayer4(x: number, y: number): number {
+  return BAYER4[y & 3]?.[x & 3] ?? 0;
+}
+
+/**
  * Дизеринг двух соседних токенов: возвращает `b` с долей `t` пикселей
  * (порог по матрице Байера), иначе `a`. t = 0 — всегда a, t = 1 — всегда b.
  */
 export function ditherRgb(a: Rgb, b: Rgb, x: number, y: number, t: number): Rgb {
   if (t <= 0) return a;
   if (t >= 1) return b;
-  const threshold = ((BAYER4[y & 3]?.[x & 3] ?? 0) + 0.5) / 16;
+  const threshold = (bayer4(x, y) + 0.5) / 16;
   return threshold < t ? b : a;
 }

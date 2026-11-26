@@ -11,6 +11,8 @@
  * Геометрия:   Camera (camera.ts), castRay / traceRay (raycast.ts).
  * Кадр:        FrameBuffer (frame.ts), Viewport — прямоугольник 3D-вида в кадре
  *              (frame.ts, ADR-0005), Raycaster (raycaster.ts).
+ * Эффекты:     Degradation (degradation.ts) — полоса Пелены от краёв кадра по
+ *              остатку Таймера необратимости; накладывается после оверлея.
  * Текст:       drawText / drawGlyph / measureText (text.ts).
  * Снапшот:     SnapshotWorld (snapshot-world.ts) — адаптер снапшота sim:
  *              карта, двери, спрайты сущностей по SpriteTable.
@@ -18,7 +20,7 @@
 export { FOV_DEG, CAMERA_PLANE, projectionFocal, Camera } from './camera';
 export { VIEW_W, VIEW_H, FrameBuffer } from './frame';
 export type { Viewport } from './frame';
-export { shadePixel, shadeInt32, darkenRgb, ditherRgb, toPixel, pixelToRgb } from './pixel';
+export { shadePixel, shadeInt32, darkenRgb, ditherRgb, bayer4, toPixel, pixelToRgb } from './pixel';
 export { DistanceShading } from './shading';
 export type { DistanceSample } from './shading';
 export type { Pixel, Rgb } from './pixel';
@@ -36,6 +38,8 @@ export { PlaneRenderer } from './planes';
 export { WallRenderer } from './walls';
 export { Raycaster } from './raycaster';
 export type { RaycasterOptions } from './raycaster';
+export { Degradation } from './degradation';
+export type { DegradationOptions, DegradationStage, DegradationStyle } from './degradation';
 export { SnapshotWorld } from './snapshot-world';
 export type { SpriteAsset, SpriteTable } from './sprite-table';
 export { drawGlyph, drawText, measureText } from './text';
