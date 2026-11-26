@@ -30,7 +30,8 @@ import type { Command } from './commands';
 import type { CommandSink } from '../net/sink';
 import type { Snapshot } from './types';
 import { TICK_HZ } from './tick';
-import { createRaidMap, type RaidMapData } from './data/raid-map';
+import { createRaidMap } from './data/raid-map';
+import type { RaidDataWithEvacPos } from './world';
 import { TIMER } from './data/stats';
 import { isSolidBody } from './entities';
 import { stepEnemy } from './ai';
@@ -121,7 +122,7 @@ export class Sim implements CommandSink {
    * аргументом передаётся иной Рейд той же формы — фикстура смоуков
    * (world.ts, STUB_RAID).
    */
-  constructor(seed: number, raid: RaidMapData = createRaidMap()) {
+  constructor(seed: number, raid: RaidDataWithEvacPos = createRaidMap()) {
     this.seed = seed;
     this.s = createSimState(seed, raid);
   }

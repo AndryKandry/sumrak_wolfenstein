@@ -17,12 +17,9 @@ import type { Body } from './collision';
 import { BODY_RADIUS, slide } from './collision';
 import { PLAYER, CLASSES, SCOUT, type ClassBalance } from './data/stats';
 import type { RaidPlayerSpawn } from './data/raid-map';
-import { EVAC_SPRITE_KEY } from './world';
-import { TICK_HZ } from './tick';
+import { EVAC_SPRITE_KEY, type EvacPos } from './world';
+import { TICK_SEC } from './tick';
 import type { SimState } from './state';
-
-/** Секунд в тике. */
-const TICK_SEC = 1 / TICK_HZ;
 
 /** Номер оперативника в событиях и командах: в одиночном Рейде всегда 0. */
 export const PLAYER_ID = 0;
@@ -174,15 +171,19 @@ function collectPasses(s: SimState): void {
  */
 function checkEvacuation(s: SimState): void {
   const evac = s.evac;
-  if (!s.bossDead || evac === null || s.outcome !== undefined) return;
+  if (!s.bossDead || s.outcome !== undefined) return;
   const dx = evac.x - s.player.x;
   const dy = evac.y - s.player.y;
   const radius = PLAYER.pickupRadius;
   if (dx * dx + dy * dy <= radius * radius) s.outcome = 'evacuation';
 }
 
-/** Позиция Точки эвакуации в спавнах Рейда; null — Точки в данных нет. */
-export function findEvacPoint(spawns: readonly { readonly kind: string; readonly spriteKey?: string; readonly x: number; readonly y: number }[]): { x: number; y: number } | null {
+/**
+ * Позиция Точки эвакуации по записи сцены в спавнах Рейда; null — записи нет.
+ * ПЕРЕХОДНОЕ правило, пока у данных нет поля evacPos (RaidDataWithEvacPos,
+ * world.ts): вызывает только сборка состояния (state.ts).
+ */
+export function findEvacPoint(spawns: readonly { readonly kind: string; readonly spriteKey?: string; readonly x: number; readonly y: number }[]): EvacPos | null {
   for (const spawn of spawns) {
     if (spawn.kind === 'item' && spawn.spriteKey === EVAC_SPRITE_KEY) return { x: spawn.x, y: spawn.y };
   }

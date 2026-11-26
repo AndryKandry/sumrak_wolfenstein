@@ -138,20 +138,49 @@ export const STUB_SPAWNS: readonly EntitySpawn[] = [
  * собирают на ней Sim для сценариев без авторской карты:
  *   new Sim(seed, STUB_RAID).
  * Дверей, пропусков и секретов нет — соответствующие системы не срабатывают.
+ * Точка эвакуации задана полем evacPos, без записи в spawns: сущности Точки в
+ * кадре фикстуры нет (смоук фикстуры пересчитывает её предметы — ровно
+ * item:medkit и item:ammo).
  */
-export const STUB_RAID: RaidMapData = {
+export const STUB_RAID: RaidDataWithEvacPos = {
   map: STUB_MAP,
   doors: [],
   spawns: STUB_SPAWNS,
   playerSpawn: PLAYER_SPAWN,
+  // У Точки входа, клеткой восточнее: дальше радиуса достижения 0,6 — стоящий
+  // на спавне оперативник не эвакуируется.
+  evacPos: { x: 2.5, y: 1.5 },
   passTiers: {},
   secrets: [],
 };
 
+/** Позиция Точки эвакуации в данных Рейда: центр в клетках (ADR-0004 п. 14). */
+export interface EvacPos {
+  readonly x: number;
+  readonly y: number;
+}
+
 /**
- * Canonical-ключ спрайта Точки эвакуации. По нему sim находит её позицию в
- * спавнах: у сцены полезной нагрузки нет (ItemSpawn.itemId), а «ЧТО это»
- * для сцены называет именно canonical-ключ (контракт EntityKind, types.ts).
+ * ПЕРЕХОДНЫЙ вид данных Рейда для sim (ADR-0004 п. 14; SUMWOLF-48).
+ *
+ * По контракту позиция Точки эвакуации — ОБЯЗАТЕЛЬНОЕ поле RaidMapData.evacPos,
+ * записи сцены Точки в spawns больше нет, сущность Точки в evacPos ставит sim.
+ * Поле объявляет RaidMapData (src/sim/data/raid-map.ts, владелец — content);
+ * пока его там нет и сборка без него зелёная, sim принимает данные Рейда
+ * с НЕобязательным evacPos:
+ *  - evacPos есть — позиция из него (state.ts, evacPosition);
+ *  - evacPos нет — прежнее правило: запись сцены с ключом EVAC_SPRITE_KEY.
+ *
+ * Когда поле стоит в RaidMapData у всех данных, этот тип, fallback по ключу и
+ * EVAC_SPRITE_KEY уходят.
+ */
+export type RaidDataWithEvacPos = RaidMapData & { readonly evacPos?: EvacPos };
+
+/**
+ * Canonical-ключ спрайта Точки эвакуации. Пока у данных Рейда нет evacPos
+ * (RaidDataWithEvacPos), по нему sim находит позицию Точки в спавнах: у сцены
+ * полезной нагрузки нет (ItemSpawn.itemId), а «ЧТО это» для сцены называет
+ * именно canonical-ключ (контракт EntityKind, types.ts).
  * Ключ объявляет src/assets/sprites.ts; sim его только читает.
  */
 export const EVAC_SPRITE_KEY = 'item:evac';

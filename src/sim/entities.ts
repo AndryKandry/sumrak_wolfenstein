@@ -43,9 +43,9 @@ export interface EnemySpawn {
    */
   readonly wave?: string;
   /**
-   * «Страхующая» кукла (A-6): стоит вдали от хозяина и боя (канон, ст. 1703),
+   * «Страхующая» кукла (A-6): стоит вдали от Кукловода и боя (канон, ст. 1703),
    * в Щит рабов не входит, поднимается при подходе оперативника, а не по волне,
-   * но держит хозяина живым, пока её не нашли (PUPPET_INSURANCE_COUNT).
+   * но держит Кукловода живым, пока её не нашли (PUPPET_INSURANCE_COUNT).
    *
    * Имеет смысл только для kind 'puppet'. У спавна куклы задаётся РОВНО ОДНО
    * из двух — wave или insurance; иное — ошибка данных Рейда: sim не стартует
@@ -113,6 +113,9 @@ const WAVE_IDS: ReadonlySet<string> = new Set(PUPPET_WAVES.map((wave) => wave.id
 /** Известные id полезной нагрузки: PICKUPS и WEAPONS (data/stats.ts). */
 const ITEM_IDS: ReadonlySet<string> = new Set([...Object.keys(PICKUPS), ...Object.keys(WEAPONS)]);
 
+/** Известные виды врагов: ключи ENEMIES (data/stats.ts). */
+const ENEMY_IDS: ReadonlySet<string> = new Set(Object.keys(ENEMIES));
+
 /** Сущность Рейда — внутреннее состояние. Мутирует только sim. */
 export interface EntityState extends Body, AnimState {
   /** Уникальный в Рейде id: выдаётся по порядку спавна и больше не меняется. */
@@ -148,7 +151,7 @@ export interface EntityState extends Body, AnimState {
   alerted: boolean;
   /** Тег волны куклы; null — не кукла волны (не кукла или «страхующая»). */
   readonly wave: PuppetWaveId | null;
-  /** «Страхующая» кукла (GLOSSARY): в Щит рабов не входит, но держит хозяина. */
+  /** «Страхующая» кукла (GLOSSARY): в Щит рабов не входит, но держит Кукловода. */
   readonly insurance: boolean;
   /** Полезная нагрузка предмета (ItemSpawn.itemId); null — нет (сцена, враг). */
   readonly itemId: string | null;
@@ -187,6 +190,8 @@ type SnapshotDraft = { -readonly [K in keyof EntitySnapshot]: EntitySnapshot[K] 
  *
  * КОНТРАКТ СПАВНА (SUMWOLF-10; проверяется здесь — ошибка роняет старт):
  *  - кукла: РОВНО ОДНО из `wave` / `insurance`; тег волны — из PUPPET_WAVES;
+ *  - вид врага — ключ ENEMIES: неизвестный `kind` (данные пришли JSON-ом) не
+ *    превращается в тело без баланса — бессмертное, твёрдое и с ИИ;
  *  - не кукла: ни `wave`, ни `insurance`;
  *  - предмет: itemId 'pass' ⇔ passTier (целое ≥ 1); itemId — из PICKUPS или
  *    WEAPONS;
@@ -233,6 +238,11 @@ export function spawnEntities(
       itemId = spawn.itemId ?? null;
       passTier = spawn.passTier ?? null;
     } else {
+      if (!ENEMY_IDS.has(spawn.kind)) {
+        throw new Error(
+          `Спавн врага #${id} «${spawn.kind}»: неизвестный вид — его нет в ENEMIES (data/stats.ts)`,
+        );
+      }
       if (raw['itemId'] !== undefined || raw['passTier'] !== undefined) {
         throw new Error(`Спавн врага #${id} «${spawn.kind}» несёт itemId/passTier — это поля предмета`);
       }

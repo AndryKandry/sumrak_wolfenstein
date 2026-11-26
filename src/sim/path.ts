@@ -17,17 +17,17 @@
 import type { MapSnapshot } from './types';
 import { isBlockedCell, type CellBlocks } from './world';
 
-/** Шаг из клетки: 0 — +x (восток), 1 — +y (юг), 2 — −x, 3 — −y. */
-export const STEP_E = 0;
-export const STEP_S = 1;
-export const STEP_W = 2;
-export const STEP_N = 3;
+/**
+ * Направление шага — целое 0..3: 0 — +x (восток), 1 — +y (юг), 2 — −x, 3 — −y.
+ * Именных констант направлений нет: потребитель не сравнивает их, а сразу
+ * берёт смещение (stepDx/stepDy). STEP_NONE — пути нет.
+ */
 export const STEP_NONE = -1;
 
 const STEP_DX: readonly number[] = [1, 0, -1, 0];
 const STEP_DY: readonly number[] = [0, 1, 0, -1];
 
-/** Смещение клетки за шаг по направлению STEP_*: по x и по y (без аллокаций — горячий путь ИИ). */
+/** Смещение клетки за шаг по направлению 0..3: по x и по y (без аллокаций — горячий путь ИИ). */
 export function stepDx(dir: number): number {
   return STEP_DX[dir] ?? 0;
 }
@@ -64,7 +64,7 @@ export class PathFields {
   }
 
   /**
-   * Направление шага из клетки (cx, cy) к цели в клетке (tx, ty): STEP_*,
+   * Направление шага из клетки (cx, cy) к цели в клетке (tx, ty): 0..3,
    * STEP_NONE — пути нет или клетка и есть цель. Клетки вне карты — пути нет.
    */
   nextStep(cx: number, cy: number, tx: number, ty: number): number {

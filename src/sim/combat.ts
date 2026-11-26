@@ -47,6 +47,9 @@ export interface HitOptions {
  * Спека §3.3: dmg − max(0, armor − piercing), не менее 1; Кукловоду затем
  * × (100 − Щит рабов) / 100, кроме «Персея». Все доли — целые проценты, урон —
  * целые числа: никакого float-накопления в состоянии (ADR-0002).
+ *
+ * Порядок при смертельном ударе: сначала смерть (killEnemy и её хук
+ * onEnemyKilled), хук onEnemyDamaged — только выжившему.
  */
 export function damageEnemy(s: SimState, target: EntityState, damage: number, hit: HitOptions): number {
   if (target.enemy === null || target.dead || target.removed || s.outcome !== undefined) return 0;
@@ -57,11 +60,13 @@ export function damageEnemy(s: SimState, target: EntityState, damage: number, hi
     applied = Math.max(COMBAT.minDamage, Math.floor((applied * (100 - s.slaveShieldPct())) / 100));
   }
   target.hp -= applied;
-  s.onEnemyDamaged(target);
   if (target.hp <= 0) {
+    // Смертельный удар хук «получил урон и выжил» не вызывает: лежащую куклу
+    // не будят перед смертью, Кукловода не настораживают.
     killEnemy(s, target, 'damage');
     return applied;
   }
+  s.onEnemyDamaged(target);
   // Боль: с шансом painChancePct + painBonusPct враг замирает, замах сброшен.
   // Кукла в ожидании и в подъёме не флинчит: у неё нет замаха, а боль сбрасывала
   // бы телеграф подъёма — очередь «Шквала» держала бы встающую куклу вечно.

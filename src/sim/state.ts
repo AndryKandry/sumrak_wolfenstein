@@ -24,7 +24,7 @@ import { EventLog } from './events';
 import { PathFields } from './path';
 import { lineClear } from './rays';
 import { spawnEntities, toEntitySnapshot, type EntityState, type PuppetWaveId } from './entities';
-import { createRaidMap, type RaidMapData } from './data/raid-map';
+import { createRaidMap } from './data/raid-map';
 import { TIMER } from './data/stats';
 import { TICK_HZ } from './tick';
 import type { AiContext } from './ai';
@@ -32,9 +32,10 @@ import { raiseAlarm, damagePlayer, type PuppeteerDeathCause } from './combat';
 import {
   onEnemyDamaged as puppetOnDamaged,
   onEnemyKilled as puppetOnKilled,
-  slaveShieldPct as lairShieldPct,
+  slaveShieldPct,
 } from './boss';
 import { classDetectionPct, createPlayer, findEvacPoint, type PlayerState } from './player';
+import { EVAC_SPRITE_KEY, isBlockedCell, type EvacPos, type RaidDataWithEvacPos } from './world';
 
 /**
  * Состояние Рейда. Расширяет AiContext: враги спрашивают мир через те же
@@ -56,17 +57,21 @@ export interface SimState extends AiContext {
   readonly rng: Rng;
   /** Журнал событий sim → ui / audio / render. */
   readonly events: EventLog;
-  /** Позиция Точки эвакуации; null — в данных Рейда её нет. */
-  readonly evac: { readonly x: number; readonly y: number } | null;
+  /** Позиция Точки эвакуации, центр в клетках. Без неё Рейд не стартует (createSimState). */
+  readonly evac: EvacPos;
   /**
    * Исход Рейда (A-4): появляется, когда Рейд закончен, и держится до конца
    * снапшотов. undefined — Рейд идёт. С этого тика мир замерает: команды не
    * принимаются, время не идёт — финальный снимок стабилен.
    */
   outcome: RaidOutcome | undefined;
-  /** Кукловод Рейда; null — в данных его нет. */
+  /**
+   * Кукловод Рейда; null — в данных его нет (фикстуры смоуков: «тихий» Рейд
+   * без врагов). Больше одного — ошибка старта (createSimState): цель одна,
+   * а гибель «лишнего» этап Рейда не открывает.
+   */
   readonly boss: EntityState | null;
-  /** Волны, получившие приказ (GLOSSARY «Волна кукол»); после гибели хозяина не растёт. */
+  /** Волны, получившие приказ (GLOSSARY «Волна кукол»); после гибели Кукловода не растёт. */
   readonly wavesOrdered: Set<PuppetWaveId>;
   /** Был ли урон Кукловоду — триггер волны 1 (спека §6.3). */
   bossDamaged: boolean;
@@ -84,8 +89,13 @@ export interface SimState extends AiContext {
  * Собрать Рейд: мир из данных, оперативник в Точке входа, сущности по записям.
  * Ошибка данных роняет старт исключением (spawnEntities, RaidDoors), а не
  * подменяется: повторяемость важнее «тихо починить».
+ *
+ * Валидации Рейда целиком (SUMWOLF-48), кроме записей спавна (spawnEntities):
+ *  - Кукловод не больше одного; ни одного — Рейд без цели, допустим для
+ *    фикстур смоуков (boss = null, этап 'evacuate' недостижим);
+ *  - Точка эвакуации есть, и её позиция проходима (evacPosition).
  */
-export function createSimState(seed: number, raid: RaidMapData = createRaidMap()): SimState {
+export function createSimState(seed: number, raid: RaidDataWithEvacPos = createRaidMap()): SimState {
   const map = raid.map;
   const doors = new RaidDoors(raid.doors, map);
   const rng = makeRng(seed);
@@ -96,6 +106,11 @@ export function createSimState(seed: number, raid: RaidMapData = createRaidMap()
   }
   const solids: Body[] = [player];
   const entities = spawnEntities(raid.spawns, map, solids, rng, doors);
+  const puppeteers = entities.filter((e) => e.kind === 'puppeteer');
+  if (puppeteers.length > 1) {
+    throw new Error(`Кукловодов в данных Рейда ${puppeteers.length} — допустим только один`);
+  }
+  const evac = evacPosition(raid, map, doors);
 
   const state: SimState = {
     seed,
@@ -107,9 +122,9 @@ export function createSimState(seed: number, raid: RaidMapData = createRaidMap()
     solids,
     rng,
     events: new EventLog(),
-    evac: findEvacPoint(raid.spawns),
+    evac,
     outcome: undefined,
-    boss: entities.find((e) => e.kind === 'puppeteer') ?? null,
+    boss: puppeteers[0] ?? null,
     wavesOrdered: new Set<PuppetWaveId>(),
     bossDamaged: false,
     bossDead: false,
@@ -128,7 +143,7 @@ export function createSimState(seed: number, raid: RaidMapData = createRaidMap()
     raiseAlarm: (source) => {
       raiseAlarm(state, source);
     },
-    slaveShieldPct: () => lairShieldPct(state),
+    slaveShieldPct: () => slaveShieldPct(state),
     onEnemyDamaged: (target) => {
       puppetOnDamaged(state, target);
     },
@@ -137,6 +152,39 @@ export function createSimState(seed: number, raid: RaidMapData = createRaidMap()
     },
   };
   return state;
+}
+
+/**
+ * Позиция Точки эвакуации — центр в клетках.
+ *
+ * ПЕРЕХОДНО (ADR-0004 п. 14, world.ts RaidDataWithEvacPos): позиция — поле
+ * данных evacPos; пока его нет у всех данных, берётся запись сцены с ключом
+ * EVAC_SPRITE_KEY (прежнее правило).
+ *
+ * Ошибка данных роняет старт: Точки нет вовсе; evacPos вне карты, в стене или
+ * в ячейке двери; evacPos и запись сцены называют разные точки (знак в кадре
+ * обязан стоять там, куда идёт оперативник).
+ */
+function evacPosition(raid: RaidDataWithEvacPos, map: MapSnapshot, doors: RaidDoors): EvacPos {
+  const byKey = findEvacPoint(raid.spawns);
+  const pos = raid.evacPos;
+  if (pos === undefined) {
+    if (byKey === null) {
+      throw new Error(
+        `В данных Рейда нет Точки эвакуации: нужно поле evacPos { x, y } либо запись сцены ${EVAC_SPRITE_KEY}`,
+      );
+    }
+    return byKey;
+  }
+  if (isBlockedCell(map, Math.floor(pos.x), Math.floor(pos.y), doors)) {
+    throw new Error(`Точка эвакуации evacPos (${pos.x}, ${pos.y}) вне карты, в стене или в ячейке двери`);
+  }
+  if (byKey !== null && (byKey.x !== pos.x || byKey.y !== pos.y)) {
+    throw new Error(
+      `Точка эвакуации: evacPos (${pos.x}, ${pos.y}) и запись сцены ${EVAC_SPRITE_KEY} (${byKey.x}, ${byKey.y}) называют разные точки`,
+    );
+  }
+  return { x: pos.x, y: pos.y };
 }
 
 /** Остаток Таймера необратимости на тике: целые мс, не меньше нуля (контракт). */

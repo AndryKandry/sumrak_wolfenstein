@@ -3,7 +3,8 @@
  * дальних атак (SUMWOLF-10). Геометрия — та же, что у движка (DDA по клеткам,
  * ADR-0001), но своя: sim не импортирует рендер (ADR-0002), а движок читает
  * открытость двери с точностью до полотна — для решений ИИ хватает правила
- * «ячейка закрытой двери непрозрачна».
+ * «ячейка закрытой двери непрозрачна». Попадание без укрытия (стены не важны)
+ * считает чистая геометрия круга и луча — circleAlongRay.
  *
  * НЕПРОЗРАЧНО и НЕПРОХОДИМО для луча одно и то же: стена или закрытая дверь
  * (world.ts, CellBlocks). Другие тела луч не останавливают: кто стоит на линии,
@@ -136,6 +137,36 @@ export function rayDistance(
 }
 
 /**
+ * Геометрия попадания по лучу (спека §3.3, п. 2) — БЕЗ стен и дверей: снаряд
+ * задевает круг цели, если перпендикуляр от её центра до луча не больше
+ * радиуса, цель — не за спиной и в пределах дальности. Возвращает дистанцию до
+ * центра цели по лучу или -1, если луч круг не задевает.
+ *
+ * Для атаки, которой укрытие не помеха (психический удар Кукловода без
+ * зрительного контакта — ai.ts, PUPPETEER.psychicNeedsLineOfSight). Луч,
+ * обрываемый стеной, — rayHitsCircle.
+ *
+ * Направление луча — единичный вектор (разброс уже применён вызывающим кодом).
+ */
+export function circleAlongRay(
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+  range: number,
+  tx: number,
+  ty: number,
+  hitRadius: number,
+): number {
+  const vx = tx - x;
+  const vy = ty - y;
+  const along = vx * dx + vy * dy;
+  if (along <= 0 || along > range) return -1;
+  const perp2 = vx * vx + vy * vy - along * along;
+  return perp2 > hitRadius * hitRadius ? -1 : along;
+}
+
+/**
  * Попадёт ли круг цели по лучу (спека §3.3, п. 2): снаряд поражает цель, если
  * перпендикуляр от центра цели до луча не больше её радиуса, а цель — до
  * первой стены и в пределах дальности. Возвращает дистанцию до центра цели по
@@ -155,14 +186,12 @@ export function rayHitsCircle(
   ty: number,
   hitRadius: number,
 ): number {
-  const vx = tx - x;
-  const vy = ty - y;
-  const along = vx * dx + vy * dy;
-  if (along <= 0 || along > range) return -1;
-  const perp2 = vx * vx + vy * vy - along * along;
-  if (perp2 > hitRadius * hitRadius) return -1;
+  const along = circleAlongRay(x, y, dx, dy, range, tx, ty, hitRadius);
+  if (along < 0) return -1;
   const wall = rayDistance(map, doors, x, y, dx, dy, range);
   // Ближняя точка круга цели должна быть ближе стены.
-  const reach = Math.sqrt(hitRadius * hitRadius - perp2);
+  const vx = tx - x;
+  const vy = ty - y;
+  const reach = Math.sqrt(hitRadius * hitRadius - (vx * vx + vy * vy - along * along));
   return along - reach <= wall ? along : -1;
 }

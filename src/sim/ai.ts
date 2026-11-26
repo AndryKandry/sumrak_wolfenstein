@@ -10,7 +10,8 @@
  *  - КУКЛА в ожидании лежит, поднимается по приказу волны или когда оперативник
  *    подходит на 3 кл (boss.ts), затем бежит и бьёт в ближнем бою.
  *  - КУКЛОВОД бьёт на расстоянии психическим ударом только при зрительном
- *    контакте (укрытие защищает); без контакта надвигается.
+ *    контакте (укрытие защищает), пока [К] PUPPETEER.psychicNeedsLineOfSight;
+ *    без контакта надвигается.
  *
  * СОСТОЯНИЯ (AiMode): patrol — патруль/ожидание, не насторожен; chase —
  * насторожен и знает, где оперативник; search — потерял из виду и ищет
@@ -43,15 +44,12 @@ import type { Body } from './collision';
 import { isWalkableLine, slide } from './collision';
 import type { Rng } from './rng';
 import type { CellBlocks } from './world';
-import { lineClear, rayHitsCircle } from './rays';
+import { circleAlongRay, lineClear, rayHitsCircle } from './rays';
 import { startAnim } from './anim';
-import { TICK_HZ } from './tick';
+import { TICK_SEC } from './tick';
 import { COMBAT, PLAYER, PUPPETEER, type AttackBalance } from './data/stats';
 import { STEP_NONE, stepDx, stepDy } from './path';
 import type { EntityState } from './entities';
-
-/** Секунд в тике: скорости заданы «в секунду», а sim живёт тиками. */
-const TICK_SEC = 1 / TICK_HZ;
 
 /** Градус в радиан. */
 const DEG_TO_RAD = Math.PI / 180;
@@ -185,7 +183,7 @@ export interface AiContext {
   readonly playerDetectionPct: number;
   /** Луч от (x, y) до оперативника свободен: ни стены, ни закрытой двери. */
   lineOfSightToPlayer(x: number, y: number): boolean;
-  /** Направление шага из клетки (cx, cy) к клетке цели (tx, ty): STEP_* из path.ts. */
+  /** Направление шага из клетки (cx, cy) к клетке цели (tx, ty): 0..3 из path.ts; STEP_NONE — пути нет. */
   nextStep(cx: number, cy: number, tx: number, ty: number): number;
   /** Атака врага достала оперативника — урон (combat.ts). */
   hitPlayer(damage: number, ignoresArmor: boolean): void;
@@ -262,6 +260,23 @@ export function seesPlayerHimself(e: EntityState, ctx: AiContext, alerted = fals
 /** Восприятие тика: свои глаза или чужие (Кукловод видит глазами кукол). */
 function perceive(ai: AiState, seesHimself: boolean): void {
   ai.seesPlayer = ai.linkedSight || seesHimself;
+}
+
+/**
+ * Дальней атаке этого врага нужна прямая видимость оперативника: пуля рейдера
+ * и солдата обрывается о стену. Психическому удару Кукловода — только пока
+ * [К] PUPPETEER.psychicNeedsLineOfSight (В-1: укрытие защищает); с флагом false
+ * удар достаёт и из-за укрытия. ВСЕ проверки видимости дальней атаки (замах,
+ * срыв, выстрел, «стоять и бить») идут через эти две функции — иначе флаг
+ * читался бы в одном месте и был зашит в остальных.
+ */
+function rangedNeedsLineOfSight(e: EntityState): boolean {
+  return e.kind !== 'puppeteer' || PUPPETEER.psychicNeedsLineOfSight;
+}
+
+/** Путь дальней атаки до оперативника свободен: видимость есть либо удару не нужна. */
+function rangedSightClear(e: EntityState, ctx: AiContext): boolean {
+  return !rangedNeedsLineOfSight(e) || ctx.lineOfSightToPlayer(e.x, e.y);
 }
 
 /**
@@ -436,9 +451,10 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   const dist = distance(e.x, e.y, ai.knownX, ai.knownY);
   if (e.kind === 'soldier') return stepSoldier(e, ai, ctx, dist, dx, dy);
   if (e.kind === 'puppeteer') {
-    // Психический удар требует зрительного контакта: без него — надвигаться.
+    // В дальности психического удара Кукловод стоит и бьёт; без нужной удару
+    // видимости (укрытие при PUPPETEER.psychicNeedsLineOfSight) — надвигается.
     const ranged = balance.ranged;
-    if (ranged !== null && dist <= ranged.rangeCells && ctx.lineOfSightToPlayer(e.x, e.y)) return false;
+    if (ranged !== null && dist <= ranged.rangeCells && rangedSightClear(e, ctx)) return false;
     return approach(e, ctx, ai.knownX, ai.knownY);
   }
   const melee = balance.melee;
@@ -458,18 +474,22 @@ function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, dx: number
   const dirX = Math.cos(base + theta);
   const dirY = Math.sin(base + theta);
   e.angle = base;
-  const along = rayHitsCircle(
-    ctx.map,
-    ctx.doors,
-    e.x,
-    e.y,
-    dirX,
-    dirY,
-    atk.rangeCells,
-    ctx.playerX,
-    ctx.playerY,
-    PLAYER.hitRadius,
-  );
+  // Удару, которому зрительный контакт не нужен, укрытие не помеха: та же
+  // геометрия попадания, но луч не обрывается о стену.
+  const along = rangedNeedsLineOfSight(e)
+    ? rayHitsCircle(
+        ctx.map,
+        ctx.doors,
+        e.x,
+        e.y,
+        dirX,
+        dirY,
+        atk.rangeCells,
+        ctx.playerX,
+        ctx.playerY,
+        PLAYER.hitRadius,
+      )
+    : circleAlongRay(e.x, e.y, dirX, dirY, atk.rangeCells, ctx.playerX, ctx.playerY, PLAYER.hitRadius);
   if (along < 0) return;
   // Психический удар Кукловода Броню пропускает (ст. 1467); Щит Сил и Аура — SUMWOLF-6.
   const ignoresArmor = e.kind === 'puppeteer' && PUPPETEER.psychicIgnoresArmor;
@@ -514,8 +534,8 @@ function stepAttack(e: EntityState, ai: AiState, ctx: AiContext): boolean {
     beginRecovery(e, ai, ctx, dx, dy);
     return false;
   }
-  // Дальняя атака: укрытие или выход из дальности срывает замах.
-  if (dist > attack.atk.rangeCells || !ctx.lineOfSightToPlayer(e.x, e.y)) {
+  // Дальняя атака: выход из дальности или укрытие (нужное удару) срывает замах.
+  if (dist > attack.atk.rangeCells || !rangedSightClear(e, ctx)) {
     beginRecovery(e, ai, ctx, dx, dy);
     return false;
   }
@@ -545,7 +565,7 @@ function tryStartAttack(e: EntityState, ai: AiState, ctx: AiContext): void {
     atk = melee;
   } else {
     const ranged = balance.ranged;
-    if (ranged !== null && dist <= ranged.rangeCells && ctx.lineOfSightToPlayer(e.x, e.y)) {
+    if (ranged !== null && dist <= ranged.rangeCells && rangedSightClear(e, ctx)) {
       atk = ranged;
       kind = 'ranged';
     }
