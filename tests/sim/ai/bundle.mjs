@@ -1,0 +1,46 @@
+/** Сборка src/sim в ESM для ИИ-смоука (как tests/sim/determinism-smoke.mjs). */
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build } from 'vite';
+
+export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+
+const ENTRIES = {
+  sim: 'src/sim/sim.ts',
+  state: 'src/sim/state.ts',
+  combat: 'src/sim/combat.ts',
+  boss: 'src/sim/boss.ts',
+  ai: 'src/sim/ai.ts',
+  player: 'src/sim/player.ts',
+  world: 'src/sim/world.ts',
+  entities: 'src/sim/entities.ts',
+  collision: 'src/sim/collision.ts',
+  rng: 'src/sim/rng.ts',
+  rays: 'src/sim/rays.ts',
+  path: 'src/sim/path.ts',
+  doors: 'src/sim/doors.ts',
+  events: 'src/sim/events.ts',
+  anim: 'src/sim/anim.ts',
+  raidmap: 'src/sim/data/raid-map.ts',
+  stats: 'src/sim/data/stats.ts',
+};
+
+export async function bundle(outDir = 'tmp/sim-ai-smoke', minify = false) {
+  const out = resolve(ROOT, outDir);
+  await build({
+    configFile: false,
+    root: ROOT,
+    logLevel: 'warn',
+    build: {
+      outDir: out,
+      emptyOutDir: true,
+      minify,
+      lib: { entry: ENTRIES, formats: ['es'], fileName: (_format, name) => `${name}.mjs` },
+    },
+  });
+  const mod = {};
+  for (const name of Object.keys(ENTRIES)) {
+    mod[name] = await import(pathToFileURL(resolve(out, `${name}.mjs`)).href);
+  }
+  return mod;
+}

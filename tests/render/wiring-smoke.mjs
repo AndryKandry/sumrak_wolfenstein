@@ -193,18 +193,27 @@ const sim = new Sim(20261125);
 const real = sim.getSnapshot(); // тик 0: сущности в точках спавна
 game.draw(real);
 {
+  // Кадр из Точки входа (настоящий снапшот Sim): оперативник смотрит на юг, в
+  // 1.5 клетки — торец коридора, его грань во всём виде (высота колонки 164 px
+  // больше вида). Это проверка данных карты и спавна, не стиля.
+  let allSame = true;
+  for (let col = 0; col < W; col++) if (Math.abs(rc.zBuffer[col] - 1.5) > 1e-6) allSame = false;
+  isTrue('W2 кадр из Точки входа: торец коридора в 1.5 клетки закрывает весь вид', allSame, `zBuffer[160] = ${rc.zBuffer[CENTER]}`);
+
+  // Пол и потолок §2.7 — из открытого коридора той же карты Рейда: юг перекрыт,
+  // поэтому для строк берём вид на восток из коридора 15 (двери и стены дальше
+  // dark-far; сущности — вне столбца). Вид — строки 0..159, горизонт — 80.
+  state.puts = 0; // счётчик — только за этот кадр
+  game.draw({ ...real, player: playerAt(11.5, 15.5, 0) });
   const buf = shown(state);
   const checks = [];
-  // Вид — строки 0..159, горизонт — 80. Столбец 160 от точки входа: полотно
-  // двери — строки 30..129, спрайт рейдера — 67..105; чистые пол/потолок —
-  // только за их пределами.
   for (const row of [159, 150, 140, 135]) {
     checks.push([`пол, строка ${row}`, buf[row * W + CENTER] === shadePixel(toPixel(P.G2), shade(EYE / (row + 0.5 - HORIZON)))]);
   }
   for (const row of [0, 10, 20, 25]) {
     checks.push([`потолок, строка ${row}`, buf[row * W + CENTER] === shadePixel(toPixel(P.G1), shade(EYE / (HORIZON - (row + 0.5))))]);
   }
-  allOf('W2 кадр из точки входа: пол g2 и потолок g1 с затемнением §2.7 построчно (внутри вида)', checks);
+  allOf('W2 открытый коридор карты Рейда: пол g2 и потолок g1 с затемнением §2.7 построчно (внутри вида)', checks);
   equal(
     'W2 …вплотную (строки 0 и 159 — края вида) — чистые токены g1/g2',
     `${rgbHex(pixelToRgb(buf[CENTER]))}/${rgbHex(pixelToRgb(buf[(VIEW_END - 1) * W + CENTER]))}`,
@@ -545,6 +554,31 @@ function expectedAheadPixel(texture, asset, depth, row) {
   const texel = texture.pixels[texY * texture.width + texX];
   return { pixel: texel === 0 ? 0 : shadePixel(texel, shade(depth)), texel, texY };
 }
+/**
+ * Поза оперативника в dist клетках от цели по одной из осей: все клетки между —
+ * свободны (стены и незакрытые двери по контракту снапшота). Взгляд — ровно на
+ * цель: lateral = 0, спрайт в центральном столбце. Расстановка спавнов — данные
+ * content, поэтому поза ищется по фактической позиции, не по литералу карты.
+ */
+function poseAhead(map, doors, target, dist) {
+  const cx = Math.floor(target.x);
+  const cy = Math.floor(target.y);
+  const free = (x, y) =>
+    x >= 0 && y >= 0 && x < map.width && y < map.height && map.cells[y * map.width + x] === 0 &&
+    !(doors ?? []).some((d) => d.x === x && d.y === y && d.state !== 'open');
+  // Шаг [dx, dy] идёт ОТ цели к позе, поэтому взгляд — в противоположную сторону.
+  for (const [dx, dy, angle] of [[0, -1, Math.PI / 2], [0, 1, -Math.PI / 2], [-1, 0, 0], [1, 0, Math.PI]]) {
+    let clear = true;
+    for (let i = 1; i <= dist; i++) {
+      if (!free(cx + dx * i, cy + dy * i)) {
+        clear = false;
+        break;
+      }
+    }
+    if (clear) return playerAt(cx + dx * dist + 0.5, cy + dy * dist + 0.5, angle);
+  }
+  return null;
+}
 {
   // Сам эталон: спрайт на клетку восточнее — глубина 1; сбоку от взгляда — 0.
   near('S4 эталон глубины: на клетку восточнее — 1', cameraDepth({ x: 2.5, y: 1.5 }, playerAt(1.5, 1.5, 0)), 1);
@@ -585,8 +619,12 @@ function expectedAheadPixel(texture, asset, depth, row) {
 
   const raider = real.entities.find((e) => e.spriteKey === 'raider');
   const asset = assetOf('raider');
-  game.draw(real);
-  const raiderDepth = cameraDepth(raider, real.player);
+  // Спрайт по взгляду — в позе на 4 клетки от фактической позиции рейдера:
+  // расстановка спавнов карты Рейда — данные content, прежний литерал устарел.
+  const raiderPose = poseAhead(real.map, real.doors, raider, 4);
+  isTrue('S4 у рейдера есть свободная линия взгляда в 4 клетки', raiderPose !== null, raiderPose ? `поза (${raiderPose.x}, ${raiderPose.y})` : 'нет');
+  game.draw({ ...real, player: raiderPose, entities: [raider] });
+  const raiderDepth = cameraDepth(raider, raiderPose);
   near('S4 …глубина рейдера по взгляду = 4', raiderDepth, 4, 1e-9);
   // Опорная строка — от середины проекции рейдера: первая, где эталонный тексел
   // непрозрачен (границы текселей попиксельно не проверяем — SUMWOLF-30).
@@ -611,19 +649,17 @@ function expectedAheadPixel(texture, asset, depth, row) {
 
 const poseFrames = [];
 {
-  // Кукловод по взгляду (глубина 2), настоящий предмет и предмет с незнакомым ключом.
+  // Кукловод по взгляду (глубина 2), настоящий предмет и предмет с незнакомым
+  // ключом. Позы — от фактических позиций снапшота (poseAhead), в кадре —
+  // только цель: проверка спрайта, а не расстановки остальных сущностей.
+  const puppeteer = real.entities.find((e) => e.spriteKey === 'puppeteer');
   const medkit = real.entities.find((e) => e.spriteKey === 'item:medkit') ?? real.entities.find((e) => e.kind === 'item');
-  const itemPose = playerAt(9.5, 3.5, -Math.PI / 2);
+  const itemPose = poseAhead(real.map, real.doors, medkit, 2);
+  const unknown = entity(99, medkit.x, medkit.y, 'no-such-key');
   const poses = [
-    { name: 'Кукловод', key: 'puppeteer', player: playerAt(3.5, 9.5, Math.PI / 2), target: real.entities.find((e) => e.spriteKey === 'puppeteer'), entities: real.entities },
-    { name: 'аптечка', key: medkit.spriteKey, player: itemPose, target: medkit, entities: real.entities },
-    {
-      name: 'незнакомый ключ',
-      key: 'no-such-key',
-      player: itemPose,
-      target: entity(99, medkit.x, medkit.y, 'no-such-key'),
-      entities: [...real.entities.filter((e) => e !== medkit), entity(99, medkit.x, medkit.y, 'no-such-key')],
-    },
+    { name: 'Кукловод', key: 'puppeteer', player: poseAhead(real.map, real.doors, puppeteer, 2), target: puppeteer, entities: [puppeteer] },
+    { name: 'аптечка', key: medkit.spriteKey, player: itemPose, target: medkit, entities: [medkit] },
+    { name: 'незнакомый ключ', key: 'no-such-key', player: itemPose, target: unknown, entities: [unknown] },
   ];
   for (const pose of poses) {
     const s = { ...real, player: pose.player, entities: pose.entities };

@@ -1,0 +1,130 @@
+/**
+ * Блок «Статика и контракт данных»: в src/sim нет запрещённых вызовов (ADR-0002),
+ * частота тика не дублирована, spawnEntities бракует неверные данные, фикстура
+ * world.ts жива и на ней собирается Sim, неизвестные команды не ломают шаг.
+ */
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { ROOT } from '../bundle.mjs';
+import { REID } from '../tools.mjs';
+
+function walk(dir) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) out.push(...walk(full));
+    else if (name.endsWith('.ts')) out.push(full);
+  }
+  return out;
+}
+
+export async function runStatic(R, m, T) {
+  const { Sim, createSimState, snap, stepSim, step } = T;
+  const { spawnEntities, isSolidBody, ENEMY_WALK_SPEED } = m.entities;
+  const { makeRng } = m.rng;
+  const { STUB_MAP, MAP_W, MAP_H, PLAYER_SPAWN, STUB_SPAWNS, STUB_RAID } = m.world;
+  const { ENEMIES } = T;
+  R.section('7. Статика sim и валидация данных');
+
+  // ── 1. Запрещённое в src/sim (ADR-0002) ──
+  {
+    const files = walk(join(ROOT, 'src/sim'));
+    const strip = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
+    // [метка, регулярное выражение по коду без комментариев]. Имена DOM-глобалей —
+    // словом целиком, как в tests/sim/determinism-smoke.mjs: метод window(...)
+    // в sim тоже нарушение, даже если это не глобальный объект.
+    const banned = [
+      ['Math.random', /Math\.random\s*\(/],
+      ['Date.now', /Date\.now\s*\(/],
+      ['new Date', /new\s+Date\s*\(/],
+      ['performance.now', /performance\.now\s*\(/],
+      ['requestAnimationFrame', /requestAnimationFrame\s*\(/],
+      ['setTimeout', /setTimeout\s*\(/],
+      ['setInterval', /setInterval\s*\(/],
+      ['window', /\bwindow\b/],
+      ['document', /\bdocument\b/],
+      ['localStorage', /\blocalStorage\b/],
+      ['navigator', /\bnavigator\b/],
+    ];
+    const hits = [];
+    const sixties = [];
+    for (const file of files) {
+      const rel = file.slice(ROOT.length + 1);
+      const code = strip(readFileSync(file, 'utf8'));
+      for (const [label, re] of banned) {
+        if (re.test(code)) hits.push(`${rel}: ${label}`);
+      }
+      // Частота тика — одно место (tick.ts); «60» вторым разом не пишется.
+      if (!rel.endsWith('/tick.ts') && !rel.endsWith('/data/stats.ts') && /\b60\b/.test(code)) sixties.push(rel);
+    }
+    R.ok(`в ${files.length} файлах src/sim нет Math.random, Date, performance.now, таймеров и DOM (вне комментариев)`, hits.length === 0, hits.join('; '));
+    R.ok('число 60 вне комментариев — только в tick.ts и data/stats.ts (частота не дублируется)', sixties.length === 0, sixties.join(', '));
+  }
+
+  // ── 2. Валидация спавнов (контракт EnemySpawn / ItemSpawn) ──
+  {
+    const open = { x: 8.5, y: 4.5 };
+    // solids — новый список на вызов: spawnEntities дописывает в него тела.
+    const run = (spawns, doors = null, map = STUB_MAP) => spawnEntities(spawns, map, [], makeRng(1), doors);
+    const bad = (label, spawns, includes) => R.throws(label, () => run(spawns), includes);
+    bad('кукла без wave и без insurance — ошибка данных', [{ kind: 'puppet', ...open }], 'РОВНО ОДНО');
+    bad('кукла с wave И insurance — ошибка данных', [{ kind: 'puppet', ...open, wave: 'wave-1', insurance: true }], 'РОВНО ОДНО');
+    bad('тег волны не из PUPPET_WAVES', [{ kind: 'puppet', ...open, wave: 'wave-9' }], 'не из PUPPET_WAVES');
+    bad('рейдер с тегом волны', [{ kind: 'raider', ...open, wave: 'wave-1' }], 'это поля куклы');
+    bad('солдат с insurance', [{ kind: 'soldier', ...open, insurance: true }], 'это поля куклы');
+    bad("предмет 'pass' без passTier", [{ kind: 'item', ...open, spriteKey: 'item:pass', itemId: 'pass' }], 'только вместе');
+    bad('passTier без itemId pass', [{ kind: 'item', ...open, spriteKey: 'item:medkit', itemId: 'medkit', passTier: 1 }], 'только вместе');
+    bad('passTier = 0', [{ kind: 'item', ...open, spriteKey: 'item:pass', itemId: 'pass', passTier: 0 }], 'целое число');
+    bad('passTier дробный', [{ kind: 'item', ...open, spriteKey: 'item:pass', itemId: 'pass', passTier: 1.5 }], 'целое число');
+    bad('неизвестный itemId', [{ kind: 'item', ...open, spriteKey: 'item:medkit', itemId: 'bazooka' }], 'неизвестный itemId');
+    bad('враг с payload предмета (данные пришли JSON-ом)', [{ kind: 'raider', ...open, itemId: 'medkit' }], 'это поля предмета');
+    bad('предмет без ключа вида item:имя', [{ kind: 'item', ...open, spriteKey: 'medkit' }], 'spriteKey должен быть');
+    bad('спавн в стене', [{ kind: 'raider', x: 7.5, y: 1.5 }], 'в занятом месте');
+    bad('два тела в одной точке', [{ kind: 'raider', ...open }, { kind: 'soldier', ...open }], 'в занятом месте');
+
+    // Закрытая дверь — занято; открытая — свободно.
+    const s = createSimState(REID);
+    R.throws('спавн в ячейке закрытой двери', () => run([{ kind: 'raider', x: 9.5, y: 5.5 }], s.doors, s.map), 'в занятом месте');
+    s.doors.open(s.doors.at(9, 5), s.tick);
+    step(s, 60);
+    const onDoor = run([{ kind: 'raider', x: 9.5, y: 5.5 }], s.doors, s.map);
+    R.ok('та же ячейка после открытия двери свободна', onDoor.length === 1 && onDoor[0].x === 9.5);
+
+    // Верные данные: поля сущности — по контракту.
+    const ok = run([
+      { kind: 'puppet', ...open, wave: 'wave-2' },
+      { kind: 'puppet', x: 9.5, y: 4.5, insurance: true },
+      { kind: 'raider', x: 10.5, y: 4.5, angle: 1 },
+      { kind: 'puppeteer', x: 11.5, y: 4.5 },
+      { kind: 'item', x: 12.5, y: 4.5, spriteKey: 'item:pass-2', itemId: 'pass', passTier: 2 },
+      { kind: 'item', x: 6.5, y: 13.5, spriteKey: 'item:entry' },
+    ]);
+    const [wave, ins, raider, chief, pass, scene] = ok;
+    R.ok('id с единицы по возрастанию; у врага hp/maxHp и скорость вида, у предмета 0', ok.every((e, i) => e.id === i + 1) && raider.hp === ENEMIES.raider.hp && raider.maxHp === ENEMIES.raider.hp && raider.speed === ENEMIES.raider.speedPerSec && raider.hitRadius === ENEMIES.raider.hitRadius && chief.hp === 1200 && pass.hp === 0 && pass.speed === 0);
+    R.ok('кукла: dormant, тег волны или insurance (ровно одно), у прочих врагов — null/false', wave.puppetState === 'dormant' && wave.wave === 'wave-2' && wave.insurance === false && ins.puppetState === 'dormant' && ins.wave === null && ins.insurance === true && raider.puppetState === null && raider.wave === null);
+    R.ok('предмет: itemId/passTier из записи; у врага их нет; ИИ есть только у врага', pass.itemId === 'pass' && pass.passTier === 2 && raider.itemId === null && raider.passTier === null && scene.itemId === null && raider.ai !== null && pass.ai === null);
+    R.ok('твёрдые — живые враги; предмет нет; убитый и убранный — нет', ok.slice(0, 4).every((e) => isSolidBody(e)) && !isSolidBody(pass) && (() => { raider.dead = true; const a = !isSolidBody(raider); raider.dead = false; raider.removed = true; return a && !isSolidBody(raider); })());
+    R.ok('угол спавна: у врага из записи (по умолчанию 0), у предмета 0', raider.angle === 1 && chief.angle === 0 && pass.angle === 0);
+    R.ok('ENEMY_WALK_SPEED — максимум по словарю (Кукла 3,3), не заглушка «3 для всех»', ENEMY_WALK_SPEED === ENEMIES.puppet.speedPerSec && ENEMY_WALK_SPEED === 3.3);
+  }
+
+  // ── 3. Фикстура world.ts и Sim на ней ──
+  {
+    R.ok('STUB_MAP 16×16, MAP_W/MAP_H, PLAYER_SPAWN, 9 спавнов — на месте для смоуков движка', MAP_W === 16 && MAP_H === 16 && STUB_MAP.cells.length === 256 && STUB_MAP.width === 16 && JSON.stringify(PLAYER_SPAWN) === JSON.stringify({ x: 1.5, y: 1.5, angle: 0 }) && STUB_SPAWNS.length === 9);
+    R.ok('у кукол фикстуры ровно одно из wave/insurance (иначе Sim на ней не стартует)', STUB_SPAWNS.filter((e) => e.kind === 'puppet').every((e) => (e.wave !== undefined) !== (e.insurance === true)));
+    const sim = new Sim(REID, STUB_RAID);
+    const s0 = sim.getSnapshot();
+    R.ok('new Sim(seed, STUB_RAID): карта — та же ссылка, что world.STUB_MAP; дверей нет; 9 сущностей', s0.map === STUB_MAP && s0.doors.length === 0 && s0.entities.length === 9 && s0.player.x === 1.5 && s0.player.y === 1.5 && s0.player.angle === 0);
+    const before = sim.getSnapshot();
+    sim.apply({ kind: 'trigger', held: true });
+    sim.apply({ kind: 'select', slot: 3 });
+    sim.apply({ kind: 'special' });
+    sim.apply({ kind: 'scheme' });
+    sim.apply({ kind: 'angleDelta', delta: 0.1 });
+    sim.apply({ kind: 'fire' });
+    for (let i = 0; i < 300; i++) sim.update(1000 / 60);
+    const ref = new Sim(REID, STUB_RAID);
+    for (let i = 0; i < 300; i++) ref.update(1000 / 60);
+    R.ok('команды систем SUMWOLF-5/6 (trigger/select/special/scheme/angleDelta/fire) — пока «не к месту»: шаг не ломают и ничего не меняют', sim.getSnapshot().tick > 200 && JSON.stringify(sim.getSnapshot()) === JSON.stringify(ref.getSnapshot()), `тик ${sim.getSnapshot().tick}, исход ${sim.getSnapshot().outcome}`);
+  }
+}

@@ -1,0 +1,33 @@
+/**
+ * ИИ-смоук SUMWOLF-10 (tests/sim/ai-smoke.mjs). Запуск:
+ *   npm run test:ai   (или node tests/sim/ai-smoke.mjs)
+ *
+ * Блоки (из задания): детерминизм 1800 тиков на raid-map; кукла rising-телеграф;
+ * волна агрится; Щит рабов падает с куклами; альт-килл убивает Кукловода (со
+ * страхующими); ИИ врагов; события-журнал; исходы; валидации spawnEntities;
+ * интеграция карты (двери, замки, пропуска) ботом; статическая проверка sim.
+ */
+import { bundle } from './ai/bundle.mjs';
+import { makeReporter, makeTools } from './ai/tools.mjs';
+import { runDeterminism } from './ai/blocks/determinism.mjs';
+import { runMapIntegration } from './ai/blocks/map-integration.mjs';
+import { runPuppets } from './ai/blocks/puppets.mjs';
+import { runBoss } from './ai/blocks/boss.mjs';
+import { runEnemyAi } from './ai/blocks/enemy-ai.mjs';
+import { runOutcomes } from './ai/blocks/outcomes.mjs';
+import { runStatic } from './ai/blocks/static.mjs';
+
+const total = makeReporter('ИИ-смоук SUMWOLF-10');
+const m = await bundle();
+const T = makeTools(m);
+
+for (const block of [runDeterminism, runMapIntegration, runPuppets, runBoss, runEnemyAi, runOutcomes, runStatic]) {
+  try {
+    await block(total, m, T);
+  } catch (err) {
+    total.ok(`блок ${block.name} выполнен без исключений`, false, String(err && err.stack ? err.stack.split('\n').slice(0, 3).join(' | ') : err));
+  }
+}
+
+const ok = total.finish();
+process.exit(ok ? 0 : 1);
