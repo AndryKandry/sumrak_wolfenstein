@@ -224,14 +224,19 @@ function wakeUp(e: EntityState, ai: AiState, ctx: AiContext, x: number, y: numbe
 
 /**
  * Видит ли враг оперативника СВОИМИ глазами: дальность (с поправкой класса
- * оперативника), свободный луч и — только при ПЕРВОМ обнаружении — поле зрения.
- * Чужие глаза (linkedSight) здесь не учитываются — их прибавляет восприятие
- * в stepEnemy и boss.ts.
+ * оперативника), свободный луч и поле зрения. Чужие глаза (linkedSight) здесь
+ * не учитываются — их прибавляет восприятие в stepEnemy и boss.ts.
  *
- * `alerted` (враг уже насторожен): настороженный следит за оперативником,
- * пока тот у него на луче, как бы он ни стоял. Поле зрения отсеивает лишь то,
- * чего враг не заметил: иначе солдат, смещаясь вбок боком к цели, каждый тик
- * «терял» бы её и переставал стрелять.
+ * Поле зрения зависит от состояния (спека §6.5, п. 4): в патруле — fovDeg
+ * (первое обнаружение), в погоне и поиске — alertFovDeg. Настороженный видит
+ * вперёд и по бокам, но сзади остаётся слепой сектор: обход после тревоги
+ * возможен (канон не обещает врагу всеведения — смена позиции даёт шанс
+ * остаться незамеченным, ст. 481, 497). Выход оперативника из сектора — та же
+ * потеря видимости, что уход за укрытие.
+ *
+ * Сектор при alertFovDeg < 360° работает только вместе с правилом «взгляд
+ * следует известной позиции» (moveByMode, stepSoldier): читай враг истинную
+ * позицию оперативника для поворота — он «видел» бы и за спиной.
  */
 export function seesPlayerHimself(e: EntityState, ctx: AiContext, alerted = false): boolean {
   if (e.enemy === null) return false;
@@ -240,9 +245,10 @@ export function seesPlayerHimself(e: EntityState, ctx: AiContext, alerted = fals
   // И-10: Разведчика замечают с половины дальности (SCOUT.detectionPct).
   const range = (e.enemy.sightRangeCells * ctx.playerDetectionPct) / 100;
   if (dx * dx + dy * dy > range * range) return false;
-  if (!alerted && e.enemy.fovDeg < FULL_FOV_DEG) {
+  const fovDeg = alerted ? e.enemy.alertFovDeg : e.enemy.fovDeg;
+  if (fovDeg < FULL_FOV_DEG) {
     const diff = Math.atan2(dy, dx) - e.angle;
-    const half = (e.enemy.fovDeg * DEG_TO_RAD) / 2;
+    const half = (fovDeg * DEG_TO_RAD) / 2;
     const turned = Math.atan2(Math.sin(diff), Math.cos(diff));
     if (turned > half || turned < -half) return false;
   }
@@ -340,17 +346,42 @@ function stepToward(e: EntityState, ctx: AiContext, dx: number, dy: number): boo
 }
 
 /**
+ * Ближе этой дистанции до цели взгляд на неё не поворачивается: направление
+ * на почти нулевой вектор — шум округления, и без этого враг дёргал бы
+ * взглядом тик в тик, «сканируя» всё вокруг на 360° (спека §6.5, п. 6).
+ * Порог представления, не баланс [К].
+ */
+const GAZE_FREEZE_CELLS = 0.1;
+
+/**
+ * Смотреть на цель (dx, dy) — вплотную к ней взгляд замирает. Враг, который
+ * не видит оперативника, смотрит на ИЗВЕСТНУЮ позицию: пока цель не в секторе
+ * alertFovDeg, она для него невидима, и повернуться к ней раньше он не может.
+ */
+function faceTarget(e: EntityState, dx: number, dy: number): void {
+  if (dx * dx + dy * dy >= GAZE_FREEZE_CELLS * GAZE_FREEZE_CELLS) e.angle = Math.atan2(dy, dx);
+}
+
+/**
  * Идти к цели (tx, ty): напрямую, если прямая проходима для тела, иначе по
  * полю пути — к центру следующей клетки. Пути нет — напрямую (скольжение
  * вдоль стены остаётся последним средством).
+ *
+ * Вплотную к цели (ближе GAZE_FREEZE_CELLS) враг стоит: шаг мельче точности
+ * позиции только раскачивал бы его вокруг цели, разворачивая взгляд то вперёд,
+ * то назад, — а с ним и слепой сектор alertFovDeg. Иначе поиск у последней
+ * известной позиции превращался бы в круговое сканирование.
  */
 function approach(e: EntityState, ctx: AiContext, tx: number, ty: number): boolean {
+  const toX = tx - e.x;
+  const toY = ty - e.y;
+  if (toX * toX + toY * toY < GAZE_FREEZE_CELLS * GAZE_FREEZE_CELLS) return false;
   // Тонкий луч дешевле выборки: закрыт он — тело тем более не пройдёт.
   if (
     lineClear(ctx.map, ctx.doors, e.x, e.y, tx, ty) &&
     isWalkableLine(ctx.map, e.x, e.y, tx, ty, e.radius, ctx.doors)
   ) {
-    return stepToward(e, ctx, tx - e.x, ty - e.y);
+    return stepToward(e, ctx, toX, toY);
   }
   const cx = Math.floor(e.x);
   const cy = Math.floor(e.y);
@@ -391,11 +422,18 @@ function stepWander(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   return true;
 }
 
-/** Солдат: держит дистанцию, отходит лишнего, после очереди смещается вбок. */
+/**
+ * Солдат: держит дистанцию, отходит лишнего, после очереди смещается вбок.
+ * (dx, dy) — от солдата к ИЗВЕСТНОЙ позиции оперативника. На манёвре —
+ * смещении вбок и отходе — солдат смотрит на неё, идёт боком: иначе после
+ * каждой очереди цель выходила бы из сектора alertFovDeg и он терял бы её
+ * (спека §6.5, п. 7). Упёршись — тоже смотрит на цель: отходить некуда, стрелять есть куда.
+ */
 function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, dx: number, dy: number): boolean {
   const strafe = ai.strafe;
   if (strafe !== null) {
     const moved = stepToward(e, ctx, strafe.dirX, strafe.dirY);
+    faceTarget(e, dx, dy);
     if (!moved) {
       ai.strafe = null;
     } else {
@@ -406,20 +444,17 @@ function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, 
   }
   if (dist > SOLDIER.keepMaxCells) return approach(e, ctx, ai.knownX, ai.knownY);
   if (dist < SOLDIER.keepMinCells) {
-    // Слишком близко: отойти прочь от оперативника, если там проходимо;
-    // иначе стоять и стрелять.
+    // Слишком близко: отойти прочь от известной позиции, если там проходимо;
+    // иначе стоять и стрелять. Вплотную к позиции — некуда отступать и взгляд замирает.
     const len = Math.sqrt(dx * dx + dy * dy);
-    const ux = len > 0 ? -dx / len : 0;
-    const uy = len > 0 ? -dy / len : 0;
-    if (len === 0) {
-      e.angle = ai.wander.heading;
-      return false;
-    }
-    if (isWalkableLine(ctx.map, e.x, e.y, e.x + ux * 0.5, e.y + uy * 0.5, e.radius, ctx.doors)) {
-      return stepToward(e, ctx, ux, uy);
-    }
+    if (len < GAZE_FREEZE_CELLS) return false;
+    const moved = isWalkableLine(ctx.map, e.x, e.y, e.x - (dx / len) * 0.5, e.y - (dy / len) * 0.5, e.radius, ctx.doors)
+      ? stepToward(e, ctx, -dx, -dy)
+      : false;
+    faceTarget(e, dx, dy);
+    return moved;
   }
-  e.angle = Math.atan2(dy, dx);
+  faceTarget(e, dx, dy);
   return false;
 }
 
@@ -437,8 +472,10 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   if (!ai.knowsPlayer) return false;
   const balance = e.enemy;
   if (balance === null) return false;
-  const dx = ctx.playerX - e.x;
-  const dy = ctx.playerY - e.y;
+  // Цель шага и взгляда — ИЗВЕСТНАЯ позиция, не истинная: враг, который
+  // оперативника не видит, не знает, где тот стоит сейчас (спека §6.5, п. 5).
+  const dx = ai.knownX - e.x;
+  const dy = ai.knownY - e.y;
   if (ai.mode === 'search') return approach(e, ctx, ai.knownX, ai.knownY);
   const dist = distance(e.x, e.y, ai.knownX, ai.knownY);
   if (e.kind === 'soldier') return stepSoldier(e, ai, ctx, dist, dx, dy);
@@ -452,7 +489,7 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   const melee = balance.melee;
   // Ближний бой: в радиусе удара враг стоит и бьёт.
   if (melee !== null && dist <= melee.rangeCells) {
-    e.angle = Math.atan2(dy, dx);
+    faceTarget(e, dx, dy);
     return false;
   }
   return approach(e, ctx, ai.knownX, ai.knownY);
