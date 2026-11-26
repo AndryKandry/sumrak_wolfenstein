@@ -9,6 +9,7 @@
  *    посчитанным уроном.
  *  - damagePlayer — урон оперативнику: Броня класса, затем HP; психический
  *    удар Кукловода Броню пропускает. Вызывает ИИ врагов (ai.ts).
+ *  - healPlayer — лечение (аптечка, инъектор): не выше maxHp.
  *  - targetsAlongRay / firstTargetAlongRay — геометрия попадания по лучу
  *    (спека §3.3, п. 2) по списку врагов: кто стоит по лучу до первой стены.
  *  - raiseAlarm / makeNoise — тревога (ALARM, спека баланса §6.5): крик того,
@@ -186,6 +187,18 @@ export function damagePlayer(s: SimState, damage: number, ignoresArmor: boolean)
   p.hp = Math.max(0, p.hp - applied);
   if (p.hp === 0) s.outcome = 'death';
   return applied;
+}
+
+/**
+ * Лечение оперативника (аптечка — PICKUPS.medkit): не выше maxHp. Возвращает
+ * восстановленные HP; 0 — здоровья не прибавилось или Рейд уже закончен.
+ */
+export function healPlayer(s: SimState, amount: number): number {
+  const p = s.player;
+  if (s.outcome !== undefined || p.hp <= 0) return 0;
+  const healed = Math.min(amount, p.maxHp - p.hp);
+  if (healed > 0) p.hp += healed;
+  return healed;
 }
 
 /** Рядовой — рейдер или солдат: только они кричат и слышат крик. Куклы глухи, Кукловод не кричит. */

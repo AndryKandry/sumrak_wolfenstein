@@ -1,7 +1,7 @@
 /**
- * Оперативник МИСП: состояние, шаг, двери, пропуска и Точка эвакуации
- * (SUMWOLF-10 — движение по карте Рейда; арсенал — SUMWOLF-5, способности
- * классов — SUMWOLF-6).
+ * Оперативник МИСП: состояние, шаг, двери, подборы и Точка эвакуации
+ * (SUMWOLF-10 — движение по карте Рейда; арсенал, огонь и подборы груза —
+ * SUMWOLF-5, способности классов — SUMWOLF-6).
  *
  * Оперативник ходит по той же геометрии, что и враги (collision.ts): скользит
  * вдоль стен и не проходит сквозь живых врагов и закрытые двери. Скорость и
@@ -12,15 +12,23 @@
  * приходит в createPlayer, сеттера нет. Неизвестный id — ошибка данных Рейда,
  * старт падает исключением. '' — Рейд без класса (фикстуры смоуков).
  *
+ * ПОДБОРЫ — проходом, без USE (PLAYER.pickupRadius, центр — центр), в
+ * порядке id сущностей. Полезная нагрузка предмета — ItemSpawn.itemId, а не
+ * вид (spriteKey): ствол на полу и пропуск видом не отличаются. Подбирается
+ * только то, что даёт эффект: аптечка на полном HP и ящик без конечных
+ * патронов остаются на полу.
+ *
  * ЧТО ЗДЕСЬ ЕЩЁ НЕ ПОСТРОЕНО (заглушки, не выдумывать): скорость и ресурс
- * класса, способности (SUMWOLF-6), подбор груза, секреты (SUMWOLF-9).
+ * класса, способности (SUMWOLF-6), секреты (SUMWOLF-9).
  */
-import { createArsenal, type ArsenalState } from './arsenal';
+import { applyAmmoCrate, createArsenal, pickWeapon, type ArsenalState } from './arsenal';
 import type { IntentDir } from './commands';
 import type { Body } from './collision';
 import { BODY_RADIUS, slide } from './collision';
-import { CLASSES, PERSEUS, PLAYER, SCOUT, type ClassBalance } from './data/stats';
+import { healPlayer } from './combat';
+import { CLASSES, PERSEUS, PICKUPS, PLAYER, SCOUT, type ClassBalance } from './data/stats';
 import type { RaidPlayerSpawn } from './data/raid-map';
+import type { EntityState } from './entities';
 import { EVAC_SPRITE_KEY, type EvacPos } from './world';
 import { TICK_SEC } from './tick';
 import type { SimState } from './state';
@@ -121,7 +129,7 @@ export function stepPlayer(s: SimState): void {
     const dist = p.moveIntent * PLAYER.moveSpeedPerSec * TICK_SEC;
     slide(p, Math.cos(p.angle) * dist, Math.sin(p.angle) * dist, s.map, s.solids, s.doors);
   }
-  collectPasses(s);
+  collectItems(s);
   checkEvacuation(s);
 }
 
@@ -140,24 +148,73 @@ export function useDoor(s: SimState): void {
   s.doors.open(door, s.tick);
 }
 
-/** Пропуск МИСП под ногами (PLAYER.pickupRadius, центр — центр): ярус в карман. */
-function collectPasses(s: SimState): void {
+/** Предметы под ногами (PLAYER.pickupRadius, центр — центр): эффект по itemId, в порядке id сущностей. */
+function collectItems(s: SimState): void {
   const p = s.player;
   const radius = PLAYER.pickupRadius;
   for (const e of s.entities) {
-    if (e.removed || e.kind !== 'item' || e.itemId !== 'pass' || e.passTier === null) continue;
+    if (e.removed || e.kind !== 'item' || e.itemId === null) continue;
     const dx = e.x - p.x;
     const dy = e.y - p.y;
     if (dx * dx + dy * dy > radius * radius) continue;
-    const tier = e.passTier;
-    e.removed = true;
-    if (p.passTiers.includes(tier)) continue;
-    // Ярусы — по возрастанию, без повторов (контракт PlayerSnapshot.passTiers).
-    let at = 0;
-    while (at < p.passTiers.length && (p.passTiers[at] ?? 0) < tier) at++;
-    p.passTiers.splice(at, 0, tier);
-    s.events.emit(s.tick + 1, { kind: 'passPicked', playerId: PLAYER_ID, tier });
+    switch (e.itemId) {
+      case 'pass':
+        collectPass(s, e);
+        break;
+      case 'medkit':
+        collectMedkit(s, e);
+        break;
+      case 'ammoCrate':
+        collectAmmoCrate(s, e);
+        break;
+      default:
+        collectWeapon(s, e);
+        break;
+    }
   }
+}
+
+/** Пропуск МИСП: ярус в карман, событие passPicked. */
+function collectPass(s: SimState, e: EntityState): void {
+  const p = s.player;
+  const tier = e.passTier;
+  if (tier === null) return;
+  e.removed = true;
+  if (p.passTiers.includes(tier)) return;
+  // Ярусы — по возрастанию, без повторов (контракт PlayerSnapshot.passTiers).
+  let at = 0;
+  while (at < p.passTiers.length && (p.passTiers[at] ?? 0) < tier) at++;
+  p.passTiers.splice(at, 0, tier);
+  s.events.emit(s.tick + 1, { kind: 'passPicked', playerId: PLAYER_ID, tier });
+}
+
+/**
+ * Аптечка (PICKUPS.medkit): +heal HP, не выше maxHp. На полном HP не
+ * подбирается — остаётся на потом. Прибавка Медика (INJECTORS.medkitBonus) —
+ * SUMWOLF-6.
+ */
+function collectMedkit(s: SimState, e: EntityState): void {
+  const p = s.player;
+  if (!PICKUPS.medkit.pickedAtFullHp && p.hp >= p.maxHp) return;
+  const heal = healPlayer(s, PICKUPS.medkit.heal);
+  if (heal <= 0) return;
+  e.removed = true;
+  s.events.emit(s.tick + 1, { kind: 'medkitPicked', playerId: PLAYER_ID, heal });
+}
+
+/** Ящик патронов (PICKUPS.ammoCrate): пополняет имеющиеся конечные типы (arsenal.ts). */
+function collectAmmoCrate(s: SimState, e: EntityState): void {
+  if (!applyAmmoCrate(s.player.arsenal)) return;
+  e.removed = true;
+  s.events.emit(s.tick + 1, { kind: 'ammoPicked', playerId: PLAYER_ID });
+}
+
+/** Ствол с пола (itemId — ключ WEAPONS): в свой слот, событие weaponPicked (arsenal.ts). */
+function collectWeapon(s: SimState, e: EntityState): void {
+  const weaponId = e.itemId;
+  if (weaponId === null || !pickWeapon(s.player.arsenal, weaponId)) return;
+  e.removed = true;
+  s.events.emit(s.tick + 1, { kind: 'weaponPicked', playerId: PLAYER_ID, weaponId });
 }
 
 /**

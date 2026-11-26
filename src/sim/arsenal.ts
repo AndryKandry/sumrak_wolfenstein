@@ -1,6 +1,6 @@
 /**
  * Арсенал оперативника (SUMWOLF-5): что он несёт и правила обращения — слоты,
- * боеприпасы, смена ствола, перезарядка.
+ * боеприпасы, смена ствола, перезарядка, подбор ствола с пола и ящик патронов.
  *
  * Огонь (курок, лучи, ближний бой) — weapons.ts; «Персей» Оператора — perseus.ts.
  * Числа — [К] из data/stats.ts: WEAPONS (стволы), AMMO (капы и ящик), COMBAT
@@ -249,6 +249,51 @@ export function finishReload(a: ArsenalState, w: WeaponState, tick: number): boo
   const take = AMMO[type].maxReserve === null ? magazine - w.ammo : Math.min(magazine - w.ammo, have);
   w.ammo += take;
   if (AMMO[type].maxReserve !== null) a.reserve[type] = have - take;
+  return true;
+}
+
+/**
+ * Ящик патронов (PICKUPS.ammoCrate): пополняет каждый ИМЕЮЩИЙСЯ конечный тип
+ * на AMMO.crate в пределах капа. false — пополнять нечего: конечных типов нет
+ * или все на капе — ящик остаётся на полу, как аптечка на полном HP.
+ */
+export function applyAmmoCrate(a: ArsenalState): boolean {
+  let applied = false;
+  const seen = new Set<AmmoId>();
+  for (const w of a.weapons) {
+    const type = w.balance.ammo;
+    if (type === null || seen.has(type)) continue;
+    seen.add(type);
+    const { maxReserve: cap, crate } = AMMO[type];
+    if (cap === null || crate === null) continue;
+    if (a.reserve[type] >= cap) continue;
+    a.reserve[type] = Math.min(cap, a.reserve[type] + crate);
+    applied = true;
+  }
+  return applied;
+}
+
+/**
+ * Подобрать ствол с пола (ItemSpawn.itemId — ключ WEAPONS): встаёт в свой слот
+ * с полной обоймой, запас — общий пул типа. false — предмет остаётся на полу:
+ *  - Оператор не подбирает чужие стволы (GLOSSARY «Персей»; О-10);
+ *  - ствол уже в Арсенале;
+ *  - слот занят другим стволом: обмен не решён (вопрос game-designer, О-18), а
+ *    тихо терять имеющийся ствол нельзя.
+ */
+export function pickWeapon(a: ArsenalState, weaponId: string): boolean {
+  if (a.perseus !== null || WEAPONS_BY_ID[weaponId] === undefined) return false;
+  const id = weaponId as WeaponId;
+  const slot = slotIndexOf(id);
+  if (a.weapons.some((w) => w.weaponId === id || slotIndexOf(w.weaponId) === slot)) return false;
+  const weapon = newWeapon(id);
+  const at = a.weapons.findIndex((w) => slotIndexOf(w.weaponId) > slot);
+  if (at < 0) a.weapons.push(weapon);
+  else {
+    a.weapons.splice(at, 0, weapon);
+    // Индекс активного ствола сдвинулся вправо — активен тот же ствол.
+    if (a.active >= at && a.active !== PERSEUS_ACTIVE) a.active++;
+  }
   return true;
 }
 
