@@ -25,17 +25,26 @@
  * СМЕНА СТВОЛА — arsenal.ts (SwitchCmd, SelectCmd, задержка COMBAT, О-8).
  * «Персей» Оператора — perseus.ts; здесь только его команды и порядок тика.
  *
- * ПОРЯДОК ТИКА фиксирован: охлаждение «Персея» → перезарядка активного ствола
- * → попытка огня → снаряды «Шара».
+ * ПЕРЕЗАРЯДКА автоматическая (DOOM-стиль): пустая обойма и попытка огня.
+ * Ручная перезарядка не решена game-designer — команды нет. Завершается
+ * перезарядка к следующему тику, после попытки огня текущего: ствол готов
+ * с тика reloadEndTick, ход — PlayerSnapshot.reloadProgress.
  *
- * ЕЩЁ НЕ ЗАВЕДЕНО — ждёт контракта architect (ADR-0004 п. 15: вид события идёт
- * вместе с потребителем): события выстрела и попадания. Потребители названы:
- * звук выстрела и попадания — SUMWOLF-12 (audio), отдача оружия — DESIGN
- * §4.9.5 (render). Из полей снапшота выстрел не выводится: кадр покрывает
- * несколько тиков, а у клинка состояния нет.
+ * ПОРЯДОК ТИКА фиксирован: охлаждение «Персея» → попытка огня активного
+ * ствола (она же начинает перезарядку) → завершение перезарядки к следующему
+ * тику → снаряды «Шара».
+ *
+ * СОБЫТИЯ (ADR-0004 п. 19): выстрел оперативника — playerShot — записывает
+ * этот модуль: для стволов Арсенала в tryFire, для «Персея» в stepWeapons (до
+ * perseusFailed того же тика). Событие идёт ПРЕЖДЕ попаданий своего выстрела
+ * — порядок возникновения (контракт SimEvent); попадания записывает combat.ts
+ * (enemyHit, playerHit). Выстрела не было (кулдаун, перезарядка, смена ствола,
+ * Отказ, пустая обойма) — события нет. Потребители: звук (SUMWOLF-12), вспышка
+ * (DESIGN §2.8), отдача (DESIGN §4.9.5).
  */
 import {
   PERSEUS_ACTIVE,
+  PERSEUS_WEAPON_ID,
   cycleWeapon,
   finishReload,
   isAutomatic,
@@ -44,10 +53,9 @@ import {
   type ArsenalState,
   type WeaponState,
 } from './arsenal';
-import { damageEnemy, firstTargetAlongRay, isEnemyTarget, makeNoise, type HitOptions } from './combat';
+import { PLAYER_ID, damageEnemy, firstTargetAlongRay, isEnemyTarget, makeNoise, type HitOptions } from './combat';
 import { COMBAT, type WeaponBalance, type WeaponId } from './data/stats';
 import { lineClear } from './rays';
-import { PLAYER_ID } from './player';
 import { coolPerseus, nextScheme, stepPerseus, stepProjectiles } from './perseus';
 import type { SimState } from './state';
 
@@ -84,7 +92,7 @@ export function applySwitch(s: SimState): void {
   cycleWeapon(s.player.arsenal, s.tick);
 }
 
-/** SelectCmd: прямой выбор слота; индекс вне 0..5 и пустой слот ничего не меняют. */
+/** SelectCmd: прямой выбор слота Арсенала 1..6; слот вне 1..6 и пустой ничего не меняют (arsenal.ts). */
 export function applySelect(s: SimState, slot: number): void {
   selectSlot(s.player.arsenal, slot, s.tick);
 }
@@ -109,17 +117,29 @@ export function stepWeapons(s: SimState): void {
   if (perseus !== null) coolPerseus(s, perseus);
   const activePerseus = a.active === PERSEUS_ACTIVE;
   if (activePerseus) {
-    if (perseus !== null && stepPerseus(s, perseus, true) === 'failed') {
-      s.events.emit(tick + 1, { kind: 'perseusFailed', playerId: PLAYER_ID });
+    if (perseus !== null) {
+      // Событие выстрела записывается изнутри шага «Персея» — до fireScheme,
+      // то есть прежде попаданий этого выстрела.
+      const shot = stepPerseus(s, perseus, true, (scheme) => {
+        s.events.emit(tick + 1, { kind: 'playerShot', playerId: PLAYER_ID, weaponId: PERSEUS_WEAPON_ID, schemeId: scheme });
+      });
+      // Выстрел, которым «Персей» довёл Перегрев до Отказа, — тоже playerShot:
+      // снаряд ушёл; в том же тике за ним идёт perseusFailed (контракт types.ts).
+      if (shot === 'failed') s.events.emit(tick + 1, { kind: 'perseusFailed', playerId: PLAYER_ID });
     }
   } else {
     // «Персей» опущен: покой идёт, шкала остывает.
     if (perseus !== null) stepPerseus(s, perseus, false);
     const weapon = a.weapons[a.active];
     if (weapon !== undefined) {
-      finishReload(a, weapon, tick);
       const pressed = a.triggerPressTick === tick;
       if (pressed || (a.triggerHeld && isAutomatic(weapon.weaponId))) tryFire(s, a, weapon);
+      // Перезарядка завершается к СЛЕДУЮЩЕМУ тику и после попытки огня этого:
+      // ствол готов с тика reloadEndTick, как и прежде, а на границе тика
+      // состояние согласовано — перезарядки нет и обойма уже полная. Иначе
+      // снапшот тика reloadEndTick показал бы ход 1 при пустой обойме, а HUD
+      // в тике завершения — «Пусто» (контракт reloadProgress, ADR-0004 п. 20).
+      finishReload(a, weapon, tick + 1);
     }
   }
   stepProjectiles(s);
@@ -129,6 +149,9 @@ export function stepWeapons(s: SimState): void {
  * Попытка огня стволом Арсенала. Не готов (смена ствола, кулдаун, перезарядка)
  * — выстрела нет. Пустая обойма — автоматическая перезарядка; когда и запас
  * кончился, курок щёлкает вхолостую.
+ *
+ * Выстрел — событие playerShot (ADR-0004 п. 19), одно на выстрел; для ближнего
+ * боя это взмах клинка. Записывается до огня: прежде попаданий этого выстрела.
  */
 function tryFire(s: SimState, a: ArsenalState, w: WeaponState): void {
   const tick = s.tick;
@@ -139,6 +162,7 @@ function tryFire(s: SimState, a: ArsenalState, w: WeaponState): void {
   }
   w.cooldownUntil = tick + w.balance.cooldownTicks;
   if (w.ammo !== null) w.ammo--;
+  s.events.emit(tick + 1, { kind: 'playerShot', playerId: PLAYER_ID, weaponId: w.weaponId });
   if (w.balance.fireMode === 'melee') swingMelee(s, w.balance);
   else fireHitscan(s, w.weaponId, w.balance);
   makeNoise(s, s.player.x, s.player.y, w.balance.noiseRadiusCells);

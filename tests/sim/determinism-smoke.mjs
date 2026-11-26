@@ -510,16 +510,24 @@ console.log('\n== 2. Снапшот на тике 0: форма и старто�
   isTrue('id — целые, уникальные, по возрастанию', s0.entities.every((e, i) => Number.isInteger(e.id) && (i === 0 || e.id > s0.entities[i - 1].id)));
   isTrue('spriteKey по контракту (враг = вид, предмет = item:имя) и есть в словаре src/assets', s0.entities.every(spriteKeyOk), s0.entities.filter((e) => !spriteKeyOk(e)).map((e) => e.spriteKey).join(','));
   const itemKeys = s0.entities.filter((e) => e.kind === 'item').map((e) => e.spriteKey);
-  isTrue('предметы-заглушки: ровно item:medkit и item:ammo, голого item нет', itemKeys.join() === 'item:medkit,item:ammo', itemKeys.join());
+  isTrue('предметы-заглушки: item:medkit, item:ammo и Точка эвакуации (закрытый ключ), голого item нет',
+    itemKeys.join() === 'item:medkit,item:ammo,item:evac-closed', itemKeys.join());
   info('словарь спрайтов src/assets', [...SPRITE_KEYS].join(' '));
   isTrue('anim = idle, dead = false в старте', s0.entities.every((e) => e.anim === 'idle' && e.dead === false && e.animPhase >= 0 && e.animPhase < 1));
-  isTrue('сущности стоят в точках спавна', s0.entities.every((e, i) => e.x === STUB_SPAWNS[i].x && e.y === STUB_SPAWNS[i].y));
+  // Точка эвакуации — сущность sim (SUMWOLF-35): ставится после спавнов данных,
+  // id следующий по порядку, ключ закрытого состояния — на Этапе 'hunt'.
+  const evac = s0.entities[STUB_SPAWNS.length];
+  isTrue('спавны стоят в точках данных', s0.entities.slice(0, STUB_SPAWNS.length).every((e, i) => e.x === STUB_SPAWNS[i].x && e.y === STUB_SPAWNS[i].y));
+  isTrue(`Точка эвакуации — сущность №${STUB_SPAWNS.length + 1}: id, ключ закрытого состояния, evacPos данных (2.5; 1.5)`,
+    s0.entities.length === STUB_SPAWNS.length + 1 && evac && evac.id === STUB_SPAWNS.length + 1
+      && evac.spriteKey === 'item:evac-closed' && evac.x === 2.5 && evac.y === 1.5,
+    evac ? `#${evac.id} ${evac.spriteKey} (${evac.x}; ${evac.y})` : 'нет');
 
   const p = s0.player;
   near('игрок в Точке входа (x)', p.x, 1.5);
   near('игрок в Точке входа (y)', p.y, 1.5);
   near('игрок смотрит на восток', p.angle, 0);
-  isTrue('weaponSlot = 1 (стартовый пистолет)', p.weaponSlot === 1);
+  isTrue('weaponSlot = 2 — стартовый «Судья» в слоте 2 (слоты Арсенала 1..6)', p.weaponSlot === 2 && p.weaponId === 'judge');
   isTrue('classId — строка (заглушка: класс не выбран)', typeof p.classId === 'string', JSON.stringify(p.classId));
   isTrue('hp/maxHp — числа, hp = maxHp', p.hp === p.maxHp && p.maxHp > 0, `${p.hp}/${p.maxHp}`);
   isTrue('resource/resourceMax — числа, resource ≤ resourceMax (без класса — 0/0)', Number.isFinite(p.resource) && Number.isFinite(p.resourceMax) && p.resource >= 0 && p.resource <= p.resourceMax, `${p.resource}/${p.resourceMax}`);
@@ -735,12 +743,12 @@ console.log('\n== 7. Движение игрока: стены и скольже
     slots.push(sw.getSnapshot().player.weaponSlot);
   }
   // Боёвка SUMWOLF-5: switch идёт по кругу только по имеющимся стволам. У
-  // заглушки без класса их два — кинжал (слот 0) и «Судья» (слот 1), пустые
-  // слоты 2..5 цикл пропускает.
+  // заглушки без класса их два — кинжал в слоте 1 и «Судья» в слоте 2, пустые
+  // слоты 3..6 цикл пропускает.
   const owned = new Sim(REID, STUB_RAID).getSnapshot().player.weapons.length;
   isTrue(
-    'switch циклит только по имеющимся стволам (кинжал ↔ «Судья»), пустые слоты пропускает',
-    owned === 2 && slots.join() === '0,1,0,1,0,1,0' && slots.every((s) => s === 0 || s === 1),
+    'switch циклит только по имеющимся стволам (слоты 1 ↔ 2), пустые слоты пропускает',
+    owned === 2 && slots.join() === '1,2,1,2,1,2,1' && slots.every((s) => s === 1 || s === 2),
     `стволов ${owned}: ${slots.join()}`,
   );
 }

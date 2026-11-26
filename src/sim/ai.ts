@@ -41,6 +41,8 @@
  * перпендикуляр от центра оперативника до луча не больше PLAYER.hitRadius,
  * луч обрывается о стену. Один вызов rng на снаряд (детерминизм, ADR-0002).
  * Замах, прерванный укрытием, впустую уходит в восстановление.
+ * Дошедший удар ИИ передаёт combat.ts вместе со своей позицией (hitPlayer):
+ * событие playerHit называет точку, откуда пришла атака (ADR-0004 п. 19).
  *
  * ПУТЬ. Прямая проходима для тела — враг идёт напрямую; иначе шагает по полю
  * пути (path.ts). Тела союзников поле не учитывает — их обходит скольжение и
@@ -182,8 +184,12 @@ export interface AiContext {
   lineOfSightToPlayer(x: number, y: number): boolean;
   /** Направление шага из клетки (cx, cy) к клетке цели (tx, ty): 0..3 из path.ts; STEP_NONE — пути нет. */
   nextStep(cx: number, cy: number, tx: number, ty: number): number;
-  /** Атака врага достала оперативника — урон (combat.ts). */
-  hitPlayer(damage: number, ignoresArmor: boolean): void;
+  /**
+   * Атака врага достала оперативника — урон (combat.ts). (fromX, fromY) —
+   * центр атакующего на тике удара: событие playerHit несёт точку мира,
+   * откуда пришла атака (ADR-0004 п. 19).
+   */
+  hitPlayer(damage: number, ignoresArmor: boolean, fromX: number, fromY: number): void;
   /** Враг насторожился и окликает союзников (combat.ts: физика крика). Зовёт ai.ts — только зрящий. */
   raiseAlarm(source: EntityState): void;
 }
@@ -577,7 +583,7 @@ function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, dx: number
   if (along < 0) return;
   // Психический удар Кукловода Броню пропускает (ст. 1467); Щит Сил и Аура — SUMWOLF-6.
   const ignoresArmor = e.kind === 'puppeteer' && PUPPETEER.psychicIgnoresArmor;
-  ctx.hitPlayer(atk.damage, ignoresArmor);
+  ctx.hitPlayer(atk.damage, ignoresArmor, e.x, e.y);
 }
 
 /** Конец атаки: восстановление, солдату — смещение вбок после очереди. */
@@ -614,7 +620,7 @@ function stepAttack(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   const dist = distance(e.x, e.y, ctx.playerX, ctx.playerY);
   if (attack.kind === 'melee') {
     // Телеграф 0,3 с: оперативник успевает отойти — удар мимо.
-    if (dist <= attack.atk.rangeCells) ctx.hitPlayer(attack.atk.damage, false);
+    if (dist <= attack.atk.rangeCells) ctx.hitPlayer(attack.atk.damage, false, e.x, e.y);
     beginRecovery(e, ai, ctx, dx, dy);
     return false;
   }

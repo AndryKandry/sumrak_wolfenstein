@@ -23,21 +23,25 @@
  *    выстрела и без перезарядки «Персея», затем coolUnits за coolIntervalTicks.
  *    Другой ствол в руках — тоже покой: «Персей» за спиной остывает.
  *  - СНАРЯД «Шара»: медленный (канон — взрывающийся снаряд), летит в sim по
- *    тикам до стены или цели и взрывается радиусом splashCells.
+ *    тикам до стены или цели и взрывается радиусом splashCells. Выходит из дула —
+ *    на PROJECTILE_SPAWN_OFFSET_CELLS вперёд по лучу, а не из центра стрелка.
  *
- * События (perseusFailed, schemeSwitched) эмитит weapons.ts — он же принимает
- * команды; этот модуль о журнале не знает, как combat.ts не знает о boss.ts.
+ * События (playerShot, perseusFailed, schemeSwitched) эмитит weapons.ts — он же
+ * принимает команды; этот модуль о журнале не знает, как combat.ts не знает о
+ * boss.ts. Свой выстрел weapons.ts узнаёт через onShot — до попаданий этого
+ * выстрела (порядок возникновения, контракт SimEvent).
  *
- * ЧЕГО ЗДЕСЬ НЕТ — ждёт контрактов (architect):
- *  - снаряд «Шара» в снапшоте: виду сущности или полю рендера взяться неоткуда,
- *    пока их нет, полёт «Шара» в кадре не виден;
- *  - события выстрела и попадания — звук (SUMWOLF-12) и отдача (DESIGN §4.9.5).
+ * СНАРЯД «Шара» В СНАПШОТЕ (ADR-0004 п. 18): Snapshot.projectiles собирает
+ * toProjectileSnapshots — id, позиция на тике и ключ спрайта; направление,
+ * скорость и урон — внутреннее состояние sim. Id снаряда выдаёт состояние
+ * Рейда (state.ts, nextProjectileId): растёт на единицу, rng не читает.
  */
 import { damageEnemy, firstTargetAlongRay, isEnemyTarget, makeNoise, targetsAlongRay, type HitOptions } from './combat';
 import type { EntityState } from './entities';
 import { lineClear, rayDistance } from './rays';
 import type { SimState } from './state';
 import { TICK_SEC } from './tick';
+import type { ProjectileSnapshot } from './types';
 import { COMBAT, PERSEUS, PERSEUS_SCHEMES, PUPPETEER, WEAPONS, type SchemeBalance, type SchemeId } from './data/stats';
 
 /** Градус в радиан. */
@@ -55,6 +59,18 @@ const PERSEUS_HIT: HitOptions = {
   piercesSlaveShield: PUPPETEER.shieldPiercedByPerseus,
   painBonusPct: 0,
 };
+
+/**
+ * Сдвиг спавна «Шара» вперёд по лучу, клеток: снаряд выходит из дула, а не из
+ * центра оперативника. Рождённый в позиции стрелка, он первые кадры закрывал
+ * до половины вида (находка visuals, SUMWOLF-5). Геометрия представления,
+ * не баланс [К]: скорость и урон «Шара» — PERSEUS_SCHEMES.ball.
+ *
+ * Сдвиг проходится ПЕРВЫМ тиком тем же отрезком из позиции стрелка: цель
+ * или стена между стрелком и «дулом» не пропускаются, и взрыв приходится туда
+ * же, куда раньше. На снапшоте снаряд впервые виден не ближе сдвига + шага.
+ */
+const PROJECTILE_SPAWN_OFFSET_CELLS = 0.5;
 
 /** «Персей» — внутреннее состояние Оператора. Мутирует только sim. */
 export interface PerseusState {
@@ -74,14 +90,25 @@ export interface PerseusState {
   idleTicks: number;
 }
 
-/** Снаряд «Шара» в полёте — внутреннее состояние sim (в снапшот не входит). */
+/** Снаряд «Шара» в полёте — внутреннее состояние sim; наружу — только toProjectileSnapshots. */
 export interface ProjectileState {
+  /**
+   * Уникальный среди снарядов за Рейд, растёт (контракт ProjectileSnapshot.id).
+   * Выдаёт состояние Рейда при запуске; с id сущностей не сравнивается.
+   */
+  readonly id: number;
   x: number;
   y: number;
   readonly dirX: number;
   readonly dirY: number;
   /** Шаг за тик, клеток. */
   readonly speed: number;
+  /**
+   * Сколько снаряд проходит в текущем тике, клеток: speed, а в тике запуска —
+   * больше на PROJECTILE_SPAWN_OFFSET_CELLS (выход из дула). Присваивается при
+   * запуске (fireScheme), после первого шага сбрасывается в speed.
+   */
+  travel: number;
   /** Урон в эпицентре. */
   readonly damage: number;
   readonly splashCells: number;
@@ -145,8 +172,17 @@ export type PerseusShot = 'none' | 'reload' | 'fired' | 'failed';
  *
  * 'failed' — выстрел довёл Перегрев до максимума: Отказ наступает ПОСЛЕ
  * выстрела, снаряд уходит, как в модели спеки (устойчивый урон, П-4).
+ *
+ * `onShot` — снаряды уходят: weapons.ts записывает событие playerShot. Вызов
+ * идёт до fireScheme, то есть прежде попаданий этого выстрела (enemyHit).
+ * Не задаётся тому вызову, который стрелять не может («Персей» опущен).
  */
-export function stepPerseus(s: SimState, ps: PerseusState, active: boolean): PerseusShot {
+export function stepPerseus(
+  s: SimState,
+  ps: PerseusState,
+  active: boolean,
+  onShot?: (scheme: SchemeId) => void,
+): PerseusShot {
   const a = s.player.arsenal;
   const tick = s.tick;
   const balance = PERSEUS_SCHEMES[ps.scheme];
@@ -155,12 +191,6 @@ export function stepPerseus(s: SimState, ps: PerseusState, active: boolean): Per
   let busy = false;
 
   if (active) {
-    // Перезарядка завершилась: обойма полная. Тик завершения — уже не перезарядка.
-    if (ps.reloadEndTick >= 0 && tick >= ps.reloadEndTick) {
-      ps.reloadEndTick = -1;
-      ps.magazine[ps.scheme] = balance.magazine;
-    }
-
     const pressed = a.triggerPressTick === tick;
     const blocked = ps.jammed || tick < a.readyTick || tick < ps.reassembleUntilTick || ps.reloadEndTick >= 0;
     busy = ps.reloadEndTick >= 0;
@@ -173,6 +203,7 @@ export function stepPerseus(s: SimState, ps: PerseusState, active: boolean): Per
       } else {
         ps.magazine[ps.scheme] = left - 1;
         ps.cooldownUntil = tick + balance.cooldownTicks;
+        onShot?.(ps.scheme);
         fireScheme(s, ps.scheme, balance);
         makeNoise(s, s.player.x, s.player.y, perseusNoiseCells());
         // Перегрев — и за промах (канон, ст. 590).
@@ -185,6 +216,14 @@ export function stepPerseus(s: SimState, ps: PerseusState, active: boolean): Per
         }
         busy = true;
       }
+    }
+    // Перезарядка завершилась к СЛЕДУЮЩЕМУ тику и после попытки огня этого:
+    // «Персей» готов с тика reloadEndTick, как и прежде, а на границе тика
+    // состояние согласовано — перезарядки нет и обойма уже полная (контракт
+    // reloadProgress, ADR-0004 п. 20). Тик завершения — уже не перезарядка.
+    if (ps.reloadEndTick >= 0 && tick + 1 >= ps.reloadEndTick) {
+      ps.reloadEndTick = -1;
+      ps.magazine[ps.scheme] = balance.magazine;
     }
   }
   ps.idleTicks = busy ? 1 : ps.idleTicks + 1;
@@ -215,12 +254,17 @@ function fireScheme(s: SimState, scheme: SchemeId, balance: SchemeBalance): void
   const dirY = Math.sin(p.angle + theta);
   if (scheme === 'ball') {
     // «Шар» — обязательно снаряд (канон): медленный, взрывается при встрече.
+    // Старт — из позиции стрелка: снапшот её не покажет, тот же тик его проводит
+    // stepProjectiles через сдвиг дула (travel), не пропуская преграды.
+    const speed = balance.projectileSpeedPerSec * TICK_SEC;
     s.projectiles.push({
+      id: s.nextProjectileId++,
       x: p.x,
       y: p.y,
       dirX,
       dirY,
-      speed: balance.projectileSpeedPerSec * TICK_SEC,
+      speed,
+      travel: speed + PROJECTILE_SPAWN_OFFSET_CELLS,
       damage,
       splashCells: balance.splashCells,
       splashEdgePct: balance.splashEdgePct,
@@ -285,13 +329,19 @@ function fireArc(s: SimState, balance: SchemeBalance): void {
  * Тик снарядов: шаг по лучу, встреча с целью или стеной — взрыв. Прямое
  * попадание — взрыв в центре цели: это и есть эпицентр (полный урон), соседям
  * дистанция считается от него.
+ *
+ * Длина шага — travel: в тике запуска она больше на сдвиг дула
+ * (PROJECTILE_SPAWN_OFFSET_CELLS), и отрезок идёт из позиции стрелка, так что
+ * цель или стена вплотную к оперативнику снимаются тем же тиком, как и до
+ * сдвига. Взорвавшийся в тик запуска снаряд в снапшоте не успевает появиться.
  */
 export function stepProjectiles(s: SimState): void {
   const projectiles = s.projectiles;
   for (let i = projectiles.length - 1; i >= 0; i--) {
     const shot = projectiles[i];
     if (shot === undefined) continue;
-    const wall = rayDistance(s.map, s.doors, shot.x, shot.y, shot.dirX, shot.dirY, shot.speed);
+    const step = shot.travel;
+    const wall = rayDistance(s.map, s.doors, shot.x, shot.y, shot.dirX, shot.dirY, step);
     let reach = wall;
     let target: EntityState | null = null;
     for (const e of s.entities) {
@@ -302,10 +352,11 @@ export function stepProjectiles(s: SimState): void {
         target = e;
       }
     }
-    if (target === null && reach >= shot.speed) {
+    if (target === null && reach >= step) {
       // Ни цели, ни стены на длине шага: снаряд летит дальше.
-      shot.x += shot.dirX * shot.speed;
-      shot.y += shot.dirY * shot.speed;
+      shot.x += shot.dirX * step;
+      shot.y += shot.dirY * step;
+      shot.travel = shot.speed;
       continue;
     }
     if (target !== null) explode(s, target.x, target.y, shot);
@@ -368,11 +419,41 @@ export interface PerseusSnapshotFields {
   readonly schemeId: SchemeId;
   readonly perseusJammed: boolean;
   readonly schemeProgress?: number;
+  /** Ход перезарядки «Персея» 0..1 (PlayerSnapshot.reloadProgress); поля нет — он не перезаряжается. */
+  readonly reloadProgress?: number;
 }
 
-/** schemeProgress — ход пересборки 0..1, только пока она идёт: поля нет — «Персей» собран. */
+/** Canonical-ключ спрайта «Шара» (объявляет src/assets/sprites.ts; префикс `projectile:` — контракт ProjectileSnapshot). */
+export const BALL_SPRITE_KEY = 'projectile:ball';
+
+/**
+ * Снаряды в снапшот (Snapshot.projectiles, контракт types.ts): новые объекты
+ * на каждый кадр, только данные для кадра — id, позиция на тике и ключ спрайта.
+ * Порядок — как в полёте, по возрастанию id. В воздухе пусто — пустой список.
+ */
+export function toProjectileSnapshots(shots: readonly ProjectileState[]): ProjectileSnapshot[] {
+  return shots.map((shot) => ({ id: shot.id, x: shot.x, y: shot.y, spriteKey: BALL_SPRITE_KEY }));
+}
+
+/**
+ * schemeProgress — ход пересборки 0..1, только пока она идёт: поля нет —
+ * «Персей» собран. reloadProgress — ход перезарядки 0..1 (ADR-0004 п. 20), по
+ * тому же правилу, что у стволов Арсенала (arsenal.ts): растёт от 0 и единицы
+ * не достигает — тик завершения уже не перезарядка (stepPerseus).
+ */
 export function perseusSnapshotFields(ps: PerseusState, tick: number): PerseusSnapshotFields {
+  // Черновик с теми же полями, но записываемыми: необязательные поля sim
+  // выставляет по условию.
+  const fields: { -readonly [K in keyof PerseusSnapshotFields]: PerseusSnapshotFields[K] } = {
+    schemeId: ps.scheme,
+    perseusJammed: ps.jammed,
+  };
   const left = ps.reassembleUntilTick - tick;
-  if (left <= 0) return { schemeId: ps.scheme, perseusJammed: ps.jammed };
-  return { schemeId: ps.scheme, perseusJammed: ps.jammed, schemeProgress: 1 - left / PERSEUS.schemeSwitchTicks };
+  if (left > 0) fields.schemeProgress = 1 - left / PERSEUS.schemeSwitchTicks;
+  // Пересборка снимает перезарядку (nextScheme), так что идёт она всегда на одной Схеме.
+  const reloadTicks = PERSEUS_SCHEMES[ps.scheme].reloadTicks;
+  if (ps.reloadEndTick >= 0 && reloadTicks > 0) {
+    fields.reloadProgress = 1 - (ps.reloadEndTick - tick) / reloadTicks;
+  }
+  return fields;
 }

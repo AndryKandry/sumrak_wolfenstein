@@ -68,7 +68,15 @@ export interface ItemSpawn {
   readonly kind: 'item';
   readonly x: number;
   readonly y: number;
-  /** Canonical-ключ спрайта — вид предмета; для сцены (Точка входа, Точка эвакуации) — и состояние. */
+  /**
+   * Canonical-ключ спрайта — вид предмета; для сцены (Точка входа) — и
+   * состояние.
+   *
+   * Точка эвакуации записью спавна больше не задаётся — её сущность ставит sim
+   * (createEvacPoint, ADR-0004 п. 14). ПЕРЕХОДНО (SUMWOLF-35, хвост): пока в
+   * данных Рейда нет поля evacPos, запись сцены с ключом открытой Точки
+   * (`item:evac`) ещё читается — как позиция Точки (state.ts, placeEvacPoint).
+   */
   readonly spriteKey: string;
   /**
    * Полезная нагрузка — ключ словаря данных Рейда (data/stats.ts): PICKUPS
@@ -121,7 +129,11 @@ export interface EntityState extends Body, AnimState {
   /** Уникальный в Рейде id: выдаётся по порядку спавна и больше не меняется. */
   readonly id: number;
   readonly kind: EntityKind;
-  /** Canonical-ключ спрайта: имя вида у врага, ключ предмета — из записи спавна. */
+  /**
+   * Canonical-ключ спрайта: имя вида у врага, ключ предмета — из записи спавна.
+   * Единственное исключение — Точка эвакуации: её ключ в снимке каждый кадр
+   * называет Этап Рейда (state.ts), поле для неё sim не читает.
+   */
   readonly spriteKey: string;
   /** Куда смотрит и идёт, радианы; конвенция PlayerSnapshot.angle. */
   angle: number;
@@ -307,6 +319,52 @@ export function spawnEntities(
 }
 
 /**
+ * Сущность Точки эвакуации — ставит sim при сборке Рейда (state.ts), а не
+ * запись спавна в данных (ADR-0004 п. 14).
+ *
+ * Предмет сцены, как Точка входа из spawnEntities: не тело (ходу не мешает),
+ * не цель (урона по ней нет), без полезной нагрузки, никуда не смотрит.
+ *
+ * `id` выдаёт вызывающий код — вслед за последней записью спавна, чтобы id
+ * данных не сдвигались. Сдвиг фазы — 0: rng не читается, случайная
+ * последовательность Рейда остаётся последовательностью данных.
+ *
+ * `spriteKey` — ключ закрытой Точки. В снимке ключ каждый кадр называет Этап
+ * Рейда (player.ts, evacPointSpriteKey; применяет state.ts): открытие Точки
+ * гибелью Кукловода состояние сущности не меняет.
+ */
+export function createEvacPoint(id: number, x: number, y: number, spriteKey: string): EntityState {
+  return {
+    id,
+    kind: 'item',
+    spriteKey,
+    x,
+    y,
+    radius: BODY_RADIUS,
+    angle: 0,
+    speed: 0,
+    hitRadius: 0,
+    solid: false,
+    anim: 'idle',
+    animTick: 0,
+    animTicks: 0,
+    phaseOffset: 0,
+    puppetState: null,
+    dead: false,
+    removed: false,
+    enemy: null,
+    hp: 0,
+    maxHp: 0,
+    alerted: false,
+    wave: null,
+    insurance: false,
+    itemId: null,
+    passTier: null,
+    ai: null,
+  };
+}
+
+/**
  * Снимок сущности для кадра: новый объект, только данные.
  *
  * Убитый рисуется последним кадром смерти и не анимируется (контракт
@@ -314,15 +372,19 @@ export function spawnEntities(
  *
  * Видовые поля — по контракту (types.ts): hp/maxHp и alerted — только живому
  * врагу и парой; puppetState — только живой кукле.
+ *
+ * `spriteKey` — ключ спрайта в снимке; по умолчанию — ключ самой сущности.
+ * Переименовывает только state.ts, и только Точку эвакуации: её ключ называет
+ * Этап Рейда, а не запись спавна.
  */
-export function toEntitySnapshot(e: EntityState, tick: number): EntitySnapshot {
+export function toEntitySnapshot(e: EntityState, tick: number, spriteKey: string = e.spriteKey): EntitySnapshot {
   const snap: SnapshotDraft = {
     id: e.id,
     kind: e.kind,
     x: e.x,
     y: e.y,
     angle: e.angle,
-    spriteKey: e.spriteKey,
+    spriteKey,
     anim: e.dead ? 'death' : e.anim,
     animPhase: e.dead ? 1 : animPhaseAtInternal(e, tick),
     dead: e.dead,

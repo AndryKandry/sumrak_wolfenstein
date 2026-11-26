@@ -11,10 +11,10 @@
  * категорию делят разные стволы («Персиваль» и «Птица Рух»), а ячейка HUD
  * показывает один глиф на слот (DESIGN §4.9.5).
  *
- * НУМЕРАЦИЯ. data/stats.ts хранит номер слота 1..6 (SlotId); контракт снапшота
- * и SelectCmd — индекс с нуля 0..5 (types.ts, commands.ts). Перевод — только
- * здесь (slotIndexOf): единая нумерация — вопрос SUMWOLF-41 (architect),
- * решится — правится одна функция.
+ * НУМЕРАЦИЯ. Одна нумерация по всему контракту — 1..6 (ADR-0004 п. 16): то же
+ * число несут WEAPONS[].slot (SlotId, data/stats.ts), WeaponSnapshot.slot,
+ * PlayerSnapshot.weaponSlot и SelectCmd.slot. Пересчёта «минус один» нет ни
+ * на одной границе слоёв, перевода индексов в sim нет.
  *
  * БОЕПРИПАСЫ. Запас — общий пул ТИПА боеприпаса (AMMO), а не ствола: смена
  * ствола не сжигает патроны (спека §4.1). Обойма — у ствола. null-кап
@@ -22,33 +22,35 @@
  *
  * ПЕРЕЗАРЯДКА — автоматическая: пустая обойма и попытка огня (weapons.ts).
  * Ручной перезарядки нет: команда не решена game-designer (commands.ts).
+ * Ход перезарядки ствола в руках — поле PlayerSnapshot.reloadProgress
+ * (arsenalSnapshot).
  *
- * «Персей» вне слотов: активен — ArsenalState.active === PERSEUS_ACTIVE, в
- * список PlayerSnapshot.weapons не входит (контракт types.ts).
+ * «Персей» вне списка стволов: активен — ArsenalState.active === PERSEUS_ACTIVE,
+ * в PlayerSnapshot.weapons не входит (контракт types.ts). Номер его слота —
+ * PERSEUS_SLOT: им определяется клавиша выбора и weaponSlot, и больше ничего.
  */
 import { AMMO, CLASS_LOADOUT, COMBAT, WEAPONS, type AmmoId, type ClassLoadout, type WeaponBalance, type WeaponId } from './data/stats';
-import type { PlayerSnapshot, WeaponSnapshot } from './types';
+import type { ArsenalSlot, PlayerSnapshot, WeaponSnapshot } from './types';
 import { createPerseus, type PerseusState } from './perseus';
 
-/** Слотов в Арсенале [game] (GLOSSARY): индексы 0..WEAPON_SLOTS-1. */
+/** Слотов в Арсенале [game] (GLOSSARY): номера 1..WEAPON_SLOTS. */
 export const WEAPON_SLOTS = 6;
 
-/** Активен «Персей» — вне слотов Арсенала, индекса не имеет. */
+/** Активен «Персей» — вне списка стволов Арсенала, индекса в weapons не имеет. */
 export const PERSEUS_ACTIVE = -1;
 
 /** Id «Персея» в PlayerSnapshot.weaponId: он активен, когда active === PERSEUS_ACTIVE. */
 export const PERSEUS_WEAPON_ID = 'perseus';
 
 /**
- * Индекс слота, под которым «Персей» виден в PlayerSnapshot.weaponSlot и
- * SelectCmd: категория 6 «Тяжёлое/экспериментальное оружие» (GLOSSARY
- * «Арсенал»; канон: «Персей» — экспериментальное). Оператор чужие стволы не
- * подбирает (GLOSSARY «Персей»), поэтому слот у него всегда свободен.
- *
- * ПРОМЕЖУТОЧНОЕ правило (SUMWOLF-5): как обозначить активный «Персей» в
- * снапшоте, контракт не говорит — закрепить за architect.
+ * Слот «Персея» — категория 6 «Тяжёлое/экспериментальное оружие» (GLOSSARY
+ * «Арсенал»; канон: «Персей» — экспериментальное). «Персей» — не ствол
+ * Арсенала и места в списке стволов не занимает: номер задаёт клавишу выбора
+ * (SelectCmd { slot: 6 }) и значение weaponSlot, и больше ничего (ADR-0004
+ * п. 17). Оператор чужие стволы не подбирает (GLOSSARY «Персей»), поэтому
+ * слот 6 у него всегда означает «Персей».
  */
-export const PERSEUS_SLOT_INDEX = WEAPON_SLOTS - 1;
+export const PERSEUS_SLOT: ArsenalSlot = 6;
 
 /** Словарь стволов для поиска по строковому id (itemId предмета приходит строкой). */
 const WEAPONS_BY_ID: Readonly<Record<string, WeaponBalance | undefined>> = WEAPONS;
@@ -102,9 +104,13 @@ export interface ArsenalState {
   readyTick: number;
 }
 
-/** Индекс слота Арсенала (0..5) по стволу: слот [К] минус один. Единственное место перевода. */
-export function slotIndexOf(weaponId: WeaponId): number {
-  return WEAPONS[weaponId].slot - 1;
+/**
+ * Число — номер слота Арсенала 1..6 (контракт SelectCmd.slot): целое в
+ * пределах WEAPON_SLOTS. Границы проверяются здесь и только здесь: 0, 7
+ * и дробное sim отбрасывает без исключения (commands.ts).
+ */
+function isArsenalSlot(slot: number): slot is ArsenalSlot {
+  return Number.isInteger(slot) && slot >= 1 && slot <= WEAPON_SLOTS;
 }
 
 /**
@@ -154,12 +160,12 @@ export function createArsenal(classId: string): ArsenalState {
   for (const weaponId of loadout.weapons) {
     const balance = WEAPONS_BY_ID[weaponId];
     if (balance === undefined) throw new Error(`Экипировка класса «${classId}»: неизвестный ствол «${weaponId}»`);
-    if (weapons.some((w) => slotIndexOf(w.weaponId) === balance.slot - 1)) {
+    if (weapons.some((w) => WEAPONS[w.weaponId].slot === balance.slot)) {
       throw new Error(`Экипировка класса «${classId}»: два ствола в слоте ${balance.slot} («${weaponId}»)`);
     }
     weapons.push(newWeapon(weaponId));
   }
-  weapons.sort((x, y) => slotIndexOf(x.weaponId) - slotIndexOf(y.weaponId));
+  weapons.sort((x, y) => WEAPONS[x.weaponId].slot - WEAPONS[y.weaponId].slot);
   const first = weapons[0];
   if (first === undefined) throw new Error(`Экипировка класса «${classId}»: Арсенал пуст`);
   const perseus = loadout.perseus ? createPerseus() : null;
@@ -211,13 +217,14 @@ export function cycleWeapon(a: ArsenalState, tick: number): boolean {
 }
 
 /**
- * SelectCmd: прямой выбор слота Арсенала. Индекс вне 0..5 и пустой слот ничего
- * не меняют (commands.ts); у Оператора индекс PERSEUS_SLOT_INDEX выбирает «Персей».
+ * SelectCmd: прямой выбор слота Арсенала 1..6. Слот вне 1..6 и пустой слот
+ * ничего не меняют (commands.ts); у Оператора слот PERSEUS_SLOT выбирает
+ * «Персей» (ADR-0004 п. 17).
  */
 export function selectSlot(a: ArsenalState, slot: number, tick: number): boolean {
-  if (!Number.isInteger(slot) || slot < 0 || slot >= WEAPON_SLOTS) return false;
-  if (a.perseus !== null && slot === PERSEUS_SLOT_INDEX) return activate(a, PERSEUS_ACTIVE, tick);
-  const at = a.weapons.findIndex((w) => slotIndexOf(w.weaponId) === slot);
+  if (!isArsenalSlot(slot)) return false;
+  if (a.perseus !== null && slot === PERSEUS_SLOT) return activate(a, PERSEUS_ACTIVE, tick);
+  const at = a.weapons.findIndex((w) => WEAPONS[w.weaponId].slot === slot);
   return at >= 0 && activate(a, at, tick);
 }
 
@@ -239,9 +246,13 @@ export function startReload(a: ArsenalState, w: WeaponState, tick: number): bool
   return true;
 }
 
-/** Перезарядка завершилась к тику `tick`: обойма наполняется из запаса. */
-export function finishReload(a: ArsenalState, w: WeaponState, tick: number): boolean {
-  if (w.reloadEndTick < 0 || tick < w.reloadEndTick) return false;
+/**
+ * Перезарядка завершилась к тику `byTick`: обойма наполняется из запаса.
+ * `byTick` — граница, на которой обойма обязана быть уже полной; weapons.ts
+ * зовёт с номером следующего тика, после попытки огня текущего.
+ */
+export function finishReload(a: ArsenalState, w: WeaponState, byTick: number): boolean {
+  if (w.reloadEndTick < 0 || byTick < w.reloadEndTick) return false;
   w.reloadEndTick = -1;
   const { ammo: type, magazine } = w.balance;
   if (type === null || magazine === null || w.ammo === null) return true;
@@ -284,10 +295,10 @@ export function applyAmmoCrate(a: ArsenalState): boolean {
 export function pickWeapon(a: ArsenalState, weaponId: string): boolean {
   if (a.perseus !== null || WEAPONS_BY_ID[weaponId] === undefined) return false;
   const id = weaponId as WeaponId;
-  const slot = slotIndexOf(id);
-  if (a.weapons.some((w) => w.weaponId === id || slotIndexOf(w.weaponId) === slot)) return false;
+  const slot = WEAPONS[id].slot;
+  if (a.weapons.some((w) => w.weaponId === id || WEAPONS[w.weaponId].slot === slot)) return false;
   const weapon = newWeapon(id);
-  const at = a.weapons.findIndex((w) => slotIndexOf(w.weaponId) > slot);
+  const at = a.weapons.findIndex((w) => WEAPONS[w.weaponId].slot > slot);
   if (at < 0) a.weapons.push(weapon);
   else {
     a.weapons.splice(at, 0, weapon);
@@ -298,19 +309,41 @@ export function pickWeapon(a: ArsenalState, weaponId: string): boolean {
 }
 
 /** Поля снапшота оперативника, которые описывает Арсенал. */
-export type ArsenalSnapshot = Pick<PlayerSnapshot, 'weaponId' | 'weaponSlot' | 'ammo' | 'ammoReserve' | 'weapons'>;
+export type ArsenalSnapshot = Pick<
+  PlayerSnapshot,
+  'weaponId' | 'weaponSlot' | 'ammo' | 'ammoReserve' | 'reloadProgress' | 'weapons'
+>;
+
+/**
+ * Ход перезарядки ствола 0..1 (PlayerSnapshot.reloadProgress; ADR-0004 п. 20).
+ * undefined — ствол не перезаряжается. Растёт от 0 и единицы не достигает:
+ * к тику reloadEndTick перезарядка уже снята и обойма полная (finishReload),
+ * поэтому в снапшотах видны доли 1/N … (N−1)/N. Перезарядка нулевой длительности
+ * завершается тем же шагом и в снапшоте не видна; проверка total > 0 ещё
+ * и страхует от деления на ноль.
+ */
+function reloadProgressOf(w: WeaponState, tick: number): number | undefined {
+  const total = w.balance.reloadTicks;
+  if (w.reloadEndTick < 0 || total === null || total <= 0) return undefined;
+  return 1 - (w.reloadEndTick - tick) / total;
+}
 
 /**
  * Арсенал в снапшоте (контракт types.ts): активный ствол и весь список. Активен
  * элемент списка с тем же weaponId; «Персея» в списке нет. У ближнего боя пары
  * патронов нет: в списке поля опущены, в полях оперативника — обойма 0 и
  * бесконечный запас (null): клинок не расходуется.
+ *
+ * Слоты — 1..6, как в данных (WEAPONS[].slot), без пересчёта; «Персей» —
+ * PERSEUS_SLOT. Перезаряжается только ствол в руках (смена ствола снимает
+ * перезарядку), поэтому ход перезарядки читается у активного ствола; перезарядка
+ * «Персея» — блок Оператора (perseus.ts, perseusSnapshotFields).
  */
-export function arsenalSnapshot(a: ArsenalState): ArsenalSnapshot {
+export function arsenalSnapshot(a: ArsenalState, tick: number): ArsenalSnapshot {
   const weapons: WeaponSnapshot[] = a.weapons.map((w) => {
     const snap: { -readonly [K in keyof WeaponSnapshot]: WeaponSnapshot[K] } = {
       weaponId: w.weaponId,
-      slot: slotIndexOf(w.weaponId),
+      slot: w.balance.slot,
     };
     const type = w.balance.ammo;
     if (w.ammo !== null && type !== null) {
@@ -323,20 +356,29 @@ export function arsenalSnapshot(a: ArsenalState): ArsenalSnapshot {
   if (a.active === PERSEUS_ACTIVE && perseus !== null) {
     return {
       weaponId: PERSEUS_WEAPON_ID,
-      weaponSlot: PERSEUS_SLOT_INDEX,
+      weaponSlot: PERSEUS_SLOT,
       ammo: perseus.magazine[perseus.scheme],
       ammoReserve: null,
       weapons,
     };
   }
   const w = a.weapons[a.active];
-  if (w === undefined) return { weaponId: '', weaponSlot: 0, ammo: 0, ammoReserve: null, weapons };
+  // Арсенал не бывает пуст, а active вне списка — только «Персей» (ветка выше):
+  // createArsenal роняет старт Рейда с пустым Арсеналом, стволы из него не
+  // выбрасываются, PERSEUS_ACTIVE ставится только при perseus !== null (поле
+  // readonly). Заглушки «weaponSlot 0» нет: слота с таким номером нет
+  // (ArsenalSlot, types.ts), кадр без ствола в руках — не состояние игры.
+  if (w === undefined) throw new Error('Арсенал: активный ствол отсутствует');
   const type = w.balance.ammo;
-  return {
+  // Черновик с теми же полями, но записываемыми: sim заполняет их по частям.
+  const snap: { -readonly [K in keyof ArsenalSnapshot]: ArsenalSnapshot[K] } = {
     weaponId: w.weaponId,
-    weaponSlot: slotIndexOf(w.weaponId),
+    weaponSlot: w.balance.slot,
     ammo: w.ammo ?? 0,
     ammoReserve: type === null ? null : reserveOf(a, type),
     weapons,
   };
+  const progress = reloadProgressOf(w, tick);
+  if (progress !== undefined) snap.reloadProgress = progress;
+  return snap;
 }

@@ -24,6 +24,15 @@
  * combat.ts лишь сообщает об этом через хуки состояния (state.ts) — иначе
  * получился бы цикл модулей boss.ts ↔ combat.ts.
  *
+ * СОБЫТИЯ БОЯ (ADR-0004 п. 19) — здесь единая точка их возникновения: одно
+ * применение урона — одно событие, ничего не теряется и не считается дважды.
+ *  - enemyHit — в damageEnemy: по событию на каждое применение урона врагу,
+ *    смертельное тоже; дробовик даёт до пяти за выстрел (по дробине).
+ *  - playerHit — в damagePlayer: одна дошедшая атака — одно событие; точка
+ *    мира «откуда пришла атака» (fromX, fromY) передаёт ИИ врага (ai.ts).
+ * Урона нет (цель уже мертва, Рейд закончен) — события нет. Событие выстрела
+ * оперативника (playerShot) — не здесь: его записывает weapons.ts.
+ *
  * ЕЩЁ НЕ ПОСТРОЕНО (не выдумывать здесь): Аура Храмовника и Щит Сил Воина
  * Ордена как шаги входящего урона, боль оперативника — SUMWOLF-6.
  */
@@ -33,6 +42,16 @@ import { ALARM, COMBAT } from './data/stats';
 import { alertByPain, scheduleWake } from './ai';
 import { lineClear, rayHitsCircle } from './rays';
 import type { SimState } from './state';
+
+/**
+ * Номер оперативника в событиях (SimEvent.playerId): в одиночном Рейде всегда
+ * 0, в коопе — номер в отряде (ADR-0002).
+ *
+ * Живёт здесь, а не в player.ts: события боя записывает combat.ts, а player.ts
+ * сам импортирует combat.ts (healPlayer) — константа в player.ts замкнула бы
+ * цикл модулей. weapons.ts берёт её отсюда же.
+ */
+export const PLAYER_ID = 0;
 
 /** Причина гибели Кукловода — та же пара, что у события puppeteerKilled. */
 export type PuppeteerDeathCause = 'damage' | 'allPuppetsDead';
@@ -108,6 +127,9 @@ export function firstTargetAlongRay(
  *
  * Порядок при смертельном ударе: сначала смерть (killEnemy и её хук
  * onEnemyKilled), хук onEnemyDamaged — только выжившему.
+ *
+ * Событие enemyHit записывается сразу после снятия HP — до смерти и её
+ * последствий (для Кукловода это puppeteerKilled): попадание произошло раньше.
  */
 export function damageEnemy(s: SimState, target: EntityState, damage: number, hit: HitOptions): number {
   if (target.enemy === null || target.dead || target.removed || s.outcome !== undefined) return 0;
@@ -118,6 +140,7 @@ export function damageEnemy(s: SimState, target: EntityState, damage: number, hi
     applied = Math.max(COMBAT.minDamage, Math.floor((applied * (100 - s.slaveShieldPct())) / 100));
   }
   target.hp -= applied;
+  s.events.emit(s.tick + 1, { kind: 'enemyHit', playerId: PLAYER_ID, entityId: target.id, damage: applied });
   if (target.hp <= 0) {
     // Смертельный удар хук «получил урон и выжил» не вызывает: лежащую куклу
     // не будят перед смертью, Кукловода не настораживают.
@@ -178,13 +201,19 @@ export function killEnemy(s: SimState, target: EntityState, cause: PuppeteerDeat
  *
  * Спека §3.3: floor(dmg × (100 − Броня) / 100), не менее 1. Психический удар
  * пропускает шаг Брони (ст. 1467). HP = 0 — исход Рейда 'death'.
+ *
+ * (fromX, fromY) — центр атакующего на тике удара: событие playerHit несёт
+ * точку мира, откуда пришла атака (ADR-0004 п. 19), а не угол экрана. Одна
+ * дошедшая атака — одно событие, смертельная — тоже; урон Отказа «Персея» —
+ * не здесь (врага-источника нет, его показывает perseusFailed).
  */
-export function damagePlayer(s: SimState, damage: number, ignoresArmor: boolean): number {
+export function damagePlayer(s: SimState, damage: number, ignoresArmor: boolean, fromX: number, fromY: number): number {
   const p = s.player;
   if (s.outcome !== undefined || p.hp <= 0) return 0;
   const armorPct = ignoresArmor ? 0 : p.armorPct;
   const applied = Math.max(COMBAT.minDamage, Math.floor((damage * (100 - armorPct)) / 100));
   p.hp = Math.max(0, p.hp - applied);
+  s.events.emit(s.tick + 1, { kind: 'playerHit', playerId: PLAYER_ID, damage: applied, fromX, fromY });
   if (p.hp === 0) s.outcome = 'death';
   return applied;
 }

@@ -19,12 +19,13 @@ import { runEnemyAi } from './ai/blocks/enemy-ai.mjs';
 import { runOutcomes } from './ai/blocks/outcomes.mjs';
 import { runStatic } from './ai/blocks/static.mjs';
 import { runRegression } from './ai/blocks/regression.mjs';
+import { runCombatEvents } from './ai/blocks/combat-events.mjs';
 
 const total = makeReporter('ИИ-смоук SUMWOLF-10');
 const m = await bundle();
 const T = makeTools(m);
 
-for (const block of [runDeterminism, runMapIntegration, runPuppets, runBoss, runEnemyAi, runOutcomes, runStatic, runRegression]) {
+for (const block of [runDeterminism, runMapIntegration, runPuppets, runBoss, runEnemyAi, runOutcomes, runStatic, runCombatEvents, runRegression]) {
   try {
     await block(total, m, T);
   } catch (err) {

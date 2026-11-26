@@ -14,17 +14,26 @@
  *
  * Детерминизм (ADR-0002): состояние — плоские данные и сид Рейда; ни времени,
  * ни DOM, ни Math.random. Порядок сборки фиксирован: игрок, затем сущности по
- * записям данных — id с единицы, rng отдаёт одно число на сущность.
+ * записям данных — id с единицы, rng отдаёт одно число на сущность, — затем
+ * Точка эвакуации (ставит sim, rng не читает).
  */
 import type { EntitySnapshot, MapSnapshot, PlayerSnapshot, RaidOutcome, Snapshot } from './types';
 import type { Body } from './collision';
-import { isFree } from './collision';
+import { BODY_RADIUS, isFree } from './collision';
 import { makeRng, type Rng } from './rng';
 import { RaidDoors } from './doors';
 import { EventLog } from './events';
 import { PathFields } from './path';
 import { lineClear } from './rays';
-import { spawnEntities, toEntitySnapshot, type EntityState, type PuppetWaveId } from './entities';
+import {
+  createEvacPoint,
+  spawnEntities,
+  toEntitySnapshot,
+  type EntityState,
+  type EntitySpawn,
+  type ItemSpawn,
+  type PuppetWaveId,
+} from './entities';
 import { createRaidMap } from './data/raid-map';
 import { TIMER } from './data/stats';
 import { TICK_HZ } from './tick';
@@ -35,10 +44,17 @@ import {
   onEnemyKilled as puppetOnKilled,
   slaveShieldPct,
 } from './boss';
-import { arsenalSnapshot } from './arsenal';
-import { perseusSnapshotFields, type ProjectileState } from './perseus';
-import { classDetectionPct, createPlayer, findEvacPoint, type PlayerState } from './player';
-import { EVAC_SPRITE_KEY, isBlockedCell, type EvacPos, type RaidDataWithEvacPos } from './world';
+import { arsenalSnapshot, PERSEUS_ACTIVE } from './arsenal';
+import { perseusSnapshotFields, toProjectileSnapshots, type ProjectileState } from './perseus';
+import {
+  classDetectionPct,
+  createPlayer,
+  evacPointSpriteKey,
+  EVAC_POINT_CLOSED_KEY,
+  EVAC_POINT_OPEN_KEY,
+  type PlayerState,
+} from './player';
+import type { RaidDataWithEvacPos } from './world';
 
 /**
  * Состояние Рейда. Расширяет AiContext: враги спрашивают мир через те же
@@ -57,17 +73,30 @@ export interface SimState extends AiContext {
   /**
    * Снаряды в полёте («Шар» Персея, perseus.ts). В снапшот попадают списком
    * Snapshot.projectiles (контракт types.ts, ADR-0004 п. 18): id, позиция и
-   * ключ спрайта; скорость и урон — внутреннее состояние sim.
+   * ключ спрайта (toProjectileSnapshots); скорость и урон — внутреннее
+   * состояние sim. Порядок — по возрастанию id.
    */
   readonly projectiles: ProjectileState[];
+  /**
+   * Следующий id снаряда (контракт ProjectileSnapshot.id: уникальный за Рейд,
+   * растёт). Счётчик — состояние Рейда: тот же сид и те же команды дают те же
+   * id на тех же тиках (ADR-0002); rng он не читает. С id сущностей не
+   * сравнивается.
+   */
+  nextProjectileId: number;
   /** Твёрдые тела текущего тика: оперативник и живые враги. Массив переиспользуется. */
   readonly solids: Body[];
   /** ЕДИНСТВЕННЫЙ источник случайности Рейда (ADR-0002). */
   readonly rng: Rng;
   /** Журнал событий sim → ui / audio / render. */
   readonly events: EventLog;
-  /** Позиция Точки эвакуации, центр в клетках. Без неё Рейд не стартует (createSimState). */
-  readonly evac: EvacPos;
+  /**
+   * Сущность Точки эвакуации — одна на Рейд (ADR-0004 п. 14). Позиция Точки —
+   * позиция сущности (она не двигается); ключ спрайта в снимке называет Этап
+   * Рейда (player.ts, evacPointSpriteKey). Ставит sim при сборке
+   * (placeEvacPoint); без неё Рейд не стартует.
+   */
+  readonly evacPoint: EntityState;
   /**
    * Исход Рейда (A-4): появляется, когда Рейд закончен, и держится до конца
    * снапшотов. undefined — Рейд идёт. С этого тика мир замерает: команды не
@@ -108,7 +137,7 @@ export interface SimState extends AiContext {
  * Валидации Рейда целиком (SUMWOLF-48), кроме записей спавна (spawnEntities):
  *  - Кукловод не больше одного; ни одного — Рейд без цели, допустим для
  *    фикстур смоуков (boss = null, этап 'evacuate' недостижим);
- *  - Точка эвакуации есть, и её позиция проходима (evacPosition).
+ *  - Точка эвакуации есть, и её позиция проходима (placeEvacPoint).
  *
  * Класс оперативника — третий аргумент (ADR-0006): входит один раз, при
  * создании Рейда; '' — Рейд без класса. Неизвестный id роняет старт
@@ -129,7 +158,8 @@ export function createSimState(seed: number, raid: RaidDataWithEvacPos = createR
   if (puppeteers.length > 1) {
     throw new Error(`Кукловодов в данных Рейда ${puppeteers.length} — допустим только один`);
   }
-  const evac = evacPosition(raid, map, doors);
+  // После всех записей спавна: id данных и их сдвиги фаз из rng не сдвигаются.
+  const evacPoint = placeEvacPoint(raid, map, doors, entities, solids);
 
   const state: SimState = {
     seed,
@@ -139,10 +169,11 @@ export function createSimState(seed: number, raid: RaidDataWithEvacPos = createR
     player,
     entities,
     projectiles: [],
+    nextProjectileId: 1,
     solids,
     rng,
     events: new EventLog(),
-    evac,
+    evacPoint,
     outcome: undefined,
     boss: puppeteers[0] ?? null,
     puppeteerPost: puppeteers[0] !== undefined ? { x: puppeteers[0].x, y: puppeteers[0].y } : null,
@@ -158,8 +189,8 @@ export function createSimState(seed: number, raid: RaidDataWithEvacPos = createR
     playerDetectionPct: classDetectionPct(player.classId),
     lineOfSightToPlayer: (x, y) => lineClear(map, doors, x, y, player.x, player.y),
     nextStep: (cx, cy, tx, ty) => paths.nextStep(cx, cy, tx, ty),
-    hitPlayer: (damage, ignoresArmor) => {
-      damagePlayer(state, damage, ignoresArmor);
+    hitPlayer: (damage, ignoresArmor, fromX, fromY) => {
+      damagePlayer(state, damage, ignoresArmor, fromX, fromY);
     },
     raiseAlarm: (source) => {
       raiseAlarm(state, source);
@@ -176,36 +207,77 @@ export function createSimState(seed: number, raid: RaidDataWithEvacPos = createR
 }
 
 /**
- * Позиция Точки эвакуации — центр в клетках.
- *
- * ПЕРЕХОДНО (ADR-0004 п. 14, world.ts RaidDataWithEvacPos): позиция — поле
- * данных evacPos; пока его нет у всех данных, берётся запись сцены с ключом
- * EVAC_SPRITE_KEY (прежнее правило).
- *
- * Ошибка данных роняет старт: Точки нет вовсе; evacPos вне карты, в стене или
- * в ячейке двери; evacPos и запись сцены называют разные точки (знак в кадре
- * обязан стоять там, куда идёт оперативник).
+ * Запись сцены Точки эвакуации в данных Рейда — с любым из двух ключей Точки.
+ * ПЕРЕХОДНО (SUMWOLF-35, хвост): уходит вместе с legacyEvacPoint — по контракту
+ * Точка записью спавна не задаётся (ADR-0004 п. 14).
  */
-function evacPosition(raid: RaidDataWithEvacPos, map: MapSnapshot, doors: RaidDoors): EvacPos {
-  const byKey = findEvacPoint(raid.spawns);
+function isEvacSceneRecord(spawn: EntitySpawn): spawn is ItemSpawn {
+  return spawn.kind === 'item' && (spawn.spriteKey === EVAC_POINT_OPEN_KEY || spawn.spriteKey === EVAC_POINT_CLOSED_KEY);
+}
+
+/**
+ * Сущность Точки эвакуации — одна на Рейд (ADR-0004 п. 14).
+ *
+ * Вызывается после всех записей спавна и ставит сущность вслед за ними: id
+ * данных и их сдвиги фаз из rng не сдвигаются, rng здесь не читается. Позиция —
+ * поле данных evacPos, центр в клетках.
+ *
+ * Ошибка данных роняет старт, как у прочих спавнов: evacPos вне карты, в стене,
+ * в ячейке двери или на другом теле; Точка задана дважды — полем и записью
+ * сцены (второй Точки в кадре быть не должно).
+ *
+ * ПЕРЕХОДНО (SUMWOLF-35, хвост; world.ts RaidDataWithEvacPos): пока в данных
+ * Рейда нет поля evacPos, Точка — запись сцены (legacyEvacPoint).
+ */
+function placeEvacPoint(
+  raid: RaidDataWithEvacPos,
+  map: MapSnapshot,
+  doors: RaidDoors,
+  entities: EntityState[],
+  solids: readonly Body[],
+): EntityState {
   const pos = raid.evacPos;
-  if (pos === undefined) {
-    if (byKey === null) {
-      throw new Error(
-        `В данных Рейда нет Точки эвакуации: нужно поле evacPos { x, y } либо запись сцены ${EVAC_SPRITE_KEY}`,
-      );
-    }
-    return byKey;
-  }
-  if (isBlockedCell(map, Math.floor(pos.x), Math.floor(pos.y), doors)) {
-    throw new Error(`Точка эвакуации evacPos (${pos.x}, ${pos.y}) вне карты, в стене или в ячейке двери`);
-  }
-  if (byKey !== null && (byKey.x !== pos.x || byKey.y !== pos.y)) {
+  if (pos === undefined) return legacyEvacPoint(raid.spawns, entities);
+  const record = raid.spawns.find(isEvacSceneRecord);
+  if (record !== undefined) {
     throw new Error(
-      `Точка эвакуации: evacPos (${pos.x}, ${pos.y}) и запись сцены ${EVAC_SPRITE_KEY} (${byKey.x}, ${byKey.y}) называют разные точки`,
+      `Точка эвакуации задана дважды: полем evacPos (${pos.x}, ${pos.y}) и записью сцены ${record.spriteKey} в spawns — оставьте только evacPos`,
     );
   }
-  return { x: pos.x, y: pos.y };
+  if (!isFree(map, pos.x, pos.y, BODY_RADIUS, solids, null, doors)) {
+    throw new Error(
+      `Точка эвакуации evacPos (${pos.x}, ${pos.y}) в занятом месте: вне карты, в стене, в ячейке двери или на другом теле`,
+    );
+  }
+  const point = createEvacPoint(entities.length + 1, pos.x, pos.y, EVAC_POINT_CLOSED_KEY);
+  entities.push(point);
+  return point;
+}
+
+/**
+ * ПЕРЕХОДНО (SUMWOLF-35, хвост): Точка эвакуации — запись сцены в данных
+ * Рейда, пока у них нет поля evacPos. Запись спавна уже стала сущностью
+ * (spawnEntities, по порядку записей): sim берёт её как Точку — та же позиция
+ * и тот же id, rng уже отдан при спавне, — а ключ в снимке называет Этап Рейда,
+ * как у поставленной sim Точки (snapshotOf).
+ *
+ * Запись одна и с ключом открытой Точки: прочие ключи Точки и вторая запись
+ * дали бы в кадре вторую Точку. Нет ни записи, ни поля — ошибка данных: без
+ * Точки исход 'evacuation' недостижим.
+ *
+ * Уходит вместе с RaidDataWithEvacPos, isEvacSceneRecord и веткой «нет поля»
+ * в placeEvacPoint: тогда evacPos — обязательное поле RaidMapData.
+ */
+function legacyEvacPoint(spawns: readonly EntitySpawn[], entities: readonly EntityState[]): EntityState {
+  const records = spawns.filter(isEvacSceneRecord);
+  const at = spawns.findIndex(isEvacSceneRecord);
+  const point = at < 0 ? undefined : entities[at];
+  if (records.length !== 1 || records[0]?.spriteKey !== EVAC_POINT_OPEN_KEY || point === undefined) {
+    throw new Error(
+      `В данных Рейда нет Точки эвакуации: нужно поле evacPos { x, y } либо одна запись сцены ${EVAC_POINT_OPEN_KEY}`,
+    );
+  }
+  return point;
 }
 
 /** Остаток Таймера необратимости на тике: целые мс, не меньше нуля (контракт). */
@@ -222,12 +294,19 @@ export function remainMsAt(tick: number): number {
  *
  * Сущности идут по возрастанию id, убранные с карты в список не попадают —
  * порядок стабилен от кадра к кадру.
+ *
+ * Этап Рейда и ключ спрайта Точки эвакуации — ОДНА производная от гибели
+ * Кукловода (bossDead; ADR-0004 п. 14): в одном снапшоте stage = 'evacuate'
+ * ⇔ у Точки ключ открытый. Расходиться они не могут — второго писателя нет.
  */
 export function snapshotOf(s: SimState): Snapshot {
   const tick = s.tick;
+  const bossDead = s.bossDead;
+  const evacPoint = s.evacPoint;
   const entities: EntitySnapshot[] = [];
   for (const e of s.entities) {
-    if (!e.removed) entities.push(toEntitySnapshot(e, tick));
+    if (e.removed) continue;
+    entities.push(toEntitySnapshot(e, tick, e === evacPoint ? evacPointSpriteKey(bossDead) : e.spriteKey));
   }
   const snap: {
     -readonly [K in keyof Snapshot]: Snapshot[K];
@@ -236,12 +315,12 @@ export function snapshotOf(s: SimState): Snapshot {
     map: s.map,
     doors: s.doors.toSnapshots(tick),
     entities,
-    projectiles: [], // снаряды в полёте — заглушка до выдачи (SUMWOLF-5)
+    projectiles: toProjectileSnapshots(s.projectiles),
     player: playerSnapshotOf(s, tick),
     events: s.events.inWindow(tick),
     secretsFound: 0, // секреты — SUMWOLF-9
     secretsTotal: 0,
-    stage: s.bossDead ? 'evacuate' : 'hunt', // Этап Рейда (контракт 9e96107)
+    stage: bossDead ? 'evacuate' : 'hunt', // Этап Рейда (контракт 9e96107)
     timerRemainMs: remainMsAt(tick),
     timerTotalMs: TIMER.totalMs,
   };
@@ -250,10 +329,12 @@ export function snapshotOf(s: SimState): Snapshot {
 }
 
 /**
- * Оперативник в снапшоте. Активный ствол, патроны и весь Арсенал — из
- * arsenal.ts (weaponId первичен, слот — производное). Блок Оператора (Схема,
- * Отказ, ход пересборки) выдаётся ТОЛЬКО у Оператора и всегда вместе —
- * контракт types.ts; у остальных класса-поля в снимке нет.
+ * Оперативник в снапшоте. Активный ствол, патроны, весь Арсенал и ход
+ * перезарядки ствола в руках — из arsenal.ts (weaponId первичен, слот —
+ * производное). Блок Оператора (Схема, Отказ, ход пересборки) выдаётся ТОЛЬКО
+ * у Оператора и всегда вместе — контракт types.ts; у остальных класса-поля в
+ * снимке нет. Ход перезарядки «Персея» — тот же ход, что у стволов, и виден,
+ * только когда «Персей» в руках (ADR-0004 п. 20).
  */
 function playerSnapshotOf(s: SimState, tick: number): PlayerSnapshot {
   const p = s.player;
@@ -266,7 +347,7 @@ function playerSnapshotOf(s: SimState, tick: number): PlayerSnapshot {
     maxHp: p.maxHp,
     resource: p.resource,
     resourceMax: p.resourceMax,
-    ...arsenalSnapshot(p.arsenal),
+    ...arsenalSnapshot(p.arsenal, tick),
     passTiers: [...p.passTiers], // пропуска — SUMWOLF-9
     passIds: [...p.passIds], // устаревшее: всегда пусто
     kills: p.kills,
@@ -277,6 +358,9 @@ function playerSnapshotOf(s: SimState, tick: number): PlayerSnapshot {
     player.schemeId = fields.schemeId;
     player.perseusJammed = fields.perseusJammed;
     if (fields.schemeProgress !== undefined) player.schemeProgress = fields.schemeProgress;
+    if (p.arsenal.active === PERSEUS_ACTIVE && fields.reloadProgress !== undefined) {
+      player.reloadProgress = fields.reloadProgress;
+    }
   }
   return player;
 }

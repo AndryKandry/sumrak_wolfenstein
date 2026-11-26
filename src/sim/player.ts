@@ -18,6 +18,11 @@
  * только то, что даёт эффект: аптечка на полном HP и ящик без конечных
  * патронов остаются на полу.
  *
+ * ТОЧКА ЭВАКУАЦИИ — сущность Рейда, одна на Рейд (SimState.evacPoint; ставит
+ * sim при сборке — state.ts). Её ключ спрайта называет Этап Рейда
+ * (evacPointSpriteKey): закрытая не светится, открытая — светится знаком.
+ * Подбора у неё нет: полезной нагрузки (itemId) сцена не несёт.
+ *
  * ЧТО ЗДЕСЬ ЕЩЁ НЕ ПОСТРОЕНО (заглушки, не выдумывать): скорость и ресурс
  * класса, способности (SUMWOLF-6), секреты (SUMWOLF-9).
  */
@@ -25,16 +30,32 @@ import { applyAmmoCrate, createArsenal, pickWeapon, type ArsenalState } from './
 import type { IntentDir } from './commands';
 import type { Body } from './collision';
 import { BODY_RADIUS, slide } from './collision';
-import { healPlayer } from './combat';
+import { PLAYER_ID, healPlayer } from './combat';
 import { CLASSES, PERSEUS, PICKUPS, PLAYER, SCOUT, type ClassBalance } from './data/stats';
 import type { RaidPlayerSpawn } from './data/raid-map';
 import type { EntityState } from './entities';
-import { EVAC_SPRITE_KEY, type EvacPos } from './world';
 import { TICK_SEC } from './tick';
 import type { SimState } from './state';
 
-/** Номер оперативника в событиях и командах: в одиночном Рейде всегда 0. */
-export const PLAYER_ID = 0;
+/**
+ * Canonical-ключи спрайта Точки эвакуации (объявляет src/assets/sprites.ts;
+ * конвенция — у EntityKind, types.ts). Ключ называет и вид, и состояние;
+ * выставляет его ТОЛЬКО sim — по Этапу Рейда (evacPointSpriteKey), в тот же
+ * тик, что Snapshot.stage. Здесь — литералы: словарь src/assets sim
+ * импортировать не может (ADR-0004 п. 3), совпадение с ним — за visuals.
+ */
+export const EVAC_POINT_CLOSED_KEY = 'item:evac-closed';
+export const EVAC_POINT_OPEN_KEY = 'item:evac';
+
+/**
+ * Ключ сущности Точки эвакуации по Этапу Рейда (ADR-0004 п. 14): Кукловод
+ * погиб — Точка открыта, знак светится; иначе закрыта и не светится. Та же
+ * производная от флага гибели Кукловода, что и Snapshot.stage (state.ts), —
+ * расходиться в одном снапшоте они не могут. Второго хранимого поля нет.
+ */
+export function evacPointSpriteKey(bossDead: boolean): string {
+  return bossDead ? EVAC_POINT_OPEN_KEY : EVAC_POINT_CLOSED_KEY;
+}
 
 /** Словарь классов для поиска по строковому id (classId приходит строкой). */
 const CLASSES_BY_ID: Readonly<Record<string, ClassBalance | undefined>> = CLASSES;
@@ -222,24 +243,14 @@ function collectWeapon(s: SimState, e: EntityState): void {
  * оперативник пришёл в неё — исход 'evacuation'. Достижение — [К]
  * PLAYER.evacRadiusCells (Э-9): маркер в центре клетки, как у подбора
  * проходом, но поле отдельное — калибровка подбора не меняет условие победы.
+ * Позиция Точки — позиция её сущности (SimState.evacPoint): второй копии
+ * координат в состоянии нет.
  */
 function checkEvacuation(s: SimState): void {
-  const evac = s.evac;
+  const point = s.evacPoint;
   if (!s.bossDead || s.outcome !== undefined) return;
-  const dx = evac.x - s.player.x;
-  const dy = evac.y - s.player.y;
+  const dx = point.x - s.player.x;
+  const dy = point.y - s.player.y;
   const radius = PLAYER.evacRadiusCells;
   if (dx * dx + dy * dy <= radius * radius) s.outcome = 'evacuation';
-}
-
-/**
- * Позиция Точки эвакуации по записи сцены в спавнах Рейда; null — записи нет.
- * ПЕРЕХОДНОЕ правило, пока у данных нет поля evacPos (RaidDataWithEvacPos,
- * world.ts): вызывает только сборка состояния (state.ts).
- */
-export function findEvacPoint(spawns: readonly { readonly kind: string; readonly spriteKey?: string; readonly x: number; readonly y: number }[]): EvacPos | null {
-  for (const spawn of spawns) {
-    if (spawn.kind === 'item' && spawn.spriteKey === EVAC_SPRITE_KEY) return { x: spawn.x, y: spawn.y };
-  }
-  return null;
 }

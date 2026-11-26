@@ -112,10 +112,17 @@ export async function runStatic(R, m, T) {
   // ── 3. Фикстура world.ts и Sim на ней ──
   {
     R.ok('STUB_MAP 16×16, MAP_W/MAP_H, PLAYER_SPAWN, 9 спавнов — на месте для смоуков движка', MAP_W === 16 && MAP_H === 16 && STUB_MAP.cells.length === 256 && STUB_MAP.width === 16 && JSON.stringify(PLAYER_SPAWN) === JSON.stringify({ x: 1.5, y: 1.5, angle: 0 }) && STUB_SPAWNS.length === 9);
+    R.ok('фикстура задаёт evacPos — Точку эвакуации ставит sim сущностью', STUB_RAID.evacPos !== undefined && STUB_RAID.evacPos.x === 2.5 && STUB_RAID.evacPos.y === 1.5, JSON.stringify(STUB_RAID.evacPos));
     R.ok('у кукол фикстуры ровно одно из wave/insurance (иначе Sim на ней не стартует)', STUB_SPAWNS.filter((e) => e.kind === 'puppet').every((e) => (e.wave !== undefined) !== (e.insurance === true)));
     const sim = new Sim(REID, STUB_RAID);
     const s0 = sim.getSnapshot();
-    R.ok('new Sim(seed, STUB_RAID): карта — та же ссылка, что world.STUB_MAP; дверей нет; 9 сущностей', s0.map === STUB_MAP && s0.doors.length === 0 && s0.entities.length === 9 && s0.player.x === 1.5 && s0.player.y === 1.5 && s0.player.angle === 0);
+    R.ok('new Sim(seed, STUB_RAID): карта — та же ссылка, что world.STUB_MAP; дверей нет; 10 сущностей (9 спавнов + Точка эвакуации)',
+      s0.map === STUB_MAP && s0.doors.length === 0 && s0.entities.length === 10 && s0.player.x === 1.5 && s0.player.y === 1.5 && s0.player.angle === 0,
+      `${s0.entities.length} сущностей`);
+    const evac = s0.entities[s0.entities.length - 1];
+    R.ok('Точка эвакуации — последняя сущность: id 10, ключ закрытого состояния, evacPos (2.5; 1.5)',
+      evac.id === 10 && evac.spriteKey === 'item:evac-closed' && evac.x === 2.5 && evac.y === 1.5, `#${evac.id} ${evac.spriteKey} (${evac.x}; ${evac.y})`);
+    R.ok('слоты Арсенала 1..6: кинжал в слоте 1, «Судья» в слоте 2 — стартовый', JSON.stringify(s0.player.weapons.map((w) => `${w.weaponId}@${w.slot}`)) === '["knife@1","judge@2"]' && s0.player.weaponSlot === 2, JSON.stringify(s0.player.weapons));
     // Боёвка SUMWOLF-5 активна: команды применяются. «Не к месту» осталась
     // только special (способность класса, SUMWOLF-6) — она и проверяется
     // отдельно, на побайтное совпадение с прогоном без команд.
@@ -130,14 +137,21 @@ export async function runStatic(R, m, T) {
 
     // select: слот со стволом выбирает его, пустой слот ничего не меняет.
     // Команда применяется на границе тика, поэтому после apply — один шаг.
-    R.ok('select: стартовый ствол «Судья», слот 0 берёт кинжал, пустой слот 3 ничего не меняет', (() => {
+    // Слоты 1..6 (SUMWOLF-41): слот 1 — кинжал; слот 0 не существует — команда
+    // отбрасывается; пустой слот 3 ничего не меняет.
+    R.ok('select: слот 1 берёт кинжал, слот 0 отбрасывается («Судья» остаётся), пустой слот 3 ничего не меняет', (() => {
       const k = new Sim(REID, STUB_RAID);
-      k.apply({ kind: 'select', slot: 0 });
+      k.apply({ kind: 'select', slot: 1 });
       k.update(1000 / 60);
+      const zero = new Sim(REID, STUB_RAID);
+      zero.apply({ kind: 'select', slot: 0 });
+      zero.update(1000 / 60);
       const e = new Sim(REID, STUB_RAID);
       e.apply({ kind: 'select', slot: 3 });
       e.update(1000 / 60);
-      return k.getSnapshot().player.weaponId === 'knife' && e.getSnapshot().player.weaponId === 'judge';
+      return k.getSnapshot().player.weaponId === 'knife' && k.getSnapshot().player.weaponSlot === 1
+        && zero.getSnapshot().player.weaponId === 'judge' && zero.getSnapshot().player.weaponSlot === 2
+        && e.getSnapshot().player.weaponId === 'judge' && e.getSnapshot().player.weaponSlot === 2;
     })());
 
     sim.apply({ kind: 'trigger', held: true });
