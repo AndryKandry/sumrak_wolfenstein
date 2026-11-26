@@ -158,11 +158,11 @@ export function stepPuppets(s: SimState): void {
   const bossAi = boss !== null && !boss.dead ? boss.ai : null;
 
   // 1. Глаза кукол (ст. 1699): Кукловод видит оперативника, если его видит любая
-  //    кукла в радиусе связи alertRadiusCells. Сам Кукловод добавляет свой взгляд
-  //    в своём шаге ИИ (ai.ts, linkedSight).
+  //    кукла в радиусе связи PUPPETEER.linkRadiusCells. Сам Кукловод добавляет
+  //    свой взгляд в своём шаге ИИ (ai.ts, linkedSight).
   if (bossAi !== null && boss !== null && boss.enemy !== null) {
     bossAi.linkedSight = false;
-    const link = boss.enemy.alertRadiusCells;
+    const link = PUPPETEER.linkRadiusCells;
     for (const e of s.entities) {
       if (!isLivePuppet(e)) continue;
       const dx = e.x - boss.x;

@@ -166,15 +166,16 @@ function collectPasses(s: SimState): void {
 
 /**
  * Точка эвакуации открыта гибелью Кукловода (GLOSSARY «Этап Рейда»):
- * оперативник пришёл в неё — исход 'evacuation'. Достижение — та же дистанция,
- * что подбор предмета проходом (PLAYER.pickupRadius).
+ * оперативник пришёл в неё — исход 'evacuation'. Достижение — [К]
+ * PLAYER.evacRadiusCells (Э-9): маркер в центре клетки, как у подбора
+ * проходом, но поле отдельное — калибровка подбора не меняет условие победы.
  */
 function checkEvacuation(s: SimState): void {
   const evac = s.evac;
   if (!s.bossDead || s.outcome !== undefined) return;
   const dx = evac.x - s.player.x;
   const dy = evac.y - s.player.y;
-  const radius = PLAYER.pickupRadius;
+  const radius = PLAYER.evacRadiusCells;
   if (dx * dx + dy * dy <= radius * radius) s.outcome = 'evacuation';
 }
 

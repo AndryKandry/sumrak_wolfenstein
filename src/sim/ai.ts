@@ -47,7 +47,7 @@ import type { CellBlocks } from './world';
 import { circleAlongRay, lineClear, rayHitsCircle } from './rays';
 import { startAnim } from './anim';
 import { TICK_SEC } from './tick';
-import { COMBAT, PLAYER, PUPPETEER, type AttackBalance } from './data/stats';
+import { COMBAT, ENEMY_PATROL, PLAYER, PUPPETEER, SOLDIER, type AttackBalance } from './data/stats';
 import { STEP_NONE, stepDx, stepDy } from './path';
 import type { EntityState } from './entities';
 
@@ -56,25 +56,6 @@ const DEG_TO_RAD = Math.PI / 180;
 
 /** Полный круг зрения, градусы. */
 const FULL_FOV_DEG = 360;
-
-/**
- * [К] СОЛДАТА — из спеки баланса §6.1 («держит 6–12 кл … смещается вбок на
- * 1–2 клетки [К]»). ЗАГЛУШКА размещения: в data/stats.ts этих полей ещё нет —
- * запрос game-designer (ENEMIES.soldier: keep*, strafe*), куда они и переедут.
- */
-const SOLDIER_KEEP_MIN_CELLS = 6;
-const SOLDIER_KEEP_MAX_CELLS = 12;
-const SOLDIER_STRAFE_MIN_CELLS = 1;
-const SOLDIER_STRAFE_MAX_CELLS = 2;
-
-/** Длительности фаз патруля-блуждания, тики. ЗАГЛУШКА поведения, не баланс [К]. */
-const WALK_TICKS_MIN = 30;
-const WALK_TICKS_MAX = 150;
-const STAND_TICKS_MIN = 30;
-const STAND_TICKS_MAX = 120;
-/** Пауза после того, как упёрся. */
-const BLOCKED_TICKS_MIN = 10;
-const BLOCKED_TICKS_MAX = 30;
 
 const TWO_PI = Math.PI * 2;
 const HALF_PI = Math.PI / 2;
@@ -376,11 +357,11 @@ function stepWander(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   if (w.ticksLeft <= 0) {
     if (w.mode === 'walk') {
       w.mode = 'stand';
-      w.ticksLeft = randInt(rng, STAND_TICKS_MIN, STAND_TICKS_MAX);
+      w.ticksLeft = randInt(rng, ENEMY_PATROL.standTicksMin, ENEMY_PATROL.standTicksMax);
     } else {
       w.mode = 'walk';
       w.heading = rng() * TWO_PI;
-      w.ticksLeft = randInt(rng, WALK_TICKS_MIN, WALK_TICKS_MAX);
+      w.ticksLeft = randInt(rng, ENEMY_PATROL.walkTicksMin, ENEMY_PATROL.walkTicksMax);
     }
   }
   w.ticksLeft--;
@@ -389,7 +370,7 @@ function stepWander(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   if (moved === 'blocked') {
     // Упёрся: стоит и через паузу передумывает.
     w.mode = 'stand';
-    w.ticksLeft = randInt(rng, BLOCKED_TICKS_MIN, BLOCKED_TICKS_MAX);
+    w.ticksLeft = randInt(rng, ENEMY_PATROL.blockedTicksMin, ENEMY_PATROL.blockedTicksMax);
     return false;
   }
   if (moved === 'slidX') w.heading = Math.cos(w.heading) >= 0 ? 0 : Math.PI;
@@ -412,8 +393,8 @@ function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, 
     }
     return moved;
   }
-  if (dist > SOLDIER_KEEP_MAX_CELLS) return approach(e, ctx, ai.knownX, ai.knownY);
-  if (dist < SOLDIER_KEEP_MIN_CELLS) {
+  if (dist > SOLDIER.keepMaxCells) return approach(e, ctx, ai.knownX, ai.knownY);
+  if (dist < SOLDIER.keepMinCells) {
     // Слишком близко: отойти прочь от оперативника, если там проходимо;
     // иначе стоять и стрелять.
     const len = Math.sqrt(dx * dx + dy * dy);
@@ -505,7 +486,7 @@ function beginRecovery(e: EntityState, ai: AiState, ctx: AiContext, dx: number, 
   if (e.kind === 'soldier' && attack.kind === 'ranged') {
     // Сторона и дальность — из сида: два обращения к rng на очередь.
     const side = ctx.rng() < 0.5 ? -1 : 1;
-    const left = SOLDIER_STRAFE_MIN_CELLS + Math.floor(ctx.rng() * (SOLDIER_STRAFE_MAX_CELLS - SOLDIER_STRAFE_MIN_CELLS + 1));
+    const left = SOLDIER.strafeMinCells + Math.floor(ctx.rng() * (SOLDIER.strafeMaxCells - SOLDIER.strafeMinCells + 1));
     const len = Math.sqrt(dx * dx + dy * dy);
     const ux = len > 0 ? dx / len : 1;
     const uy = len > 0 ? dy / len : 0;

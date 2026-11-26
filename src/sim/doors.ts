@@ -20,13 +20,13 @@
 import type { DoorAxis, DoorSnapshot, DoorState, MapSnapshot } from './types';
 import { isWallCell, type CellBlocks } from './world';
 import type { RaidDoorDef } from './data/raid-map';
-import { TICK_HZ } from './tick';
+import { DOORS } from './data/stats';
 
 /**
- * Длительность открытия двери — 1,0 с в тиках. ЗАГЛУШКА [К]: в data/stats.ts
- * и спеке баланса значения нет — запрос game-designer (поле DOORS.openTicks).
+ * Длительность открытия двери — [К] DOORS.openTicks (data/stats.ts, Д-1):
+ * 1,0 с в тиках. Открытие — чистая функция тика (ADR-0002).
  */
-export const DOOR_OPEN_TICKS = TICK_HZ;
+export const DOOR_OPEN_TICKS: number = DOORS.openTicks;
 
 /** Дверь Рейда — внутреннее состояние. Статичное пришло из данных. */
 export interface DoorRecord {
