@@ -35,4 +35,11 @@ export interface OutcomeData {
   readonly secretsTotal: number;
   /** Собранные ярусы пропусков — те же числа, что PlayerSnapshot.passTiers. */
   readonly passTiers: readonly number[];
+  /**
+   * Причина гибели оперативника — «от кого/чем» (SUMWOLF-115, экран смерти).
+   * Снапшот пока причины не содержит (outcome есть, причина — нет): точка
+   * сборки заполнит поле, когда снапшот её отдаст — запрос architect. Без
+   * поля экран смерти показывает общую строку «Огонь противника».
+   */
+  readonly deathCause?: string;
 }

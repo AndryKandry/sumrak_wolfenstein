@@ -1,9 +1,15 @@
 /**
- * Брифинг Рейда (DESIGN §4.6): строки «Класс», «Цель», «Таймер
- * необратимости», «Точка эвакуации» (подпись mono 14 капс g5 — значение sans
- * 16 g7), таблица управления клавишами (keycap + действие — controls.ts),
- * кнопки. «Вход в пузырь» активен, когда точка сборки подтвердила старт
- * (setRaidAvailable); «К выбору» — возврат к выбору класса, Esc — то же самое.
+ * Брифинг Рейда (DESIGN §4.6): строки «Класс», «Цель», «Маршрут Рейда»,
+ * «Таймер необратимости», «Точка эвакуации» (подпись mono 14 капс g5 —
+ * значение sans 16 g7), таблица управления клавишами (keycap + действие —
+ * controls.ts), кнопки. «Вход в пузырь» активен, когда точка сборки
+ * подтвердила старт (setRaidAvailable); «К выбору» — возврат к выбору класса,
+ * Esc — то же самое.
+ *
+ * Маршрут — компактная схема трёх узлов линией (SUMWOLF-115, ревью UI-08):
+ * Точка входа → Кукловод → Точка эвакуации. Это не карта Рейда: секреты и
+ * планировка не раскрываются. Таймер «12:00» поднят крупным кеглем и amber —
+ * тем же «светом», что тревога Таймера в HUD (§2.2).
  *
  * Канон-инвариант (GLOSSARY «Кукловод»): смерть Кукловода не освобождает
  * кукол; альтернативный путь — истребить всех кукол логова.
@@ -40,6 +46,33 @@ function raidTimerText(): string {
   return `${mm}:${ss}`;
 }
 
+/** Узел схемы маршрута: знак формы из токенов + подпись каноническим термином. */
+function routeNode(label: string, mark: string): HTMLElement {
+  const node = el('div', 'sw-route-node');
+  const box = el('span', `sw-route-mark ${mark}`);
+  box.setAttribute('aria-hidden', 'true'); // рисунок: узел читается по подписи
+  node.append(box, el('span', 'sw-tag sw-route-label', label));
+  return node;
+}
+
+/**
+ * Схема маршрута (SUMWOLF-115): три узла линией. Знаки узлов — формы из
+ * токенов строки «Точка входа / Точка эвакуации» §2.8 (шевроны входа misp2,
+ * глаз Кукловода pelena4 на pelena3, стрела открытой Точки signal); линия —
+ * пунктир g4 (§4.2).
+ */
+function buildRoute(): HTMLElement {
+  const route = el('div', 'sw-route');
+  route.append(
+    routeNode('Точка входа', 'sw-route-entry'),
+    el('span', 'sw-route-link'),
+    routeNode('Кукловод', 'sw-route-eye'),
+    el('span', 'sw-route-link'),
+    routeNode('Точка эвакуации', 'sw-route-exit'),
+  );
+  return route;
+}
+
 export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
   const root = el('section', 'sw-screen sw-briefing');
   root.setAttribute('aria-label', 'Брифинг Рейда');
@@ -52,9 +85,9 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
   const body = el('div', 'sw-brief-body');
   attachHoverSounds(root, deps.sounds);
 
-  /** Строка брифинга: подпись слева, значение справа (§4.6). */
-  function rowValue(label: string): HTMLElement {
-    const row = el('div', 'sw-row');
+  /** Строка брифинга: подпись слева, значение справа (§4.6); centered — по центру вертикали (схема маршрута выше строки текста). */
+  function rowValue(label: string, centered = false): HTMLElement {
+    const row = el('div', centered ? 'sw-row sw-row-center' : 'sw-row');
     row.append(el('span', 'sw-tag sw-row-label', label));
     const value = el('span', 'sw-row-value');
     row.append(value);
@@ -69,7 +102,12 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
     el('span', 'sw-row-note',
       'Куклы не освобождаются. Альтернативный путь — истребить всех кукол логова: Кукловод погибает вместе с последней.'),
   );
-  rowValue('Таймер необратимости').append(el('span', 'sw-row-main sw-nums', raidTimerText()));
+  // Схема маршрута сразу под целью: маршрут раскрывает её, а не карту Рейда.
+  rowValue('Маршрут Рейда', true).append(buildRoute());
+  // Таймер — крупным кеглем и amber: тот же «свет», что тревога Таймера в HUD.
+  rowValue('Таймер необратимости').append(
+    el('span', 'sw-nums sw-nums-lg sw-nums-warn', raidTimerText()),
+  );
   rowValue('Точка эвакуации').append(el('span', 'sw-row-main', 'Открыта после гибели Кукловода'));
 
   // Таблица управления — один источник с паузой (controls.ts, SUMWOLF-8).

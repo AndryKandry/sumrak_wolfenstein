@@ -123,6 +123,11 @@ const CSS = `
   line-height: 36px;
   color: var(--ink-hi);
 }
+/* Крупное число-предупреждение (Таймер в брифинге, «00:00» провала): amber —
+   тот же «свет», что тревога Таймера в HUD (§2.2). */
+.sw-nums-warn {
+  color: var(--warn);
+}
 
 /* ── Фаски (§4.2) ──────────────────────────────────────────────────────── */
 .sw-bevel-out {
@@ -726,15 +731,18 @@ const CSS = `
 .sw-brief-body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   padding: 24px;
 }
 .sw-row {
   display: flex;
   align-items: baseline;
   gap: 16px;
-  padding: 8px 0;
+  /* 3px: панель с пятью строками, схемой и таблицей управления должна
+     помещаться в кадр 600 px целиком (SUMWOLF-99/115). */
+  padding: 3px 0;
 }
+.sw-row-center { align-items: center; }
 .sw-row + .sw-row {
   border-top: 1px solid var(--line);
   box-shadow: inset 0 1px 0 var(--line-hi);
@@ -764,7 +772,81 @@ const CSS = `
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 12px;
+}
+
+/* Схема маршрута (SUMWOLF-115, ревью UI-08): Точка входа → Кукловод → Точка
+   эвакуации. Три узла линией, токены §2.8: шевроны входа misp2, глаз
+   Кукловода pelena4 на pelena3, стрела открытой Точки signal. Линия —
+   пунктир g4 (§4.2). Это не карта Рейда: маршрут читается тремя узлами,
+   планировка и секреты не раскрываются. */
+.sw-route {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.sw-route-node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.sw-route-mark {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  background: var(--panel-well);
+  border: 1px solid var(--line);
+}
+.sw-route-label { white-space: nowrap; }
+.sw-route-link {
+  flex: 1;
+  min-width: 24px;
+  height: 2px;
+  margin-top: 13px; /* центр знака 28 px */
+  background: repeating-linear-gradient(90deg, var(--line-hi) 0 2px, transparent 2px 6px);
+}
+/* Точка входа: два шеврона остриём вниз, misp2 (§2.8). */
+.sw-route-entry::before,
+.sw-route-entry::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  width: 14px;
+  height: 6px;
+  background: var(--info);
+  clip-path: polygon(0 0, 50% 60%, 100% 0, 100% 40%, 50% 100%, 0 40%);
+}
+.sw-route-entry::before { top: 6px; }
+.sw-route-entry::after { top: 16px; }
+/* Кукловод: глаз — живое ядро pelena4 на обрастании pelena3 (§2.6). */
+.sw-route-eye::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  background: var(--danger-fill);
+}
+.sw-route-eye::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  top: 10px;
+  width: 12px;
+  height: 8px;
+  background: var(--danger);
+}
+/* Точка эвакуации: стрела вверх, signal — «путь свободен» (§2.1, §2.8). */
+.sw-route-exit::before {
+  content: '';
+  position: absolute;
+  left: 7px;
+  top: 6px;
+  width: 14px;
+  height: 16px;
+  background: var(--success);
+  clip-path: polygon(50% 0, 100% 42%, 72% 42%, 72% 100%, 28% 100%, 28% 42%, 0 42%);
 }
 .sw-controls-row {
   display: flex;
@@ -834,7 +916,7 @@ const CSS = `
   box-shadow: inset 0 1px 0 var(--line-hi);
 }
 
-/* ── Исходы Рейда (§4.10): смерть, провал, итоги ──────────────────────── */
+/* ── Исходы Рейда (§4.10): смерть, провал, итоги; драматургия — SUMWOLF-115 ─ */
 .sw-outcome { display: grid; place-items: center; }
 .sw-outcome-col {
   position: relative;
@@ -847,9 +929,111 @@ const CSS = `
 }
 /* H1 экранов смерти и провала — pelena4 (§4.10). */
 .sw-outcome-title { color: var(--danger); }
-.sw-outcome-note { max-width: 56ch; }
 .sw-outcome-rows { width: 360px; margin-top: 8px; }
 .sw-outcome-foot { display: flex; gap: 12px; margin-top: 8px; }
+
+/* Смерть: последний кадр Рейда под затемнением 70 % — тот же разрешённый
+   приём color-mix, что у паузы (§2.4 п. 4); ревью UI-05: экран смерти должен
+   показывать Рейд, а не глухое чёрное поле. */
+.sw-death { background: color-mix(in srgb, var(--bg) 70%, transparent); }
+.sw-death-cause { display: flex; align-items: baseline; gap: 12px; }
+.sw-death-cause-value {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  line-height: 20px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-hi);
+}
+
+/* Провал — отчёт МИСП о последнем пакете телеметрии (эталон
+   dev-report/sumwolf111-hero/fail.html): шапка МИСП над панелью, причина
+   «00:00» — главная ячейка в углублении, строки итогов, обрыв «Сигнала
+   оперативника» ступенями (signature-момент), кнопки. */
+.sw-outcome-meta {
+  position: absolute;
+  left: 40px;
+  right: 40px;
+  top: 24px;
+  display: flex;
+  justify-content: space-between;
+}
+.sw-outcome-meta-item { color: var(--info); }
+.sw-outcome-meta-closed { color: var(--danger); }
+.sw-fail-report { width: 720px; }
+.sw-fail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 24px;
+}
+.sw-fail-cause {
+  display: grid;
+  grid-template-columns: 216px 1fr;
+  gap: 24px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+  box-shadow: 0 1px 0 var(--line-hi);
+}
+.sw-fail-well {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 16px;
+}
+.sw-fail-well-label {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--danger);
+}
+.sw-fail-time {
+  letter-spacing: 0.06em;
+  color: var(--danger);
+}
+.sw-fail-explain {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-self: center;
+}
+.sw-fail-rows { width: 100%; }
+.sw-fail-signal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--panel-well);
+  border-left: 4px solid var(--danger-fill);
+}
+.sw-fail-signal-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+.sw-fail-signal-state {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--danger);
+}
+/* Пакет данных: 24 ячейки, каждая третья светлее (g8); обрыв — ступенями в
+   чёрно-багровое Пеленой (pelena1/pelena2), темп ведёт outcome-screen. */
+.sw-fail-bits {
+  display: grid;
+  grid-template-columns: repeat(24, 1fr);
+  gap: 4px;
+  height: 12px;
+}
+.sw-fail-bits i { display: block; background: var(--info); }
+.sw-fail-bits i:nth-child(3n) { background: var(--ink-hi); }
+.sw-fail-bits i.lost { background: var(--pelena1); }
+.sw-fail-bits i.lost:nth-child(3n) { background: var(--pelena2); }
 
 /* Статичный дизер Пелены по краям — признак провала (§4.10). */
 .sw-dither-static,
@@ -884,9 +1068,10 @@ const CSS = `
 .sw-report-value { flex: none; color: var(--ink-hi); }
 
 /* Штамп «Рейд выполнен»: двойная рамка 3 px и 1 px signal, текст 18 капс
-   signal; осевой, без поворота (§4.10). */
+   signal; осевой, без поворота (§4.10). По центру тела отчёта — вердикт
+   завершает чтение цифр (кульминация, ревью UI-05). */
 .sw-stamp {
-  align-self: flex-end;
+  align-self: center;
   padding: 8px 20px;
   border: 3px solid var(--success);
   box-shadow: 0 0 0 3px var(--bg), 0 0 0 4px var(--success);
@@ -968,20 +1153,36 @@ const CSS = `
 
 /* Брифинг: панель 608 (поля 16 ≥ 16, §4.1), тело 13/18, таблица 5×2.
    Лейбл 192 — «Таймер необратимости» в одну строку; тексты действий —
-   одной строкой (controls.ts), иначе панель выше кадра 400. */
+   одной строкой (controls.ts), иначе панель выше кадра 400. Со схемой
+   маршрута (SUMWOLF-115) плотнее: 5 строк + схема + 5×2 управления должны
+   помещаться в 400 px — панель 442 px без ужатия. */
 .sumwolf-ui--compact .sw-briefing-panel { width: 608px; }
-.sumwolf-ui--compact .sw-brief-body { padding: 8px 16px; gap: 4px; }
-.sumwolf-ui--compact .sw-row { gap: 12px; padding: 2px 0; }
+.sumwolf-ui--compact .sw-brief-body { padding: 4px 16px; gap: 2px; }
+.sumwolf-ui--compact .sw-row { gap: 12px; padding: 1px 0; }
 .sumwolf-ui--compact .sw-row-label { width: 192px; }
 .sumwolf-ui--compact .sw-row-value,
 .sumwolf-ui--compact .sw-row-main { font-size: 13px; line-height: 18px; }
-.sumwolf-ui--compact .sw-controls { gap: 4px; margin-top: 4px; }
+.sumwolf-ui--compact .sw-controls { gap: 2px; margin-top: 2px; }
 .sumwolf-ui--compact .sw-controls-row { gap: 8px; }
 .sumwolf-ui--compact .sw-key { height: 18px; min-width: 18px; padding: 0 4px; }
 .sumwolf-ui--compact .sw-controls--cols { column-gap: 8px; }
 .sumwolf-ui--compact .sw-controls--cols .sw-controls-row .sw-keys { width: 96px; }
-.sumwolf-ui--compact .sw-brief-foot { padding: 0 16px 12px; }
+.sumwolf-ui--compact .sw-brief-foot { padding: 0 16px 4px; }
 .sumwolf-ui--compact .sw-notice { padding: 4px 8px; font-size: 13px; line-height: 18px; }
+/* Схема маршрута компакт: знаки 18 px, подписи 13/16 (§3.2 минимум), линия
+   по центру знака. */
+.sumwolf-ui--compact .sw-route { gap: 6px; }
+.sumwolf-ui--compact .sw-route-node { gap: 1px; }
+.sumwolf-ui--compact .sw-route-mark { width: 18px; height: 18px; }
+.sumwolf-ui--compact .sw-route-label { font-size: 13px; line-height: 16px; letter-spacing: 0.04em; }
+.sumwolf-ui--compact .sw-route-link { margin-top: 8px; min-width: 16px; }
+.sumwolf-ui--compact .sw-route-entry::before,
+.sumwolf-ui--compact .sw-route-entry::after { left: 3px; width: 8px; height: 3px; }
+.sumwolf-ui--compact .sw-route-entry::before { top: 4px; }
+.sumwolf-ui--compact .sw-route-entry::after { top: 11px; }
+.sumwolf-ui--compact .sw-route-eye::before { inset: 3px; }
+.sumwolf-ui--compact .sw-route-eye::after { left: 5px; top: 7px; width: 8px; height: 4px; }
+.sumwolf-ui--compact .sw-route-exit::before { left: 4px; top: 4px; width: 10px; height: 10px; }
 
 /* Пауза: панель 608, управление — 5×2 (9 строк в колонку не влезают в 400). */
 .sumwolf-ui--compact .sw-pause-panel { width: 608px; }
@@ -1000,10 +1201,32 @@ const CSS = `
 .sumwolf-ui--compact .sw-pause-controls .sw-controls-row { gap: 8px; }
 .sumwolf-ui--compact .sw-pause-controls .sw-controls-row .sw-keys { width: 96px; }
 
-/* Исходы: колонка 16, цифры итогов 24/28 (канон 32/36 — по месту k = 3). */
+/* Исходы: колонка 16, цифры итогов 24/28 (канон 32/36 — по месту k = 3).
+   Провал: причина и объяснение — колонкой, телеметрия без подписи и без
+   строки-пояснения, иначе панель выше кадра 400 px. */
 .sumwolf-ui--compact .sw-outcome-col { padding: 16px; gap: 8px; }
-.sumwolf-ui--compact .sw-outcome-note { font-size: 13px; line-height: 18px; }
 .sumwolf-ui--compact .sw-outcome-rows { width: 320px; }
+.sumwolf-ui--compact .sw-death-cause-value { font-size: 13px; line-height: 18px; }
+/* Шапка телеметрии — только при k ≥ 3: на кадре 400 px панель провала
+   начинается у самой кромки, и строка ложилась бы под неё. */
+.sumwolf-ui--compact .sw-outcome-meta { display: none; }
+.sumwolf-ui--compact .sw-fail-report { width: 520px; }
+.sumwolf-ui--compact .sw-fail-body { gap: 8px; padding: 12px 16px; }
+.sumwolf-ui--compact .sw-fail-cause {
+  grid-template-columns: 1fr;
+  gap: 8px;
+  padding-bottom: 8px;
+}
+.sumwolf-ui--compact .sw-fail-well {
+  flex-direction: row;
+  justify-content: space-between;
+  padding: 6px 12px;
+}
+.sumwolf-ui--compact .sw-fail-time { font-size: 24px; line-height: 28px; }
+.sumwolf-ui--compact .sw-fail-note { display: none; }
+.sumwolf-ui--compact .sw-fail-signal { gap: 6px; padding: 8px 12px; }
+.sumwolf-ui--compact .sw-fail-signal-note { display: none; }
+.sumwolf-ui--compact .sw-fail-bits { gap: 2px; height: 8px; }
 .sumwolf-ui--compact .sw-report { width: 520px; }
 .sumwolf-ui--compact .sw-report-body { gap: 16px; }
 .sumwolf-ui--compact .sw-report-row { gap: 8px; padding: 4px 0; }
