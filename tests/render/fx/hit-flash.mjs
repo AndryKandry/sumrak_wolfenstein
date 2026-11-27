@@ -259,16 +259,21 @@ check(frames[1].withFx[frames[1].lit[0]] !== frames[0].withFx[frames[1].lit[0]] 
   check(noHits.lit.length === 0, 'B6 …после вспышки — кадр без событий enemyHit: признак не зависает, кадр равен кадру без вспышки');
 }
 
-// Убитому вспышки нет: смерть и смертельный удар приходят в одном тике.
+// Смертельный удар вспыхивает как любой: смерть и попадание приходят в одном
+// тике, и без вспышки одновыстрельное оружие не даёт отклика вовсе.
 const kill = shoot(3, 1);
 const killFrames = [];
 {
   const dead = pair({ ...shot.snap, entities: shot.snap.entities.map((e) => (e.id === shot.raider.id ? { ...e, dead: true, anim: 'death', animPhase: 1 } : e)) });
-  check(dead.lit.length === 0, 'B7 убитый (dead = true) с попаданием возраста 0 не вспыхивает');
+  check(
+    dead.lit.length === frames[0].lit.length && dead.lit.every((i, n) => i === frames[0].lit[n]),
+    'B7 убитый (dead = true) с попаданием возраста 0 вспыхивает теми же пикселями, что живой',
+    `${dead.lit.length} px`,
+  );
   const corpse = kill.snap.entities.find((e) => e.id === kill.raider.id);
   check(kill.hit !== null && corpse?.dead === true && corpse.anim === 'death', 'B7 настоящий смертельный удар: enemyHit и death в одном тике', kill.hit ? `тик ${kill.snap.tick}, урон ${kill.hit.damage}` : 'не попал');
-  for (let age = 0; age <= 3; age++) killFrames.push(pair({ ...kill.snap, tick: kill.snap.tick + age }));
-  check(killFrames.every((f) => f.lit.length === 0), 'B7 …труп не вспыхивает ни в одном из 4 тиков: кадр равен кадру без вспышки', killFrames.map((f) => f.lit.length).join(' '));
+  for (let age = 0; age <= 4; age++) killFrames.push(pair({ ...kill.snap, tick: kill.snap.tick + age }));
+  check(killFrames.slice(0, 4).every((f) => f.lit.length > 0) && killFrames[4].lit.length === 0, 'B7 …смертельный удар вспыхивает те же 4 тика: возрасты 0–3 видны, 4 — кадр без вспышки', killFrames.map((f) => f.lit.length).join(' '));
 }
 
 // Заглушка-ошибка, стена и ближний спрайт.
@@ -515,12 +520,13 @@ const unionRect = (bounds, pad) =>
   }
 }
 {
-  // Смертельный удар: труп не вспыхивает; вид трупа — тот же, что у живого (кадров смерти нет).
+  // Смертельный удар («Судья», hp 1): вспышка на трупе — возрасты 0..3, затем кадр
+  // без вспышки. Без неё вид трупа — тот же, что у живого (кадров смерти нет).
   const alive = { ...kill.snap, entities: kill.snap.entities.map((e) => (e.id === kill.raider.id ? { ...e, dead: false, anim: 'idle', animPhase: 0 } : e)) };
   const a = plain(alive);
   const b = killFrames[0].without;
-  const r = rectAround(diffBounds(close.withFx, close.without) ?? { minX: 120, maxX: 200, minY: 40, maxY: 130 }, 40);
-  console.log(writeSheet(ROOT, 'fx-hitflash-kill', [crop(rgb(a), r, 3), crop(rgb(b), r, 3)], 1), '— живой до удара; труп в тик смертельного удара (вспышки нет)');
-  check(a.every((v, i) => v === b[i]), 'E0 контроль находки: кадр в тик смертельного удара побайтно равен кадру живого рейдера — гибель визуально не видна (кадров смерти нет, SUMWOLF-10)');
+  const r = rectAround(diffBounds(killFrames[0].withFx, killFrames[0].without) ?? { minX: 120, maxX: 200, minY: 40, maxY: 130 }, 40);
+  console.log(writeSheet(ROOT, 'fx-hitflash-kill', [crop(rgb(a), r, 3), ...killFrames.map((x) => crop(rgb(x.withFx), r, 3))], 3), '— живой до удара; труп в тик смертельного удара: возрасты 0..4');
+  check(a.every((v, i) => v === b[i]), 'E0 контроль находки: без вспышки кадр в тик смертельного удара побайтно равен кадру живого рейдера — после 4 тиков вспышки гибель снова не видна (кадров смерти нет, SUMWOLF-10)');
 }
 finish();

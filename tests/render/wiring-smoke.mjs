@@ -683,8 +683,9 @@ const poseFrames = [];
 
 {
   // Вспышка попадания (SUMWOLF-100): адаптер читает возраст свежего попадания по
-  // id сущности из индекса событий боя и выставляет его записи спрайта — только
-  // живому врагу. Признак переписывается каждым кадром: прошлого кадра не протекает.
+  // id сущности из индекса событий боя и выставляет его записи спрайта врага —
+  // в том числе убитому этим ударом. Признак переписывается каждым кадром:
+  // прошлого кадра не протекает.
   const NO_AGE = engine.NO_EVENT_AGE; // 2147483647: события нет
   const enemy = real.entities.find((e) => e.spriteKey === 'raider');
   const item = real.entities.find((e) => e.kind === 'item') ?? real.entities[real.entities.length - 1];
@@ -698,7 +699,7 @@ const poseFrames = [];
   world.sprites([enemy, item], undefined, combat.enemyHits);
   equal('S7 …и вне зависимости от порядка событий в окне', String(list[0].flashAge), '2');
   const dead = world.sprites([{ ...enemy, dead: true }, { ...enemy, id: enemy.id + 500, dead: true }], undefined, combat.enemyHits);
-  equal('S7 убитому вспышки нет (dead сильнее попадания того же тика)', dead.map((s) => String(s.flashAge)).join(','), `${NO_AGE},${NO_AGE}`);
+  equal('S7 смертельный удар вспыхивает как любой: убитому с попаданием в окне — тот же возраст, что живому; убитому без попадания — нет', dead.map((s) => String(s.flashAge)).join(','), `2,${NO_AGE}`);
   const shots = world.sprites([], [{ id: enemy.id, x: enemy.x, y: enemy.y, spriteKey: 'projectile:ball' }], combat.enemyHits);
   equal('S7 снаряд попаданий не имеет — даже если id совпал с раненым врагом', String(shots[0].flashAge), String(NO_AGE));
   const noHits = world.sprites([enemy], undefined);

@@ -196,10 +196,11 @@ export class SnapshotWorld implements EngineWorld {
    *    а не пропадает тихо.
    *
    * `hits` — возраст свежего попадания по врагам окна журнала (события enemyHit;
-   * combat-events.ts): живому врагу он уходит в flashAge записи, и тот рисуется
-   * вспышкой попадания (hit-flash.ts). Убитому — нет: смерть sim выдаёт тройкой
-   * dead + anim 'death' + animPhase 1, и смертельный удар приходит в том же
-   * тике, что и death, — труп не вспыхивает. Снаряды попаданий не имеют.
+   * combat-events.ts): врагу он уходит в flashAge записи, и тот рисуется
+   * вспышкой попадания (hit-flash.ts). Смертельный удар — не исключение: sim
+   * выдаёт смерть тройкой dead + anim 'death' + animPhase 1 в том же тике, что и
+   * попадание, и без вспышки одновыстрельное оружие не давало бы отклика
+   * вовсе. Труп без свежего попадания не вспыхивает. Снаряды попаданий не имеют.
    * Не задан — вспышек нет (смоуки собирают снапшоты вручную). Возраст
    * переписывается каждой записью на каждом кадре: прошлого кадра не протекает.
    */
@@ -221,9 +222,9 @@ export class SnapshotWorld implements EngineWorld {
     return list;
   }
 
-  /** Записать сущность: спрайт и вспышка попадания по её id — только живому. */
+  /** Записать сущность: спрайт и вспышка попадания по её id — в том числе смертельного удара. */
   private placeEntity(item: EntitySnapshot, slot: number, hits: EnemyHitAges | undefined): number {
-    return this.place(item, slot, hits !== undefined && !item.dead ? hits.ageOf(item.id) : NO_EVENT_AGE);
+    return this.place(item, slot, hits !== undefined ? hits.ageOf(item.id) : NO_EVENT_AGE);
   }
 
   /**
