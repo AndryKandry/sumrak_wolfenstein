@@ -53,7 +53,13 @@ export function buildClassSelectScreen(deps: ClassSelectDeps): ClassSelectScreen
       const face = el('span', 'sw-card-face');
       face.append(el('span', `sw-sign sw-sign-${card.sign}`));
       const text = el('span', 'sw-card-text');
-      text.append(el('span', 'sw-card-name', card.shortName), el('span', 'sw-card-role', card.role));
+      // Роль в двух формах (DS-01/UI-07): полная и краткая — какую показывать,
+      // решает CSS по .sumwolf-ui--compact; aria-label всегда читает полную.
+      text.append(
+        el('span', 'sw-card-name', card.shortName),
+        el('span', 'sw-card-role sw-card-role-full', card.role),
+        el('span', 'sw-card-role sw-card-role-short', card.roleShort),
+      );
       cardButton.append(face, text);
       cardButton.addEventListener('click', () => {
         deps.sounds.click(); // выбор карточки — навигация, не подтверждение

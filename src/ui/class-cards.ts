@@ -79,6 +79,12 @@ export interface ClassCard {
   readonly fullName: string;
   /** Строка роли в карточке — не длиннее 34 знаков (DESIGN §3.2). */
   readonly role: string;
+  /**
+   * Краткая роль карточки — для компакт-вёрстки k ≤ 2 (DS-01, UI-07):
+   * колонка текста карточки уже, полная строка переносится. aria-label
+   * карточки всегда читает полную роль.
+   */
+  readonly roleShort: string;
   /** Тег роли в шапке панели. */
   readonly roleTag: string;
   readonly description: string;
@@ -97,6 +103,8 @@ interface ClassCopy {
   readonly shortName: string;
   readonly fullName: string;
   readonly role: string;
+  /** Краткая роль — компакт-вёрстка k ≤ 2 (DS-01/UI-07). */
+  readonly roleShort: string;
   readonly roleTag: string;
   readonly description: string;
   readonly feature: string;
@@ -107,6 +115,7 @@ const COPY: Readonly<Record<ClassId, ClassCopy>> = {
     shortName: 'Воин Ордена',
     fullName: 'Воин Ордена',
     role: 'Защитник: Щит Сил и фазовый меч',
+    roleShort: 'Щит Сил и фазовый меч',
     roleTag: 'Защита',
     description:
       'Сумрачный Защитник. Щит Сил принимает удар и восстанавливается сам; в ближнем бою — фазовый меч Ордена.',
@@ -116,6 +125,7 @@ const COPY: Readonly<Record<ClassId, ClassCopy>> = {
     shortName: 'Штурмовик',
     fullName: 'Штурмовик МИСП',
     role: 'Ближний бой: Заряды Адреналина',
+    roleShort: 'Ближний бой: Адреналин',
     roleTag: 'Штурм',
     description:
       'Штурмовик МИСП. Убийство вблизи даёт Заряд Адреналина; три заряда — всплеск скорости и темпа атаки.',
@@ -125,6 +135,7 @@ const COPY: Readonly<Record<ClassId, ClassCopy>> = {
     shortName: 'Разведчик',
     fullName: 'Разведчик',
     role: 'Скорость и дальний бой',
+    roleShort: 'Скорость и дальний бой',
     roleTag: 'Разведка',
     description:
       'Скаут Разведывательного корпуса. Маскировочный костюм вдвое снижает дальность обнаружения, обзор — дальше всех.',
@@ -134,6 +145,7 @@ const COPY: Readonly<Record<ClassId, ClassCopy>> = {
     shortName: 'Инженер',
     fullName: 'Инженер Техно-Бригады',
     role: 'Контроль поля: устройства',
+    roleShort: 'Контроль: устройства',
     roleTag: 'Техника',
     description:
       'Техно-Бригада. Разворачивает силовые поля: каждое поглощает несколько атак и держит коридор.',
@@ -143,6 +155,7 @@ const COPY: Readonly<Record<ClassId, ClassCopy>> = {
     shortName: 'Оператор',
     fullName: 'Оператор экспериментального оружия',
     role: 'Экспериментальная плазма «Персей»',
+    roleShort: '«Персей»: четыре Схемы',
     roleTag: 'Плазма',
     description:
       'Техно-Бригада. Модульная плазменная винтовка «Персей»: четыре Схемы огня и риск Перегрева.',
@@ -152,6 +165,7 @@ const COPY: Readonly<Record<ClassId, ClassCopy>> = {
     shortName: 'Храмовник',
     fullName: 'Храмовник',
     role: 'Поддержка: Аура стойкости',
+    roleShort: 'Поддержка: Аура',
     roleTag: 'Вера',
     description:
       'Проповедник. Аура стойкости ослабляет урон и замедляет врагов вокруг, пока держится.',
@@ -161,6 +175,7 @@ const COPY: Readonly<Record<ClassId, ClassCopy>> = {
     shortName: 'Медик',
     fullName: 'Медик Научного отдела',
     role: 'Поддержка: Инъекторы',
+    roleShort: 'Поддержка: Инъекторы',
     roleTag: 'Медицина',
     description:
       'Научный отдел. Инъекторы лечат на ходу, аптечки действуют сильнее.',
@@ -191,6 +206,7 @@ function buildCard(id: ClassId): ClassCard {
     shortName: copy.shortName,
     fullName: copy.fullName,
     role: copy.role,
+    roleShort: copy.roleShort,
     roleTag: copy.roleTag,
     description: copy.description,
     feature: copy.feature,

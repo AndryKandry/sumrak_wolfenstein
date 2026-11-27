@@ -20,8 +20,8 @@ export const CONTROL_ROWS: readonly ControlRow[] = [
   { keys: [['ЛКМ'], ['F'], ['Ctrl']], action: '— огонь (курок)' },
   { keys: [['E'], ['Space']], action: '— использовать' },
   { keys: [['Q'], ['Tab']], action: '— сменить ствол' },
-  { keys: [['G'], ['ПКМ']], action: '— особая способность класса' },
-  { keys: [['R']], action: '— Схема Персея (Оператор)' },
+  { keys: [['G'], ['ПКМ']], action: '— способность класса' },
+  { keys: [['R']], action: '— Схема Персея' },
   { keys: [['1'], ['…'], ['6']], action: '— слот Арсенала' },
   { keys: [['Esc']], action: '— пауза, назад' },
 ];

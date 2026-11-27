@@ -42,14 +42,12 @@ const CSS = `
 .sumwolf-ui [hidden] { display: none !important; }
 .sumwolf-frame-wrap { position: relative; }
 
-/* Плоскость вёрстки: макет 960×600 (k = 3), масштаб — transform от mount. */
+/* Плоскость вёрстки: точно бокс кадра (DS-01). Transform у оверлея нет —
+   DOM живёт в реальных px кадра 320·k × 200·k, кегль §3.2 не искажается;
+   компакт-вёрстка k ≤ 2 — блоком .sumwolf-ui--compact ниже. */
 .sw-frame {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 960px;
-  height: 600px;
-  transform-origin: 0 0;
+  inset: 0;
 }
 
 .sumwolf-ui * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -492,6 +490,11 @@ const CSS = `
   color: var(--ink-soft);
   transition: color var(--t-fast) var(--ease-step);
 }
+/* Роль карточки в двух формах (UI-07): полная — обычная вёрстка, краткая —
+   компакт (DS-01). aria-label карточки всегда читает полную роль. */
+.sw-card-role-short { display: none; }
+.sumwolf-ui--compact .sw-card-role-full { display: none; }
+.sumwolf-ui--compact .sw-card-role-short { display: block; }
 @media (hover: hover) {
   .sw-card:hover { border-color: var(--ink-soft); }
   .sw-card:hover .sw-card-name { color: var(--ink-hi); }
@@ -895,6 +898,117 @@ const CSS = `
   text-transform: uppercase;
   color: var(--success);
 }
+
+/* ── Компакт-вёрстка k ≤ 2 (DS-01, ревью SUMWOLF-111 §2.2) ────────────── */
+/*
+   Кадр 640×400 (k = 2) — минимум канона §4.1 (k ∈ [2; 5]). Макет 960×600
+   (k = 3) в него не помещается, а масштабировать DOM дробным transform
+   запрещено: кегль 16 px даёт 10,67 px и ломает минимум §3.2 (13 px), целый
+   scale не переводит 960 в 640. Поэтому компакт — те же компоненты в
+   собственных размерах: тело 13 px, карточки 40 px, отступы кратны 4,
+   краткие роли, кегль нигде не ниже 13 px. Включение класса — screens.ts
+   (fit, live по ResizeObserver кадра).
+*/
+.sumwolf-ui--compact .sw-body { font-size: 13px; line-height: 18px; }
+.sumwolf-ui--compact .sw-desc {
+  max-width: none;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+/* Меню: пункты — надпись 16/20 (§3.2), высота строки 40; отступы 32/16. */
+.sumwolf-ui--compact .sw-menu-col { padding: 32px 0 0 32px; }
+.sumwolf-ui--compact .sw-menu-ribbon { width: 240px; margin-top: 16px; }
+.sumwolf-ui--compact .sw-menu-tagline { margin-top: 12px; }
+.sumwolf-ui--compact .sw-menu-items { margin-top: 32px; gap: 4px; }
+.sumwolf-ui--compact .sw-menu-item {
+  height: 40px;
+  padding: 0 12px;
+  font-size: 16px;
+  line-height: 20px;
+}
+.sumwolf-ui--compact .sw-menu-version { padding: 16px; }
+
+/* Панели и модалка «Об игре». */
+.sumwolf-ui--compact .sw-panel-body { padding: 16px; }
+.sumwolf-ui--compact .sw-panel-foot { padding: 0 16px 16px; }
+.sumwolf-ui--compact .sw-about { width: 520px; }
+
+/* Выбор класса: рейл 232 (краткая роль — одной строкой), карточки 40;
+   лента в шапке снята — 12 px высоты решают перезаполнение панели деталей;
+   портрет не влезает по ширине панели и снят (масштабированный знак всё
+   равно снимет DS-02/UI-04). */
+.sumwolf-ui--compact .sw-class { padding: 16px; gap: 4px; }
+.sumwolf-ui--compact .sw-class-head { gap: 4px; }
+.sumwolf-ui--compact .sw-class-head .sw-ribbon { display: none; }
+.sumwolf-ui--compact .sw-class-body { gap: 8px; }
+.sumwolf-ui--compact .sw-rail { width: 232px; gap: 4px; }
+.sumwolf-ui--compact .sw-card { height: 40px; gap: 8px; padding: 0 8px; }
+.sumwolf-ui--compact .sw-card-face { width: 24px; height: 24px; }
+.sumwolf-ui--compact .sw-card-name { font-size: 13px; line-height: 16px; }
+.sumwolf-ui--compact .sw-card-role { margin-top: 0; line-height: 16px; }
+.sumwolf-ui--compact .sw-portrait { display: none; }
+.sumwolf-ui--compact .sw-detail-head { height: 32px; padding: 0 12px; gap: 8px; }
+.sumwolf-ui--compact .sw-detail-body { padding: 12px 16px; gap: 16px; }
+.sumwolf-ui--compact .sw-detail-info { gap: 8px; }
+.sumwolf-ui--compact .sw-meter { gap: 4px; }
+.sumwolf-ui--compact .sw-segs { gap: 4px; }
+.sumwolf-ui--compact .sw-seg { width: 16px; }
+.sumwolf-ui--compact .sw-meta { flex-direction: row; align-items: baseline; gap: 8px; }
+.sumwolf-ui--compact .sw-meta .sw-tag { flex: none; }
+.sumwolf-ui--compact .sw-schemes { gap: 4px; }
+.sumwolf-ui--compact .sw-scheme {
+  width: auto;
+  height: 20px;
+  padding: 0 4px;
+  font-size: 13px;
+  line-height: 16px;
+}
+.sumwolf-ui--compact .sw-detail-foot { padding: 8px 16px; }
+
+/* Брифинг: панель 608 (поля 16 ≥ 16, §4.1), тело 13/18, таблица 5×2.
+   Лейбл 192 — «Таймер необратимости» в одну строку; тексты действий —
+   одной строкой (controls.ts), иначе панель выше кадра 400. */
+.sumwolf-ui--compact .sw-briefing-panel { width: 608px; }
+.sumwolf-ui--compact .sw-brief-body { padding: 8px 16px; gap: 4px; }
+.sumwolf-ui--compact .sw-row { gap: 12px; padding: 2px 0; }
+.sumwolf-ui--compact .sw-row-label { width: 192px; }
+.sumwolf-ui--compact .sw-row-value,
+.sumwolf-ui--compact .sw-row-main { font-size: 13px; line-height: 18px; }
+.sumwolf-ui--compact .sw-controls { gap: 4px; margin-top: 4px; }
+.sumwolf-ui--compact .sw-controls-row { gap: 8px; }
+.sumwolf-ui--compact .sw-key { height: 18px; min-width: 18px; padding: 0 4px; }
+.sumwolf-ui--compact .sw-controls--cols { column-gap: 8px; }
+.sumwolf-ui--compact .sw-controls--cols .sw-controls-row .sw-keys { width: 96px; }
+.sumwolf-ui--compact .sw-brief-foot { padding: 0 16px 12px; }
+.sumwolf-ui--compact .sw-notice { padding: 4px 8px; font-size: 13px; line-height: 18px; }
+
+/* Пауза: панель 608, управление — 5×2 (9 строк в колонку не влезают в 400). */
+.sumwolf-ui--compact .sw-pause-panel { width: 608px; }
+.sumwolf-ui--compact .sw-pause-body { padding: 8px 0; }
+.sumwolf-ui--compact .sw-pause-items .sw-menu-item { padding-left: 16px; }
+.sumwolf-ui--compact .sw-pause-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: repeat(5, auto);
+  grid-auto-flow: column;
+  column-gap: 8px;
+  align-content: start;
+  margin-top: 8px;
+  padding: 8px 16px;
+}
+.sumwolf-ui--compact .sw-pause-controls .sw-controls-row { gap: 8px; }
+.sumwolf-ui--compact .sw-pause-controls .sw-controls-row .sw-keys { width: 96px; }
+
+/* Исходы: колонка 16, цифры итогов 24/28 (канон 32/36 — по месту k = 3). */
+.sumwolf-ui--compact .sw-outcome-col { padding: 16px; gap: 8px; }
+.sumwolf-ui--compact .sw-outcome-note { font-size: 13px; line-height: 18px; }
+.sumwolf-ui--compact .sw-outcome-rows { width: 320px; }
+.sumwolf-ui--compact .sw-report { width: 520px; }
+.sumwolf-ui--compact .sw-report-body { gap: 16px; }
+.sumwolf-ui--compact .sw-report-row { gap: 8px; padding: 4px 0; }
+.sumwolf-ui--compact .sw-report-label { width: 128px; }
+.sumwolf-ui--compact .sw-nums-lg { font-size: 24px; line-height: 28px; }
 
 /* ── reduced-motion (§5.5): анимации выключены ─────────────────────────── */
 @media (prefers-reduced-motion: reduce) {

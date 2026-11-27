@@ -46,8 +46,18 @@ import type { OutcomeAction, OutcomeData, ScreenState } from './types';
 import type { UiAudio } from '../audio/api';
 import type { ClassId } from '../sim/data/stats';
 
-/** Базовый макет оверлея — 960×600 (k = 3, DESIGN §4.1); масштаб = кадр/960. */
-const DESIGN_WIDTH = 960;
+/** Шаг кадра — 320 px (DESIGN §4.1); k = floor(ширина кадра / 320). */
+const FRAME_UNIT = 320;
+
+/**
+ * Компакт-вёрстка — k ≤ 2 (640×400 и уже; DS-01, ревью SUMWOLF-111):
+ * канонический макет 960×600 (k = 3) в кадр 640×400 не помещается, а
+ * масштабировать DOM дробным transform нельзя — кегль 16 px превращается в
+ * 10,67 px и ломает минимум §3.2 (13 px). Поэтому оверлей живёт в реальных
+ * px кадра, а k ≤ 2 получает компактные размеры через .sumwolf-ui--compact
+ * (styles.ts). Переключение — live, на каждом resize кадра.
+ */
+const COMPACT_MAX_K = 2;
 
 /** Игровые клавиши (bindings KeyboardController), глушимые вне 'game'. */
 const GAME_KEYS: ReadonlySet<string> = new Set([
@@ -229,10 +239,15 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   };
   window.addEventListener('keydown', escapeGuard, true);
 
-  // Масштаб плоскости вёрстки = ширина кадра / 960 (целый k даёт 1:1 пиксель).
+  // План вёрстки оверлея — по k кадра (DS-01): canvas квантован до 320·k
+  // (index.html), поэтому floor даёт целый k. Transform у плоскости больше
+  // нет: CSS px = реальные px кадра, кегль DOM всегда канонический (§3.2).
   const fit = (): void => {
     const width = frame.clientWidth;
-    if (width > 0) plane.style.transform = `scale(${width / DESIGN_WIDTH})`;
+    if (width > 0) {
+      const k = Math.floor(width / FRAME_UNIT);
+      root.classList.toggle('sumwolf-ui--compact', k <= COMPACT_MAX_K);
+    }
   };
   const resizeObserver = new ResizeObserver(fit);
   resizeObserver.observe(frame);
