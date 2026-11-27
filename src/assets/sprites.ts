@@ -59,7 +59,7 @@ import { onFloor } from '../render/engine/sprites';
 import type { SpriteAsset, SpriteTable } from '../render/engine/sprite-table';
 import { createTexture, type Texture } from '../render/engine/texture';
 import { P } from '../render/palette';
-import { parseTemplate } from './raster';
+import { parseTemplate, SIGN_TOKENS } from './raster';
 
 /**
  * Светящиеся знаки: знак → токен ядра. Тексел с таким знаком помечается
@@ -93,45 +93,11 @@ const VEIL: Readonly<Record<string, readonly [number, number]>> = {
 };
 
 /**
- * Легенда шаблонов: знак → токен «П-32». Точка — прозрачный тексель, знаки
- * вуали — VEIL. Серая шкала — цифра (индекс токена); в остальных семьях
- * строчная буква — тёмная или базовая ступень, прописная — светлая.
- * Светящиеся знаки — GLOW. Ржавчина u/r/R и земля d/e/D — три ступени; у
- * остальных семей две.
+ * Легенда шаблонов спрайтов: знаки «П-32» (SIGN_TOKENS, raster.ts — легенда
+ * общая для всех шаблонов src/assets) и поверх них светящиеся знаки GLOW.
+ * Точка — прозрачный тексель, знаки вуали — VEIL.
  */
-const TOKENS: Readonly<Record<string, number>> = {
-  '0': P.G0,
-  '1': P.G1,
-  '2': P.G2,
-  '3': P.G3,
-  '4': P.G4,
-  '5': P.G5,
-  '6': P.G6,
-  '7': P.G7,
-  '8': P.G8,
-  d: P.EARTH1,
-  e: P.EARTH2,
-  D: P.EARTH3,
-  u: P.RUST1,
-  r: P.RUST2,
-  R: P.RUST3,
-  i: P.SKIN1,
-  s: P.SKIN2,
-  S: P.SKIN3,
-  o: P.OLIVE1,
-  O: P.OLIVE2,
-  a: P.AMBER,
-  A: P.AMBER_HI,
-  x: P.SIGNAL,
-  y: P.PELENA1,
-  z: P.PELENA2,
-  Z: P.PELENA3,
-  ...GLOW,
-  m: P.MISP1,
-  M: P.MISP2,
-  p: P.PLASMA1,
-  q: P.PLASMA2,
-};
+const TOKENS: Readonly<Record<string, number>> = { ...SIGN_TOKENS, ...GLOW };
 
 /** Светящийся знак шаблона — его тексел уйдёт в маску fullbright. */
 function isGlow(sign: string): boolean {
