@@ -15,6 +15,7 @@
  */
 import { el } from './dom';
 import { controlsList } from './controls';
+import type { MuteButton } from './mute-button';
 import { attachHoverSounds, type UiSounds } from './sounds';
 
 export interface PauseScreen {
@@ -31,6 +32,8 @@ export interface PauseDeps {
   menu(): void;
   /** Звук кнопок паузы (SUMWOLF-12). */
   sounds: UiSounds;
+  /** Кнопка «Звук: вкл/выкл» (SUMWOLF-12); без аудио точки сборки — нет. */
+  mute?: MuteButton;
 }
 
 export function buildPauseScreen(deps: PauseDeps): PauseScreen {
@@ -55,7 +58,11 @@ export function buildPauseScreen(deps: PauseDeps): PauseScreen {
     deps.sounds.click();
     deps.menu();
   });
-  items.append(resumeButton, controlsButton, menuButton);
+  // «Звук: вкл/выкл» (SUMWOLF-12) — после «Управление», перед выходом в меню:
+  // настройка не должна стоять последней. Стиль пунктов панели (§4.4/§4.10).
+  items.append(resumeButton, controlsButton);
+  if (deps.mute !== undefined) items.append(deps.mute.root);
+  items.append(menuButton);
 
   // Список управления — тот же, что в брифинге (controls.ts): скрыт по умолчанию.
   const controls = controlsList();
@@ -77,6 +84,7 @@ export function buildPauseScreen(deps: PauseDeps): PauseScreen {
     root,
     onShow(): void {
       controls.hidden = true;
+      deps.mute?.sync(); // состояние mute мог сменить другой экран (меню)
       resumeButton.focus({ preventScroll: true });
     },
     escape(): boolean {

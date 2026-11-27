@@ -11,8 +11,9 @@
  * Контракт для main.ts (architect, SUMWOLF-10/интеграция, SUMWOLF-8/12):
  *   const screens = mountScreens(document.querySelector('#game'), audio);
  *   // audio?: UiAudio — звук кнопок с первого клика (SUMWOLF-12); без аргумента
- *   // экраны молчат (no-op). Кнопка mute/громкость — отдельный шаг (состояние
- *   // уже в движке: AudioControl, localStorage).
+ *   // экраны молчат (no-op) и без кнопки «Звук: вкл/выкл» в меню и паузе.
+ *   // Кнопка mute читает/переключает состояние движка (isMuted/toggleMuted);
+ *   // громкость (слайдер) — отдельный шаг после среза.
  *   screens.onStartRaid((classId) => { ...поднять Рейд с классом classId... });
  *   screens.setRaidAvailable(true);   // после того как старт Рейда готов
  *   screens.show('menu');             // или сразу 'game', если Рейд идёт
@@ -38,6 +39,7 @@ import {
   buildSummaryScreen,
   type OutcomeScreen,
 } from './outcome-screen';
+import { buildMuteButton, type MuteButton } from './mute-button';
 import { createUiSounds, type UiSounds } from './sounds';
 import { mountStyles } from './styles';
 import type { OutcomeAction, OutcomeData, ScreenState } from './types';
@@ -125,7 +127,13 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   let resumeListener: (() => void) | null = null;
 
   const sounds: UiSounds = createUiSounds(audio);
-  const menu: MenuScreen = buildMenuScreen(go, sounds);
+  // Кнопка mute (SUMWOLF-12) — по экземпляру на меню и паузу: узел DOM не может
+  // жить в двух корнях сразу (экраны стоят в plane одновременно, скрытые через
+  // hidden). Состояние одно — в движке (UiAudio), подпись каждого экземпляра
+  // синхронизируется на show() своего экрана.
+  const mute = (): MuteButton | undefined =>
+    audio === undefined ? undefined : buildMuteButton(audio, sounds);
+  const menu: MenuScreen = buildMenuScreen(go, sounds, mute());
   const classSelect: ClassSelectScreen = buildClassSelectScreen({
     cards,
     selected: () => selected,
@@ -147,6 +155,7 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     resume: () => resume(),
     menu: () => go('menu'),
     sounds,
+    mute: mute(),
   });
 
   // Экраны исхода (SUMWOLF-8): показывают showOutcome, кнопки — в слушатель.

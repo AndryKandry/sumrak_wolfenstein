@@ -3,6 +3,7 @@
  * Фон — чёрный, по краям спокойный дизер Пелены (g0/pelena1/pelena2, ≤ 15 %).
  */
 import { el } from './dom';
+import type { MuteButton } from './mute-button';
 import { attachHoverSounds, type UiSounds } from './sounds';
 import type { ScreenState } from './types';
 
@@ -19,7 +20,11 @@ const ABOUT_LINES: readonly string[] = [
 
 const VERSION_LINE = 'Сумрак: Рейд · вертикальный срез v0.1.0';
 
-export function buildMenuScreen(go: (state: ScreenState) => void, sounds: UiSounds): MenuScreen {
+export function buildMenuScreen(
+  go: (state: ScreenState) => void,
+  sounds: UiSounds,
+  mute?: MuteButton,
+): MenuScreen {
   const root = el('section', 'sw-screen sw-menu');
   root.setAttribute('aria-label', 'Главное меню');
   attachHoverSounds(root, sounds);
@@ -48,6 +53,9 @@ export function buildMenuScreen(go: (state: ScreenState) => void, sounds: UiSoun
     openAbout();
   });
   items.append(startButton, aboutButton);
+  // «Звук: вкл/выкл» (SUMWOLF-12) — после навигационных пунктов, стиль тот же
+  // (§4.4). Без аудио точки сборки кнопки нет: тумблер без состояния врал бы.
+  if (mute !== undefined) items.append(mute.root);
   col.append(items);
 
   // Модалка «Об игре»: панель §4.3, три строки о мире.
@@ -96,6 +104,7 @@ export function buildMenuScreen(go: (state: ScreenState) => void, sounds: UiSoun
     root,
     onShow(): void {
       modal.hidden = true;
+      mute?.sync(); // состояние mute мог сменить другой экран (пауза)
       startButton.focus({ preventScroll: true });
     },
   };
