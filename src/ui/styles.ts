@@ -759,6 +759,23 @@ const CSS = `
   gap: 16px;
 }
 .sw-controls-row .sw-keys { width: 176px; flex: none; }
+/* Компактная таблица брифинга (§4.6): 9 строк в 2 колонки (4+5), чтобы панель
+   влезала в кадр 600 px целиком, без скролла (SUMWOLF-99). Колонки заданы
+   явно — авто-плейсмент с одним якорем раскладывает 4+4+1. col 1 — движение/
+   поворот/огонь/действие (строки 1–4), col 2 — ствол/способность/Схема/слоты/
+   Esc (строки 5–9). Пауза использует .sw-controls без модификатора. Самая
+   широкая строка 311 px < трека 328 px — подписи в одну строку. */
+.sw-controls--cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: repeat(5, auto);
+  grid-auto-flow: column;
+  column-gap: 16px;
+  align-content: start;
+}
+.sw-controls--cols .sw-controls-row:nth-child(n + 5) { grid-column: 2; }
+.sw-controls--cols .sw-controls-row { gap: 8px; }
+.sw-controls--cols .sw-controls-row .sw-keys { width: 112px; }
 /* Плашка-заглушка: полоса g1, маркер ▪ формой, не цветом (§4.8). */
 .sw-notice {
   display: flex;

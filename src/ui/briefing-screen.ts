@@ -73,7 +73,11 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
   rowValue('Точка эвакуации').append(el('span', 'sw-row-main', 'Открыта после гибели Кукловода'));
 
   // Таблица управления — один источник с паузой (controls.ts, SUMWOLF-8).
+  // В брифинге — компактно, 2 колонки (4+5): девять строк в одну колонку
+  // делают панель выше кадра 600 px и отрезают кнопки (SUMWOLF-99). Пауза
+  // использует .sw-controls без модификатора — там места хватает.
   const controls = controlsList();
+  controls.classList.add('sw-controls--cols');
 
   body.append(controls);
 
