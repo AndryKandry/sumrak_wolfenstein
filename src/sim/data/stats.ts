@@ -651,11 +651,29 @@ export interface EnemyBalance {
   readonly alertFovDeg: number;
   /** [К] Реакция: от обнаружения до первого замаха, тиков. */
   readonly reactionTicks: number;
+  /**
+   * [К] В-15b: очередь стрелков — сколько рядовых этого вида одновременно ведут
+   * по оперативнику дальний бой (спека §6.5, п. 10; читает ai.ts shootTurn).
+   * Право выстрела — у ближних. Ближний бой и психический удар — вне очереди.
+   * 0 — вида не касается: дальней атаки нет или удару зрительный контакт не нужен.
+   */
+  readonly maxShooters: number;
   /** Атака ближнего боя; null — нет. */
   readonly melee: AttackBalance | null;
   /** Атака дальнего боя; null — нет. */
   readonly ranged: AttackBalance | null;
 }
+
+/**
+ * [К] В-16: радиус тела врага, клеток — как его силуэт попадания (`hitRadius`
+ * 0,3 у рядовых и куклы). В проём шириной в клетку (двери и коридоры Рейда)
+ * проходит ОДИН: центрам двух тел нужно 0,6, а полоса свободных центров —
+ * 1,0 − 2 × 0,3 = 0,4. Жанровый канон: Wolfenstein 3D — актёр на клетку, DOOM —
+ * по одному в проёме 64 юнита. У оперативника остаётся `BODY_RADIUS` 0,2
+ * (collision.ts). Читает entities.ts (spawnEntities); 0,25 < 0,3 < 0,5 —
+ * иначе либо двое проходят рядом, либо не проходит никто.
+ */
+export const ENEMY_BODY_RADIUS = 0.3;
 
 /**
  * Враги. Канон: рейдеры — старое оружие и самоделки (ст. «Племена рейдеров»);
@@ -668,6 +686,8 @@ export const ENEMIES = {
     /** [К] В-1, В-4, В-13. */
     hp: 30, armor: 0, speedPerSec: 2.2, hitRadius: 0.3, painChancePct: 60,
     sightRangeCells: 12, fovDeg: 110, alertFovDeg: 220, reactionTicks: 30,
+    /** [К] В-15b: один стрелок — старая винтовка (ст. 1843), орда лезет в ближний бой. */
+    maxShooters: 1,
     melee: { damage: 10, windupTicks: 18, recoveryTicks: 42, burst: 1, burstIntervalTicks: 0, spreadDeg: 0, rangeCells: 1.2 },
     ranged: { damage: 7, windupTicks: 36, recoveryTicks: 84, burst: 1, burstIntervalTicks: 0, spreadDeg: 5, rangeCells: 11 },
   },
@@ -676,6 +696,8 @@ export const ENEMIES = {
     /** [К] В-1, В-4, В-13; броня 2 — канон «Стандартная пехотная броня 1(5)» × масштаб 1,5. */
     hp: 55, armor: 2, speedPerSec: 1.8, hitRadius: 0.3, painChancePct: 35,
     sightRangeCells: 14, fovDeg: 110, alertFovDeg: 220, reactionTicks: 36,
+    /** [К] В-15b: пара стрелков — автоматическая винтовка очередями; склад остаётся самым дорогим по дальнему урону крылом (стоящий без выстрела: 8,9 с против 14,2 при одном). */
+    maxShooters: 2,
     melee: null,
     ranged: { damage: 9, windupTicks: 30, recoveryTicks: 90, burst: 3, burstIntervalTicks: 6, spreadDeg: 3.5, rangeCells: 14 },
   },
@@ -684,6 +706,7 @@ export const ENEMIES = {
     /** [К] В-1, В-2, В-4. Поле зрения всегда полное: куклу ведёт разум Кукловода. */
     hp: 24, armor: 0, speedPerSec: 3.3, hitRadius: 0.3, painChancePct: 50,
     sightRangeCells: 8, fovDeg: 360, alertFovDeg: 360, reactionTicks: 18,
+    maxShooters: 0,
     melee: { damage: 8, windupTicks: 18, recoveryTicks: 48, burst: 1, burstIntervalTicks: 0, spreadDeg: 0, rangeCells: 1.2 },
     ranged: null,
   },
@@ -692,6 +715,7 @@ export const ENEMIES = {
     /** [К] В-1, В-3; броня 4 — канон «Тяжелая броня Ордена 3(12)» × масштаб 1,5. Поле зрения всегда полное: видит глазами кукол. */
     hp: 1200, armor: 4, speedPerSec: 1.2, hitRadius: 0.45, painChancePct: 0,
     sightRangeCells: 18, fovDeg: 360, alertFovDeg: 360, reactionTicks: 0,
+    maxShooters: 0,
     melee: null,
     ranged: { damage: 18, windupTicks: 48, recoveryTicks: 144, burst: 1, burstIntervalTicks: 0, spreadDeg: 0, rangeCells: 18 },
   },
@@ -864,6 +888,27 @@ export const ALARM = {
    * (SUMWOLF-51).
    */
   painAlertsWithoutShout: true,
+} as const;
+
+/**
+ * [К] В-15: огневая дисциплина рядовых (SUMWOLF-90). Дальняя атака — не толпа:
+ * у двери казарм 7 рейдеров стреляли сквозь друг друга залпом (пик 27 урона
+ * за секунду, до 41; Штурмовик с «Судьёй» у проёма погибал в 60 % сидов).
+ * Канон правил не задаёт — [game] по канону жанра (Wolfenstein 3D: актёр на
+ * линии огня закрывает выстрел) и по образу врага (ст. 1843: старые винтовки,
+ * «анархия» — не залп, а свалка). Очередь стрелков — по видам:
+ * `ENEMIES[kind].maxShooters` (В-15b). Куклы и Кукловод — вне правил: стая
+ * ближнего боя (В-2) и психический удар.
+ */
+export const ENEMY_FIRE = {
+  /**
+   * [К] В-15a: союзник на линии огня. Враг не начинает дальнюю атаку и срывает
+   * начатую (в восстановление, как за укрытием), если отрезок от него до центра
+   * оперативника задевает силуэт живого союзника (`hitRadius` — тот же круг,
+   * что ловят пули оперативника). Лежащая кукла луч не перехватывает. Читает
+   * ai.ts (rangedLaneClear).
+   */
+  allyBlocksLineOfFire: true,
 } as const;
 
 // ─────────────────────────────────────────────────────────────────────────────

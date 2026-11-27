@@ -10,12 +10,12 @@
  *
  * Проверка Т-0 держит единственный инвариант, связывающий два источника
  * частоты: TICK_HZ (src/sim/tick.ts) === TICKS_PER_SEC (src/sim/data/stats.ts).
- * Всего проверок 57: 56 из §8 [К]-спеки (ID/Т/И/О/П/В/Э) + Т-0.
+ * Всего проверок 59: 58 из §8 [К]-спеки (ID/Т/И/О/П/В/Э) + Т-0.
  */
 import { readFileSync } from 'node:fs';
 import { TICKS_PER_SEC, TIMER, PLAYER, COMBAT, AMMO, WEAPONS, PERSEUS, PERSEUS_SCHEMES, CLASSES, CLASS_LOADOUT,
   SHIELD_OF_POWER, ADRENALINE, ENGINEER_DEVICE, AURA, INJECTORS, SCOUT, ENEMIES, PUPPETEER, PUPPET_WAVES,
-  PUPPET_INSURANCE_COUNT, PICKUPS, RAID_PLAN, RAID_SECRETS, SCALE } from '../../src/sim/data/stats.ts';
+  PUPPET_INSURANCE_COUNT, PICKUPS, RAID_PLAN, RAID_SECRETS, SCALE, ENEMY_FIRE, ENEMY_BODY_RADIUS } from '../../src/sim/data/stats.ts';
 import { TICK_HZ } from '../../src/sim/tick.ts';
 
 let fails = 0, oks = 0;
@@ -253,6 +253,12 @@ ok('В-8', sec(COMBAT.hearingDelayTicks) === 0.5 && sec(COMBAT.enemySearchTicks)
 ok('В-5', PUPPETEER.wavesAfterDeath === 0, 'после гибели Кукловода новых активаций кукол — 0');
 ok('В-6', PUPPETEER.diesWhenAllPuppetsDead === true && PUPPET_INSURANCE_COUNT === 2, `канон: все куклы мертвы → Кукловод умирает; «страхующих» кукол вне логова: ${PUPPET_INSURANCE_COUNT} (канон: 1–2)`);
 const waveSum = PUPPET_WAVES.reduce((s, w) => s + w.count, 0);
+// В-15 / В-16 (SUMWOLF-90): огневая дисциплина рядовых и тело врага — статика;
+// поведение закреплено пробой tests/sim/ai/probes/fire-discipline.mjs.
+ok('В-15', ENEMY_FIRE.allyBlocksLineOfFire === true && R.maxShooters === 1 && S.maxShooters === 2 && PU.maxShooters === 0 && B.maxShooters === 0 && S.maxShooters > R.maxShooters,
+  `союзник на линии огня блокирует выстрел; очередь стрелков: рейдер ${R.maxShooters}, солдат ${S.maxShooters}, кукла ${PU.maxShooters} и Кукловод ${B.maxShooters} — вне очереди; склад остаётся самым дорогим по урону крылом (${S.maxShooters} > ${R.maxShooters})`);
+ok('В-16', ENEMY_BODY_RADIUS === R.hitRadius && ENEMY_BODY_RADIUS === PU.hitRadius && ENEMY_BODY_RADIUS > 0.25 && ENEMY_BODY_RADIUS < 0.5 && 2 * ENEMY_BODY_RADIUS > 1 - 2 * ENEMY_BODY_RADIUS && 1 - 2 * ENEMY_BODY_RADIUS > 0 && PLAYER.hitRadius < ENEMY_BODY_RADIUS,
+  `тело врага ${ENEMY_BODY_RADIUS} = силуэт рядового и куклы; в проём 1,0: паре нужно ${2 * ENEMY_BODY_RADIUS} > ${1 - 2 * ENEMY_BODY_RADIUS} (полоса свободных центров) — проходит один; один проходит (${1 - 2 * ENEMY_BODY_RADIUS} > 0); оперативник ${PLAYER.hitRadius}`);
 ok('В-7', waveSum === 11 && PUPPET_WAVES.every((w) => w.count <= PUPPETEER.maxActivePuppets) && PUPPET_WAVES[PUPPET_WAVES.length - 1].count === 2, `волны: ${PUPPET_WAVES.map((w) => `${w.id} ${w.count}`).join(', ')} = ${waveSum}; каждая ≤ ${PUPPETEER.maxActivePuppets} одновременно активных`);
 
 console.log('\n== Э. Экономика ==');
