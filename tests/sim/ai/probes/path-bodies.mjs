@@ -16,11 +16,11 @@ const bbox = (pts) => hyp(Math.max(...pts.map((q) => q.x)) - Math.min(...pts.map
 export function runPathBodiesProbe(R, L, m) {
   const { S, state, stepSim, ofKind, god, dist, teleport, arenaOf, makeNoise, REID } = L;
   const { PUPPETEER, ENEMIES } = S;
-  const NUDGE = m.ai.PUPPET_NUDGE_TICKS ?? 0;
+  const NUDGE = PUPPETEER.wakeByNudgeTicks;
   const { createAiState } = m.ai;
   const { PathFields, STEP_NONE, stepDx, stepDy } = m.path;
   const range = ENEMIES.puppet.melee.rangeCells;
-  R.section(`Регрессия ИИ: тела союзников на пути — ожидание, обход, подъём толчком (SUMWOLF-47; PUPPET_NUDGE_TICKS = ${NUDGE})`);
+  R.section(`Регрессия ИИ: тела союзников на пути — ожидание, обход, подъём толчком (SUMWOLF-47; PUPPETEER.wakeByNudgeTicks = ${NUDGE})`);
 
   /** Рейд с пропуском яруса 2 и открытой дверью логова. */
   const lair = (seed) => {
