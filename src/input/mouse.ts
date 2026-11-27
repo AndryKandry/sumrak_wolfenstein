@@ -29,7 +29,7 @@ import { triggerAggregateOf, type TriggerAggregate } from './trigger';
  * на 90° за ~700 px проводки. Значение подлежит выносу в [К]-спеку баланса
  * (владелец — game-designer); здесь — рабочая константа ввода.
  */
-const SENS_RAD_PER_PX = 0.0025;
+const SENS_RAD_PER_PX = 0.0017;
 
 /** Кнопка огня — ЛКМ. */
 const FIRE_BUTTON = 0;
