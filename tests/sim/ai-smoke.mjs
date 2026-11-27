@@ -21,6 +21,9 @@ import { runOutcomes } from './ai/blocks/outcomes.mjs';
 import { runStatic } from './ai/blocks/static.mjs';
 import { runRegression } from './ai/blocks/regression.mjs';
 import { runCombatEvents } from './ai/blocks/combat-events.mjs';
+import { makeLib } from './ai/probes/lib.mjs';
+import { runPathBodiesProbe } from './ai/probes/path-bodies.mjs';
+import { runTriggerHoldProbe } from './ai/probes/trigger-hold.mjs';
 import { runEvacPointProbe } from './ai/blocks/evac-point.mjs';
 import { runSlotSwapProbe } from './ai/blocks/slot-swap.mjs';
 import { runPuppetWavesProbe } from './ai/blocks/puppet-waves.mjs';
@@ -31,7 +34,10 @@ const T = makeTools(m);
 
 // Порядок важен: runPuppetWaves подменяет PUPPETEER.linkRadiusCells в stats
 // (и возвращает значение) — идёт после него только независимые от этого блока.
-for (const block of [runDeterminism, runMapIntegration, runPuppets, runBoss, runEnemyAi, runOutcomes, runStatic, runCombatEvents, runEvacPointProbe, runSlotSwapProbe, runPuppetWavesProbe, runRegression]) {
+// Пробы поля пути и удержания курка (SUMWOLF-47/93) идут до puppet-waves:
+// path-bodies временно подменяет PUPPETEER.riseWithoutOrders (try/finally).
+const withProbeLib = (run) => async (R, m) => run(R, makeLib(m), m);
+for (const block of [runDeterminism, runMapIntegration, runPuppets, runBoss, runEnemyAi, runOutcomes, runStatic, runCombatEvents, runEvacPointProbe, runSlotSwapProbe, withProbeLib(runPathBodiesProbe), withProbeLib(runTriggerHoldProbe), runPuppetWavesProbe, runRegression]) {
   try {
     await block(total, m, T);
   } catch (err) {
