@@ -26,8 +26,8 @@ export function runEvacPointProbe(R, m) {
     const evac = evacOf(s);
     const spawns = raid.spawns.length;
     R.ok(`авторская карта: Точка — #${evac ? evac.id : '?'} из ${s.entities.length}, последняя в entities, id = записям спавна + 1`,
-      evac !== undefined && evac.id === 57 && s.entities.length === 57
-        && s.entities[s.entities.length - 1] === s.evacPoint && spawns === 56,
+      evac !== undefined && evac.id === 66 && s.entities.length === 66
+        && s.entities[s.entities.length - 1] === s.evacPoint && spawns === 65,
       `записей спавна ${spawns}, сущностей ${s.entities.length}`);
     R.ok('авторская карта: позиция Точки = evacPos (12,5; 3,5), ключ закрытый, без itemId',
       evac !== undefined && evac.x === raid.evacPos.x && evac.y === raid.evacPos.y
@@ -61,8 +61,8 @@ export function runEvacPointProbe(R, m) {
     const { s } = starts({ ...raid, spawns: [...raid.spawns, { kind: 'item', x: 11.5, y: 2.5, spriteKey: 'item:evac' }] });
     const snap = snapshotOf(s);
     const keys = snap.entities.filter((e) => String(e.spriteKey).startsWith('item:evac')).map((e) => `${e.id}:${e.spriteKey}`);
-    R.ok('цель — только сущность из evacPos (#58 = записи + 1): запись сцены стала обычным предметом (#57)',
-      s.evacPoint.id === 58 && keys.join(' ') === '57:item:evac 58:item:evac-closed' && s.entities.length === 58,
+    R.ok('цель — только сущность из evacPos (#67 = записи + 1): запись сцены стала обычным предметом (#66)',
+      s.evacPoint.id === 67 && keys.join(' ') === '66:item:evac 67:item:evac-closed' && s.entities.length === 67,
       keys.join(' '));
     s.bossDead = true;
     s.player.x = raid.evacPos.x;

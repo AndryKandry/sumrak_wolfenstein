@@ -295,8 +295,8 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
     const s = createSimState(REID);
     const sn = snap(s);
     const evac = sn.entities.find((e) => String(e.spriteKey).startsWith('item:evac'));
-    R.ok('на авторской карте Точка — сущность #57 из 57, последняя в списке (id = записям спавна + 1), ключ закрытого состояния (Этап «hunt»)',
-      evac !== undefined && evac.id === 57 && sn.entities.length === 57 && raid.spawns.length === 56
+    R.ok('на авторской карте Точка — сущность #66 из 66, последняя в списке (id = записям спавна + 1), ключ закрытого состояния (Этап «hunt»)',
+      evac !== undefined && evac.id === 66 && sn.entities.length === 66 && raid.spawns.length === 65
         && evac.spriteKey === 'item:evac-closed' && evac.x === raid.evacPos.x && evac.y === raid.evacPos.y
         && !raid.spawns.some((sp) => sp.kind === 'item' && String(sp.spriteKey).startsWith('item:evac')),
       evac ? `#${evac.id} ${evac.spriteKey} (${evac.x}; ${evac.y})` : 'нет');
@@ -336,8 +336,8 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
     const rec = createSimState(REID, withRecord);
     const recSnap = snap(rec);
     const keys = recSnap.entities.filter((e) => String(e.spriteKey).startsWith('item:evac')).map((e) => `${e.id}:${e.spriteKey}`);
-    R.ok('запись сцены с ключом Точки — не цель: цель из evacPos (id 58 = записи + 1), запись стала предметом #57',
-      rec.evacPoint.id === 58 && keys.join(' ') === '57:item:evac 58:item:evac-closed' && recSnap.entities.length === 58, keys.join(' '));
+    R.ok('запись сцены с ключом Точки — не цель: цель из evacPos (id 67 = записи + 1), запись стала предметом #66',
+      rec.evacPoint.id === 67 && keys.join(' ') === '66:item:evac 67:item:evac-closed' && recSnap.entities.length === 67, keys.join(' '));
     rec.bossDead = true;
     rec.player.x = base.evacPos.x;
     rec.player.y = base.evacPos.y;

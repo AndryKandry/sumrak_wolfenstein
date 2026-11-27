@@ -89,9 +89,10 @@ export async function runDeterminism(R, m, T) {
     R.ok('дверей 6, все закрыты; замки: ярус 1 — склад, ярус 2 — логово', s0.doors.length === 6 && s0.doors.every((d) => d.state === 'closed' && d.openness === 0) && s0.doors.filter((d) => d.lockTier === 1).length === 1 && s0.doors.filter((d) => d.lockTier === 2).length === 1);
     R.ok('оперативник в playerSpawn данных Рейда', s0.player.x === raid.playerSpawn.x && s0.player.y === raid.playerSpawn.y && s0.player.angle === raid.playerSpawn.angle, `(${s0.player.x}, ${s0.player.y})`);
     const enemies = s0.entities.filter((e) => e.kind !== 'item');
-    // SUMWOLF-67/5: 56 записей спавна (30 врагов + 26 предметов, ствол «Сулейман»
-    // заменил ящик) + Точка из evacPos → 57 сущностей.
-    R.ok('30 врагов: 10 рейдеров, 6 солдат, 13 кукол, Кукловод; 56 записей спавна, с ними и Точкой — 57 сущностей', raid.spawns.length === 56 && s0.entities.length === raid.spawns.length + 1 && ['raider', 'soldier', 'puppet', 'puppeteer'].map((k) => enemies.filter((e) => e.kind === k).length).join() === '10,6,13,1');
+    // SUMWOLF-67/5/103: 65 записей спавна (30 врагов + 35 предметов, ствол
+    // «Сулейман» заменил ящик, +9 лор-декора без itemId) + Точка из evacPos →
+    // 66 сущностей.
+    R.ok('30 врагов: 10 рейдеров, 6 солдат, 13 кукол, Кукловод; 65 записей спавна, с ними и Точкой — 66 сущностей', raid.spawns.length === 65 && s0.entities.length === raid.spawns.length + 1 && ['raider', 'soldier', 'puppet', 'puppeteer'].map((k) => enemies.filter((e) => e.kind === k).length).join() === '10,6,13,1');
     R.ok('куклы в ожидании (dormant), никто не насторожен, события пусты, исхода нет', enemies.filter((e) => e.kind === 'puppet').every((e) => e.puppetState === 'dormant') && enemies.every((e) => e.alerted === false) && s0.events.length === 0 && s0.outcome === undefined);
     const bossSnap = enemies.find((e) => e.kind === 'puppeteer');
     R.ok('Кукловод: hp/maxHp = 1200/1200', bossSnap.hp === 1200 && bossSnap.maxHp === 1200);

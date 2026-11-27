@@ -64,8 +64,25 @@ ok('Т-2', TIMER.parTicks === 32400 && parSum * TICKS_PER_SEC === TIMER.parTicks
 // ── маршрут по реальной карте (src/sim/data/raid-map.ts)
 const src = readFileSync(new URL('../../src/sim/data/raid-map.ts', import.meta.url), 'utf8');
 const ROWS = [...src.match(/const ROWS: readonly string\[\] = \[([\s\S]*?)\];/)[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
-const W = 32, H = 32;
-const passable = (x, y) => x >= 0 && y >= 0 && x < W && y < H && !'#M'.includes(ROWS[y][x]);
+const W = ROWS[0].length, H = ROWS.length;
+// Стены — по ЛЕГЕНДЕ карты, а не whitelist знаков: знак — стена, если id в
+// LEGEND не ноль (SUMWOLF-103: новый знак декора S/s не должен молча считаться
+// полом — это была утечка маршрута к боссу в обход замка). Ids стен — из
+// texture-ids.ts; ноль — пусто ('.', 'd' и цифры ярусов).
+const idsSrc = readFileSync(new URL('../../src/assets/texture-ids.ts', import.meta.url), 'utf8');
+const wallId = (name) => {
+  const m = idsSrc.match(new RegExp(`^export const ${name} = (\\d+)`, 'm'));
+  if (m === null) throw new Error(`balance-smoke: в texture-ids.ts нет константы ${name} (легенда карт)`);
+  return Number(m[1]);
+};
+const legendBody = src.match(/const LEGEND[^=]*= \{([\s\S]*?)\n\};/)[1];
+const wallSigns = new Set(
+  [...legendBody.matchAll(/(?:'([^'])'|([A-Za-z])):\s*([A-Za-z_][A-Za-z0-9_]*|\d+)/g)]
+    .filter(([, q, b, value]) => (value !== '0') && wallId(value) !== 0)
+    .map(([, q, b]) => (q !== undefined ? q : b)),
+);
+if (wallSigns.size === 0 || !wallSigns.has('#')) throw new Error('balance-smoke: легенда карт не распознана — стены BFS неверны');
+const passable = (x, y) => x >= 0 && y >= 0 && x < W && y < H && !wallSigns.has(ROWS[y][x]);
 const DOORS = { '9,5': 0, '25,6': 0, '5,16': 0, '20,27': 0, '16,8': 1, '16,22': 2 };
 function bfs(sx, sy, openTier) {
   const dist = new Int32Array(W * H).fill(-1); const q = [[sx, sy]]; dist[sy * W + sx] = 0;

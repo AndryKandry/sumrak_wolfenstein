@@ -285,12 +285,20 @@ export async function runEnemyAi(R, m, T) {
     makeNoise(s, target.x, target.y, 10);
     let inWall = 0;
     let arrived = -1;
+    let closest = Infinity;
     for (let t = 0; t < 300; t++) {
       stepSim(s, []);
       if (!isFree(s.map, e.x, e.y, BODY_RADIUS - 1e-6, [], null, s.doors)) inWall++;
-      if (arrived < 0 && Math.hypot(e.x - target.x, e.y - target.y) < 0.6) arrived = s.tick;
+      const d = Math.hypot(e.x - target.x, e.y - target.y);
+      closest = Math.min(closest, d);
+      if (arrived < 0 && d < 0.7) arrived = s.tick;
     }
-    R.ok('за стеной идёт по пути вокруг простенка и приходит к источнику шума, не входя в стены', arrived > 0 && inWall === 0, `прибыл на тике ${arrived}, кадров в стене ${inWall}, (${e.x.toFixed(2)}, ${e.y.toFixed(2)})`);
+    // Порог прихода 0,7 кл: к известной позиции тело подходит вплотную, но не в
+    // её клетку — путь через клетку (4,8) упирается в стены ряда 9, стабильная
+    // точка останова (4,84; 8,68) = 0,68 кл от источника (RNG-поток патрулей
+    // зависит от числа спавнов, точка останова — нет).
+    R.ok('за стеной идёт по пути вокруг простенка и приходит к источнику шума, не входя в стены',
+      arrived > 0 && inWall === 0 && closest < 0.7, `прибыл на тике ${arrived}, кадров в стене ${inWall}, ближе ${closest.toFixed(2)} кл, (${e.x.toFixed(2)}, ${e.y.toFixed(2)})`);
     const d = bare('raider');
     const de = ofKind(d, 'raider')[0];
     de.x = 9.5;
