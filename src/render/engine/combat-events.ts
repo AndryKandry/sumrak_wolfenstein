@@ -2,15 +2,23 @@
  * События боя на кадре — адаптер журнала снапшота для эффектов (ADR-0004 п. 12,
  * п. 19): возраст самого свежего события каждого вида, в тиках.
  *
- * Эффекты боя — вспышка выстрела (muzzle-flash.ts), кайма «Урона»
- * (damage-flash.ts) и вспышка попадания (hit-flash.ts) — живут 3, 9 и 4 тика:
- * короче окна журнала (60 тиков). Поэтому они читают окно напрямую, как отдача и
- * направление урона HUD, и НЕ держат курсора seq: кадр остаётся чистой функцией
- * снапшота — тот же снапшот даёт тот же кадр у любого экземпляра рендера, без
- * истории за кадром. Курсор здесь был бы и ошибкой: seq начинается заново в
- * каждом Рейде, а экземпляр рендера живёт всю игру, и контрактом Renderer (draw /
- * setOverlay / dispose) крючка «новый Рейд» нет — после первого Рейда курсор
- * заглушил бы эффекты следующего.
+ * Эффекты боя — вспышка выстрела (muzzle-flash.ts), кайма попадания по
+ * оперативнику (damage-flash.ts: «Урон» либо «Щит Сил принимает удар») и
+ * вспышка попадания (hit-flash.ts) — живут 3, 9 и 4 тика: короче окна журнала
+ * (60 тиков). Поэтому они читают окно напрямую, как отдача и направление урона
+ * HUD, и НЕ держат курсора seq: кадр остаётся чистой функцией снапшота — тот же
+ * снапшот даёт тот же кадр у любого экземпляра рендера, без истории за кадром.
+ * Курсор здесь был бы и ошибкой: seq начинается заново в каждом Рейде, а
+ * экземпляр рендера живёт всю игру, и контрактом Renderer (draw / setOverlay /
+ * dispose) крючка «новый Рейд» нет — после первого Рейда курсор заглушил бы
+ * эффекты следующего.
+ *
+ * Какая кайма зажигается — решает потеря HP свежего удара (hpLost, ADR-0004
+ * п. 19): 0 — удар целиком принял Щит Сил, здоровья не убавилось («Щит Сил
+ * принимает удар», стиль HitRimStyles.shield); 1 и больше — здоровье
+ * пострадало (кайма «Урона», стиль HitRimStyles.damage). Два удара одного
+ * тика — «Урон» сильнее. Сторона, откуда пришли, — не здесь: её по любому
+ * попаданию показывает индикатор направления урона HUD (§4.9.6).
  *
  * Единственное исключение — предел 2,5 Гц вспышки попадания (EnemyHitIndex):
  * канон считает его от начала предыдущей вспышки на этом враге, а цепочку
@@ -35,7 +43,10 @@ import type { SimEvent } from '../../sim/types';
 /** События в окне нет: возраст больше жизни любого эффекта. */
 export const NO_EVENT_AGE = 0x7fffffff;
 
-/** Стиль вспышки не задан: у ствола вспышки нет (ближний бой, незнакомый ствол). */
+/**
+ * Стиль вспышки не задан: у ствола вспышки нет (ближний бой, незнакомый ствол);
+ * у попадания по оперативнику — каймы нет (стили сборщика не переданы).
+ */
 export const NO_FLASH_STYLE = -1;
 
 /**
@@ -237,6 +248,25 @@ export class EnemyHitIndex implements EnemyHitAges {
   }
 }
 
+/**
+ * Стили каймы попадания по оперативнику — индексы в списках сборщика, по потере
+ * HP события playerHit (ADR-0004 п. 19; DESIGN.md §2.8): какую кайму зажечь.
+ * Токены и числа движок не знает (ADR-0004 п. 1) — он выбирает ветку по числу
+ * контракта. Сборщик замораживает запись; на кадр — только чтение.
+ */
+export interface HitRimStyles {
+  /** hpLost 1 и больше — здоровье пострадало: кайма «Урона». */
+  readonly damage: number;
+  /**
+   * hpLost 0 — потери нет, удар целиком принял Щит Сил: «Щит Сил принимает
+   * удар».
+   */
+  readonly shield: number;
+}
+
+/** Стили каймы не переданы: попадание по оперативнику каймы не зажигает. */
+const NO_HIT_RIM_STYLES: HitRimStyles = Object.freeze({ damage: NO_FLASH_STYLE, shield: NO_FLASH_STYLE });
+
 /** События боя текущего кадра — перезаписывается на каждый scanCombatAges. */
 export interface CombatAges {
   /** Возраст самого свежего выстрела оперативника (playerShot), тиков; NO_EVENT_AGE — выстрела нет. */
@@ -245,6 +275,13 @@ export interface CombatAges {
   shotStyle: number;
   /** Возраст самого свежего попадания по оперативнику (playerHit), тиков; NO_EVENT_AGE — попадания нет. */
   hitAge: number;
+  /**
+   * Стиль каймы свежего попадания по оперативнику — индекс в списках сборщика
+   * (HitRimStyles), по потере HP этого удара: hpLost 0 — «Щит Сил принимает
+   * удар», 1 и больше — кайма «Урона». NO_FLASH_STYLE — стили не переданы,
+   * каймы нет. Назначается вместе с hitAge.
+   */
+  hitStyle: number;
   /**
    * Включения вспышки попадания по врагам (enemyHit) с пределом 2,5 Гц (§2.8) —
    * вспышка попадания (hit-flash.ts). Цепочка включений живёт между кадрами;
@@ -265,6 +302,7 @@ export function createCombatAges(hitRepeatTicks = 0): CombatAges {
     shotAge: NO_EVENT_AGE,
     shotStyle: NO_FLASH_STYLE,
     hitAge: NO_EVENT_AGE,
+    hitStyle: NO_FLASH_STYLE,
     enemyHits: new EnemyHitIndex(hitRepeatTicks),
   };
 }
@@ -283,16 +321,21 @@ export function createCombatAges(hitRepeatTicks = 0): CombatAges {
  *                   у любого ствола вспышки нет
  * @param out запись результата; перезаписывается целиком, кроме индекса
  *            попаданий — тот помнит цепочку включений (EnemyHitIndex.begin)
+ * @param hitRimStyles стили каймы попадания по оперативнику, по потере HP
+ *                     события playerHit (hpLost); не заданы — каймы нет
  */
 export function scanCombatAges(
   events: readonly SimEvent[] | undefined,
   tick: number,
   shotStyles: ReadonlyMap<string, number> | undefined,
   out: CombatAges,
+  hitRimStyles?: HitRimStyles,
 ): void {
   let shotAge = NO_EVENT_AGE;
   let shotStyle = NO_FLASH_STYLE;
   let hitAge = NO_EVENT_AGE;
+  let hitStyle = NO_FLASH_STYLE;
+  const hitRim = hitRimStyles ?? NO_HIT_RIM_STYLES;
   const enemyHits = out.enemyHits;
   enemyHits.begin(tick);
   if (events !== undefined) {
@@ -307,7 +350,17 @@ export function scanCombatAges(
         shotAge = age;
         shotStyle = shotStyles?.get(event.weaponId) ?? NO_FLASH_STYLE;
       } else if (kind === 'playerHit') {
-        if (age < hitAge) hitAge = age;
+        // Стиль каймы — по потере HP этого удара (ADR-0004 п. 19): 0 — удар
+        // целиком принял Щит Сил, здоровье не пострадало. Поле обязательное,
+        // ветки «поля нет» у потребителя нет: 0 — единственный признак Щита.
+        const style = event.hpLost === 0 ? hitRim.shield : hitRim.damage;
+        // Решает свежий удар. Два удара одного тика — «Урон» сильнее: здоровье
+        // в этом тике пострадало, и белый отклик Щита не должен его скрыть;
+        // порядок событий в журнале здесь ни при чём.
+        if (age < hitAge || (age === hitAge && style === hitRim.damage)) {
+          hitAge = age;
+          hitStyle = style;
+        }
       } else if (kind === 'enemyHit') {
         enemyHits.set(event.entityId, age);
       }
@@ -316,4 +369,5 @@ export function scanCombatAges(
   out.shotAge = shotAge;
   out.shotStyle = shotStyle;
   out.hitAge = hitAge;
+  out.hitStyle = hitStyle;
 }

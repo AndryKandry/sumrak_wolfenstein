@@ -14,9 +14,11 @@
  * Эффекты:     Degradation (degradation.ts) — полоса Пелены от краёв кадра по
  *              остатку Таймера необратимости; накладывается после оверлея.
  *              Эффекты боя: MuzzleFlash (muzzle-flash.ts) — вспышка выстрела у
- *              низа вида, DamageFlash (damage-flash.ts) — кайма «Урона» от
- *              краёв вида; их время — возраст событий боя из окна журнала
- *              снапшота (combat-events.ts). Накладываются до Деградации.
+ *              низа вида, DamageFlash (damage-flash.ts) — кайма попадания по
+ *              оперативнику от краёв вида: «Урон» либо «Щит Сил принимает
+ *              удар» (стиль — по потере HP события, combat-events.ts); их
+ *              время — возраст событий боя из окна журнала снапшота
+ *              (combat-events.ts). Накладываются до Деградации.
  *              Вспышка попадания по врагу (hit-flash.ts) — не слой поверх
  *              кадра, а способ рисовать спрайт: SpriteRenderer берёт кадры
  *              вспышки вместо текселов; возраст включённой вспышки (предел
@@ -55,7 +57,7 @@ export type { MuzzleFlashOptions, MuzzleFlashStyle } from './muzzle-flash';
 export { DamageFlash } from './damage-flash';
 export type { DamageFlashOptions, DamageFlashStyle } from './damage-flash';
 export { NO_EVENT_AGE, NO_FLASH_STYLE, EnemyHitIndex, createCombatAges, scanCombatAges } from './combat-events';
-export type { CombatAges, EnemyHitAges } from './combat-events';
+export type { CombatAges, EnemyHitAges, HitRimStyles } from './combat-events';
 export { bakeHitFlash } from './hit-flash';
 export type { HitFlash, HitFlashFrames, HitFlashStyle } from './hit-flash';
 export { SnapshotWorld } from './snapshot-world';
