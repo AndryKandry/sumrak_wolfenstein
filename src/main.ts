@@ -26,6 +26,13 @@
  * полоса подсказок под ним. Здесь только клавиша и запрос режима: размер
  * кадра в режиме считает CSS (index.html, целый k), плоскость вёрстки экранов
  * ui пересчитывает по факту размера кадра. Сим не знает о режиме.
+ *
+ * Захват курсора (SUMWOLF-65): пока Рейд идёт, курсор отдан кадру — край окна
+ * не предел для mouse-look. Захват просится только из жеста пользователя
+ * («Вход в пузырь», «Продолжить»), отпускается на первом же кадре вне 'game'.
+ * Потеря захвата в 'game' — браузер снял его по Esc либо система при потере
+ * фокуса — пауза. Отказ захвата — состояние среды, не ошибка: Рейд идёт
+ * с видимым курсором. Сим не знает о захвате: команда ввода та же.
  */
 import { AudioEngine, type AudioHandle } from './audio';
 import { KeyboardController } from './input/keyboard';
@@ -125,7 +132,14 @@ function main(): void {
   const gate = new InputGate(raidIsRunning);
   // Слушатели window, живут со страницей.
   new KeyboardController(gate);
-  new MouseController(gate, raidIsRunning);
+  // Захват курсора (SUMWOLF-65): кадр ввод получает здесь, сам элементы
+  // страницы не ищет (ADR-0006 п. 1–2). Потеря захвата в 'game' — не по воле
+  // игры — пауза: без взгляда игрока Рейд не идёт (DESIGN §4.10).
+  const mouse = new MouseController(gate, raidIsRunning, canvas, {
+    onLockLost: () => {
+      if (raidIsRunning()) screens.show('pause');
+    },
+  });
   // Полноэкранный режим (SUMWOLF-101): клавиша действует в любом состоянии —
   // от меню до Рейда. Capture на window: оверлей экранов глушит keydown на
   // bubble-фазе, а режим переключается и из меню, и из паузы. Слушатель живёт
@@ -150,6 +164,7 @@ function main(): void {
     audio.beginRaid();
     gate.open(transport);
     screens.show('game'); // ввод открыт: вентиль смотрит на screens.state
+    mouse.requestLock(); // жест игрока есть («Вход в пузырь») — курсор кадру
   };
   screens.onStartRaid(startRaid);
 
@@ -159,6 +174,7 @@ function main(): void {
   // Esc ведёт экранная машина (DESIGN §4.10); ui вызывает слушатель до 'game'.
   screens.onResume(() => {
     if (raid !== null) gate.open(raid.transport);
+    mouse.requestLock(); // «Продолжить» — жест игрока: захват снова
   });
 
   // Кнопки экранов исхода. «Повторить Рейд» / «Новый Рейд» — тот же путь с
@@ -195,6 +211,9 @@ function main(): void {
       // же кадре вне Рейда; вентиль закрылся и сам, если команда пришла раньше.
       // Возврат в 'game' переоткрывает его слушатель onResume.
       gate.close();
+      // Курсор — игроку (пауза, исход, меню): то же правило, что у вентиля, —
+      // уход из 'game' инициируют и main.ts, и ui.
+      mouse.releaseLock();
       // Рейд молчит (пауза, меню, экран исхода); звуки интерфейса остаются.
       audio.setRaidAudioActive(false);
     }
