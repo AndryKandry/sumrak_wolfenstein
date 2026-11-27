@@ -473,6 +473,48 @@ const unionRect = (bounds, pad) =>
   console.log(writeSheet(ROOT, 'fx-hitflash-distance', [grid(cells, 4)], 1), '— ряды: 6 и 11 клеток; без вспышки, затем возрасты 0..2');
 }
 {
+  // На местах спавна — фон своей зоны: Кукловод в багровом логове (зона C), где
+  // колормап «Урона» ближе всего к стенам. Поза — по свободной линии взгляда
+  // (расстановка спавнов — данные content, как в wiring-smoke S4/S5).
+  const poseAhead = (target, dist) => {
+    const cx = Math.floor(target.x);
+    const cy = Math.floor(target.y);
+    const free = (x, y) =>
+      x >= 0 && y >= 0 && x < real.map.width && y < real.map.height && real.map.cells[y * real.map.width + x] === 0 &&
+      !real.doors.some((d) => d.x === x && d.y === y && d.state !== 'open');
+    // Шаг [dx, dy] идёт ОТ цели к позе, поэтому взгляд — в противоположную сторону.
+    for (const [dx, dy, angle] of [[0, -1, Math.PI / 2], [0, 1, -Math.PI / 2], [-1, 0, 0], [1, 0, Math.PI]]) {
+      let clear = true;
+      for (let i = 1; i <= dist; i++) {
+        if (!free(cx + dx * i, cy + dy * i)) {
+          clear = false;
+          break;
+        }
+      }
+      if (clear) return { ...real.player, x: cx + dx * dist + 0.5, y: cy + dy * dist + 0.5, angle };
+    }
+    return null;
+  };
+  const scenes = [];
+  const notes = [];
+  for (const key of ['puppeteer', 'puppet', 'soldier']) {
+    const enemy = real.entities.find((e) => e.spriteKey === key);
+    const pose = [3, 2, 4].map((dist) => poseAhead(enemy, dist)).find((p) => p !== null) ?? null;
+    if (pose === null) continue;
+    scenes.push({ enemy, scene: { ...base, player: pose, entities: [enemy], events: [] } });
+    notes.push(`${key} с ${Math.hypot(pose.x - enemy.x, pose.y - enemy.y).toFixed(1)} кл`);
+  }
+  if (scenes.length > 0) {
+    const r = unionRect(scenes.map((s) => boundsIn(s.scene)), 12);
+    const cells = [];
+    for (const { enemy, scene } of scenes) {
+      cells.push(crop(rgb(plain(scene)), r, 3));
+      for (let age = 0; age < 4; age++) cells.push(crop(rgb(frameOf({ ...scene, tick: age, events: [hitEvent(enemy.id)] })), r, 3));
+    }
+    console.log(writeSheet(ROOT, 'fx-hitflash-in-place', [grid(cells, 5)], 1), `— на местах спавна (${notes.join(', ')}); без вспышки, затем возрасты 0..3`);
+  }
+}
+{
   // Смертельный удар: труп не вспыхивает; вид трупа — тот же, что у живого (кадров смерти нет).
   const alive = { ...kill.snap, entities: kill.snap.entities.map((e) => (e.id === kill.raider.id ? { ...e, dead: false, anim: 'idle', animPhase: 0 } : e)) };
   const a = plain(alive);
