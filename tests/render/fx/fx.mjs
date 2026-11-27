@@ -1,5 +1,6 @@
-// SUMWOLF-79: вспышка выстрела и колормап «Урон» — настоящая цепочка
-// Sim → CanvasRenderer.draw (движок → HUD → эффекты кадра).
+// SUMWOLF-79/87/110: вспышка выстрела и каймы попадания по оперативнику
+// («Щит Сил принимает удар» и «Урон» — по потере HP удара, hpLost) — настоящая
+// цепочка Sim → CanvasRenderer.draw (движок → HUD → эффекты кадра).
 //   npm run test:fx (tests/render/fx/fx.mjs) — проверки + дампы PNG в tmp/fx-smoke/fx
 //
 // Метод: «кадр без эффекта» — тот же снапшот тем же рендером (HUD и его состояние
@@ -37,14 +38,19 @@ const NOOP = { ticks: 0, draw() {} };
  */
 function pair(snap, game_ = game, state_ = state) {
   const damage = game_.damageFlash;
+  const shield = game_.shieldFlash;
   const muzzle = game_.muzzleFlash;
   game_.draw(snap);
   const withFx = copy(shown(state_));
+  // Обе каймы: «Урон» и «Щит Сил» зажигаются по потере HP удара (hpLost), и
+  // «кадр без эффекта» обязан глушить обе — иначе удар под Щит остался бы в кадре.
   game_.damageFlash = NOOP;
+  game_.shieldFlash = NOOP;
   game_.muzzleFlash = NOOP;
   game_.draw(snap);
   const without = copy(shown(state_));
   game_.damageFlash = damage;
+  game_.shieldFlash = shield;
   game_.muzzleFlash = muzzle;
   const info = { count: 0, inStatusBar: 0, inCenter: 0, onEdgeStrip: 0, colors: new Map(), lit: [] };
   for (let y = 0; y < H; y++) {
@@ -137,69 +143,133 @@ let powder = null;
   check(pair(s).info.count === 0, 'A6 …вспышки нет: кадр равен кадру с выключенным эффектом');
 }
 
-console.log('\n== B. Колормап «Урон» (playerHit из настоящего боя) ==');
+console.log('\n== B. Каймы попадания по оперативнику: «Щит Сил принимает удар» и «Урон» ==');
 let hitFrames = null;
+let shieldFrames = null;
 {
   // Ядро sim (как смоук ИИ): Кукловод и лишние враги сняты, один рейдер вплотную к
   // оперативнику бьёт ближним боем — событие пишет настоящий combat.ts (damagePlayer).
-  const st = createSimState(20261126, createRaidMap(), 'warrior'); // Щит Сил: удар виден и без потери HP
-  killEnemy(st, st.boss, { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 });
-  let raider = null;
-  for (const e of st.entities) {
-    if (e.enemy === null) continue;
-    if (e.kind === 'raider' && raider === null) raider = e;
-    else killEnemy(st, e, 'damage');
+  // Воин Ордена: первый удар целиком принимает Щит Сил (hpLost 0); когда щит избран,
+  // тот же удар доходит до здоровья (hpLost ≥ 1). Кайму выбирает потеря HP удара.
+  const core = () => {
+    const st = createSimState(20261126, createRaidMap(), 'warrior');
+    killEnemy(st, st.boss, { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 });
+    let raider = null;
+    for (const e of st.entities) {
+      if (e.enemy === null) continue;
+      if (e.kind === 'raider' && raider === null) raider = e;
+      else killEnemy(st, e, 'damage');
+    }
+    raider.x = st.player.x;
+    raider.y = st.player.y + 1; // к югу, по взгляду: удар «спереди»
+    raider.angle = -Math.PI / 2;
+    raider.speed = 0;
+    raider.ai.wander.ticksLeft = 10 ** 6;
+    return st;
+  };
+  /** Самый свежий playerHit окна журнала; ближний бой бьёт по одному удару за тик. */
+  const freshHitOf = (snap) => {
+    let hit = null;
+    for (const e of snap.events) if (e.kind === 'playerHit' && (hit === null || e.tick > hit.tick)) hit = e;
+    return hit;
+  };
+  /** Бой до удара, отобранного по потере HP: 0 — Щит принял целиком, 1 и больше — здоровье пострадало. */
+  const battle = (pick) => {
+    const st = core();
+    for (let t = 0; t < 900; t++) {
+      stepSim(st, []);
+      const snap = snapshotOf(st);
+      const hit = freshHitOf(snap);
+      if (hit !== null && hit.tick === snap.tick && pick(hit)) return { snap, hit };
+    }
+    return null;
+  };
+
+  // — «Щит Сил принимает удар» (hpLost 0): белый со сталью, 3 тика одной ступенью.
+  const shieldHit = battle((hit) => hit.hpLost === 0);
+  check(
+    shieldHit !== null,
+    'B0 в настоящем бою получен удар, целиком принятый Щитом Сил (playerHit с hpLost 0)',
+    shieldHit ? `тик ${shieldHit.snap.tick}, урон ${shieldHit.hit.damage}, Щит ${shieldHit.snap.player.resource}/${shieldHit.snap.player.resourceMax}` : 'за 900 тиков удара не было',
+  );
+  if (shieldHit !== null) {
+    shieldFrames = [0, 1, 2, 3].map((age) => pair({ ...shieldHit.snap, tick: shieldHit.snap.tick + age }));
+    const [a, b, c, gone] = shieldFrames;
+    for (const [age, f] of shieldFrames.entries()) console.log(`  Щит, возраст ${age}: изменено ${f.info.count} px, в центре ${f.info.inCenter}, цвета ${f.info.colorNames}`);
+    check(a.info.count > 0 && gone.info.count === 0, 'B1 «Щит Сил» живёт 3 тика: возрасты 0..2 видны, 3 — кадр равен кадру с выключенным эффектом', shieldFrames.map((f) => f.info.count).join(' '));
+    const steel = new Set([P.G6, P.G8]);
+    check(a.info.colors.has(P.G6) && a.info.colors.has(P.G8) && [...a.info.colors.keys()].every((t) => steel.has(t)), 'B2 …материал — только g6 и g8: ни одного pelena*, принятый Щитом удар не читается как «Урон»', a.info.colorNames);
+    check(sameLit(a, b) && sameLit(b, c) && a.withFx.every((v, i) => v === c.withFx[i]), 'B2 …одна ступень без редения: возрасты 0..2 — побайтно один кадр (Щит держит, кайма гаснет целиком)', `${a.info.count} px на каждом из трёх`);
+    const spark = a.info.lit.filter((i) => pixelToRgb(a.withFx[i]) === P.G8);
+    const inner = a.info.lit.filter((i) => edgeDistance(i % W, (i / W) | 0) >= 16);
+    check(
+      spark.length > 0 && spark.every((i) => edgeDistance(i % W, (i / W) | 0) <= 15) && inner.length > 0 && inner.every((i) => pixelToRgb(a.withFx[i]) === P.G6),
+      'B2 …искра g8 — только у внешней кромки полосы (ряды 12..15), глубже — одно тело g6',
+      `${spark.length} px искры из ${a.info.count}`,
+    );
   }
-  raider.x = st.player.x;
-  raider.y = st.player.y + 1; // к югу, по взгляду: удар «спереди»
-  raider.angle = -Math.PI / 2;
-  raider.speed = 0;
-  raider.ai.wander.ticksLeft = 10 ** 6;
-  let snap = null;
-  let hit = null;
-  for (let t = 0; t < 600 && hit === null; t++) {
-    stepSim(st, []);
-    snap = snapshotOf(st);
-    hit = snap.events.find((e) => e.kind === 'playerHit' && e.tick === snap.tick) ?? null;
+  // Контроль материала сборщика на пустом кадре: точки обеих кайм совпадают (6802),
+  // различается лишь цвет и время — у «Щита» 566 точек искры g8 в четырёх рядах у кромки.
+  {
+    const ring = new FrameBuffer(W, H);
+    game.shieldFlash.draw(ring, 0);
+    let total = 0;
+    let spark = 0;
+    for (const v of ring.pixels) {
+      if (v === 0) continue;
+      total++;
+      if (pixelToRgb(v) === P.G8) spark++;
+    }
+    check(total === 6802 && spark === 566, 'B3 контроль стиля сборщика «Щит Сил» на пустом кадре: 6802 точки, из них 566 — искра g8 у кромки (тело g6)', `${total} точек, искра ${spark}`);
   }
-  check(hit !== null, 'B0 в настоящем бою получено попадание по оперативнику (событие playerHit)', hit ? `тик ${snap.tick}, урон ${hit.damage}, из (${hit.fromX.toFixed(2)}, ${hit.fromY.toFixed(2)})` : 'за 10 с удара не было');
-  if (hit === null) finish();
+
+  // — «Урон» (hpLost ≥ 1): тот же удар после того, как Щит избран, — багровая кайма,
+  // 9 тиков тремя ступенями.
+  const fleshHit = battle((hit) => hit.hpLost >= 1);
+  check(
+    fleshHit !== null,
+    'B4 в настоящем бою получен удар с потерей HP (playerHit с hpLost ≥ 1): Щит избран, урон дошёл до здоровья',
+    fleshHit ? `тик ${fleshHit.snap.tick}, урон ${fleshHit.hit.damage}, потеря ${fleshHit.hit.hpLost}, hp ${fleshHit.snap.player.hp}` : 'за 900 тиков удара с потерей HP не было',
+  );
+  if (fleshHit === null) finish();
   else {
+    const snap = fleshHit.snap;
     const frames = [];
     for (let age = 0; age <= 9; age++) {
       const f = pair({ ...snap, tick: snap.tick + age });
       frames.push(f);
-      console.log(`  возраст ${age}: изменено ${f.info.count} px, на кромке 12 px — ${f.info.onEdgeStrip}, в центре — ${f.info.inCenter}, цвета ${f.info.colorNames}`);
+      console.log(`  Урон, возраст ${age}: изменено ${f.info.count} px, на кромке 12 px — ${f.info.onEdgeStrip}, в центре — ${f.info.inCenter}, цвета ${f.info.colorNames}`);
     }
-    hitFrames = { snap, hit, frames };
-    check(frames.slice(0, 9).every((f) => f.info.count > 0) && frames[9].info.count === 0, 'B1 кайма живёт 9 тиков: возраст 0..8 видна, 9 — кадр равен кадру с выключенным эффектом', frames.map((f) => f.info.count).join(' '));
+    hitFrames = { snap, hit: fleshHit.hit, frames };
+    check(frames[0].info.count > 0 && frames[8].info.count > 0 && frames[9].info.count === 0, 'B5 кайма живёт 9 тиков: возраст 0..8 видна, 9 — кадр равен кадру с выключенным эффектом', frames.map((f) => f.info.count).join(' '));
+    check(shieldFrames !== null && shieldFrames[3].info.count === 0 && frames[3].info.count > 0, 'B6 …долгий отклик — только у «Урона»: к возрасту 3 «Щит Сил» погас, кайма «Урона» ещё горит (9 тиков против 3)', `${frames[3].info.count} px против ${shieldFrames === null ? '?' : shieldFrames[3].info.count}`);
     const ringTokens = new Set([P.PELENA3, P.PELENA4]);
-    check(frames.every((f) => [...f.info.colors.keys()].every((c) => ringTokens.has(c))), 'B2 …новые цвета — только материал каймы: pelena3 / pelena4');
-    check(sameLit(frames[0], frames[2]) && sameLit(frames[3], frames[5]) && sameLit(frames[6], frames[8]), 'B2 …затухание ступенями по 3 тика: внутри ступени зажжены те же точки', `${frames[0].info.count} / ${frames[3].info.count} / ${frames[6].info.count}`);
-    check(!sameLit(frames[2], frames[3]) && !sameLit(frames[5], frames[6]), 'B2 …на границе ступени набор точек меняется');
-    check(frames[0].info.count > frames[3].info.count && frames[3].info.count > frames[6].info.count, 'B2 …каждая ступень реже предыдущей');
+    check(frames[0].info.colors.has(P.PELENA3) && frames[0].info.colors.has(P.PELENA4) && frames.slice(0, 9).every((f) => [...f.info.colors.keys()].every((c) => ringTokens.has(c))), 'B7 …новые цвета — только материал каймы: pelena3 / pelena4, белой стали нет', frames[0].info.colorNames);
+    check(sameLit(frames[0], frames[2]) && sameLit(frames[3], frames[5]) && sameLit(frames[6], frames[8]), 'B8 …затухание ступенями по 3 тика: внутри ступени зажжены те же точки', `${frames[0].info.count} / ${frames[3].info.count} / ${frames[6].info.count}`);
+    check(!sameLit(frames[2], frames[3]) && !sameLit(frames[5], frames[6]), 'B8 …на границе ступени набор точек меняется');
+    check(frames[0].info.count > frames[3].info.count && frames[3].info.count > frames[6].info.count, 'B8 …каждая ступень реже предыдущей');
     // Точка, горящая на поздней ступени, горела и на ранней: кайма редеет, а не переливается.
     const early = new Set(frames[0].info.lit);
-    check(frames[6].info.lit.every((i) => early.has(i)), 'B2 …точки поздней ступени — подмножество первой (кайма редеет, не мерцает)');
-    check(frames.every((f) => f.info.inStatusBar === 0), 'B3 …статусбар не тронут (строки 160–199)');
-    check(frames.every((f) => f.info.inCenter === 0), 'B3 …неприкосновенный центр x48–271 y24–127 не тронут');
-    check(frames.every((f) => f.info.onEdgeStrip === 0), 'B3 …кромка 12 px у краёв вида не тронута');
+    check(frames[6].info.lit.every((i) => early.has(i)), 'B8 …точки поздней ступени — подмножество первой (кайма редеет, не мерцает)');
+    check(frames.every((f) => f.info.inStatusBar === 0), 'B9 …статусбар не тронут (строки 160–199)');
+    check(frames.every((f) => f.info.inCenter === 0), 'B9 …неприкосновенный центр x48–271 y24–127 не тронут');
+    check(frames.every((f) => f.info.onEdgeStrip === 0), 'B9 …кромка 12 px у краёв вида не тронута');
     // Индикатор направления урона HUD (дизер у кромки со стороны удара) под каймой цел.
     const strip = { x0: VX, x1: VR, y0: VY, y1: VY + 12 }; // удар спереди — верхняя кромка
     const stripColors = new Set();
     for (let y = strip.y0; y < strip.y1; y++) for (let x = strip.x0; x < strip.x1; x++) stripColors.add(pixelToRgb(frames[0].without[y * W + x]));
-    check(stripColors.has(P.PELENA3) && stripColors.has(P.PELENA2), 'B4 HUD рисует индикатор направления урона (дизер pelena2/pelena3 у верхней кромки)', [...stripColors].map(tokenName).join(','));
-    check(sameLit({ info: { lit: frames[0].info.lit.filter((i) => (i / W | 0) < 12) } }, { info: { lit: [] } }), 'B4 …кайма в полосу индикатора не заходит');
+    check(stripColors.has(P.PELENA3) && stripColors.has(P.PELENA2), 'B10 HUD рисует индикатор направления урона (дизер pelena2/pelena3 у верхней кромки)', [...stripColors].map(tokenName).join(','));
+    check(sameLit({ info: { lit: frames[0].info.lit.filter((i) => (i / W | 0) < 12) } }, { info: { lit: [] } }), 'B10 …кайма в полосу индикатора не заходит');
 
     // Кадр исхода «death»: смертельный удар виден (§5.4).
     const death = pair({ ...snap, tick: snap.tick + 1, outcome: 'death', player: { ...snap.player, hp: 0 } });
-    check(death.info.count > 0, 'B5 кадр исхода «death»: кайма на месте — смертельный удар виден (§5.4)');
+    check(frames[1].info.count > 0 && death.info.count > 0, 'B11 кадр исхода «death»: кайма на месте — смертельный удар виден (§5.4)', `${death.info.count} px против ${frames[1].info.count}`);
 
     // Порядок с Деградацией: Пелена ложится поверх каймы — различие от каймы не выходит за кайму.
     const low = pair({ ...snap, tick: snap.tick + 1, timerRemainMs: Math.round(snap.timerTotalMs * 0.02) });
     const ring = new Set(frames[1].info.lit);
     const outside = low.info.lit.filter((i) => !ring.has(i)).length;
-    check(outside === 0, 'B6 при остатке 2 % (Деградация включена) различие от каймы — только внутри каймы: Деградация идёт после', `${outside} px вне каймы; различие ${low.info.count} из ${frames[1].info.count} px каймы`);
+    check(frames[1].info.count > 0 && low.info.count > 0 && outside === 0, 'B12 при остатке 2 % (Деградация включена) различие от каймы — только внутри каймы: Деградация идёт после', `${outside} px вне каймы; различие ${low.info.count} из ${frames[1].info.count} px каймы`);
 
     // Чистая функция снапшота: свежий рендер → тот же кадр с каймой. Свежий HUD не
     // проигрывает историю (primeSeq) и не рисует индикатор направления урона —
@@ -207,7 +277,7 @@ let hitFrames = null;
     const fresh = freshFrame({ ...snap, tick: snap.tick + 1 });
     let freshDiff = 0;
     frames[1].withFx.forEach((v, i) => { if (v !== fresh[i] && edgeDistance(i % W, (i / W) | 0) >= 12) freshDiff++; });
-    check(freshDiff === 0, 'B7 свежий рендер → тот же кадр с каймой (вне кромки индикатора HUD): курсора seq нет', `${freshDiff} px`);
+    check(frames[1].info.count > 0 && freshDiff === 0, 'B13 свежий рендер → тот же кадр с каймой (вне кромки индикатора HUD): курсора seq нет', `${freshDiff} px при кайме ${frames[1].info.count} px`);
   }
 }
 
@@ -338,7 +408,8 @@ let keepout = null;
   for (let i = 0; i < ringAt.length; i++) if (ringAt[i] !== 0) ringTotal++;
 
   // Сцена: Рейд из настоящего Sim; Кукловод насторожен (подпись + полоса), три плашки,
-  // удар сзади в тик кадра — кайма возраста 0, полной ступени.
+  // удар сзади в тик кадра — кайма возраста 0, полной ступени. Потеря HP задана:
+  // hpLost ≥ 1 зажигает «Урон» (ADR-0004 п. 19), речь здесь о его keep-out.
   const sim0 = raid('assault');
   step(sim0, 200);
   const base0 = sim0.getSnapshot();
@@ -349,7 +420,7 @@ let keepout = null;
     ...snap,
     entities: snap.entities.map((e) => (e.kind === 'puppeteer' && !e.dead ? { ...e, alerted: on, hp: 60, maxHp: 100 } : e)),
   });
-  const hit0 = { kind: 'playerHit', tick: T0 + 1, seq: 9, playerId: 0, damage: 7, fromX: behind.x, fromY: behind.y };
+  const hit0 = { kind: 'playerHit', tick: T0 + 1, seq: 9, playerId: 0, damage: 7, hpLost: 7, fromX: behind.x, fromY: behind.y };
   const MESSAGES = [
     { kind: 'puppeteerKilled', tick: T0, seq: 1, cause: 'allPuppetsDead' }, // «Куклы уничтожены — Кукловод погиб»
     { kind: 'doorLocked', tick: T0, seq: 2, playerId: 0, x: 1, y: 1, tier: 3 }, // «Заперто — нужен пропуск»
@@ -372,6 +443,7 @@ let keepout = null;
     // Кадр без оверлея и эффектов — им выделяем пиксели HUD внутри 3D-вида.
     g.game.setOverlay(null);
     g.game.damageFlash = NOOP;
+    g.game.shieldFlash = NOOP;
     g.game.muzzleFlash = NOOP;
     g.game.draw(snap);
     const bare = copy(shown(g.state));

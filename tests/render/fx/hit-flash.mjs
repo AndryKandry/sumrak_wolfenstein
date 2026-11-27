@@ -316,7 +316,8 @@ const close = pair({ ...base, entities: [{ ...raider0, ...onLine(0.8) }], events
   const ringed = pair({
     ...base,
     entities: [{ ...raider0, ...onLine(0.8) }],
-    events: [hitEvent(raider0.id, 0, 1), { kind: 'playerHit', tick: 0, seq: maxSeq + 2, playerId: 0, damage: 5, fromX: LINE_POSE.x, fromY: LINE_POSE.y - 1 }],
+    // hpLost ≥ 1: кайма «Урона» (ADR-0004 п. 19); hpLost 0 зажёг бы «Щит Сил».
+    events: [hitEvent(raider0.id, 0, 1), { kind: 'playerHit', tick: 0, seq: maxSeq + 2, playerId: 0, damage: 5, hpLost: 5, fromX: LINE_POSE.x, fromY: LINE_POSE.y - 1 }],
   });
   let covered = 0;
   let total = 0;
@@ -347,7 +348,7 @@ console.log('\n== D. Бюджет кадра ==');
   for (let i = 0; i < 10; i++) {
     busyWindow.push(ev('playerShot', 100 - i, seq++, { weaponId: 'shkval' }));
     busyWindow.push(ev('playerShot', 100 - i - 1, seq++, { weaponId: 'shkval' }));
-    busyWindow.push(ev('playerHit', 100 - i, seq++, { damage: 3, fromX: LINE_POSE.x, fromY: LINE_POSE.y + 1 }));
+    busyWindow.push(ev('playerHit', 100 - i, seq++, { damage: 3, hpLost: 3, fromX: LINE_POSE.x, fromY: LINE_POSE.y + 1 }));
     for (let k = 0; k < 4; k++) busyWindow.push(ev('enemyHit', 100 - i, seq++, { entityId: offscreen[k % offscreen.length].id, damage: 5 }));
   }
   const quiet = { ...base, tick: 100, entities: [{ ...raider0, ...onLine(3) }], events: [] };
@@ -411,6 +412,50 @@ console.log('\n== D. Бюджет кадра ==');
   check(Math.abs(indexUs) < 25, 'D1 журнал с попаданиями по врагам вне взгляда (индекс + признак спрайтов) — в пределах шума замера', `${sign(indexUs)}${indexUs.toFixed(1)} мкс`);
   check(flashUs < 40 && nearUs < 60, 'D2 вспышка одного врага — в пределах шума: тот же цикл спрайта, второго прохода нет', `${sign(flashUs)}${flashUs.toFixed(1)} / ${sign(nearUs)}${nearUs.toFixed(1)} мкс`);
   check(crowdUs < 250, 'D3 24 перекрывающихся вспышки — доли процента бюджета кадра (16.7 мс)', `${sign(crowdUs)}${crowdUs.toFixed(1)} мкс`);
+}
+
+// ============================================================================
+console.log('\n== E. Ход смены ствола в руках (weaponSwitchProgress, SUMWOLF-66/110) ==');
+{
+  // Сим-контракт (ADR-0004 п. 21): поле есть только пока смена идёт — доли 0..1,
+  // единицы не бывает; ствол поднят и готов — поля нет. Команда, обработанная на
+  // тике T, видна в снапшоте T+1, поэтому нуль в снапшотах не показывается — ход
+  // начинается с 1/N. Смена «Судья» ↔ клинок — пистолетный шаг, 9 тиков.
+  const EPS = 1e-9;
+  const st = createSimState(20261126, createRaidMap(), 'assault');
+  const calm = snapshotOf(st);
+  check(calm.player.weaponSwitchProgress === undefined, 'E0 ствол в руках и смены не было: поля в снапшоте нет', `${calm.player.weaponId}`);
+  stepSim(st, [{ kind: 'select', slot: 1 }]); // «Судья» → клинок
+  const ticks = [snapshotOf(st)];
+  for (let i = 0; i < 12; i++) {
+    stepSim(st, []);
+    ticks.push(snapshotOf(st));
+  }
+  const row = (snap) => ({ tick: snap.tick, id: snap.player.weaponId, p: snap.player.weaponSwitchProgress });
+  const ticksRow = ticks.map(row);
+  console.log(`  тики смены: ${ticksRow.map((t) => `t${t.tick} ${t.p === undefined ? '—' : t.p.toFixed(3)}`).join(' ')}`);
+  const firstAt = ticksRow.findIndex((t) => t.p !== undefined);
+  const run = [];
+  for (let i = firstAt; i < ticksRow.length && ticksRow[i].p !== undefined; i++) run.push(ticksRow[i]);
+  const rest = ticksRow.slice(firstAt + run.length);
+  check(firstAt === 0 && run.length === 8 && rest.length > 0 && rest.every((t) => t.p === undefined), 'E1 поле живёт ровно смену: восемь кадров с ходом (1/9 … 8/9), с тика готовности поля нет и не возвращается', `кадры с полем ${run.map((t) => t.tick).join(', ')}; готовность на тике ${rest[0]?.tick}`);
+  check(calm.player.weaponId === 'judge' && run[0].id === 'knife', 'E0 …команда select сменила ствол: «Судья» → клинок, поле появилось вместе со сменой', `${calm.player.weaponId} → ${run[0].id}`);
+  check(run.every((t) => t.p > 0 && t.p < 1) && run.every((t, i) => i === 0 || t.p > run[i - 1].p), 'E2 ход монотонно растёт внутри 0..1: единицы в снапшоте не бывает', run.map((t) => t.p.toFixed(2)).join(' → '));
+  // Доли считаются как 1 − остаток/итого — сравнение с шагом хода по EPS (не ===: погрешность double).
+  check(Math.abs(run[0].p - 1 / 9) < EPS && Math.abs(run[run.length - 1].p - 8 / 9) < EPS, 'E2 …границы хода: начинается с 1/N (команда видна в снапшоте T+1), последнее видимое — (N−1)/N', `${run[0].p.toFixed(3)} … ${run[run.length - 1].p.toFixed(3)}`);
+  // Повторная смена во время идущей — ход начинается с нуля: switchStartTick ставится заново.
+  const again = createSimState(20261126, createRaidMap(), 'assault');
+  stepSim(again, [{ kind: 'select', slot: 1 }]);
+  for (let i = 0; i < 3; i++) stepSim(again, []); // смена в разгаре: ход 4/9
+  const before = snapshotOf(again).player;
+  stepSim(again, [{ kind: 'select', slot: 2 }]); // назад на «Судью», не дожидаясь готовности
+  const restarted = snapshotOf(again).player;
+  console.log(`  перезапуск смены: ${before.weaponId} ${before.weaponSwitchProgress?.toFixed(3)} → ${restarted.weaponId} ${restarted.weaponSwitchProgress?.toFixed(3)}`);
+  check(
+    Math.abs(before.weaponSwitchProgress - 4 / 9) < EPS && Math.abs(restarted.weaponSwitchProgress - 1 / 9) < EPS && restarted.weaponId === 'judge',
+    'E3 повторная смена в разгаре прежней: ход начинается с нуля (1/9 против 4/9), ствол в руках — новый',
+    `${before.weaponSwitchProgress?.toFixed(3)} → ${restarted.weaponSwitchProgress?.toFixed(3)}`,
+  );
 }
 
 // ============================================================================
