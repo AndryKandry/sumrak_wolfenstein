@@ -25,6 +25,13 @@
  * Ход перезарядки ствола в руках — поле PlayerSnapshot.reloadProgress
  * (arsenalSnapshot).
  *
+ * СМЕНА СТВОЛА не мгновенна (О-8): с тика применения смены (SelectCmd,
+ * SwitchCmd, ствол с полом в руки) и до readyTick огня нет — weapons.ts и
+ * perseus.ts спрашивают readyTick. Ход смены ствола в руках — поле
+ * PlayerSnapshot.weaponSwitchProgress (SUMWOLF-66): считается от тика начала
+ * смены (switchStartTick) по номеру тика, без накопления; поля нет — ствол
+ * поднят и готов. Повторная смена до готовности начинает ход заново.
+ *
  * «Персей» вне списка стволов: активен — ArsenalState.active === PERSEUS_ACTIVE,
  * в PlayerSnapshot.weapons не входит (контракт types.ts). Номер его слота —
  * PERSEUS_SLOT: им определяется клавиша выбора и weaponSlot, и больше ничего.
@@ -110,8 +117,19 @@ export interface ArsenalState {
   triggerHeld: boolean;
   /** Тик последнего перехода курка «отпущен → зажат»; -1 — курка не было. */
   triggerPressTick: number;
-  /** Тик, с которого активный ствол готов к огню: смена ствола не мгновенна (О-8). */
+  /**
+   * Тик, с которого активный ствол готов к огню: смена ствола не мгновенна
+   * (О-8). Равен switchStartTick + длительность смены (switchTicks) — до
+   * готовности считается ход weaponSwitchProgress.
+   */
   readyTick: number;
+  /**
+   * Тик применения последней смены ствола — начало её хода (SUMWOLF-66;
+   * ADR-0004 п. 21). Ставят activate() и обмен в активном слоте (pickWeapon,
+   * ветка replacedActive): повторная смена до готовности начинает ход заново.
+   * -1 — смены не было: ствол в руках с начала Рейда уже поднят.
+   */
+  switchStartTick: number;
 }
 
 /**
@@ -174,6 +192,7 @@ export function createArsenal(classId: string): ArsenalState {
     triggerHeld: false,
     triggerPressTick: -1,
     readyTick: 0,
+    switchStartTick: -1,
   };
 }
 
@@ -199,6 +218,7 @@ function activate(a: ArsenalState, target: number, tick: number): boolean {
   else if (a.perseus !== null) a.perseus.reloadEndTick = -1;
   const from = activeWeaponId(a);
   a.active = target;
+  a.switchStartTick = tick;
   a.readyTick = tick + switchTicks(from, next?.weaponId ?? PERSEUS_WEAPON_ID);
   return true;
 }
@@ -344,6 +364,9 @@ export function pickWeapon(a: ArsenalState, weaponId: string, magazine: number |
     }
   }
   if (replacedActive) {
+    // В руках прежний слот, ствол в нём — новый: смена та же, что ручная
+    // (задержка и ход weaponSwitchProgress), только прежний ушёл на пол.
+    a.switchStartTick = tick;
     a.readyTick = tick + switchTicks(previousId, id);
   } else if (WEAPON_PICKUP.autoSwitch) {
     activate(a, index, tick);
@@ -354,7 +377,7 @@ export function pickWeapon(a: ArsenalState, weaponId: string, magazine: number |
 /** Поля снапшота оперативника, которые описывает Арсенал. */
 export type ArsenalSnapshot = Pick<
   PlayerSnapshot,
-  'weaponId' | 'weaponSlot' | 'ammo' | 'ammoReserve' | 'reloadProgress' | 'weapons'
+  'weaponId' | 'weaponSlot' | 'ammo' | 'ammoReserve' | 'reloadProgress' | 'weaponSwitchProgress' | 'weapons'
 >;
 
 /**
@@ -372,6 +395,26 @@ function reloadProgressOf(w: WeaponState, tick: number): number | undefined {
 }
 
 /**
+ * Ход смены ствола в руках 0..1 (PlayerSnapshot.weaponSwitchProgress; SUMWOLF-66;
+ * ADR-0004 п. 21). undefined — ствол поднят и готов: смены не было либо время
+ * смены вышло; с тика readyTick огонь уже возможен, и единицы в снапшоте не
+ * бывает — видны 0 … (N−1)/N. Смена нулевой длительности заканчивается тем же
+ * тиком и в снапшоте не видна; проверка total > 0 страхует от деления на ноль.
+ *
+ * Длительность — readyTick − switchStartTick: та, что применена сменой
+ * (COMBAT.weaponSwitchTicks либо weaponSwitchPistolTicks). Считается от
+ * номера тика, без накопления; повторная смена ставит switchStartTick заново —
+ * ход начинается с нуля. Один на ствол Арсенала и «Персея»: смена — состояние
+ * Арсенала, а не ствола.
+ */
+function switchProgressOf(a: ArsenalState, tick: number): number | undefined {
+  if (a.switchStartTick < 0 || tick >= a.readyTick) return undefined;
+  const total = a.readyTick - a.switchStartTick;
+  if (total <= 0) return undefined;
+  return 1 - (a.readyTick - tick) / total;
+}
+
+/**
  * Арсенал в снапшоте (контракт types.ts): активный ствол и весь список. Активен
  * элемент списка с тем же weaponId; «Персея» в списке нет. У ближнего боя пары
  * патронов нет: в списке поля опущены, в полях оперативника — обойма 0 и
@@ -380,7 +423,8 @@ function reloadProgressOf(w: WeaponState, tick: number): number | undefined {
  * Слоты — 1..6, как в данных (WEAPONS[].slot), без пересчёта; «Персей» —
  * PERSEUS_SLOT. Перезаряжается только ствол в руках (смена ствола снимает
  * перезарядку), поэтому ход перезарядки читается у активного ствола; перезарядка
- * «Персея» — блок Оператора (perseus.ts, perseusSnapshotFields).
+ * «Персея» — блок Оператора (perseus.ts, perseusSnapshotFields). Ход смены
+ * (weaponSwitchProgress) — у Арсенала, в обеих ветках: и на «Персея», и обратно.
  */
 export function arsenalSnapshot(a: ArsenalState, tick: number): ArsenalSnapshot {
   const weapons: WeaponSnapshot[] = a.weapons.map((w) => {
@@ -395,15 +439,18 @@ export function arsenalSnapshot(a: ArsenalState, tick: number): ArsenalSnapshot 
     }
     return snap;
   });
+  const switchProgress = switchProgressOf(a, tick);
   const perseus = a.perseus;
   if (a.active === PERSEUS_ACTIVE && perseus !== null) {
-    return {
+    const snap: { -readonly [K in keyof ArsenalSnapshot]: ArsenalSnapshot[K] } = {
       weaponId: PERSEUS_WEAPON_ID,
       weaponSlot: PERSEUS_SLOT,
       ammo: perseus.magazine[perseus.scheme],
       ammoReserve: null,
       weapons,
     };
+    if (switchProgress !== undefined) snap.weaponSwitchProgress = switchProgress;
+    return snap;
   }
   const w = a.weapons[a.active];
   // Арсенал не бывает пуст, а active вне списка — только «Персей» (ветка выше):
@@ -423,5 +470,6 @@ export function arsenalSnapshot(a: ArsenalState, tick: number): ArsenalSnapshot 
   };
   const progress = reloadProgressOf(w, tick);
   if (progress !== undefined) snap.reloadProgress = progress;
+  if (switchProgress !== undefined) snap.weaponSwitchProgress = switchProgress;
   return snap;
 }
