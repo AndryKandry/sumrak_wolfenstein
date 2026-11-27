@@ -16,7 +16,8 @@
  *
  * Кнопки исхода — через слушатель actions (см. screens.ts): ui исход Рейда не
  * перезапускает и из Рейда не выходит сам — это точка сборки. Без слушателя
- * основная кнопка заблокирована («призрак», §4.7).
+ * кнопки заблокированы («призрак», §4.7); setActionsReady включает ОБЕ
+ * (SUMWOLF-89). Esc ведёт «назад» — в меню, тем же слушателем (§4.11).
  */
 import type { ClassCard } from './class-cards';
 import { el } from './dom';
@@ -28,8 +29,10 @@ export interface OutcomeScreen {
   onShow(): void;
   /** Подставить данные последнего тика Рейда (до показа). */
   setData(data: OutcomeData): void;
-  /** Включить основную кнопку, когда точка сборка готова её обрабатывать. */
+  /** Включить кнопки исхода — обе (SUMWOLF-89), когда точка сборки готова их обрабатывать. */
   setActionsReady(ready: boolean): void;
+  /** Esc — «В меню» тем же путём, что кнопка; false — кнопки ещё заблокированы. */
+  escape(): boolean;
 }
 
 export interface OutcomeHandlers {
@@ -80,15 +83,11 @@ export function buildSummaryScreen(cards: readonly ClassCard[], handlers: Outcom
   const stamp = el('p', 'sw-stamp', 'Рейд выполнен');
   body.append(stamp);
 
-  const primary = outcomeButton('Новый Рейд', 'sw-btn-primary', handlers, 'retry', 'confirm');
-  const menu = outcomeButton('В меню', 'sw-btn-secondary', handlers, 'menu', 'click');
-  const foot = el('div', 'sw-panel-foot');
-  foot.append(primary, menu);
-  denyOnBlockedPointer(foot, () => primary, handlers.sounds);
-  panel.append(head, body, foot);
+  const actions = outcomeActions(handlers, 'Новый Рейд', 'sw-panel-foot');
+  panel.append(head, body, actions.foot);
   root.append(panel);
 
-  let focusTarget: HTMLElement = primary;
+  let focusTarget: HTMLElement = actions.primary;
   return {
     root,
     onShow(): void {
@@ -100,10 +99,13 @@ export function buildSummaryScreen(cards: readonly ClassCard[], handlers: Outcom
       slots.kills(String(data.kills));
       slots.secrets(`${data.secretsFound}/${data.secretsTotal}`);
       slots.passes(data.passTiers.length > 0 ? data.passTiers.map(String).join(', ') : '—');
-      focusTarget = primary;
+      focusTarget = actions.primary;
     },
     setActionsReady(ready): void {
-      primary.disabled = !ready;
+      actions.setReady(ready);
+    },
+    escape(): boolean {
+      return actions.escape();
     },
   };
 }
@@ -139,15 +141,11 @@ function buildFailureLike(
   };
   col.append(rows);
 
-  const primary = outcomeButton(spec.primaryLabel, 'sw-btn-primary', handlers, 'retry', 'confirm');
-  const menu = outcomeButton('В меню', 'sw-btn-secondary', handlers, 'menu', 'click');
-  const foot = el('div', 'sw-outcome-foot');
-  foot.append(primary, menu);
-  denyOnBlockedPointer(foot, () => primary, handlers.sounds);
-  col.append(foot);
+  const actions = outcomeActions(handlers, spec.primaryLabel, 'sw-outcome-foot');
+  col.append(actions.foot);
   root.append(col);
 
-  let focusTarget: HTMLElement = primary;
+  let focusTarget: HTMLElement = actions.primary;
   return {
     root,
     onShow(): void {
@@ -159,7 +157,10 @@ function buildFailureLike(
       slots.kills(String(data.kills));
     },
     setActionsReady(ready): void {
-      primary.disabled = !ready;
+      actions.setReady(ready);
+    },
+    escape(): boolean {
+      return actions.escape();
     },
   };
 }
@@ -174,6 +175,44 @@ function reportRow(rows: HTMLElement, label: string): (value: string) => void {
   rows.append(row);
   return (next: string): void => {
     value.textContent = next;
+  };
+}
+
+/**
+ * Кнопки исхода и их готовность (SUMWOLF-89): primary и «В меню» ведут в один
+ * слушатель, поэтому и готовность у них общая — setActionsReady включает ОБЕ.
+ * Раньше включалась только primary: «В меню» оставалась навсегда заблокированной
+ * — с исхода нельзя было выйти ни кликом, ни Esc.
+ */
+function outcomeActions(
+  handlers: OutcomeHandlers,
+  primaryLabel: string,
+  footClass: string,
+): {
+  readonly foot: HTMLElement;
+  readonly primary: HTMLButtonElement;
+  setReady(ready: boolean): void;
+  escape(): boolean;
+} {
+  const primary = outcomeButton(primaryLabel, 'sw-btn-primary', handlers, 'retry', 'confirm');
+  const menu = outcomeButton('В меню', 'sw-btn-secondary', handlers, 'menu', 'click');
+  const foot = el('div', footClass);
+  foot.append(primary, menu);
+  denyOnBlockedPointer(foot, () => primary, handlers.sounds);
+  return {
+    foot,
+    primary,
+    setReady(ready: boolean): void {
+      primary.disabled = !ready;
+      menu.disabled = !ready;
+    },
+    /** Esc — «назад», то есть в меню (§4.11): тот же слушатель, что у кнопки. */
+    escape(): boolean {
+      if (primary.disabled) return false; // слушателя нет: обе кнопки — «призраки»
+      handlers.sounds.click();
+      handlers.onAction('menu');
+      return true;
+    },
   };
 }
 

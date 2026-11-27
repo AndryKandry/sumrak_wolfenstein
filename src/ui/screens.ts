@@ -20,7 +20,7 @@
  *   screens.showOutcome({ outcome: snap.outcome, classId, elapsedMs, kills,
  *     secretsFound, secretsTotal, passTiers });
  *   screens.onOutcomeAction((action) => { ...'retry' — новый Рейд, 'menu' — в меню... });
- *   screens.setOutcomeActionsReady(true); // разблокировать основную кнопку
+ *   screens.setOutcomeActionsReady(true); // разблокировать кнопки исхода (обе)
  *   // Пауза (SUMWOLF-7/8, DESIGN §4.10): Esc в Рейде ведёт в паузу (уровень ui,
  *   // capture — контракт «Esc → меню» заменён). «Продолжить» ОБЯЗАТЕЛЬНО
  *   // переоткрывает вентиль, иначе ввод в Рейде мёртв:
@@ -56,6 +56,9 @@ const GAME_KEYS: ReadonlySet<string> = new Set([
   'Numpad1', 'Numpad2', 'Numpad3', 'Numpad4', 'Numpad5', 'Numpad6',
 ]);
 
+/** Экраны исхода Рейда: на них Esc — «назад» в меню (SUMWOLF-89). */
+const OUTCOME_STATES: ReadonlySet<ScreenState> = new Set(['death', 'fail', 'summary']);
+
 interface ScreenView {
   readonly root: HTMLElement;
   onShow(): void;
@@ -79,9 +82,10 @@ export interface ScreensHandle {
    */
   showOutcome(data: OutcomeData): void;
   /**
-   * Подписка: нажата кнопка исхода («Повторить Рейд»/«Новый Рейд» → 'retry',
-   * «В меню» → 'menu'). Обе кнопки декоративны, пока слушателя нет: основная
-   * заблокирована («призрак», §4.7); setOutcomeActionsReady(true) включает её.
+   * Подписка: нажата кнопка исхода или Esc на экране исхода («Повторить
+   * Рейд»/«Новый Рейд» → 'retry', «В меню» и Esc → 'menu'). Обе кнопки
+   * декоративны, пока слушателя нет: заблокированы («призрак», §4.7);
+   * setOutcomeActionsReady(true) включает ОБЕ (SUMWOLF-89).
    */
   onOutcomeAction(listener: (action: OutcomeAction) => void): void;
   /**
@@ -90,7 +94,7 @@ export interface ScreensHandle {
    * без переоткрытия ввод в Рейде мёртв (main.ts: gate.open на том же транспорте).
    */
   onResume(listener: () => void): void;
-  /** Разблокировать основную кнопку исходов (точка сборки готова её обрабатывать). */
+  /** Разблокировать кнопки исходов — обе (точка сборки готова их обрабатывать). */
   setOutcomeActionsReady(ready: boolean): void;
   /** Снять всё и вернуть DOM к исходному виду. */
   dispose(): void;
@@ -191,7 +195,8 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
 
   // Esc — пауза/продолжение (§4.10) на capture-фазе: раньше слушателей окна
   // точки сборки (у которых Esc ведёт в меню — этот контракт заменён паузой).
-  // Вне 'game'/'pause' Esc не трогается: экраны решают сами (модалка меню).
+  // На экранах исхода Esc — «назад», то есть в меню (§4.11, SUMWOLF-89): тот же
+  // путь, что у кнопки «В меню». Вне перечисленного Esc не трогается.
   const escapeGuard = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape' || event.repeat) return; // автоповтор — не toggle
     if (state === 'game') {
@@ -204,6 +209,13 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
       event.preventDefault();
       event.stopPropagation();
       if (!pause.escape()) resume();
+      return;
+    }
+    if (OUTCOME_STATES.has(state)) {
+      if ((screens.get(state) as OutcomeScreen).escape()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     }
   };
   window.addEventListener('keydown', escapeGuard, true);
