@@ -6,7 +6,9 @@
  *
  * Канон §2.8, строка «Попадание по врагу»: `pelena4` — 1 кадр, затем
  * колормап-вспышка у врага. Время — возраст события enemyHit в тиках
- * (snap.tick − event.tick; combat-events.ts):
+ * (snap.tick − event.tick; combat-events.ts); жизнь стиля обязана быть меньше
+ * окна журнала — событие покидает окно, и более долгая вспышка оборвалась бы
+ * сама (checkWithinEventWindow):
  *  - возраст 0 — сплошной силуэт токеном `solid`: каждый непрозрачный тексел
  *    рисунка — этот токен, деталь на один кадр уходит;
  *  - возрасты 1..ticks − 1 — колормап-вспышка (§2.4 п. 3): тексел — ближайший
@@ -29,6 +31,7 @@
  * вдали темнеет вместе со спрайтом). Второго прохода по спрайту нет: на кадре
  * вспышка стоит не дороже обычного спрайта и не аллоцирует (SUMWOLF-28).
  */
+import { checkWithinEventWindow } from './combat-events';
 import { bayer4, pixelToRgb, toPixel, type Pixel, type Rgb } from './pixel';
 import type { Texture } from './texture';
 
@@ -112,6 +115,7 @@ function resolveStyle(style: HitFlashStyle): ResolvedStyle {
   if (!(Number.isInteger(ticks) && ticks >= 1)) {
     throw new Error(`${EFFECT}: жизнь вспышки — целое число тиков, не меньше 1, получено ${ticks}`);
   }
+  checkWithinEventWindow(ticks, EFFECT);
   const { family } = style;
   if (family.length < 1) {
     throw new Error(`${EFFECT}: у семейства колормап-вспышки должен быть хотя бы один токен`);
@@ -173,8 +177,8 @@ class BakedHitFlash implements HitFlash {
  * Собрать вспышку для таблицы текстур спрайтов (индекс = id) — один раз при
  * создании и при смене стиля или таблицы. Все текстуры таблицы получают свои
  * кадры: движок не знает, какие ключи — враги, а попадание расписывает sim.
- * Стиль недопустим (жизнь не целая, пустое семейство) — исключение при сборке,
- * а не молчаливая подмена.
+ * Стиль недопустим (жизнь не целая или не меньше окна журнала, пустое
+ * семейство) — исключение при сборке, а не молчаливая подмена.
  */
 export function bakeHitFlash(textures: readonly Texture[], style: HitFlashStyle): HitFlash {
   const resolved = resolveStyle(style);

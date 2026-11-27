@@ -12,7 +12,9 @@
  * тик вспышка остывает на ступень: токены сдвигаются на один к кромке, внешняя
  * кромка гаснет. Число тиков жизни равно числу токенов. Чистая функция
  * возраста: тот же снапшот даёт тот же кадр, без Math.random и без состояния
- * между кадрами.
+ * между кадрами. Жизнь стиля обязана быть меньше окна журнала: событие покидает
+ * окно, и более долгая вспышка оборвалась бы сама (checkWithinEventWindow,
+ * combat-events.ts).
  *
  * Форма — трёхлучевая звезда (лучи вверх и в стороны, впадины между ними),
  * срезана низом вида: дуло — за нижней кромкой. Границы слоёв и внешний край —
@@ -33,6 +35,7 @@
  * геометрия собирается один раз при создании — таблицы «смещение пикселя →
  * пиксель»; на кадре остаются только записи в буфер.
  */
+import { checkWithinEventWindow } from './combat-events';
 import type { FrameBuffer, Viewport } from './frame';
 import { bayer4, toPixel, type Rgb } from './pixel';
 import { checkFrameSize, checkRect } from './rect';
@@ -100,6 +103,7 @@ function checkStyle(style: MuzzleFlashStyle): void {
   if (style.tokens.length < 1) {
     throw new Error(`${EFFECT}: у стиля должен быть хотя бы один токен`);
   }
+  checkWithinEventWindow(style.tokens.length, EFFECT);
   if (!(Number.isInteger(style.width) && style.width >= 2 && Number.isInteger(style.height) && style.height >= 1)) {
     throw new Error(
       `${EFFECT}: засветка — целое число пикселей, ширина не меньше 2 и высота не меньше 1, получено ${style.width}×${style.height}`,

@@ -23,10 +23,12 @@
  *    16×16 px при любой плотности (см. MATERIAL_BLOCK);
  *  - при reduced motion полоса статична: тик шума зафиксирован.
  *
- * Порядок кадра: 3D-вид → оверлей → эффекты боя (кайма «Урона», вспышка
- * выстрела; SUMWOLF-79) → Деградация → putImageData, то есть поверх HUD и
- * обоих эффектов боя внутри 3D-вида (§2.8, §5.3). Когда эффект включён —
- * решение сборщика (canvas-renderer.ts): вне Рейда его нет.
+ * Порядок кадра (§2.8, «Слои в 3D-виде»): 3D-вид (вспышка попадания — внутри
+ * спрайта) → оверлей HUD → эффекты боя (кайма попадания по оперативнику —
+ * «Урон» или «Щит Сил принимает удар», поверх неё вспышка выстрела;
+ * SUMWOLF-79/87) → Деградация → putImageData. Пелена ложится поверх HUD и всех
+ * эффектов боя внутри 3D-вида (§5.3). Когда эффект включён — решение сборщика
+ * (canvas-renderer.ts): вне Рейда его нет.
  *
  * Без аллокаций в цикле (SUMWOLF-28). Геометрия кластеров (расстояние до края
  * кадра, порог Байера, материал) считается один раз при создании; на кадр
@@ -35,6 +37,10 @@
  */
 import type { FrameBuffer, Viewport } from './frame';
 import { bayer4, toPixel, type Rgb } from './pixel';
+import { checkFrameSize, checkRect } from './rect';
+
+/** Имя эффекта в сообщениях об ошибках опций. */
+const EFFECT = 'Деградация';
 
 /** Кластер шума, px: 2×2 (DESIGN.md §5.3 «Кластеры 2×2 px») — минимальная точка Деградации. */
 const CLUSTER_PX = 2;
@@ -160,32 +166,9 @@ function hash32(seed: number, index: number): number {
   return (x ^ (x >>> 16)) >>> 0;
 }
 
-/**
- * Прямоугольник кадра целиком внутри кадра: целые px, размер не меньше 1.
- * Ошибка в опции не подменяется — исключение при создании, как у вьюпорта
- * рейкастера (ADR-0005 п. 1).
- */
-function checkRect(rect: Viewport, width: number, height: number, name: string): void {
-  const { x, y, width: w, height: h } = rect;
-  const valid =
-    Number.isInteger(x) &&
-    Number.isInteger(y) &&
-    Number.isInteger(w) &&
-    Number.isInteger(h) &&
-    w >= 1 &&
-    h >= 1 &&
-    x >= 0 &&
-    y >= 0 &&
-    x + w <= width &&
-    y + h <= height;
-  if (!valid) {
-    throw new Error(`Деградация: ${name} ${w}×${h} в (${x}, ${y}) не лежит внутри кадра ${width}×${height}`);
-  }
-}
-
 function resolveScale(stages: readonly DegradationStage[]): DegradationScale {
   if (stages.length < 2) {
-    throw new Error('Деградация: в шкале должно быть не меньше двух точек');
+    throw new Error(`${EFFECT}: в шкале должно быть не меньше двух точек`);
   }
   const remain = new Float64Array(stages.length);
   const bandPx = new Float64Array(stages.length);
@@ -196,22 +179,22 @@ function resolveScale(stages: readonly DegradationStage[]): DegradationScale {
     bandPx[i] = stage.bandPx;
     density[i] = stage.density;
     if (!(stage.remain >= 0 && stage.remain <= 1)) {
-      throw new Error(`Деградация: остаток точки шкалы должен быть долей 0..1, получено ${stage.remain}`);
+      throw new Error(`${EFFECT}: остаток точки шкалы должен быть долей 0..1, получено ${stage.remain}`);
     }
     if (i > 0 && !(remain[i - 1]! > stage.remain)) {
       throw new Error(
-        `Деградация: остаток точек шкалы должен строго убывать, получено ${remain[i - 1]} → ${stage.remain}`,
+        `${EFFECT}: остаток точек шкалы должен строго убывать, получено ${remain[i - 1]} → ${stage.remain}`,
       );
     }
     if (!(stage.bandPx >= 0)) {
-      throw new Error(`Деградация: полоса точки шкалы должна быть не меньше 0, получено ${stage.bandPx}`);
+      throw new Error(`${EFFECT}: полоса точки шкалы должна быть не меньше 0, получено ${stage.bandPx}`);
     }
     if (!(stage.density >= 0 && stage.density <= 1)) {
-      throw new Error(`Деградация: плотность точки шкалы должна быть 0..1, получено ${stage.density}`);
+      throw new Error(`${EFFECT}: плотность точки шкалы должна быть 0..1, получено ${stage.density}`);
     }
   }
   if (remain[stages.length - 1] !== 0) {
-    throw new Error('Деградация: последняя точка шкалы — остаток 0 (Таймер истёк)');
+    throw new Error(`${EFFECT}: последняя точка шкалы — остаток 0 (Таймер истёк)`);
   }
   return { remain, bandPx, density };
 }
@@ -246,19 +229,19 @@ function resolveStyle(style: DegradationStyle, width: number, height: number): R
   const count = style.material.length;
   if (count < 1 || style.materialShare.length !== count) {
     throw new Error(
-      `Деградация: материалов ${count}, долей ${style.materialShare.length} — у каждого материала своя доля`,
+      `${EFFECT}: материалов ${count}, долей ${style.materialShare.length} — у каждого материала своя доля`,
     );
   }
   let shareSum = 0;
   for (let i = 0; i < count; i++) {
     const share = style.materialShare[i]!;
     if (!(share >= 0)) {
-      throw new Error(`Деградация: доля материала должна быть не меньше 0, получено ${share}`);
+      throw new Error(`${EFFECT}: доля материала должна быть не меньше 0, получено ${share}`);
     }
     shareSum += share;
   }
   if (Math.abs(shareSum - 1) > 1e-6) {
-    throw new Error(`Деградация: доли материалов должны в сумме давать 1, получено ${shareSum}`);
+    throw new Error(`${EFFECT}: доли материалов должны в сумме давать 1, получено ${shareSum}`);
   }
   // Материал по рангу позиции в блоке: первые n₀ позиций — первый материал и т. д.
   const counts = materialCounts(style.materialShare);
@@ -270,16 +253,16 @@ function resolveStyle(style: DegradationStyle, width: number, height: number): R
   }
   const tonguePx = style.tonguePx;
   if (!(Number.isInteger(tonguePx) && tonguePx >= 0)) {
-    throw new Error(`Деградация: «языки» — целое число пикселей, не меньше 0, получено ${tonguePx}`);
+    throw new Error(`${EFFECT}: «языки» — целое число пикселей, не меньше 0, получено ${tonguePx}`);
   }
   const noiseTick = style.noiseTick;
   if (!(Number.isInteger(noiseTick) && noiseTick >= 1)) {
-    throw new Error(`Деградация: шаг шума — целое число тиков, не меньше 1, получено ${noiseTick}`);
+    throw new Error(`${EFFECT}: шаг шума — целое число тиков, не меньше 1, получено ${noiseTick}`);
   }
   const keepOut = new Int32Array(style.keepOut.length * 4);
   for (let i = 0; i < style.keepOut.length; i++) {
     const rect = style.keepOut[i]!;
-    checkRect(rect, width, height, 'неприкосновенный прямоугольник');
+    checkRect(rect, width, height, `${EFFECT}: неприкосновенный прямоугольник`);
     keepOut[i * 4] = rect.x;
     keepOut[i * 4 + 1] = rect.y;
     keepOut[i * 4 + 2] = rect.x + rect.width - 1;
@@ -329,10 +312,11 @@ export class Degradation {
 
   constructor(options: DegradationOptions) {
     const { width, height } = options;
-    if (!(Number.isInteger(width) && width >= 1 && Number.isInteger(height) && height >= 1)) {
-      throw new Error(`Деградация: кадр — целое число пикселей, получено ${width}×${height}`);
-    }
-    checkRect(options.viewport, width, height, 'вьюпорт');
+    // Кадр и вьюпорт — общие проверки эффектов (rect.ts): ошибка в опции не
+    // подменяется — исключение при создании, как у вьюпорта рейкастера
+    // (ADR-0005 п. 1).
+    checkFrameSize(width, height, EFFECT);
+    checkRect(options.viewport, width, height, `${EFFECT}: вьюпорт`);
     this.width = width;
     this.height = height;
     this.style = options.style === undefined ? null : resolveStyle(options.style, width, height);

@@ -32,6 +32,9 @@
  *    направления урона (§4.9.6) — он читается и под каймой;
  *  - время — возраст события в тиках (snap.tick − event.tick): под паузой кадр
  *    замирает вместе с эффектом, у всех клиентов lockstep одинаков (ADR-0002);
+ *    жизнь стиля обязана быть меньше окна журнала — событие покидает окно, и
+ *    более долгая кайма оборвалась бы сама (checkWithinEventWindow,
+ *    combat-events.ts);
  *  - материал — только токены стиля, доли — по матрице Байера 4×4 (§2.4 п. 2):
  *    смешения двух токенов «в третий» нет, новых цветов нет;
  *  - при reduced motion кайма не редеет: первой ступени весь срок жизни (§5.5).
@@ -42,6 +45,7 @@
  * кадра копируются в тот же типизированный буфер (несколько прямоугольников);
  * расти он может только вместе с числом блоков.
  */
+import { checkWithinEventWindow } from './combat-events';
 import type { FrameBuffer, Viewport } from './frame';
 import { bayer4, toPixel, type Rgb } from './pixel';
 import { checkFrameSize, checkRect } from './rect';
@@ -181,6 +185,7 @@ function resolveStyle(style: DamageFlashStyle, width: number, height: number): R
   if (!(Number.isInteger(ticks) && ticks >= 1)) {
     throw new Error(`${EFFECT}: жизнь эффекта — целое число тиков, не меньше 1, получено ${ticks}`);
   }
+  checkWithinEventWindow(ticks, EFFECT);
   if (!(Number.isInteger(steps) && steps >= 1 && steps <= ticks)) {
     throw new Error(`${EFFECT}: ступеней затухания — целое число, 1..${ticks}, получено ${steps}`);
   }

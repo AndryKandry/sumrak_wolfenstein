@@ -111,10 +111,11 @@ const BAYER4: readonly (readonly number[])[] = [
  * Порог матрицы Байера 4×4 в точке (x, y), 0..15: доля точек `t` покрывает
  * значения меньше 16·t (порог клетки — (значение + 0.5) / 16). Аргументы
  * берутся по модулю 4: матрица периодична. Читают её движок — дизеринг здесь,
- * полоса Деградации (degradation.ts), кайма «Урона» (damage-flash.ts),
- * вспышки выстрела и попадания (muzzle-flash.ts, hit-flash.ts) — и
- * генератор спрайтов (src/assets/sprites.ts). В ui остаётся своя копия
- * (src/ui/hud/view.ts, SUMWOLF-77).
+ * полоса Деградации (degradation.ts), каймы попадания по оперативнику — «Урон»
+ * и «Щит Сил принимает удар» (damage-flash.ts), вспышки выстрела и попадания
+ * (muzzle-flash.ts, hit-flash.ts) — и генератор спрайтов
+ * (src/assets/sprites.ts). В ui остаётся своя копия (src/ui/hud/view.ts,
+ * SUMWOLF-77).
  */
 export function bayer4(x: number, y: number): number {
   return BAYER4[y & 3]?.[x & 3] ?? 0;
