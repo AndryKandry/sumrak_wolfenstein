@@ -73,10 +73,10 @@ export function buildSummaryScreen(cards: readonly ClassCard[], handlers: Outcom
   const rows = el('dl', 'sw-report-rows');
   const slots = {
     cls: reportRow(rows, 'Класс'),
-    time: reportRow(rows, 'Время'),
-    kills: reportRow(rows, 'Убито'),
-    secrets: reportRow(rows, 'Секреты'),
-    passes: reportRow(rows, 'Пропуска'),
+    time: reportRow(rows, 'Время', true),
+    kills: reportRow(rows, 'Убито', true),
+    secrets: reportRow(rows, 'Секреты', true),
+    passes: reportRow(rows, 'Пропуска', true),
   };
   body.append(rows);
 
@@ -136,8 +136,8 @@ function buildFailureLike(
   const rows = el('dl', 'sw-report-rows sw-outcome-rows');
   const slots = {
     cls: reportRow(rows, 'Класс'),
-    time: reportRow(rows, 'Время'),
-    kills: reportRow(rows, 'Убито'),
+    time: reportRow(rows, 'Время', true),
+    kills: reportRow(rows, 'Убито', true),
   };
   col.append(rows);
 
@@ -165,12 +165,16 @@ function buildFailureLike(
   };
 }
 
-/** Строка отчёта: подпись слева, пунктир, значение справа (§4.10). */
-function reportRow(rows: HTMLElement, label: string): (value: string) => void {
+/**
+ * Строка отчёта: подпись слева, пунктир, значение справа (§4.10). Числовые
+ * итоги (время, Убито, Секреты, Пропуска) — крупные 32/36 (§3.2 «Цифры
+ * итогов», UI-06); «Класс» — 16, чтобы длинное имя помещалось в строку.
+ */
+function reportRow(rows: HTMLElement, label: string, big = false): (value: string) => void {
   const row = el('div', 'sw-report-row');
   row.append(el('dt', 'sw-label sw-report-label', label));
   const leader = el('span', 'sw-report-leader');
-  const value = el('dd', 'sw-nums sw-report-value', '—');
+  const value = el('dd', big ? 'sw-nums sw-nums-lg sw-report-value' : 'sw-nums sw-report-value', '—');
   row.append(leader, value);
   rows.append(row);
   return (next: string): void => {

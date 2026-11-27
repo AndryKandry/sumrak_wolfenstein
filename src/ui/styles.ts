@@ -24,7 +24,10 @@ const CSS = `
   position: absolute;
   inset: 0;
   overflow: hidden;
-  background: var(--bg);
+  /* Родитель прозрачен (SUMWOLF-112, UI-01): непрозрачный фон задаёт каждый
+     экран (.sw-screen), пауза — color-mix 60 %. Фон здесь затемнял бы не кадр,
+     а чёрную подложку DOM — замороженный кадр Рейда под паузой пропадал
+     (§4.10). */
   color: var(--ink);
   font-family: var(--font-sans);
   font-size: 16px;
@@ -115,6 +118,13 @@ const CSS = `
 .sw-body { font-size: 16px; line-height: 26px; color: var(--ink); }
 .sw-help { font-size: 13px; line-height: 18px; color: var(--ink-soft); }
 .sw-nums { font-size: 16px; line-height: 26px; color: var(--ink); }
+/* Цифры итогов (§3.2): mono 32/36, 700, табличные, g8 — кульминация отчёта
+   о Рейде (§4.10); строка «Класс» остаётся .sw-nums, чтобы имя помещалось. */
+.sw-nums-lg {
+  font-size: 32px;
+  line-height: 36px;
+  color: var(--ink-hi);
+}
 
 /* ── Фаски (§4.2) ──────────────────────────────────────────────────────── */
 .sw-bevel-out {

@@ -128,13 +128,17 @@ function heatCell(
   const max = p.resourceMax;
   const ratio = max > 0 ? p.resource / max : 0;
   const jammed = p.perseusJammed === true;
-  // ≥ 80 % — подпись pelena4 с миганием; Отказ — «Отказ», вся шкала pelena4.
+  // ≥ 80 % — подпись «Перегрев» pelena4 с миганием 200 мс (§4.9.4). Отказ —
+  // «Отказ» pelena4 БЕЗ мигания: канон мигания для него не задаёт, лишнее
+  // поведение не наследуем (SUMWOLF-112, HUD-03); вся шкала — pelena4.
   const hot = ratio >= 0.8 || jammed;
+  const blinkLabel = !jammed && ratio >= 0.8;
   const label = jammed ? 'Отказ' : 'Перегрев';
   const labelColor = hot ? P.PELENA4 : P.G5;
-  if (!hot || blink(tick)) ft.draw(frame, label, labelX, labelY, hudOpts(labelColor));
-  if (ratio >= 0.5 && !jammed && blink(tick)) {
-    // 50–80 %: ▲ amber у правого края строки подписи (§4.9.4).
+  if (!blinkLabel || blink(tick)) ft.draw(frame, label, labelX, labelY, hudOpts(labelColor));
+  if (ratio >= 0.5 && !jammed) {
+    // ▲ amber у правого края строки подписи — ПОСТОЯННЫЙ, пока Перегрев ≥ 50 %
+    // (§4.9.4): мигал вместе с подписью и читался как срыв, а не состояние.
     drawWarnMark(frame, ft, warnSlotX(rect.faceR), labelY, P.AMBER);
   }
 

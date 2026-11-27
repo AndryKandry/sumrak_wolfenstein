@@ -29,8 +29,9 @@
  * и очереди плашек, что и сам HUD.
  *
  * Состав: статусбар (statusbar.ts: Таймер, Здоровье, ресурс класса, Патроны,
- * Пропуска, Оружие/Схемы, Портрет) + оверлеи 3D-вида (view.ts: прицел, «Цель»,
- * полоса Кукловода, сообщения, направление урона).
+ * Пропуска, Оружие/Схемы, Портрет) + оверлеи 3D-вида (view.ts: прицел,
+ * направление урона — первым, под текстом §4.9.6; затем «Цель», полоса
+ * Кукловода, сообщения).
  */
 import type { FrameOverlay } from '../../render/renderer';
 import type { FrameText, HudBlocksSource } from '../../render/canvas-renderer';
@@ -127,11 +128,13 @@ export function createHudOverlay(ft: FrameText): FrameOverlay & HudBlocksSource 
     blocks.begin();
     drawStatusBar(frame, ft, snap, regen);
     drawReticle(frame);
+    // Направление урона — ДО текстовых блоков (§4.9.6): кромку вида занимает
+    // индикатор, «Цель», подпись Кукловода и плашки стоят поверх. Последним он
+    // стирал «Цель» и значки плашек на всё время отклика (~120 мс = 7 тиков).
+    drawDamageDirection(frame, snap.events, snap, primeSeq);
     drawTargetLine(frame, ft, snap, evacTick, blocks);
     drawPuppeteerBar(frame, ft, snap, blocks);
     drawMessages(frame, ft, messageRows, blocks); // живая очередь, без копии на кадр
-    // Вспышка урона рисуется последней — поверх сообщений у кромки.
-    drawDamageDirection(frame, snap.events, snap, primeSeq);
   };
   return Object.assign(draw, {
     getHudBlocks: (): readonly Viewport[] => blocks.drawn,
