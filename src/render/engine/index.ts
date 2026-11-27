@@ -1,0 +1,56 @@
+/**
+ * Рейкастер (ADR-0001): публичная поверхность движка.
+ *
+ * Движок не знает палитры (ADR-0004): стиль кадра, заглушка-ошибка и атлас
+ * шрифта приходят из точки сборки (src/render/canvas-renderer.ts), а не из
+ * src/render/palette.ts. Ни один модуль engine его не импортирует.
+ *
+ * Данные:      EngineWorld / GridMap / Door (world.ts), Texture (texture.ts),
+ *              EngineSprite (sprites.ts), SpriteTable (sprite-table.ts),
+ *              RenderStyle (style.ts), Glyph / GlyphAtlas (text.ts).
+ * Геометрия:   Camera (camera.ts), castRay / traceRay (raycast.ts).
+ * Кадр:        FrameBuffer (frame.ts), Viewport — прямоугольник 3D-вида в кадре
+ *              (frame.ts, ADR-0005), Raycaster (raycaster.ts).
+ * Эффекты:     Degradation (degradation.ts) — полоса Пелены от краёв кадра по
+ *              остатку Таймера необратимости; накладывается после оверлея.
+ *              Эффекты боя: MuzzleFlash (muzzle-flash.ts) — вспышка выстрела у
+ *              низа вида, DamageFlash (damage-flash.ts) — колормап «Урон» от
+ *              краёв вида; их время — возраст событий боя из окна журнала
+ *              снапшота (combat-events.ts). Накладываются до Деградации.
+ * Текст:       drawText / drawGlyph / measureText (text.ts).
+ * Снапшот:     SnapshotWorld (snapshot-world.ts) — адаптер снапшота sim:
+ *              карта, двери, спрайты сущностей и снарядов по SpriteTable.
+ */
+export { FOV_DEG, CAMERA_PLANE, projectionFocal, Camera } from './camera';
+export { VIEW_W, VIEW_H, FrameBuffer } from './frame';
+export type { Viewport } from './frame';
+export { shadePixel, shadeInt32, darkenRgb, ditherRgb, bayer4, toPixel, pixelToRgb } from './pixel';
+export { DistanceShading } from './shading';
+export type { DistanceSample } from './shading';
+export type { Pixel, Rgb } from './pixel';
+export { castRay, createRay, createRayHit, traceRay } from './raycast';
+export type { Ray, RayHit } from './raycast';
+export { onFloor, SpriteRenderer } from './sprites';
+export type { EngineSprite } from './sprites';
+export { NEUTRAL_STYLE, sameStyle } from './style';
+export type { RenderStyle } from './style';
+export { TEX_SIZE, createTexture } from './texture';
+export type { FullbrightMask, Texture, TexturePainter } from './texture';
+export { WALL_HEIGHT, GridMap } from './world';
+export type { Door, DoorAxis, DoorState, EngineWorld } from './world';
+export { PlaneRenderer } from './planes';
+export { WallRenderer } from './walls';
+export { Raycaster } from './raycaster';
+export type { RaycasterOptions } from './raycaster';
+export { Degradation } from './degradation';
+export type { DegradationOptions, DegradationStage, DegradationStyle } from './degradation';
+export { MuzzleFlash } from './muzzle-flash';
+export type { MuzzleFlashOptions, MuzzleFlashStyle } from './muzzle-flash';
+export { DamageFlash } from './damage-flash';
+export type { DamageFlashOptions, DamageFlashStyle } from './damage-flash';
+export { NO_EVENT_AGE, NO_FLASH_STYLE, createCombatAges, scanCombatAges } from './combat-events';
+export type { CombatAges } from './combat-events';
+export { SnapshotWorld } from './snapshot-world';
+export type { SpriteAsset, SpriteTable } from './sprite-table';
+export { drawGlyph, drawText, measureText } from './text';
+export type { DrawTextOptions, Glyph, GlyphAtlas, TextScaleOptions } from './text';

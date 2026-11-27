@@ -1,26 +1,307 @@
 /**
- * Заглушка рендера для скелета (SUMWOLF-1): 2D top-down вид карты и
- * оперативника. ЭТО НЕ РЕЙКАСТЕР — рейкастер (ADR-0001) приходит в
- * SUMWOLF-2 и реализует тот же интерфейс Renderer. Заглушка сознательно
- * идёт через тот же конвейер, что и будущий рейкастер — заполнение
- * ImageData 320×200 → putImageData → upscale nearest-neighbor средствами
- * CSS (image-rendering: pixelated в index.html).
+ * Рендер игры на Canvas 2D (ADR-0001): рейкастер из render/engine рисует
+ * внутренний кадр 320×200 в ImageData, апскейл до экрана — nearest-neighbor
+ * средствами CSS (image-rendering: pixelated в index.html).
+ *
+ * Контракт sim↔render (SPEC.md): draw(snap) — чистая функция от снапшота.
+ * Камера — позиция и угол оперативника, мир — карта, двери, сущности и снаряды
+ * из снапшота. Никакого доступа к состоянию sim и ничего создающегося в кадре:
+ * горячий цикл движка не аллоцирует ни в каком тире V8 (SUMWOLF-28).
+ *
+ * Порядок кадра (ADR-0001): 3D-вид → оверлей (Renderer.setOverlay — HUD и
+ * прочее поверх вида) → эффекты кадра → putImageData. Эффекты идут после
+ * оверлея и действуют на кадр поверх HUD (DESIGN.md §2.8, §5.3). Этап эффектов:
+ *  1. эффекты боя (SUMWOLF-79) — по событиям из окна журнала снапшота: колормап
+ *     «Урон» (playerHit), затем поверх него вспышка выстрела (playerShot). Время
+ *     эффектов — возраст события в тиках, поэтому кадр остаётся чистой функцией
+ *     снапшота: курсора seq у рендера нет (engine/combat-events.ts). Действуют
+ *     и на кадре исхода — смертельный удар виден (§5.4);
+ *  2. Деградация (полоса Пелены по остатку Таймера необратимости) — последней:
+ *     Пелена ложится и на отклик боя, как на весь HUD.
+ * Деградация:
+ *  - считается от краёв всего кадра и ложится поверх HUD внутри 3D-вида;
+ *  - не пишет вне вьюпорта (статусбар — владение оверлея, ADR-0005) и внутри
+ *    неприкосновенного прямоугольника §5.3 — центр вида с прицелом; тот же
+ *    прямоугольник неприкосновенен и для колормапа «Урон»;
+ *  - включается и выключается здесь, в draw(): только пока Рейд идёт — с
+ *    исходом (snap.outcome) игра уходит на экран вне Рейда, где Деградации
+ *    нет (§5.3 «Выключено»). Отдельного слота в Renderer эффектам не нужно:
+ *    от снапшота зависит всё, что им надо.
+ *
+ * Геометрия кадра (DESIGN.md §4.1, ADR-0005): 3D-вид занимает в кадре
+ * прямоугольник VIEW_3D — здесь он единственный раз уходит движку (опция
+ * viewport); нижняя полоса кадра — статусбар, её заливает оверлей. Движок
+ * проекцию ведёт от ширины кадра — один фокус на обеих осях (DESIGN.md §11.5),
+ * вид для него — окно: горизонт — середина вида.
+ *
+ * Точка сборки движка (ADR-0004): движок не знает палитры, текстур и шрифта —
+ * всё это собирается здесь, в единственном модуле, что соединяет движок с
+ * src/assets и src/render/palette.ts (а пороги Деградации — справочные [К]
+ * из src/sim/data/stats.ts: читать их сборщику разрешено, ADR-0004 п. 13):
+ *  - стиль кадра — из токенов «П-32» (DESIGN.md §2.5, §2.7);
+ *  - заглушка-ошибка — для ячеек и спрайтов с незаданным id текстуры;
+ *  - текстуры стен и дверей, текстуры и таблица спрайтов — генераторы src/assets;
+ *  - шрифт «М-8» и иконки HUD — генератор src/assets/font.ts;
+ *  - стиль Деградации — токены материала и канонические числа §5.3; пороги
+ *    стадий — [К] из данных баланса (TIMER, src/sim/data/stats.ts);
+ *  - стили эффектов боя — токены §2.8 (вспышка выстрела, колормап «Урон») и
+ *    числа среза; вспышка по семейству стволов выбирается по данным Арсенала
+ *    (WEAPONS.fireMode: ближнему бою вспышки нет).
  */
-import type { Renderer } from './renderer';
-import { PALETTE, type Color } from './palette';
+import { VIEW_3D, type FrameOverlay, type Renderer } from './renderer';
+import {
+  Camera,
+  DamageFlash,
+  Degradation,
+  FrameBuffer,
+  MuzzleFlash,
+  Raycaster,
+  SnapshotWorld,
+  TEX_SIZE,
+  VIEW_H,
+  VIEW_W,
+  createCombatAges,
+  createTexture,
+  drawGlyph,
+  drawText,
+  measureText,
+  scanCombatAges,
+  type CombatAges,
+  type DamageFlashStyle,
+  type DegradationStyle,
+  type DrawTextOptions,
+  type Glyph,
+  type GlyphAtlas,
+  type MuzzleFlashStyle,
+  type RenderStyle,
+  type TextScaleOptions,
+  type Texture,
+  type Viewport,
+} from './engine';
+import { createSpriteTextures, createWallTextures } from '../assets/textures';
+import { createSpriteTable } from '../assets/sprites';
+import { createFontM8, createHudIcons } from '../assets/font';
+import { P } from './palette';
+import { TICKS_PER_SEC, TIMER, WEAPONS, type WeaponId } from '../sim/data/stats';
 import type { Snapshot } from '../sim/types';
 
-/** Внутреннее разрешение кадра (ADR-0001). */
-const VIEW_W = 320;
-const VIEW_H = 200;
+/**
+ * Стиль кадра — зона A «Рубеж» (DESIGN.md §2.5, §2.7): пол `g2`, потолок `g1`;
+ * dark-near 1.0 клетки, dark-far 18, dark-levels 16, side-shade 0.72.
+ *
+ * Объект стабильный и замороженный: движок сравнивает стиль с прошлым кадром
+ * по значениям и пересчитывает производные только при реальном изменении, а
+ * сборщик не аллоцирует на кадр (ADR-0004). Другая зона Рейда или класс
+ * оперативника — ещё один такой же объект, передаваемый пятым аргументом
+ * Raycaster.render(); в v1 стиль один на Рейд.
+ */
+const ZONE_RUBEZH_STYLE: RenderStyle = Object.freeze({
+  floor: P.G2,
+  ceiling: P.G1,
+  darkNear: 1,
+  darkFar: 18,
+  darkLevels: 16,
+  darkSideFactor: 0.72,
+});
 
-/** Размер клетки на экране: 16 клеток × 12 px = 192, центрируем в 320×200. */
-const CELL_PX = 12;
+/**
+ * Заглушка-ошибка (DESIGN.md §2.8, ADR-0004 п. 11): шахматка `pelena4` / `g8`,
+ * клетка 16×16 текселов, — для стен, дверей и спрайтов с незаданным id.
+ *
+ * Незаданный id обязан быть виден сразу и не имеет права замаскироваться под
+ * игру. Шахматка, а не сплошная заливка: узор — признак кроме цвета, и он
+ * переживает колормапы кадра. Пара токенов — та, которой нет на стенах ни в
+ * одной зоне: `pelena4` на стене — исключение именно для заглушки (§2.5).
+ * Сплошной `pelena3` не годится: в зоне C «Логово» это легальная стена, и
+ * ошибка растворится в логове, а в зонах A и B сымитирует «игрок глубоко».
+ *
+ * Для движка это обычная текстура без маски: она затемняется по дистанции
+ * вместе со всем кадром (ADR-0004 п. 11).
+ */
+function createMissingTexture(): Texture {
+  return createTexture(TEX_SIZE, TEX_SIZE, (x, y) => (((x >> 4) + (y >> 4)) & 1) === 0 ? P.PELENA4 : P.G8);
+}
+
+/** Шаг шума Деградации, мс: --noise-tick (DESIGN.md §5.1). */
+const NOISE_TICK_MS = 100;
+
+/** Запрос reduced motion (DESIGN.md §5.5): у Деградации полоса становится статичной. */
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
+
+/**
+ * Неприкосновенный прямоугольник §5.3 — центр вида с прицелом: x 48–271,
+ * y 24–127 (224×104 px). Общий для эффектов кадра: его не пишут ни Деградация,
+ * ни колормап «Урон». Статусбар неприкосновенен отдельно: эффекты пишут только
+ * внутри 3D-вида (VIEW_3D).
+ */
+const KEEP_OUT_CENTER: Readonly<Viewport> = Object.freeze({ x: 48, y: 24, width: 224, height: 104 });
+
+/**
+ * Стиль Деградации (DESIGN.md §5.3) — канонические числа и токены, которые
+ * движок сам не знает (ADR-0004). Заморожен: сборщик не аллоцирует на кадр.
+ *
+ * Шкала — четыре точки таблицы стадий §5.3; остаток — доля Таймера:
+ *  - «Шёпот», остаток < 25 % → 15 %: полоса 8 → 16 px, плотность 0 → 30 %.
+ *    На пороге плотность нуль: видимой полосы ещё нет, она нарастает;
+ *  - «Давление», 15 % → 7 %: полоса 16 → 28 px, плотность 30 → 60 %;
+ *  - «Необратимость», 7 % → 0: полоса 28 → 44 px, плотность 60 → 85 %.
+ * Пороги стадий — [К] Т-4 (TIMER): те же числа, что включает «Критично» в
+ * ячейке Таймера HUD, — сборщик читает их из данных баланса и сам не
+ * придумывает (ADR-0004 п. 13).
+ *
+ * Материал — только `g0`, `pelena1`, `pelena2`, доля точек 55 / 33 / 12 %;
+ * `pelena3` и `pelena4` в Деградации запрещены (§5.3). «Языки» — до +8 px.
+ * Неприкосновенный прямоугольник — KEEP_OUT_CENTER (§5.3).
+ *
+ * Сдвиг строки и сбой подписей стадий «Давление» и «Необратимость» в §5.3
+ * отмечены «после среза» — здесь их нет.
+ */
+const DEGRADATION_STYLE: DegradationStyle = Object.freeze({
+  material: Object.freeze([P.G0, P.PELENA1, P.PELENA2]),
+  materialShare: Object.freeze([0.55, 0.33, 0.12]),
+  stages: Object.freeze([
+    Object.freeze({ remain: TIMER.degradeStartPct / 100, bandPx: 8, density: 0 }),
+    Object.freeze({ remain: TIMER.degradePressurePct / 100, bandPx: 16, density: 0.3 }),
+    Object.freeze({ remain: TIMER.degradeIrreversiblePct / 100, bandPx: 28, density: 0.6 }),
+    Object.freeze({ remain: 0, bandPx: 44, density: 0.85 }),
+  ]),
+  tonguePx: 8,
+  keepOut: Object.freeze([KEEP_OUT_CENTER]),
+  noiseTick: Math.round((NOISE_TICK_MS * TICKS_PER_SEC) / 1000),
+});
+
+/** «Персей» в руках — то же значение weaponId, что в контракте снапшота (ADR-0004 п. 17). */
+const PERSEUS_WEAPON_ID = 'perseus';
+
+/** Индекс стиля вспышки: порох — стволы Арсенала. */
+const FLASH_POWDER = 0;
+/** Индекс стиля вспышки: «Персей» — плазма. */
+const FLASH_PLASMA = 1;
+
+/**
+ * Стили вспышки выстрела (DESIGN.md §2.8) — по одному на семейство стволов.
+ * Токены — канон: порох `g8` → `amber-hi` → `amber`, «Персей» `plasma3` →
+ * `plasma2` → `plasma1`. Три токена — три тика жизни (2–3 тика по решению
+ * среза): каждый тик вспышка остывает на токен, кромка гаснет первой.
+ *
+ * Размер — ПРЕДЛОЖЕНИЕ среза (DESIGN размер засветки не задаёт): оружие от
+ * первого лица ещё не рисуется (§4.9.5), поэтому вспышка стоит по центру низа
+ * вида, где будет дуло, и «лёгкая» — не шире ручного ствола (25 % вида).
+ * «Персей» громоздче (§4.9.4) — засветка шире и выше. Форма по Схеме
+ * («схема задаёт форму, не цвет») — вместе с оружием от первого лица.
+ */
+const MUZZLE_STYLES: readonly MuzzleFlashStyle[] = Object.freeze([
+  Object.freeze({ tokens: Object.freeze([P.G8, P.AMBER_HI, P.AMBER]), width: 56, height: 24 }),
+  Object.freeze({ tokens: Object.freeze([P.PLASMA3, P.PLASMA2, P.PLASMA1]), width: 72, height: 30 }),
+]);
+
+/**
+ * Ствол → индекс стиля вспышки, по событию playerShot (weaponId). Стволы
+ * Арсенала — из данных баланса (WEAPONS: ближнему бою вспышки нет — взмах
+ * клинка не вспыхивает); «Персей» — плазма. Незнакомый ствол вспышки не
+ * получает. Собирается один раз: на кадр — только выбор по ключу.
+ */
+function createShotFlashStyles(): ReadonlyMap<string, number> {
+  const styles = new Map<string, number>();
+  for (const id of Object.keys(WEAPONS) as WeaponId[]) {
+    if (WEAPONS[id].fireMode !== 'melee') styles.set(id, FLASH_POWDER);
+  }
+  styles.set(PERSEUS_WEAPON_ID, FLASH_PLASMA);
+  return styles;
+}
+
+const SHOT_FLASH_STYLES: ReadonlyMap<string, number> = createShotFlashStyles();
+
+/**
+ * Стиль колормапа «Урон» (DESIGN.md §2.8) — токены семейства «Урон» и числа
+ * среза. Заморожен: сборщик не аллоцирует на кадр.
+ *
+ * Кайма — багровый дизер от краёв 3D-вида, общая по всем краям: сторона
+ * попадания — индикатор направления урона HUD (§4.9.6), кромку вида (12 px)
+ * кайма оставляет ему. Материал — `pelena3` с искрой `pelena4` (75 / 25 %
+ * клеток Байера): ярко-багровый — живая опасность (§1.2), светлее полосы
+ * Деградации (`g0`–`pelena2`), чтобы отклик боя не читался как Пелена.
+ *
+ * Числа и вид — решение среза (SUMWOLF-79: кайма по краям, затухание 7–12
+ * тиков), на приёмку арт-директору по дампам: канон §2.8 задаёт «весь кадр,
+ * 2 кадра». Ширина 16 px, жизнь 9 тиков (150 мс), три ступени по 3 тика —
+ * уровень 100 → 67 → 33 %, затем гаснет.
+ */
+const DAMAGE_FLASH_STYLE: DamageFlashStyle = Object.freeze({
+  material: Object.freeze([P.PELENA3, P.PELENA4]),
+  materialShare: Object.freeze([0.75, 0.25]),
+  insetPx: 12,
+  bandPx: 16,
+  ticks: 9,
+  steps: 3,
+  keepOut: Object.freeze([KEEP_OUT_CENTER]),
+});
+
+/** Текст и глифы кадра — собранный шрифт «М-8», иконки HUD и операции движка. */
+export interface FrameText {
+  /** Атлас шрифта «М-8»: знаки по одному символу, метрики клетки 6×8. */
+  readonly atlas: GlyphAtlas;
+  /** Иконки HUD 8×8 по ключам `icon:<имя>` (src/assets/font.ts). */
+  readonly icons: ReadonlyMap<string, Glyph>;
+  /** Ширина строки в px кадра (measureText движка). */
+  measure(text: string, options?: TextScaleOptions): number;
+  /** Строка шрифтом «М-8»; возвращает ширину строки в px кадра. */
+  draw(frame: FrameBuffer, text: string, x: number, y: number, options: DrawTextOptions): number;
+  /** Один глиф — знак атласа или иконка HUD; true — хотя бы один пиксель попал в кадр. */
+  drawGlyph(frame: FrameBuffer, glyph: Glyph, x: number, y: number, options: DrawTextOptions): boolean;
+}
+
+function assembleFrameText(): FrameText {
+  const atlas = createFontM8();
+  const icons = createHudIcons();
+  return Object.freeze({
+    atlas,
+    icons,
+    measure: (text: string, options?: TextScaleOptions): number => measureText(atlas, text, options),
+    draw: (frame: FrameBuffer, text: string, x: number, y: number, options: DrawTextOptions): number =>
+      drawText(frame, atlas, text, x, y, options),
+    drawGlyph,
+  });
+}
+
+/**
+ * Текст кадра для сборщика HUD (SUMWOLF-8).
+ *
+ * Доступ к тексту — отдельно от интерфейса Renderer: тот знает только слот
+ * оверлея (FrameOverlay) и не знает ни шрифта, ни HUD. Сборщик HUD получает
+ * кадр движка (FrameBuffer) от рендера — в вызове оверлея — и рисует в него
+ * этими операциями; сам объект состояния не держит. Цвет — токен палитры, его
+ * задаёт вызывающий: у текста кадра нет ни своих токенов, ни затемнения по
+ * дистанции.
+ */
+export const frameText: FrameText = assembleFrameText();
 
 export class CanvasRenderer implements Renderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly image: ImageData;
-  private readonly buf: Uint8ClampedArray;
+  private readonly frame: FrameBuffer;
+  private readonly camera = new Camera();
+  private readonly world = new SnapshotWorld(createSpriteTable());
+  private readonly raycaster: Raycaster;
+  /**
+   * Деградация (DESIGN.md §5.3): полоса Пелены от краёв кадра — после оверлея.
+   * Пишет только внутри 3D-вида: тот же прямоугольник VIEW_3D, что у движка.
+   */
+  private readonly degradation: Degradation;
+  /** Колормап «Урон» (DESIGN.md §2.8): багровая кайма от краёв 3D-вида — после оверлея, до Деградации. */
+  private readonly damageFlash: DamageFlash;
+  /** Вспышка выстрела (DESIGN.md §2.8): засветка у низа 3D-вида — после колормапа, до Деградации. */
+  private readonly muzzleFlash: MuzzleFlash;
+  /** События боя текущего кадра — возраст свежих playerShot и playerHit; запись переиспользуется. */
+  private readonly combat: CombatAges = createCombatAges();
+  /** Оверлей кадра (Renderer.setOverlay): рисуется поверх 3D-вида до putImageData. */
+  private overlay: FrameOverlay | null = null;
+  /** Reduced motion — подписка на смену настройки; в node и без matchMedia её нет. */
+  private readonly motionQuery: MediaQueryList | null;
+  /** Обработчик подписки — одно замыкание на рендер: снять его в dispose(). */
+  private readonly onMotionChange = (event: MediaQueryListEvent): void => {
+    this.degradation.setReducedMotion(event.matches);
+  };
 
   constructor(canvas: HTMLCanvasElement) {
     canvas.width = VIEW_W;
@@ -29,67 +310,82 @@ export class CanvasRenderer implements Renderer {
     if (!ctx) throw new Error('Canvas 2D-контекст недоступен');
     this.ctx = ctx;
     this.image = ctx.createImageData(VIEW_W, VIEW_H);
-    this.buf = this.image.data;
+    this.frame = FrameBuffer.fromImageData(this.image);
+    this.raycaster = new Raycaster({
+      width: VIEW_W,
+      height: VIEW_H,
+      // 3D-вид — окно в кадре (ADR-0005): проекция остаётся от кадра, горизонт —
+      // середина вида; полосу статусбара под видом заливает оверлей.
+      viewport: VIEW_3D,
+      style: ZONE_RUBEZH_STYLE,
+      missingTexture: createMissingTexture(),
+      textures: createWallTextures(),
+      spriteTextures: createSpriteTextures(),
+    });
+    this.degradation = new Degradation({
+      width: VIEW_W,
+      height: VIEW_H,
+      viewport: VIEW_3D,
+      style: DEGRADATION_STYLE,
+    });
+    // Эффекты боя — тот же вид, что у движка и Деградации: пишут только внутри
+    // 3D-вида, статусбар остаётся за оверлеем (ADR-0005).
+    this.damageFlash = new DamageFlash({
+      width: VIEW_W,
+      height: VIEW_H,
+      viewport: VIEW_3D,
+      style: DAMAGE_FLASH_STYLE,
+    });
+    this.muzzleFlash = new MuzzleFlash({
+      width: VIEW_W,
+      height: VIEW_H,
+      viewport: VIEW_3D,
+      styles: MUZZLE_STYLES,
+    });
+    // Среда, не игра: настройка движения пользователя читается один раз и
+    // дальше приходит событием — на кадре нет ни запроса, ни аллокации.
+    this.motionQuery =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia(REDUCED_MOTION_QUERY)
+        : null;
+    this.degradation.setReducedMotion(this.motionQuery?.matches ?? false);
+    this.motionQuery?.addEventListener('change', this.onMotionChange);
+  }
+
+  /** Слот оверлея: null или не задан — кадр только с 3D-видом. */
+  setOverlay(overlay?: FrameOverlay | null): void {
+    this.overlay = overlay ?? null;
   }
 
   draw(snap: Snapshot): void {
-    this.fillRect(0, 0, VIEW_W, VIEW_H, PALETTE.floor);
-
-    const map = snap.map;
-    const offX = Math.trunc((VIEW_W - map.width * CELL_PX) / 2);
-    const offY = Math.trunc((VIEW_H - map.height * CELL_PX) / 2);
-
-    for (let cy = 0; cy < map.height; cy++) {
-      for (let cx = 0; cx < map.width; cx++) {
-        const px = offX + cx * CELL_PX;
-        const py = offY + cy * CELL_PX;
-        const cell = map.cells[cy * map.width + cx] ?? 0;
-        this.fillRect(px, py, CELL_PX, CELL_PX, cell !== 0 ? PALETTE.wall : PALETTE.floor);
-        this.fillRect(px, py, CELL_PX, 1, PALETTE.grid); // верхняя кромка клетки
-        this.fillRect(px, py, 1, CELL_PX, PALETTE.grid); // левая кромка клетки
-      }
+    this.world.setMap(snap.map);
+    this.world.setDoors(snap.doors);
+    this.camera.set(snap.player.x, snap.player.y, snap.player.angle);
+    // Сущности и снаряды («Шар» Персея) — один список спрайтов: общие сортировка
+    // по глубине и обрезка о стены (Snapshot.projectiles, ADR-0004 п. 18).
+    this.raycaster.render(this.frame, this.world, this.camera, this.world.sprites(snap.entities, snap.projectiles));
+    // 3D-вид → оверлей → эффекты кадра → putImageData. Слот читается один раз:
+    // смена оверлея изнутри оверлея действует со следующего кадра.
+    this.overlay?.(this.frame, snap);
+    // Эффекты боя — по окну журнала снапшота: возраст свежего попадания по
+    // оперативнику и свежего выстрела, в тиках. Без курсора seq: кадр — функция
+    // снапшота (engine/combat-events.ts). Сначала кайма «Урона», поверх —
+    // вспышка: у дула она важнее отклика попадания.
+    const combat = this.combat;
+    scanCombatAges(snap.events, snap.tick, SHOT_FLASH_STYLES, combat);
+    this.damageFlash.draw(this.frame, combat.hitAge);
+    this.muzzleFlash.draw(this.frame, combat.shotStyle, combat.shotAge);
+    // Деградация — только пока Рейд идёт: поле исхода появляется в снапшоте
+    // последнего тика Рейда, и тот кадр рисуется уже без неё (DESIGN.md §5.3).
+    // Эффекты боя на кадре исхода остаются: смертельный удар виден (§5.4).
+    if (snap.outcome === undefined) {
+      this.degradation.draw(this.frame, snap.timerRemainMs, snap.timerTotalMs, snap.tick);
     }
-
-    this.drawPlayer(offX, offY, snap);
     this.ctx.putImageData(this.image, 0, 0);
   }
 
-  /** Оперативник: квадрат-корпус + указатель взгляда. */
-  private drawPlayer(offX: number, offY: number, snap: Snapshot): void {
-    const p = snap.player;
-    const cx = offX + p.x * CELL_PX;
-    const cy = offY + p.y * CELL_PX;
-    this.fillRect(Math.round(cx) - 2, Math.round(cy) - 2, 5, 5, PALETTE.player);
-
-    const len = CELL_PX * 0.75;
-    for (let t = 3; t <= len; t += 0.5) {
-      const gx = Math.round(cx + Math.cos(p.angle) * t);
-      const gy = Math.round(cy + Math.sin(p.angle) * t);
-      this.fillRect(gx, gy, 1, 1, PALETTE.gaze);
-    }
+  /** Слушатель reduced motion снимается; WebGL-контекстов нет. */
+  dispose(): void {
+    this.motionQuery?.removeEventListener('change', this.onMotionChange);
   }
-
-  /** Прямоугольник в буфер кадра (без вызовов Canvas API — только пиксели). */
-  private fillRect(x: number, y: number, w: number, h: number, color: Color): void {
-    const r = (color >> 16) & 0xff;
-    const g = (color >> 8) & 0xff;
-    const b = color & 0xff;
-    const x0 = Math.max(0, x);
-    const y0 = Math.max(0, y);
-    const x1 = Math.min(VIEW_W, x + w);
-    const y1 = Math.min(VIEW_H, y + h);
-    for (let py = y0; py < y1; py++) {
-      let i = (py * VIEW_W + x0) * 4;
-      for (let px = x0; px < x1; px++) {
-        this.buf[i] = r;
-        this.buf[i + 1] = g;
-        this.buf[i + 2] = b;
-        this.buf[i + 3] = 255;
-        i += 4;
-      }
-    }
-  }
-
-  /** В Resources freeing нет нужды; интерфейс единый для будущих рендеров. */
-  dispose(): void {}
 }

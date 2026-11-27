@@ -1,0 +1,216 @@
+/**
+ * Спрайты — враги, предметы и снаряды: проекция через обратную матрицу камеры,
+ * сортировка по ГЛУБИНЕ (расстоянию до плоскости камеры; дальние раньше —
+ * ближние рисуются поверх), обрезка о z-буфер стен по столбцам, затемнение
+ * по дистанции.
+ *
+ * Сортировка именно по глубине, а не по прямой дистанции до камеры: спрайт,
+ * смещённый вбок, может быть дальше по прямой, но ближе по глубине — тогда
+ * именно он закрывает перекрытие на экране.
+ *
+ * Прозрачные тексели текстуры (пиксель 0) не рисуются.
+ *
+ * Светящийся тексел (fullbright, DESIGN.md §2.7, ADR-0004 п. 10) рисуется
+ * своим токеном — без затемнения по глубине. Флаг приходит маской
+ * Texture.fullbright; у текстуры без маски цикл прежний. Обрезка о стены по
+ * z-буферу действует и на светящийся тексел: глаз не светится сквозь стену.
+ *
+ * Без аллокаций в цикле (SUMWOLF-28). Правило: через границу вызова не проходит
+ * ни одно число вне Smi — V8 боксит такое в HeapNumber, если вызов не инлайнен
+ * (Maglev не инлайнит большие функции). Поэтому drawSprite получает номер
+ * спрайта, а его глубину и обратный определитель камеры читает сам из полей
+ * рендера; дистанция уходит в затемнение записью (factorAt), а не аргументом;
+ * тексел затемняется как int32 (shadeInt32) и так же пишется в буфер:
+ * непрозрачный пиксель в int32 — отрицательное число, это Smi.
+ */
+import type { Camera } from './camera';
+import { shadeInt32 } from './pixel';
+import type { Texture } from './texture';
+import type { FrameBuffer, Viewport } from './frame';
+import type { DistanceSample, DistanceShading } from './shading';
+
+/** Спрайт в мире: враг, предмет, снаряд, декор. */
+export interface EngineSprite {
+  /** Позиция центра в мире, клетки. */
+  readonly x: number;
+  readonly y: number;
+  /** id текстуры в таблице спрайтов. */
+  readonly texture: number;
+  /** Ширина в клетках (высота стены = 1). */
+  readonly width: number;
+  /** Высота в клетках. */
+  readonly height: number;
+  /** Вертикальный сдвиг центра, клетки: > 0 — вниз, 0 — центр на уровне глаз. */
+  readonly vMove: number;
+}
+
+/** Сдвиг vMove, при котором спрайт высотой height стоит на полу. */
+export function onFloor(height: number): number {
+  return (1 - height) / 2;
+}
+
+/** Спрайт ближе к камере не рисуется: вплотную к глазу кадр закрывает весь экран. */
+const MIN_DEPTH = 0.01;
+
+export class SpriteRenderer {
+  /** Фокус проекции, px на клетку (DESIGN.md §11.5): обе оси спрайта — от него. */
+  private readonly focal: number;
+  /** Прямоугольник кадра, в котором рисуются спрайты (ADR-0005). */
+  private readonly viewport: Viewport;
+  /** Строка уровня глаз, px кадра: середина вида (ADR-0005). */
+  private readonly horizon: number;
+  private readonly missing: Texture;
+  private order = new Int32Array(0);
+  /** Глубина спрайта — расстояние до плоскости камеры, ключ сортировки. */
+  private depth = new Float64Array(0);
+  /**
+   * Обратный определитель камеры текущего кадра. Лежит в поле, а не идёт
+   * аргументом в drawSprite: это double, на границе вызова он боксился бы.
+   */
+  private inverseDet = 0;
+  /** Дистанция текущего спрайта — для затемнения: запись, не аргумент (см. шапку). */
+  private readonly sample: DistanceSample = { dist: Number.NaN };
+  private textures: Texture[] = [];
+
+  constructor(focal: number, viewport: Viewport, missing: Texture) {
+    this.focal = focal;
+    this.viewport = viewport;
+    this.horizon = viewport.y + viewport.height / 2;
+    this.missing = missing;
+  }
+
+  /** Текстуры спрайтов по id; вместо отсутствующей — заглушка. */
+  setTextures(textures: readonly Texture[]): void {
+    this.textures = [...textures];
+  }
+
+  draw(
+    frame: FrameBuffer,
+    camera: Camera,
+    sprites: readonly EngineSprite[],
+    zBuffer: Float32Array,
+    shading: DistanceShading,
+  ): void {
+    const count = sprites.length;
+    this.reserve(count);
+    const order = this.order;
+    const depth = this.depth;
+
+    // Обратная матрица камеры [[planeX, dirX], [planeY, dirY]]: глубина —
+    // расстояние до плоскости камеры, вычисляется тем же произведением,
+    // что и при отрисовке.
+    const invDet = 1 / (camera.planeX * camera.dirY - camera.dirX * camera.planeY);
+    this.inverseDet = invDet;
+    for (let i = 0; i < count; i++) {
+      const s = sprites[i]!;
+      depth[i] = (-camera.planeY * (s.x - camera.x) + camera.planeX * (s.y - camera.y)) * invDet;
+      order[i] = i;
+    }
+    // Сортировка по убыванию глубины. Спрайтов мало — сортировка вставками
+    // на переиспользуемом массиве, без аллокаций.
+    for (let i = 1; i < count; i++) {
+      const current = order[i]!;
+      const currentDepth = depth[current]!;
+      let j = i - 1;
+      while (j >= 0 && depth[order[j]!]! < currentDepth) {
+        order[j + 1] = order[j]!;
+        j--;
+      }
+      order[j + 1] = current;
+    }
+
+    for (let k = 0; k < count; k++) {
+      const index = order[k]!;
+      this.drawSprite(frame, camera, sprites[index]!, index, zBuffer, shading);
+    }
+  }
+
+  private reserve(count: number): void {
+    if (count <= this.order.length) return;
+    const capacity = Math.max(count, this.order.length * 2);
+    this.order = new Int32Array(capacity);
+    this.depth = new Float64Array(capacity);
+  }
+
+  /**
+   * Один спрайт. Кроме объектов приходит только номер в списке: глубина
+   * берётся из depth по нему, определитель камеры — из поля (см. шапку).
+   */
+  private drawSprite(
+    frame: FrameBuffer,
+    camera: Camera,
+    sprite: EngineSprite,
+    index: number,
+    zBuffer: Float32Array,
+    shading: DistanceShading,
+  ): void {
+    const depth = this.depth[index]!;
+    const invDet = this.inverseDet;
+    if (!(depth >= MIN_DEPTH)) return; // за спиной, вплотную или NaN
+    // Боковое смещение в системе камеры.
+    const sx = sprite.x - camera.x;
+    const sy = sprite.y - camera.y;
+    const lateral = (camera.dirY * sx - camera.dirX * sy) * invDet;
+
+    const buf = frame.pixels;
+    const width = frame.width;
+    // Текстура по id; негодный id (нецелое, строка) и отсутствующий слот — заглушка-ошибка.
+    const id = sprite.texture;
+    const texture = Number.isInteger(id) ? (this.textures[id] ?? this.missing) : this.missing;
+    const texW = texture.width;
+    const texH = texture.height;
+    const texels = texture.pixels;
+
+    // Обе оси — от одного фокуса (изотропия, ADR-0005 п. 4): спрайт width × height
+    // клеток занимает на экране width × height квадратов клетки, без поправки на
+    // пропорции кадра.
+    const hpx = (this.focal * sprite.height) / depth;
+    const wpx = (this.focal * sprite.width) / depth;
+    // Центр по горизонтали: lateral / depth = cameraX столбца.
+    const left = ((lateral / depth + 1) * width) / 2 - 0.5 - wpx / 2;
+    // Уровень глаз — середина ВИДА; сдвиг vMove — в тех же клетках, что и высота.
+    const top = this.horizon + (sprite.vMove * this.focal) / depth - hpx / 2;
+
+    // Обрезка краями вида — наравне с краями кадра.
+    const x0 = Math.max(this.viewport.x, Math.ceil(left));
+    const x1 = Math.min(this.viewport.x + this.viewport.width, Math.ceil(left + wpx));
+    const y0 = Math.max(this.viewport.y, Math.ceil(top));
+    const y1 = Math.min(this.viewport.y + this.viewport.height, Math.ceil(top + hpx));
+    if (x0 >= x1 || y0 >= y1) return;
+
+    const stepX = texW / wpx;
+    const stepY = texH / hpx;
+    this.sample.dist = depth;
+    const factor = shading.factorAt(this.sample);
+    // Маска светящихся текселов есть только у текстур, где их пометил художник
+    // (глаза кукол); «маски нет» решено на текстуру, в цикле проверки нет.
+    const bright = texture.fullbright;
+
+    for (let x = x0; x < x1; x++) {
+      if (depth >= (zBuffer[x] ?? 0)) continue; // столбец закрыт стеной ближе
+      const texX = Math.min(texW - 1, ((x + 0.5 - left) * stepX) | 0);
+      let texY = (y0 + 0.5 - top) * stepY;
+      let offset = y0 * width + x;
+      if (bright === undefined) {
+        for (let y = y0; y < y1; y++) {
+          // Тексел — как int32 (| 0): остаётся Smi, на границе вызова не боксится;
+          // 0 — прозрачный и в этом виде.
+          const texel = (texels[Math.min(texH - 1, texY | 0) * texW + texX] ?? 0) | 0;
+          if (texel !== 0) buf[offset] = shadeInt32(texel, factor);
+          texY += stepY;
+          offset += width;
+        }
+      } else {
+        for (let y = y0; y < y1; y++) {
+          const index = Math.min(texH - 1, texY | 0) * texW + texX;
+          const texel = (texels[index] ?? 0) | 0;
+          // Прозрачность — первой и сильнее флага; светящийся тексел — своим
+          // токеном, без затемнения по глубине; прочие — как прежде.
+          if (texel !== 0) buf[offset] = bright[index] !== 0 ? texel : shadeInt32(texel, factor);
+          texY += stepY;
+          offset += width;
+        }
+      }
+    }
+  }
+}

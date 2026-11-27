@@ -1,0 +1,463 @@
+/**
+ * Карта Рейда вертикального среза — «Узел МИСП 7-Б» [game] (SUMWOLF-9).
+ *
+ * Авторская сетка 32×32 (SPEC «Карта среза»). Композиция:
+ *  - периметр-«рубеж» — бетонная кладка МИСП (WALL_STONE): кольцевой коридор
+ *    дозора вокруг всей карты и Тамбур входа;
+ *  - крыло 1 «Казармы рейдеров» (северо-запад, бетон) — пропуск яруса 1;
+ *  - крыло 2 «Склад фракционного оружия» (северо-восток, металлические
+ *    панели WALL_METAL) — пропуск яруса 2 и складская камера (секрет 2);
+ *  - крыло 3 «Логово Кукловода» (юго-восток, бетон) — цель Рейда: Кукловод
+ *    с куклами; камера в логове — секрет 1 (медкит + патроны, за ярусом 2);
+ *  - «Техническая зона» (юго-запад, бетон с металлической камерой) — запасы;
+ *  - Точка входа (спавн сцены) и Точка эвакуации (поле evacPos) — в Тамбуре,
+ *    у входа (GLOSSARY).
+ *
+ * Маршрут: вход → казармы (пропуск 1) → склад (дверь яруса 1) → логово
+ * (дверь яруса 2) → назад в Тамбур к эвакуации. Кольцевой коридор и
+ * перекрёсток коридоров дают обходные пути — Рейд не проходится «по прямой».
+ *
+ * Секреты (SUMWOLF-9): стены-обманки не моделируются — движок не умеет
+ * push-walls, поэтому секрет — запертая ветка с грузом за ней:
+ *  - секрет 2 «Складская камера»: за дверью яруса 1 — ствол «Сулейман» на
+ *    месте зарезервированного ящика (26,5; 4,5) и патроны (SUMWOLF-67/5);
+ *  - секрет 1 «Камера в логове»: за дверью яруса 2 — медкит + патроны; камера
+ *    замкнута стеной и с севера (SUMWOLF-42) — вход только через дверь (20,27).
+ *
+ * Состав Рейда — 30 по [К]-балансу (docs/balance-slice-v1.md §2.1/§7.2,
+ * SUMWOLF-11): 10 рейдеров (казармы + техзона), 6 солдат (склад), 13 кукол
+ * (11 в логове волнами §6.3 + 2 Страхующие куклы), Кукловод. Волны кукол —
+ * тегами `wave` в спавнах (ante-room/wave-1/wave-2/wave-3), Страхующие куклы —
+ * `insurance: true`. Страхующие куклы — вне логова, в металлической камере
+ * техзоны: истребление всех кукол требует выхода за пределы логова
+ * (канон ст. 1703, решение О-1).
+ *
+ * ДАННЫЕ, БЕЗ ЛОГИКИ (правила src/sim/data): только структуры и ссылки.
+ * Проверки геометрии (замки, косяки, свободные спавны) — валидация данных
+ * при сборке карты, без побочных эффектов. Состояние дверей (state/openness)
+ * даёт sim; здесь — статичная часть DoorSnapshot.
+ *
+ * Контракт EnemySpawn (entities.ts) заполнен фактами (SUMWOLF-42): у каждой
+ * куклы — РОВНО ОДНО из двух: тег волны `wave` (id из PUPPET_WAVES,
+ * data/stats.ts) или `insurance: true`. Предметы подбора несут `itemId`/
+ * `passTier` — литералы из PICKUPS ([К], stats.ts, без импорта: владелец
+ * game-designer). Ключи item:entry/pass/pass-2 есть в словаре спрайтов
+ * (SUMWOLF-26/34); Точка эвакуации в спавнах не записана — позиция задаётся
+ * полем evacPos, сущность Точки ставит sim (ADR-0004 п. 14, SUMWOLF-69).
+ */
+import { DOOR_TEXTURE, WALL_METAL, WALL_STONE } from '../../assets/texture-ids';
+import type { DoorAxis, MapSnapshot } from '../types';
+import type { EntitySpawn } from '../entities';
+
+/** Размер сетки Рейда, клеток. */
+export const RAID_MAP_W = 32;
+export const RAID_MAP_H = 32;
+
+/** Статичная часть двери в данных Рейда: состояние и openness даёт sim. */
+export interface RaidDoorDef {
+  /** Ячейка двери; в cells она — 0, идентичность двери — эта ячейка. */
+  readonly x: number;
+  readonly y: number;
+  readonly axis: DoorAxis;
+  /** id текстуры полотна из src/assets/texture-ids.ts. */
+  readonly texture: number;
+  /** Ярус ключа-пропуска МИСП: 0 — не заперта, n ≥ 1 — нужен пропуск яруса n. */
+  readonly lockTier: number;
+}
+
+/** Прямоугольная зона Рейда в клетках. */
+export interface RaidArea {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+/**
+ * Секрет Рейда — зона, попадание в которую засчитывается. Слой данных для
+ * «секреты: найдено и всего» (Snapshot — через architect, SUMWOLF-9).
+ */
+export interface RaidSecret {
+  readonly id: string;
+  /** Название для сообщений UI [game]. */
+  readonly name: string;
+  readonly area: RaidArea;
+}
+
+/** Точка входа оперативника МИСП: позиция и направление взгляда. */
+export interface RaidPlayerSpawn {
+  readonly x: number;
+  readonly y: number;
+  readonly angle: number;
+}
+
+/** Позиция Точки эвакуации в данных Рейда: центр в клетках (ADR-0004 п. 14). */
+export interface EvacPos {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** Карта Рейда целиком: сетка + двери + спавны + пропуска + секреты. */
+export interface RaidMapData {
+  readonly map: MapSnapshot;
+  readonly doors: readonly RaidDoorDef[];
+  readonly spawns: readonly EntitySpawn[];
+  readonly playerSpawn: RaidPlayerSpawn;
+  /**
+   * Позиция Точки эвакуации, центр клетки Тамбура у входа (GLOSSARY).
+   * Обязательное поле (ADR-0004 п. 14; контракт — state.ts placeEvacPoint):
+   * сущность Точки ставит sim, записи сцены Точки в spawns нет. Ключ сущности
+   * (открытая/закрытая Точка) называет Этап Рейда и данным не принадлежит.
+   */
+  readonly evacPos: EvacPos;
+  /**
+   * Словарь пропусков Рейда по ярусам: ярус замка → id ключа-пропуска МИСП
+   * (он же canonical-ключ спрайта предмета). Ярусы — та же единица, что
+   * DoorSnapshot.lockTier и PlayerSnapshot.passTiers.
+   */
+  readonly passTiers: Readonly<Record<number, string>>;
+  readonly secrets: readonly RaidSecret[];
+}
+
+/**
+ * Легенда шаблона: знак → значение ячейки (id текстуры из texture-ids, 0 —
+ * пусто). Знаки дверей 'd' (открытая), '1' и '2' (замки ярусов 1 и 2) стоят
+ * в пустых ячейках и сверяются со списком DOORS — расхождение данных
+ * не замалчивается.
+ */
+const LEGEND: Readonly<Record<string, number>> = {
+  '#': WALL_STONE,
+  M: WALL_METAL,
+  '.': 0,
+  d: 0,
+  '1': 0,
+  '2': 0,
+};
+
+/** Знаки дверей в шаблоне: ячейка пустая, дверь описана в DOORS. */
+const DOOR_SIGNS = 'd12';
+
+/**
+ * Послеровая разметка 32×32: слева направо — столбцы (x), сверху вниз —
+ * строки (y). Каждая строка — ровно 32 знака; ошибки данных роняют загрузку
+ * модуля (ADR-0004), а не подменяются.
+ */
+const ROWS: readonly string[] = [
+  '################################',
+  '#..............................#',
+  '#.#######.....#.##############.#',
+  '#.#######.....#.M......M.....M.#',
+  '#.#######.....#.M......M.....M.#',
+  '#.#######d#####.M......M.....M.#',
+  '#.#...........#.M......MMdMMMM.#',
+  '#.#..##.......#.M..MM........M.#',
+  '#.#...........#.1............M.#',
+  '#.#...........#.M............M.#',
+  '#.#...........#.M........MM..M.#',
+  '#.#..##.......#.M........MM..M.#',
+  '#.#...........#.M............M.#',
+  '#.#...........#.M............M.#',
+  '#.#############.MMMMMMMMMMMMMM.#',
+  '#..............................#',
+  '#.###d#########.##############.#',
+  '#.#...........#.#............#.#',
+  '#.#...........#.#............#.#',
+  '#.#..MM.MMM...#.#............#.#',
+  '#.#..M....M...#.######..######.#',
+  '#.#..M....M...#.#............#.#',
+  '#.#..M....M...#.2..#.......#.#.#',
+  '#.#..MMMMMM...#.#............#.#',
+  '#.#...........#.####.........#.#',
+  '#.#...........#.#...#........#.#',
+  '#.#...........#.#..##......#.#.#',
+  '#.#...........#.#...d........#.#',
+  '#.#...........#.#...#........#.#',
+  '#.############################.#',
+  '#..............................#',
+  '################################',
+];
+
+/**
+ * Двери Рейда: 6 штук, 2 запертые. Замки на магистрали вход → логово:
+ * склад закрывается пропуском яруса 1 (лежит в казармах), логово — ярусом 2
+ * (лежит на складе). Секретные ветки — за теми же замками. Техническая зона
+ * и её металлическая камера с двумя Страхующими куклами — без замков.
+ */
+const DOORS: readonly RaidDoorDef[] = [
+  // Тамбур входа → казармы рейдеров.
+  { x: 9, y: 5, axis: 'y', texture: DOOR_TEXTURE, lockTier: 0 },
+  // Коридор дозора → складская камера (секрет 2, за замком яруса 1 всего крыла).
+  { x: 25, y: 6, axis: 'y', texture: DOOR_TEXTURE, lockTier: 0 },
+  // Техническая зона, из перекрёстка коридоров.
+  { x: 5, y: 16, axis: 'y', texture: DOOR_TEXTURE, lockTier: 0 },
+  // Камера в логове (секрет 1): единственный вход — с востока, с севера
+  // камера замкнута стеной (SUMWOLF-42); сама ветка — за замком яруса 2.
+  { x: 20, y: 27, axis: 'x', texture: DOOR_TEXTURE, lockTier: 0 },
+  // Перекрёсток → склад фракционного оружия. Замок яруса 1.
+  { x: 16, y: 8, axis: 'x', texture: DOOR_TEXTURE, lockTier: 1 },
+  // Перекрёсток → логово Кукловода. Замок яруса 2.
+  { x: 16, y: 22, axis: 'x', texture: DOOR_TEXTURE, lockTier: 2 },
+];
+
+/**
+ * Словарь пропусков по ярусам: ярус замка → id ключа-пропуска МИСП
+ * (canonical-ключ спрайта, оба ключа есть в словаре src/assets/sprites.ts).
+ */
+const PASS_TIERS: Readonly<Record<number, string>> = {
+  1: 'item:pass',
+  2: 'item:pass-2',
+};
+
+/** Точка входа оперативника МИСП — Тамбур, лицом на юг, в глубину Рейда. */
+const PLAYER_SPAWN: RaidPlayerSpawn = { x: 11.5, y: 3.5, angle: Math.PI / 2 };
+
+/**
+ * Точка эвакуации — клетка Тамбура (12,3), где раньше стояла запись сцены
+ * item:evac (SUMWOLF-69, контракт ADR-0004 п. 14). Проход: та же полоса коридора,
+ * что у Точки входа (10,5; 3,5) и спавна оперативника (11,5; 3,5), замков и дверей
+ * рядом нет — эвакуация достижима от входа одной клеткой (BFS: 1 кл).
+ */
+const EVAC_POS: EvacPos = { x: 12.5, y: 3.5 };
+
+/**
+ * Спавны сущностей: 30 врагов по [К]-балансу (§7.2) — 10 рейдеров (казармы 7,
+ * техзона 3), 6 солдат (склад), 13 кукол (11 в логове волнами §6.3 тегами
+ * `wave`, 2 Страхующие куклы `insurance: true` — вне логова, О-1) и Кукловод;
+ * Точка входа, пропуска и груз (8 аптечек, 10 ящиков патронов, 5 стволов).
+ * Точка
+ * эвакуации записью спавна НЕ задаётся — только полем evacPos (см. EVAC_POS).
+ * Позиции — центры клеток (целое + 0.5); ячейка обязана быть пустой,
+ * это проверяет createRaidMap, а в sim — spawnEntities.
+ *
+ * У каждой куклы — РОВНО ОДНО из двух: `wave` (id из PUPPET_WAVES,
+ * data/stats.ts) или `insurance: true` (контракт EnemySpawn); иное sim
+ * не принимает. Тег волны — не просто группировка: sim валидирует id по
+ * PUPPET_WAVES (entities.ts) и активирует волны по ним (boss.ts) — свои
+ * имена в данных заводить нельзя.
+ *
+ * itemId/passTier предметов — литеральные ключи PICKUPS ([К], data/stats.ts:
+ * medkit +25 HP, ammoCrate пополняет имеющиеся типы патронов в пределах капа,
+ * pass — ключ замка DOORS соответствующего яруса). Значения сверены с [К];
+ * импортировать stats.ts в data нельзя — владелец game-designer. У Точки
+ * входа полезной нагрузки нет — itemId не заводится.
+ *
+ * Стволы на полу (SUMWOLF-67/5, раскладка [К] §7.2): itemId = id ствола из
+ * WEAPONS (data/stats.ts, владелец game-designer — литерал, без импорта),
+ * spriteKey — canonical-ключ из createSpriteTable (src/assets/sprites.ts).
+ * Места: «Шквал» (3,5; 8,5) казармы; «Персиваль» (17,5; 9,5) вход склада;
+ * «Марсельеза» (22,5; 11,5) склад; «Птица Рух» (7,5; 21,5) камера техзоны;
+ * «Сулейман» (26,5; 4,5) складская камера (секрет 2) — ствол ЗАМЕНИЛ
+ * зарезервированный там ящик (требование Э-8: item на этой клетке сохранён).
+ */
+const SPAWNS: readonly EntitySpawn[] = [
+  // Казармы рейдеров: 7 рейдеров (крыло на 2 минуты, 1 враг на 17 с).
+  { kind: 'raider', x: 4.5, y: 7.5, angle: -Math.PI / 2 },
+  { kind: 'raider', x: 11.5, y: 9.5 },
+  { kind: 'raider', x: 6.5, y: 12.5, angle: Math.PI },
+  { kind: 'raider', x: 8.5, y: 13.5, angle: -Math.PI / 2 },
+  { kind: 'raider', x: 12.5, y: 7.5, angle: Math.PI },
+  { kind: 'raider', x: 3.5, y: 10.5 },
+  { kind: 'raider', x: 10.5, y: 12.5, angle: -Math.PI / 2 },
+
+  // Склад фракционного оружия: 6 солдат фракций.
+  { kind: 'soldier', x: 19.5, y: 4.5 },
+  { kind: 'soldier', x: 26.5, y: 8.5, angle: Math.PI },
+  { kind: 'soldier', x: 21.5, y: 11.5, angle: Math.PI },
+  { kind: 'soldier', x: 24.5, y: 10.5, angle: Math.PI },
+  { kind: 'soldier', x: 25.5, y: 12.5, angle: Math.PI },
+  { kind: 'soldier', x: 25.5, y: 3.5, angle: Math.PI / 2 }, // в складской камере (секрет 2)
+
+  // Логово Кукловода: волна ante-room — 3 куклы в комнате СЕВЕРЕ зала
+  // (активация — кукла волны видит оперативника, boss.ts / §6.3). Имя волны
+  // («предбанник» = комната ДО зала) с планировкой расходится: от двери логова
+  // (16,22) до зала 9 кл, а до этой комнаты 11 кл — через единственный проход
+  // (22,20)–(23,20), то есть по маршруту она ЗА залом (SUMWOLF-68). Тег волны —
+  // контракт PUPPET_WAVES (sim валидирует и активирует по нему), своё имя
+  // content завести не может: решение за game-designer (SUMWOLF-68).
+  { kind: 'puppet', x: 20.5, y: 18.5, wave: 'ante-room' },
+  { kind: 'puppet', x: 25.5, y: 18.5, wave: 'ante-room' },
+  { kind: 'puppet', x: 19.5, y: 17.5, wave: 'ante-room' },
+  // Зал: волна wave-1 — 3 куклы (вход в зал или первый урон Кукловоду).
+  { kind: 'puppet', x: 26.5, y: 23.5, wave: 'wave-1' },
+  { kind: 'puppet', x: 25.5, y: 21.5, wave: 'wave-1' },
+  { kind: 'puppet', x: 27.5, y: 25.5, wave: 'wave-1' },
+  // Зал: волна wave-2 — 3 куклы (в волне wave-1 не более 1 живой).
+  { kind: 'puppet', x: 21.5, y: 25.5, wave: 'wave-2' },
+  { kind: 'puppet', x: 27.5, y: 21.5, wave: 'wave-2' },
+  { kind: 'puppet', x: 24.5, y: 27.5, wave: 'wave-2' },
+  // Зал: волна wave-3 — 2 куклы (HP Кукловода не выше 50 %).
+  { kind: 'puppet', x: 19.5, y: 23.5, wave: 'wave-3' },
+  { kind: 'puppet', x: 27.5, y: 27.5, wave: 'wave-3' },
+  { kind: 'puppeteer', x: 23.5, y: 25.5, angle: -Math.PI / 2 },
+
+  // Техническая зона: 3 рейдера на запасах и 2 Страхующие куклы (О-1):
+  // вне логова, за пределами боя — держат Кукловода живым, пока не найдены.
+  { kind: 'raider', x: 4.5, y: 18.5 },
+  { kind: 'raider', x: 11.5, y: 26.5, angle: Math.PI },
+  { kind: 'raider', x: 9.5, y: 24.5 },
+  { kind: 'puppet', x: 6.5, y: 22.5, insurance: true }, // Страхующая кукла, металлическая камера
+  { kind: 'puppet', x: 8.5, y: 22.5, insurance: true }, // Страхующая кукла, металлическая камера
+
+  // Точка входа — Тамбур, у входа (сцена, без itemId). Точка эвакуации в
+  // спавнах не записана: позиция — полем evacPos, сущность ставит sim
+  // (state.ts placeEvacPoint), ключ сущности называет Этап Рейда.
+  { kind: 'item', x: 10.5, y: 3.5, spriteKey: 'item:entry' },
+  // Ключи-пропуска МИСП: itemId 'pass' + passTier яруса замков DOORS.
+  { kind: 'item', x: 12.5, y: 12.5, spriteKey: 'item:pass', itemId: 'pass', passTier: 1 },
+  { kind: 'item', x: 27.5, y: 12.5, spriteKey: 'item:pass-2', itemId: 'pass', passTier: 2 },
+
+  // Стволы на полу (SUMWOLF-67/5): itemId = id из WEAPONS, места по [К] §7.2.
+  { kind: 'item', x: 3.5, y: 8.5, spriteKey: 'item:shkval', itemId: 'shkval' }, // «Шквал», казармы
+  { kind: 'item', x: 17.5, y: 9.5, spriteKey: 'item:persival', itemId: 'persival' }, // «Персиваль», вход склада
+  { kind: 'item', x: 22.5, y: 11.5, spriteKey: 'item:marseleza', itemId: 'marseleza' }, // «Марсельеза», склад
+  { kind: 'item', x: 7.5, y: 21.5, spriteKey: 'item:rukh', itemId: 'rukh' }, // «Птица Рух», камера техзоны
+  { kind: 'item', x: 26.5, y: 4.5, spriteKey: 'item:suleiman', itemId: 'suleiman' }, // «Сулейман», секрет 2 — место ящика (Э-8)
+
+  // Казармы: аптечка 1, ящики 2.
+  { kind: 'item', x: 3.5, y: 6.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 4.5, y: 12.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  { kind: 'item', x: 5.5, y: 13.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  // Склад: аптечки 3, ящики 4.
+  { kind: 'item', x: 21.5, y: 4.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 24.5, y: 12.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 27.5, y: 11.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 17.5, y: 5.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  { kind: 'item', x: 18.5, y: 12.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  { kind: 'item', x: 22.5, y: 9.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  // Складская камера (секрет 2): ящик (ствол «Сулейман» выше — на месте
+  // прежнего ящика, баланс §7.2).
+  { kind: 'item', x: 24.5, y: 4.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  // Техническая зона: аптечки 2, ящики 2.
+  { kind: 'item', x: 11.5, y: 19.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  { kind: 'item', x: 4.5, y: 26.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 6.5, y: 21.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  { kind: 'item', x: 9.5, y: 20.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  // Логово: аптечки 2, ящики 2 (Предбанник и камера в логове — секрет 1).
+  { kind: 'item', x: 26.5, y: 18.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  { kind: 'item', x: 27.5, y: 18.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 18.5, y: 26.5, spriteKey: 'item:medkit', itemId: 'medkit' },
+  { kind: 'item', x: 18.5, y: 27.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+];
+
+/** Секреты Рейда: зона + название. Всего — 2 (SPEC). */
+const SECRETS: readonly RaidSecret[] = [
+  { id: 'depot-cache', name: 'Складская камера', area: { x: 24, y: 3, w: 5, h: 3 } },
+  { id: 'lair-cache', name: 'Камера в логове', area: { x: 17, y: 25, w: 3, h: 4 } },
+];
+
+/**
+ * Шаблон → ячейки, построчно. Ошибка в данных не подменяется (ADR-0004): знак
+ * вне легенды или строка не той длины — исключение при сборке карты.
+ */
+function decodeTemplate(rows: readonly string[], width: number, height: number): number[] {
+  if (rows.length !== height) {
+    throw new Error(`Шаблон карты: строк ${rows.length}, ожидалось ${height}`);
+  }
+  const cells: number[] = [];
+  for (const row of rows) {
+    if (row.length !== width) {
+      throw new Error(`Шаблон карты: в строке «${row}» ячеек ${row.length}, ожидалось ${width}`);
+    }
+    for (const sign of row) {
+      const id = LEGEND[sign];
+      if (id === undefined) throw new Error(`Шаблон карты: знак «${sign}» не описан в легенде`);
+      cells.push(id);
+    }
+  }
+  return cells;
+}
+
+function cellAt(cells: readonly number[], width: number, height: number, x: number, y: number): number {
+  if (x < 0 || y < 0 || x >= width || y >= height) return 1;
+  return cells[y * width + x] ?? 1;
+}
+
+/**
+ * Валидация данных карты: список DOORS обязан совпадать со знаками дверей в
+ * шаблоне, косяки двери — стены, створы — пустые проходы, спавны — на пустых
+ * клетках, Точка эвакуации — на пустой не-дверной клетке. Тихо «починить»
+ * данные нельзя: ошибка планировки Рейда роняет сборку карты, а не ломает
+ * прохождение.
+ */
+function validateRaidData(
+  rows: readonly string[],
+  cells: readonly number[],
+  doors: readonly RaidDoorDef[],
+  spawns: readonly EntitySpawn[],
+  evac: EvacPos,
+): void {
+  const doorCells = new Set<string>();
+  const signCells = new Set<string>();
+  let y = 0;
+  for (const row of rows) {
+    for (let x = 0; x < row.length; x++) {
+      const sign = row[x];
+      if (sign !== undefined && DOOR_SIGNS.includes(sign)) signCells.add(`${x},${y}`);
+    }
+    y++;
+  }
+  for (const door of doors) {
+    const key = `${door.x},${door.y}`;
+    if (cellAt(cells, RAID_MAP_W, RAID_MAP_H, door.x, door.y) !== 0) {
+      throw new Error(`Дверь (${key}) стоит в стене: ячейка должна быть пустой`);
+    }
+    // Косяки — стены вдоль линии двери, створы — пустые проходы по оси хода.
+    const [dx, dy] = door.axis === 'x' ? [0, 1] : [1, 0];
+    const jambA = cellAt(cells, RAID_MAP_W, RAID_MAP_H, door.x - dx, door.y - dy);
+    const jambB = cellAt(cells, RAID_MAP_W, RAID_MAP_H, door.x + dx, door.y + dy);
+    if (jambA === 0 || jambB === 0) {
+      throw new Error(`Дверь (${key}): косяк должен быть стеной, найдено пусто`);
+    }
+    const flankA = cellAt(cells, RAID_MAP_W, RAID_MAP_H, door.x - dy, door.y - dx);
+    const flankB = cellAt(cells, RAID_MAP_W, RAID_MAP_H, door.x + dy, door.y + dx);
+    if (flankA !== 0 || flankB !== 0) {
+      throw new Error(`Дверь (${key}): створ должен быть проходом, найдена стена`);
+    }
+    if (door.lockTier !== 0 && PASS_TIERS[door.lockTier] === undefined) {
+      throw new Error(`Дверь (${key}): замок яруса ${door.lockTier} без пропуска в словаре PASS_TIERS`);
+    }
+    doorCells.add(key);
+  }
+  for (const key of signCells) {
+    if (!doorCells.has(key)) throw new Error(`Знак двери (${key}) в шаблоне не описан в DOORS`);
+  }
+  for (const key of doorCells) {
+    if (!signCells.has(key)) throw new Error(`Дверь (${key}) из DOORS не помечена в шаблоне`);
+  }
+  for (const spawn of spawns) {
+    const cx = Math.floor(spawn.x);
+    const cy = Math.floor(spawn.y);
+    if (cellAt(cells, RAID_MAP_W, RAID_MAP_H, cx, cy) !== 0) {
+      throw new Error(`Спавн «${spawn.kind}» в стене (${spawn.x}, ${spawn.y})`);
+    }
+  }
+  // Точка эвакуации: клетка — проход, не ячейка двери (полную проверку тел sim
+  // делает в placeEvacPoint; здесь — статичная геометрия данных).
+  const ex = Math.floor(evac.x);
+  const ey = Math.floor(evac.y);
+  if (cellAt(cells, RAID_MAP_W, RAID_MAP_H, ex, ey) !== 0) {
+    throw new Error(`Точка эвакуации evacPos (${evac.x}, ${evac.y}) в стене: ячейка должна быть пустой`);
+  }
+  if (doorCells.has(`${ex},${ey}`)) {
+    throw new Error(`Точка эвакуации evacPos (${evac.x}, ${evac.y}) в ячейке двери (${ex},${ey})`);
+  }
+}
+
+/**
+ * Собрать карту Рейда среза: сетка, двери, спавны, пропуска, секреты и Точка
+ * эвакуации (evacPos). Чистая функция без состояния — sim вызывает один раз
+ * при старте Рейда.
+ */
+export function createRaidMap(): RaidMapData {
+  const cells = decodeTemplate(ROWS, RAID_MAP_W, RAID_MAP_H);
+  validateRaidData(ROWS, cells, DOORS, SPAWNS, EVAC_POS);
+  return {
+    map: { width: RAID_MAP_W, height: RAID_MAP_H, cells },
+    doors: DOORS,
+    spawns: SPAWNS,
+    playerSpawn: PLAYER_SPAWN,
+    evacPos: EVAC_POS,
+    passTiers: PASS_TIERS,
+    secrets: SECRETS,
+  };
+}

@@ -1,0 +1,316 @@
+// SUMWOLF-79: вспышка выстрела и колормап «Урон» — настоящая цепочка
+// Sim → CanvasRenderer.draw (движок → HUD → эффекты кадра).
+//   npm run test:fx (tests/render/fx/fx.mjs) — проверки + дампы PNG в tmp/fx-smoke
+//
+// Метод: «кадр без эффекта» — тот же снапшот тем же рендером (HUD и его состояние
+// те же), но эффекты боя подменены пустышкой (белый ящик, как смоук wiring).
+// Журнал не трогается: у пустого журнала HUD рисует другое (индикатор направления,
+// мигание цели), и различие относилось бы к HUD, а не к эффекту.
+import { ROOT, loadBundle } from './lib.mjs';
+import { W, H, makeCanvas, shown, copy, diffCount, diffBounds, colorsIn, crop, writeSheet, rgbFrame, check, finish } from './lib.mjs';
+
+const m = await loadBundle();
+const {
+  CanvasRenderer, frameText, createHudOverlay, Sim, createRaidMap, P, VIEW_3D, pixelToRgb,
+  DamageFlash, FrameBuffer, scanCombatAges, createCombatAges, NO_EVENT_AGE, NO_FLASH_STYLE,
+  createSimState, snapshotOf, stepSim, killEnemy,
+} = m;
+const hex = (c) => `0x${c.toString(16).padStart(6, '0')}`;
+const TOKEN = new Map(Object.entries(P).map(([k, v]) => [v, k]));
+const tokenName = (c) => TOKEN.get(c) ?? hex(c);
+
+const newGame = () => {
+  const { canvas, state } = makeCanvas();
+  const game = new CanvasRenderer(canvas);
+  game.setOverlay(createHudOverlay(frameText));
+  return { game, state };
+};
+const { game, state } = newGame();
+const VX = VIEW_3D.x, VY = VIEW_3D.y, VR = VIEW_3D.x + VIEW_3D.width, VB = VIEW_3D.y + VIEW_3D.height; // вид: x 0..319, y 0..159
+const CENTER = { x0: 48, x1: 272, y0: 24, y1: 128 }; // неприкосновенный прямоугольник §5.3
+const edgeDistance = (x, y) => Math.min(x - VX, VR - 1 - x, y - VY, VB - 1 - y); // до края вида, px
+const NOOP = { ticks: 0, draw() {} };
+
+/**
+ * Кадр со снапшотом (эффекты боя включены) и тот же кадр с выключенными эффектами.
+ * Различия разложены по зонам (статусбар, центр, кромка 12 px) и по токенам.
+ */
+function pair(snap, game_ = game, state_ = state) {
+  const damage = game_.damageFlash;
+  const muzzle = game_.muzzleFlash;
+  game_.draw(snap);
+  const withFx = copy(shown(state_));
+  game_.damageFlash = NOOP;
+  game_.muzzleFlash = NOOP;
+  game_.draw(snap);
+  const without = copy(shown(state_));
+  game_.damageFlash = damage;
+  game_.muzzleFlash = muzzle;
+  const info = { count: 0, inStatusBar: 0, inCenter: 0, onEdgeStrip: 0, colors: new Map(), lit: [] };
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      if (withFx[i] === without[i]) continue;
+      info.count++;
+      info.lit.push(i);
+      if (y >= VB) info.inStatusBar++;
+      if (x >= CENTER.x0 && x < CENTER.x1 && y >= CENTER.y0 && y < CENTER.y1) info.inCenter++;
+      if (y < VB && edgeDistance(x, y) < 12) info.onEdgeStrip++;
+      const rgb = pixelToRgb(withFx[i]);
+      info.colors.set(rgb, (info.colors.get(rgb) ?? 0) + 1);
+    }
+  }
+  info.bounds = diffBounds(withFx, without, 0, H);
+  info.colorNames = [...info.colors].map(([c, n]) => `${tokenName(c)}×${n}`).join(' ');
+  return { withFx, without, info };
+}
+const sameLit = (a, b) => a.info.lit.length === b.info.lit.length && a.info.lit.every((v, i) => v === b.info.lit[i]);
+const freshFrame = (snap) => {
+  const f = newGame();
+  f.game.draw(snap);
+  return shown(f.state);
+};
+
+const raid = (classId) => new Sim(20261126, createRaidMap(), classId);
+const step = (sim, n) => { for (let i = 0; i < n; i++) sim.update(1000 / 60); return sim.getSnapshot(); };
+
+console.log('\n== S. Адаптер журнала: scanCombatAges ==');
+{
+  const out = createCombatAges();
+  const ev = (kind, tick, seq, extra = {}) => ({ kind, tick, seq, playerId: 0, ...extra });
+  scanCombatAges(undefined, 100, new Map(), out);
+  check(out.shotAge === NO_EVENT_AGE && out.hitAge === NO_EVENT_AGE && out.shotStyle === NO_FLASH_STYLE, 'S0 журнала нет (снапшот без events) → событий нет', `${out.shotAge}/${out.shotStyle}/${out.hitAge}`);
+  scanCombatAges([ev('playerShot', 97, 1, { weaponId: 'judge' }), ev('enemyHit', 98, 2, { entityId: 3, damage: 5 }), ev('playerShot', 99, 3, { weaponId: 'judge' }), ev('playerHit', 95, 4, { damage: 7, fromX: 1, fromY: 1 })], 100, new Map([['judge', 0]]), out);
+  check(out.shotAge === 1 && out.shotStyle === 0 && out.hitAge === 5, 'S1 два выстрела и попадание: возраст свежего выстрела 1, стиль по weaponId, возраст попадания 5', `${out.shotAge}/${out.shotStyle}/${out.hitAge}`);
+  scanCombatAges([ev('playerShot', 100, 9, { weaponId: 'knife' })], 100, new Map([['judge', 0]]), out);
+  check(out.shotAge === 0 && out.shotStyle === NO_FLASH_STYLE && out.hitAge === NO_EVENT_AGE, 'S2 ствол без стиля (нож, незнакомый ствол): событие есть, стиль −1 → вспышки нет; прошлые события не протекают');
+  scanCombatAges([ev('playerShot', 101, 9, { weaponId: 'judge' })], 100, new Map([['judge', 0]]), out);
+  check(out.shotAge === NO_EVENT_AGE, 'S3 событие из «будущего» (tick > tick снапшота) не показывается');
+  scanCombatAges([ev('medkitPicked', 100, 10, { heal: 25 }), ev('puppeteerKilled', 100, 11, { cause: 'damage' })], 100, undefined, out);
+  check(out.shotAge === NO_EVENT_AGE && out.hitAge === NO_EVENT_AGE, 'S4 прочие события эффектов не включают; стили не заданы — не падает');
+}
+
+console.log('\n== A. Вспышка выстрела: порох («Судья», Штурмовик) ==');
+let powder = null;
+{
+  const sim = raid('assault');
+  sim.apply({ kind: 'select', slot: 2 }); // «Судья» — вспышка одна на все пороховые стволы
+  let s = step(sim, 30);
+  const calm = pair(s);
+  check(calm.info.count === 0, 'A0 в окне нет событий боя → эффекты ничего не пишут: кадр равен кадру с выключенными эффектами', `${s.events.length} событий в окне`);
+  sim.apply({ kind: 'fire', down: true });
+  s = step(sim, 1);
+  const shot = s.events.find((e) => e.kind === 'playerShot' && e.tick === s.tick);
+  check(shot !== undefined && shot.weaponId === 'judge', 'A0 выстрел «Судьёй»: событие playerShot в снапшоте тика выстрела', shot?.weaponId);
+  const powderTokens = new Set([P.G8, P.AMBER_HI, P.AMBER]);
+  const frames = [];
+  for (let age = 0; age < 5; age++) {
+    const f = pair({ ...s, tick: s.tick + age });
+    frames.push(f);
+    console.log(`  возраст ${age}: изменено ${f.info.count} px, границы ${JSON.stringify(f.info.bounds)}, цвета ${f.info.colorNames}`);
+  }
+  powder = { snap: s, frames };
+  check(frames.slice(0, 3).every((f) => f.info.count > 0), 'A1 вспышка видна в возрасте 0, 1, 2 тика (3 токена = 3 тика жизни)');
+  check(frames.slice(3).every((f) => f.info.count === 0), 'A2 …с возраста 3 тика вспышки нет — кадр равен кадру с выключенным эффектом');
+  check(frames.slice(0, 3).every((f) => [...f.info.colors.keys()].every((c) => powderTokens.has(c))), 'A3 …новые цвета — только токены §2.8: g8 → amber-hi → amber');
+  check(frames[0].info.colors.has(P.G8) && frames[0].info.colors.has(P.AMBER_HI) && frames[0].info.colors.has(P.AMBER), 'A3 …возраст 0: ядро g8, тело amber-hi, кромка amber');
+  check(!frames[1].info.colors.has(P.G8) && frames[1].info.colors.has(P.AMBER_HI), 'A3 …возраст 1: ядро остыло до amber-hi, кромка погасла (g8 нет)');
+  check(frames[2].info.colors.size === 1 && frames[2].info.colors.has(P.AMBER), 'A3 …возраст 2: остался только остывший amber');
+  check(frames[0].info.count > frames[1].info.count && frames[1].info.count > frames[2].info.count, 'A3 …с каждым тиком вспышка меньше (кромка гаснет первой)', frames.slice(0, 3).map((f) => f.info.count).join(' > '));
+  check(frames.slice(0, 3).every((f) => f.info.inStatusBar === 0), 'A4 …статусбар не тронут (строки 160–199)');
+  check(frames.slice(0, 3).every((f) => f.info.inCenter === 0), 'A4 …неприкосновенный центр x48–271 y24–127 не тронут');
+  const b = frames[0].info.bounds;
+  check(b.minX >= 132 && b.maxX <= 187 && b.minY >= VB - 24 && b.maxY <= VB - 1, 'A4 …засветка по центру низа вида, не шире 56 px и не выше 24 px (строки 136–159)', `${b.minX}..${b.maxX} × ${b.minY}..${b.maxY}`);
+
+  // Чистая функция снапшота: рендер с историей и только что созданный дают тот же кадр.
+  const fresh = freshFrame({ ...s, tick: s.tick + 1 });
+  check(frames[1].withFx.every((v, i) => v === fresh[i]), 'A5 свежий рендер (без истории за кадром) → тот же кадр со вспышкой: курсора seq нет');
+
+  // Ближний бой: взмах клинка — то же событие, вспышки нет.
+  sim.apply({ kind: 'select', slot: 1 });
+  s = step(sim, 40); // окно журнала очистилось от выстрела «Судьи»
+  const knifeTick = s.tick + 1;
+  sim.apply({ kind: 'fire', down: true });
+  s = step(sim, 1);
+  const knife = s.events.find((e) => e.kind === 'playerShot' && e.tick === knifeTick);
+  check(knife !== undefined && knife.weaponId === 'knife', 'A6 нож: событие playerShot есть (взмах клинка)', knife?.weaponId);
+  check(pair(s).info.count === 0, 'A6 …вспышки нет: кадр равен кадру с выключенным эффектом');
+}
+
+console.log('\n== B. Колормап «Урон» (playerHit из настоящего боя) ==');
+let hitFrames = null;
+{
+  // Ядро sim (как смоук ИИ): Кукловод и лишние враги сняты, один рейдер вплотную к
+  // оперативнику бьёт ближним боем — событие пишет настоящий combat.ts (damagePlayer).
+  const st = createSimState(20261126, createRaidMap(), 'warrior'); // Щит Сил: удар виден и без потери HP
+  killEnemy(st, st.boss, { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 });
+  let raider = null;
+  for (const e of st.entities) {
+    if (e.enemy === null) continue;
+    if (e.kind === 'raider' && raider === null) raider = e;
+    else killEnemy(st, e, 'damage');
+  }
+  raider.x = st.player.x;
+  raider.y = st.player.y + 1; // к югу, по взгляду: удар «спереди»
+  raider.angle = -Math.PI / 2;
+  raider.speed = 0;
+  raider.ai.wander.ticksLeft = 10 ** 6;
+  let snap = null;
+  let hit = null;
+  for (let t = 0; t < 600 && hit === null; t++) {
+    stepSim(st, []);
+    snap = snapshotOf(st);
+    hit = snap.events.find((e) => e.kind === 'playerHit' && e.tick === snap.tick) ?? null;
+  }
+  check(hit !== null, 'B0 в настоящем бою получено попадание по оперативнику (событие playerHit)', hit ? `тик ${snap.tick}, урон ${hit.damage}, из (${hit.fromX.toFixed(2)}, ${hit.fromY.toFixed(2)})` : 'за 10 с удара не было');
+  if (hit === null) finish();
+  else {
+    const frames = [];
+    for (let age = 0; age <= 9; age++) {
+      const f = pair({ ...snap, tick: snap.tick + age });
+      frames.push(f);
+      console.log(`  возраст ${age}: изменено ${f.info.count} px, на кромке 12 px — ${f.info.onEdgeStrip}, в центре — ${f.info.inCenter}, цвета ${f.info.colorNames}`);
+    }
+    hitFrames = { snap, hit, frames };
+    check(frames.slice(0, 9).every((f) => f.info.count > 0) && frames[9].info.count === 0, 'B1 кайма живёт 9 тиков: возраст 0..8 видна, 9 — кадр равен кадру с выключенным эффектом', frames.map((f) => f.info.count).join(' '));
+    const ringTokens = new Set([P.PELENA3, P.PELENA4]);
+    check(frames.every((f) => [...f.info.colors.keys()].every((c) => ringTokens.has(c))), 'B2 …новые цвета — только материал каймы: pelena3 / pelena4');
+    check(sameLit(frames[0], frames[2]) && sameLit(frames[3], frames[5]) && sameLit(frames[6], frames[8]), 'B2 …затухание ступенями по 3 тика: внутри ступени зажжены те же точки', `${frames[0].info.count} / ${frames[3].info.count} / ${frames[6].info.count}`);
+    check(!sameLit(frames[2], frames[3]) && !sameLit(frames[5], frames[6]), 'B2 …на границе ступени набор точек меняется');
+    check(frames[0].info.count > frames[3].info.count && frames[3].info.count > frames[6].info.count, 'B2 …каждая ступень реже предыдущей');
+    // Точка, горящая на поздней ступени, горела и на ранней: кайма редеет, а не переливается.
+    const early = new Set(frames[0].info.lit);
+    check(frames[6].info.lit.every((i) => early.has(i)), 'B2 …точки поздней ступени — подмножество первой (кайма редеет, не мерцает)');
+    check(frames.every((f) => f.info.inStatusBar === 0), 'B3 …статусбар не тронут (строки 160–199)');
+    check(frames.every((f) => f.info.inCenter === 0), 'B3 …неприкосновенный центр x48–271 y24–127 не тронут');
+    check(frames.every((f) => f.info.onEdgeStrip === 0), 'B3 …кромка 12 px у краёв вида не тронута');
+    // Индикатор направления урона HUD (дизер у кромки со стороны удара) под каймой цел.
+    const strip = { x0: VX, x1: VR, y0: VY, y1: VY + 12 }; // удар спереди — верхняя кромка
+    const stripColors = new Set();
+    for (let y = strip.y0; y < strip.y1; y++) for (let x = strip.x0; x < strip.x1; x++) stripColors.add(pixelToRgb(frames[0].without[y * W + x]));
+    check(stripColors.has(P.PELENA3) && stripColors.has(P.PELENA2), 'B4 HUD рисует индикатор направления урона (дизер pelena2/pelena3 у верхней кромки)', [...stripColors].map(tokenName).join(','));
+    check(sameLit({ info: { lit: frames[0].info.lit.filter((i) => (i / W | 0) < 12) } }, { info: { lit: [] } }), 'B4 …кайма в полосу индикатора не заходит');
+
+    // Кадр исхода «death»: смертельный удар виден (§5.4).
+    const death = pair({ ...snap, tick: snap.tick + 1, outcome: 'death', player: { ...snap.player, hp: 0 } });
+    check(death.info.count > 0, 'B5 кадр исхода «death»: кайма на месте — смертельный удар виден (§5.4)');
+
+    // Порядок с Деградацией: Пелена ложится поверх каймы — различие от каймы не выходит за кайму.
+    const low = pair({ ...snap, tick: snap.tick + 1, timerRemainMs: Math.round(snap.timerTotalMs * 0.02) });
+    const ring = new Set(frames[1].info.lit);
+    const outside = low.info.lit.filter((i) => !ring.has(i)).length;
+    check(outside === 0, 'B6 при остатке 2 % (Деградация включена) различие от каймы — только внутри каймы: Деградация идёт после', `${outside} px вне каймы; различие ${low.info.count} из ${frames[1].info.count} px каймы`);
+
+    // Чистая функция снапшота: свежий рендер → тот же кадр с каймой. Свежий HUD не
+    // проигрывает историю (primeSeq) и не рисует индикатор направления урона —
+    // кромка 12 px в сверке не участвует: это поведение HUD, а не эффектов.
+    const fresh = freshFrame({ ...snap, tick: snap.tick + 1 });
+    let freshDiff = 0;
+    frames[1].withFx.forEach((v, i) => { if (v !== fresh[i] && edgeDistance(i % W, (i / W) | 0) >= 12) freshDiff++; });
+    check(freshDiff === 0, 'B7 свежий рендер → тот же кадр с каймой (вне кромки индикатора HUD): курсора seq нет', `${freshDiff} px`);
+  }
+}
+
+console.log('\n== C. «Персей» (плазма) ==');
+let plasma = null;
+{
+  const sim = raid('operator');
+  sim.apply({ kind: 'select', slot: 6 });
+  let s = step(sim, 30);
+  sim.apply({ kind: 'fire', down: true });
+  s = step(sim, 1);
+  const shot = s.events.find((e) => e.kind === 'playerShot' && e.tick === s.tick);
+  check(shot !== undefined && shot.weaponId === 'perseus', 'C0 «Персей»: событие playerShot (weaponId perseus)', `${shot?.weaponId}/${shot?.schemeId}`);
+  if (shot) {
+    const plasmaTokens = new Set([P.PLASMA3, P.PLASMA2, P.PLASMA1]);
+    const frames = [];
+    for (let age = 0; age < 4; age++) {
+      const f = pair({ ...s, tick: s.tick + age });
+      frames.push(f);
+      console.log(`  возраст ${age}: изменено ${f.info.count} px, границы ${JSON.stringify(f.info.bounds)}, цвета ${f.info.colorNames}`);
+    }
+    plasma = { snap: s, frames };
+    check(frames.slice(0, 3).every((f) => f.info.count > 0) && frames[3].info.count === 0, 'C1 плазма: вспышка 3 тика, затем кадр равен кадру с выключенным эффектом');
+    check(frames.slice(0, 3).every((f) => [...f.info.colors.keys()].every((c) => plasmaTokens.has(c))), 'C2 …новые цвета — только plasma3 → plasma2 → plasma1');
+    check(frames[0].info.inStatusBar === 0 && frames[0].info.inCenter === 0, 'C2 …статусбар и неприкосновенный центр не тронуты');
+    const b = frames[0].info.bounds;
+    check(b.minX >= 124 && b.maxX <= 195 && b.minY >= VB - 30, 'C2 …засветка «Персея» шире и выше пороховой: 72×30 px', `${b.minX}..${b.maxX} × ${b.minY}..${b.maxY}`);
+  }
+}
+
+console.log('\n== D. Ошибки опций — исключением при создании ==');
+{
+  const style = { material: [P.PELENA3, P.PELENA4], materialShare: [0.75, 0.25], insetPx: 12, bandPx: 16, ticks: 9, steps: 3, keepOut: [{ x: 48, y: 24, width: 224, height: 104 }] };
+  const tries = (fn) => { try { fn(); return null; } catch (e) { return e; } };
+  const opt = (patch) => ({ width: W, height: H, viewport: VIEW_3D, style: { ...style, ...patch } });
+  const FLASH = { width: W, height: H, viewport: VIEW_3D };
+  const cases = [
+    ['доли не в сумме 1', () => new DamageFlash(opt({ materialShare: [0.7, 0.25] }))],
+    ['долей меньше материалов', () => new DamageFlash(opt({ materialShare: [1] }))],
+    ['отрицательная доля', () => new DamageFlash(opt({ materialShare: [1.25, -0.25] }))],
+    ['отступ дробный', () => new DamageFlash(opt({ insetPx: 1.5 }))],
+    ['ширина 0', () => new DamageFlash(opt({ bandPx: 0 }))],
+    ['жизнь 0', () => new DamageFlash(opt({ ticks: 0 }))],
+    ['ступеней больше жизни', () => new DamageFlash(opt({ steps: 10 }))],
+    ['ступеней 0', () => new DamageFlash(opt({ steps: 0 }))],
+    ['неприкосновенный вне кадра', () => new DamageFlash(opt({ keepOut: [{ x: 300, y: 0, width: 100, height: 10 }] }))],
+    ['вьюпорт вне кадра', () => new DamageFlash({ width: W, height: H, viewport: { x: 0, y: 100, width: 320, height: 200 } })],
+    ['кадр дробный', () => new DamageFlash({ width: 320.5, height: H, viewport: VIEW_3D })],
+    ['без стиля — выключен', () => new DamageFlash({ width: W, height: H, viewport: VIEW_3D })],
+    ['вспышка: токенов 0', () => new Muzzle({ ...FLASH, styles: [{ tokens: [], width: 56, height: 24 }] })],
+    ['вспышка: ширина 1', () => new Muzzle({ ...FLASH, styles: [{ tokens: [P.G8], width: 1, height: 24 }] })],
+    ['вспышка: высота дробная', () => new Muzzle({ ...FLASH, styles: [{ tokens: [P.G8], width: 56, height: 24.5 }] })],
+    ['вспышка: без стилей — выключена', () => new Muzzle({ ...FLASH })],
+    ['вспышка: вьюпорт вне кадра', () => new Muzzle({ width: W, height: H, viewport: { x: 0, y: 0, width: 321, height: 160 }, styles: [] })],
+  ];
+  let bad = null;
+  for (const [name, fn] of cases) {
+    const e = tries(fn);
+    const expectThrow = !name.includes('выключен');
+    if (expectThrow ? e === null : e !== null) bad = name;
+  }
+  check(bad === null, `D1 ${cases.length} случаев: недопустимые числа и прямоугольники — исключение; без стиля — эффект выключен`, bad ?? 'все вели себя как ожидалось');
+  const frame = new FrameBuffer(W, H);
+  const off = new DamageFlash({ width: W, height: H, viewport: VIEW_3D });
+  off.draw(frame, 0);
+  const muzzleOff = new Muzzle({ ...FLASH });
+  muzzleOff.draw(frame, 0, 0);
+  check(frame.pixels.every((v) => v === 0), 'D2 …выключенные эффекты кадр не меняют');
+  const on = new DamageFlash(opt({}));
+  const small = new FrameBuffer(16, 16);
+  check(tries(() => on.draw(small, 0)) instanceof Error && tries(() => on.draw(frame, 9)) === null, 'D3 …кадр другого размера — исключение; возраст вне жизни — ничего');
+  const steps1 = new DamageFlash(opt({ steps: 1 }));
+  steps1.draw(frame, 0);
+  const lit = frame.pixels.filter((v) => v !== 0).length;
+  frame.fill(0);
+  steps1.draw(frame, 8);
+  const litLast = frame.pixels.filter((v) => v !== 0).length;
+  frame.fill(0);
+  steps1.draw(frame, 9);
+  check(lit > 0 && lit === litLast && frame.pixels.every((v) => v === 0), 'D4 steps = 1: без затухания — вся кайма горит до последнего тика жизни (8), на возрасте 9 пусто', `${lit} px / ${litLast} px`);
+}
+
+console.log('\n== E. Дампы для арт-директора ==');
+const rgb = (pixels) => rgbFrame(pixels, pixelToRgb);
+function Muzzle(options) { return new m.MuzzleFlash(options); }
+if (powder) {
+  const f = powder.frames;
+  console.log(writeSheet(ROOT, 'fx-muzzle-powder', [rgb(f[0].withFx), rgb(f[1].withFx), rgb(f[2].withFx), rgb(f[3].withFx)], 2));
+  console.log(writeSheet(ROOT, 'fx-muzzle-powder-zoom', f.slice(0, 4).map((x) => crop(rgb(x.withFx), { x0: 112, x1: 208, y0: 112, y1: 160 }, 6)), 1));
+}
+if (plasma) {
+  const f = plasma.frames;
+  console.log(writeSheet(ROOT, 'fx-muzzle-plasma', [rgb(f[0].withFx), rgb(f[1].withFx), rgb(f[2].withFx), rgb(f[3].withFx)], 2));
+  console.log(writeSheet(ROOT, 'fx-muzzle-plasma-zoom', f.slice(0, 4).map((x) => crop(rgb(x.withFx), { x0: 104, x1: 216, y0: 104, y1: 160 }, 6)), 1));
+}
+if (hitFrames) {
+  const f = hitFrames.frames;
+  console.log(writeSheet(ROOT, 'fx-damage-steps', [rgb(f[0].withFx), rgb(f[3].withFx), rgb(f[6].withFx), rgb(f[9].withFx)], 2));
+  console.log(writeSheet(ROOT, 'fx-damage-zoom', [0, 3, 6].map((a) => crop(rgb(f[a].withFx), { x0: 0, x1: 64, y0: 0, y1: 48 }, 6)), 1));
+  // Вариант для сравнения: кайма от самого края (inset 0) — движок напрямую, стиль сборщика с иным отступом.
+  const base = new FrameBuffer(W, H, new Uint32Array(f[0].without));
+  const edge = new DamageFlash({ width: W, height: H, viewport: VIEW_3D, style: { material: [P.PELENA3, P.PELENA4], materialShare: [0.75, 0.25], insetPx: 0, bandPx: 16, ticks: 9, steps: 3, keepOut: [{ x: 48, y: 24, width: 224, height: 104 }] } });
+  edge.draw(base, 0);
+  console.log(writeSheet(ROOT, 'fx-damage-inset-variant', [crop(rgb(f[0].withFx), { x0: 0, x1: 64, y0: 0, y1: 48 }, 6), crop(rgb(base.pixels), { x0: 0, x1: 64, y0: 0, y1: 48 }, 6)], 1));
+}
+finish();

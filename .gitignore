@@ -6,3 +6,5 @@ tasks/
 dev-report/
 *.log
 .DS_Store
+tmp/
+.playwright-cli/

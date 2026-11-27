@@ -6,14 +6,43 @@
     <title>Сумрак: Рейд</title>
     <style>
       /*
-        Цвета — PROVISIONAL: токены дизайн-системы sumrak2096 (та же вселенная)
-        до генерации дизайн-системы sumwolf (доска: SUMWOLF-15).
-        После генерации — заменить на токены sumwolf.
+        Цвета — палитра «П-32» дизайн-системы sumwolf (docs/design/DESIGN.md
+        §2.2). Блок перенесён из документа дословно: hex живут только в базовой
+        части, семантика — только ссылки. Новые цвета не добавляются.
       */
       :root {
-        --bg: #141217;
-        --divider: #473d54;
-        --accent: #ab93b8;
+        /* --- П-32: единственное место с hex --- */
+        --g0:#000000; --g1:#14161a; --g2:#262a30; --g3:#3d434b; --g4:#5a616a;
+        --g5:#8c939b; --g6:#adb3b8; --g7:#d8d5cd; --g8:#f4f1e9;
+        --rust1:#3a1e12; --rust2:#74381a; --rust3:#b4602a;
+        --amber:#f0a63a; --amber-hi:#ffd48a;
+        --earth1:#413326; --earth2:#786244; --earth3:#b39868;
+        --skin1:#7a4a34; --skin2:#b57a56; --skin3:#e0b28a;
+        --olive1:#2b3020; --olive2:#4d5a30;
+        --signal:#7dbb4e;
+        --pelena1:#1c0509; --pelena2:#480c15; --pelena3:#8e1620; --pelena4:#f2656b;
+        --misp1:#1c3a58; --misp2:#5498d8;
+        --plasma1:#0f4a4e; --plasma2:#3cc8c8; --plasma3:#c8fbf6;
+
+        /* --- семантика UI: только ссылки --- */
+        --bg: var(--g0);            /* фон страницы */
+        --panel: var(--g2);         /* панель, карточка, лицо статусбара */
+        --panel-well: var(--g1);    /* углубление: ячейки, треки, поля */
+        --panel-head: var(--g3);    /* полоса-заголовок панели, лицо выбранной карточки */
+        --line: var(--g3);          /* рамки, разделители */
+        --line-hi: var(--g4);       /* светлая грань фаски */
+        --line-lo: var(--g1);       /* тёмная грань фаски */
+        --ink: var(--g7);           /* основной текст */
+        --ink-hi: var(--g8);        /* цифры, выбранный пункт, кольцо фокуса */
+        --ink-soft: var(--g5);      /* вторичный текст, подписи */
+        --ink-faint: var(--g4);     /* заблокированное (контраст не нормируется) */
+        --accent: var(--amber);     /* интерактив: выбор, курсор, CTA */
+        --warn: var(--amber);       /* внимание: таймер, запас, здоровье на исходе */
+        --danger: var(--pelena4);   /* опасность: критические цифры, запрет, смерть */
+        --danger-fill: var(--pelena3); /* заливка опасности: полоса Кукловода, штамп провала */
+        --success: var(--signal);   /* Точка эвакуации, успех */
+        --info: var(--misp2);       /* МИСП: пропуск, Точка входа, справка */
+        --plasma: var(--plasma2);   /* только «Персей» и HUD Оператора */
       }
 
       html,
@@ -30,19 +59,22 @@
         grid-auto-flow: row;
       }
 
-      /* Внутренний кадр 320×200 → upscale nearest-neighbor (ADR-0001) */
+      /* Внутренний кадр 320×200 → upscale nearest-neighbor (ADR-0001).
+         display: block — без зазора базовой строки: обёртка и оверлей ui
+         совпадают с кадром (ADR-0006 п. 2 — раскладка страницы, не UI). */
       #game {
+        display: block;
         width: min(95vw, 960px);
         height: auto;
         aspect-ratio: 320 / 200;
         image-rendering: crisp-edges;
         image-rendering: pixelated;
-        border: 1px solid var(--divider);
+        border: 1px solid var(--line);
       }
 
       #hint {
         margin: 0;
-        color: var(--accent);
+        color: var(--ink-soft);
         font-family: monospace;
         font-size: 13px;
         user-select: none;
@@ -51,7 +83,7 @@
   </head>
   <body>
     <canvas id="game"></canvas>
-    <p id="hint">WASD / стрелки — движение · E — использовать · F — огонь · Q — сменить ствол</p>
+    <p id="hint">WASD / стрелки — движение · мышь — обзор · E — использовать · F / ЛКМ — огонь · Q — сменить ствол · G / ПКМ — способность · R — Схема · Esc — пауза</p>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

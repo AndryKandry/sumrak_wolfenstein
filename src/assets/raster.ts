@@ -1,0 +1,64 @@
+/**
+ * Растровые примитивы генераторов src/assets: детерминированный шум, зерно по
+ * Байеру и разбор шаблонов (ASCII-арт → маска).
+ *
+ * Правила (ADR-0003, DESIGN.md §2.4):
+ *  - детерминированность: шум — чистая функция координат, без Math.random и
+ *    состояния; одинаковые (x, y, salt) — всегда одно число;
+ *  - никаких новых цветов: примитивы только ВЫБИРАЮТ между уже заданными
+ *    токенами палитры, не смешивая их.
+ */
+import { ditherRgb, type Rgb } from '../render/engine/pixel';
+
+/** Детерминированный шум без состояния: те же (x, y, salt) — то же число [0, 1). */
+export function noise(x: number, y: number, salt: number): number {
+  let h = Math.imul(x + 1, 0x9e3779b1) ^ Math.imul(y + 1, 0x85ebca77) ^ Math.imul(salt + 1, 0xc2b2ae3d);
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+  h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
+  h ^= h >>> 15;
+  return (h >>> 0) / 4294967296;
+}
+
+/**
+ * Зерно поверхности: доля `t` пикселей `light` на фоне `dark` по матрице
+ * Байера 4×4, с шумовым разбросом ±jitter — чтобы фактура не выглядела
+ * регулярной сеткой. `dark` и `light` — соседние ступени одного семейства.
+ */
+export function grain(dark: Rgb, light: Rgb, x: number, y: number, salt: number, t: number, jitter = 0): Rgb {
+  const share = t + (noise(x, y, salt) - 0.5) * jitter;
+  return ditherRgb(dark, light, x, y, share);
+}
+
+/** Редкие вкрапления (сколы, потёртости): true примерно в `share` точек. */
+export function speck(x: number, y: number, salt: number, share: number): boolean {
+  return noise(x, y, salt) < share;
+}
+
+/**
+ * Разобрать ASCII-шаблон в строки строго `width` × `height`.
+ *
+ * Шаблон — художник пишет пиксели знаками и видит результат прямо в коде
+ * (git diff читаем). Разметка: строка шаблона = строка пикселей; пустые
+ * строки и ограждающие символы '|' в начале/конце не учитываются.
+ *
+ * Строгий разбор: шаблон — статические данные, и ошибка в нём (строка не той
+ * длины, лишняя строка) означает искалеченный спрайт или знак. Такая ошибка
+ * должна упасть сразу при создании атласа, а не молча обрезать пиксели.
+ */
+export function parseTemplate(text: string, width: number, height: number, what: string): string[] {
+  const rows: string[] = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (line.length === 0) continue;
+    const row = line.startsWith('|') ? line.slice(1, 1 + width) : line;
+    const extra = line.startsWith('|') ? line.slice(1 + width).trim() : '';
+    if (row.length !== width || (extra !== '' && extra !== '|')) {
+      throw new Error(`${what}: строка ${rows.length} шаблона не ${width} знаков: «${line}»`);
+    }
+    rows.push(row);
+  }
+  if (rows.length !== height) {
+    throw new Error(`${what}: строк в шаблоне ${rows.length}, ожидалось ${height}`);
+  }
+  return rows;
+}

@@ -1,0 +1,816 @@
+/**
+ * Смоук интеграции main.ts (ADR-0006): node, без браузера. Запуск:
+ *   npm run test:integration   (или node tests/integration/smoke.mjs)
+ *
+ * Что проверяет: сборку слоёв в точке сборки — экранная машина, старт Рейда с
+ * классом, вентиль ввода, маршрут исхода, кнопки исхода — на НАСТОЯЩИХ модулях
+ * игры (vite-бандл src/main.ts) с мини-DOM вместо браузера. Браузерную вёрстку
+ * он не проверяет — это e2e на preview (SUMWOLF-13).
+ *
+ * Пробы — подмены на этапе бандла (alias), без правок src:
+ *  - sim-probe: перехват конструктора Sim — сид, класс, карта, экземпляр;
+ *  - sink-probe: лог команд, дошедших до транспорта (то, что вентиль пропустил).
+ *
+ * Бандл и пробы пишутся в tmp/ (gitignore): в tests/ остаётся только смоук.
+ * Статикой (секция W) проверяется то, что мини-DOM не видит, — CSS-каскад
+ * src/ui/styles.ts.
+ */
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build } from 'vite';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(HERE, '../..');
+const OUT = resolve(ROOT, 'tmp', 'integration-smoke');
+const PROBE = resolve(ROOT, 'tmp', 'integration-smoke', 'probe');
+
+// ============================================================================
+// Мини-DOM: ровно то, что трогают src/ui, src/input и сборка.
+// ============================================================================
+class FakeEvent {
+  constructor(type, init = {}) {
+    this.type = type;
+    this.bubbles = false;
+    this.cancelable = false;
+    this.defaultPrevented = false;
+    this.target = null;
+    this.currentTarget = null;
+    this._stopped = false;
+    this._immediate = false;
+    Object.assign(this, init);
+  }
+  stopPropagation() {
+    this._stopped = true;
+  }
+  stopImmediatePropagation() {
+    this._stopped = true;
+    this._immediate = true;
+  }
+  preventDefault() {
+    this.defaultPrevented = true;
+  }
+}
+
+class FakeNode {
+  constructor() {
+    this._parent = null;
+    this._listeners = [];
+  }
+  get parentNode() {
+    return this._parent;
+  }
+  get parentElement() {
+    return this._parent instanceof FakeElement ? this._parent : null;
+  }
+  addEventListener(type, listener, options) {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    this._listeners.push({ type, listener, capture });
+  }
+  removeEventListener(type, listener) {
+    this._listeners = this._listeners.filter((l) => !(l.type === type && l.listener === listener));
+  }
+  _invoke(event, captureOnly) {
+    for (const l of [...this._listeners]) {
+      if (event._immediate) break;
+      if (l.type !== event.type) continue;
+      if (captureOnly !== null && l.capture !== captureOnly) continue;
+      if (typeof l.listener === 'function') l.listener.call(this, event);
+      else l.listener.handleEvent(event);
+    }
+  }
+  dispatchEvent(event) {
+    const path = [];
+    for (let n = this; n !== null; n = n._parent) path.push(n);
+    event.target = this;
+    event._stopped = false;
+    event._immediate = false;
+    for (let i = path.length - 1; i > 0 && !event._stopped; i--) {
+      event.currentTarget = path[i];
+      path[i]._invoke(event, true);
+    }
+    event.currentTarget = path[0];
+    path[0]._invoke(event, null);
+    if (event.bubbles) {
+      for (let i = 1; i < path.length && !event._stopped; i++) {
+        event.currentTarget = path[i];
+        path[i]._invoke(event, false);
+      }
+    }
+    event.currentTarget = null;
+    return !event.defaultPrevented;
+  }
+}
+
+class ClassList {
+  constructor(owner) {
+    this.owner = owner;
+  }
+  _set() {
+    return new Set(this.owner.className.split(/\s+/).filter(Boolean));
+  }
+  _write(set) {
+    this.owner.className = [...set].join(' ');
+  }
+  add(...names) {
+    const s = this._set();
+    for (const n of names) s.add(n);
+    this._write(s);
+  }
+  remove(...names) {
+    const s = this._set();
+    for (const n of names) s.delete(n);
+    this._write(s);
+  }
+  toggle(name, force) {
+    const s = this._set();
+    const on = force === undefined ? !s.has(name) : Boolean(force);
+    if (on) s.add(name);
+    else s.delete(name);
+    this._write(s);
+    return on;
+  }
+  contains(name) {
+    return this._set().has(name);
+  }
+}
+
+const textNode = (data) => ({ nodeType: 3, data, _parent: null });
+
+class FakeElement extends FakeNode {
+  constructor(tag) {
+    super();
+    this.tagName = tag.toUpperCase();
+    this.nodeType = 1;
+    this.style = {};
+    this._children = [];
+    this._attrs = new Map();
+    this.className = '';
+    this.hidden = false;
+    this.disabled = false;
+    this.tabIndex = -1;
+    this.classList = new ClassList(this);
+  }
+  get id() {
+    return this._attrs.get('id') ?? '';
+  }
+  set id(value) {
+    this._attrs.set('id', String(value));
+  }
+  get children() {
+    return this._children.filter((c) => c instanceof FakeElement);
+  }
+  _adopt(node, index) {
+    node.remove?.();
+    this._children.splice(index, 0, node);
+    node._parent = this;
+    return node;
+  }
+  appendChild(node) {
+    return this._adopt(node, this._children.length);
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      this._adopt(typeof n === 'string' ? textNode(n) : n, this._children.length);
+    }
+  }
+  insertBefore(node, ref) {
+    const index = this._children.indexOf(ref);
+    if (index < 0) throw new Error('insertBefore: ссылка — не ребёнок');
+    return this._adopt(node, index);
+  }
+  replaceChildren(...nodes) {
+    for (const c of this._children) c._parent = null;
+    this._children = [];
+    this.append(...nodes);
+  }
+  remove() {
+    const parent = this._parent;
+    if (parent === null) return;
+    const index = parent._children.indexOf(this);
+    if (index >= 0) parent._children.splice(index, 1);
+    this._parent = null;
+  }
+  contains(node) {
+    for (let n = node; n !== null && n !== undefined; n = n._parent) if (n === this) return true;
+    return false;
+  }
+  get textContent() {
+    return this._children.map((c) => (c instanceof FakeElement ? c.textContent : c.data)).join('');
+  }
+  set textContent(value) {
+    const text = String(value);
+    this.replaceChildren(...(text === '' ? [] : [textNode(text)]));
+  }
+  setAttribute(name, value) {
+    this._attrs.set(name, String(value));
+    if (name === 'class') this.className = String(value);
+  }
+  getAttribute(name) {
+    return this._attrs.get(name) ?? null;
+  }
+  get offsetWidth() {
+    return 0;
+  }
+  get clientWidth() {
+    return this._clientWidth ?? 0;
+  }
+  focus() {
+    if (!this.disabled) document.activeElement = this;
+  }
+  blur() {
+    if (document.activeElement === this) document.activeElement = document.body;
+  }
+  click() {
+    this.dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
+  }
+  toString() {
+    return `<${this.tagName.toLowerCase()} class="${this.className}">`;
+  }
+}
+
+class FakeCanvas extends FakeElement {
+  constructor() {
+    super('canvas');
+    this.width = 300;
+    this.height = 150;
+    this.puts = 0;
+    this.lastImage = null;
+    const self = this;
+    this._ctx = {
+      createImageData: (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
+      putImageData: (image) => {
+        self.lastImage = image;
+        self.puts++;
+      },
+    };
+  }
+  getContext(type) {
+    return type === '2d' ? this._ctx : null;
+  }
+}
+
+/** Часы и rAF: кадры шагает смоук. */
+const clock = { now: 0 };
+const rafQueue = [];
+/** Все элементы, когда-либо созданные через createElement, — и те, что не попали в документ. */
+const created = [];
+
+function installDom() {
+  const window = new FakeNode();
+  const document = Object.assign(new FakeNode(), { nodeType: 9 });
+  document._parent = window;
+  const body = new FakeElement('body');
+  body._parent = document;
+  const head = new FakeElement('head');
+  head._parent = document;
+  document.body = body;
+  document.head = head;
+  document.activeElement = body;
+  document.createElement = (tag) => {
+    const element = new FakeElement(tag);
+    created.push(element);
+    return element;
+  };
+  const find = (node, pred) => {
+    for (const c of node._children) {
+      if (!(c instanceof FakeElement)) continue;
+      if (pred(c)) return c;
+      const nested = find(c, pred);
+      if (nested !== null) return nested;
+    }
+    return null;
+  };
+  document.getElementById = (id) => find(head, (el) => el.id === id) ?? find(body, (el) => el.id === id);
+  document.querySelector = (selector) => {
+    const match = /^#([\w-]+)$/.exec(selector);
+    return match === null ? null : document.getElementById(match[1]);
+  };
+  const canvas = new FakeCanvas();
+  canvas.id = 'game';
+  canvas._clientWidth = 960; // k = 3 (DESIGN §4.1)
+  body.appendChild(canvas);
+
+  const define = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  define('window', window);
+  define('document', document);
+  define('performance', { now: () => clock.now });
+  define('requestAnimationFrame', (cb) => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  });
+  define('cancelAnimationFrame', () => {});
+  define('ResizeObserver', class {
+    observe() {}
+    disconnect() {}
+  });
+  return { window, document, canvas };
+}
+
+/** Прогнать n кадров по dt мс; возвращает число вызванных колбэков rAF. */
+function step(frames = 1, dtMs = 1000 / 60) {
+  let called = 0;
+  for (let i = 0; i < frames; i++) {
+    clock.now += dtMs;
+    const queue = rafQueue.splice(0, rafQueue.length);
+    for (const cb of queue) {
+      cb(clock.now);
+      called++;
+    }
+  }
+  return called;
+}
+
+/** Ожидаемое число тиков — тот же аккумулятор, что Sim.update (порядок операций). */
+function expectedTicks(frames, dtMs) {
+  const TICK_MS = 1000 / 60;
+  let acc = 0;
+  let ticks = 0;
+  for (let i = 0; i < frames; i++) {
+    acc += dtMs;
+    while (acc >= TICK_MS) {
+      acc -= TICK_MS;
+      ticks++;
+    }
+  }
+  return ticks;
+}
+
+// ============================================================================
+// Учёт результатов
+// ============================================================================
+const results = [];
+function check(label, ok, detail = '') {
+  results.push({ ok, label });
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? `  [${detail}]` : ''}`);
+  return ok;
+}
+const eq = (label, actual, expected) =>
+  check(label, String(actual) === String(expected), `ожидалось ${String(expected)}, получено ${String(actual)}`);
+
+// ============================================================================
+// Бандл: main.ts + вентиль + данные баланса; пробы — подменой модулей.
+// ============================================================================
+const log = { raids: [], sinks: [], commands: [] };
+globalThis.__smoke = log;
+
+mkdirSync(PROBE, { recursive: true });
+writeFileSync(
+  resolve(PROBE, 'sim-probe.ts'),
+  `export * from '${ROOT}/src/sim/sim';
+import { Sim as BaseSim } from '${ROOT}/src/sim/sim';
+import { createRaidMap } from '${ROOT}/src/sim/data/raid-map';
+const log = globalThis.__smoke;
+export class Sim extends BaseSim {
+  constructor(seed: number, raid?: unknown, classId = '') {
+    super(seed, raid as never, classId as string);
+    log.raids.push({
+      sim: this, seed, classId,
+      mapIsRaidMap: raid !== undefined && JSON.stringify(raid) === JSON.stringify(createRaidMap()),
+    });
+  }
+}
+`,
+);
+writeFileSync(
+  resolve(PROBE, 'sink-probe.ts'),
+  `export * from '${ROOT}/src/net/sink';
+import { LoopbackSink as BaseLoopbackSink } from '${ROOT}/src/net/sink';
+const log = globalThis.__smoke;
+export class LoopbackSink extends BaseLoopbackSink {
+  constructor(target) { super(target); log.sinks.push(this); }
+  apply(cmd) { log.commands.push({ sink: this, cmd }); super.apply(cmd); }
+}
+`,
+);
+
+/**
+ * Известные дефекты src/ui на момент смоука: сборка main.ts проверяется на
+ * бандле с их ЭМУЛЯЦИЕЙ правки (transform на этапе бандла, src не трогается).
+ * Пока дефект на месте — смоук падает на экранах и дальше меню не идёт; сам
+ * дефект фиксируется статической проверкой (секция U). После правки ui патч
+ * перестаёт применяться сам (detect).
+ */
+const UI_DEFECTS = [
+  {
+    id: 'UI-1',
+    file: 'src/ui/screens.ts',
+    title: 'корни экранов ни разу не append-ятся в оверлей (plane пуст) — игрок видит чёрный кадр без меню',
+    detect: (code) => !/plane\s*\.\s*append(Child)?\s*\(/.test(code),
+    patch: (code) =>
+      code.replace(
+        '  function show(next: ScreenState): void {\n    state = next;',
+        '  function show(next: ScreenState): void {\n    if (!plane.contains(menu.root)) for (const view of screens.values()) plane.appendChild(view.root); // SMOKE-PATCH\n    state = next;',
+      ),
+  },
+  {
+    id: 'UI-2',
+    file: 'src/ui/class-select-screen.ts',
+    title: 'return стоит посреди сборки: рейл и панель — мёртвый код, onShow падает по TDZ (rail)',
+    detect: (code) => {
+      const at = code.indexOf('return { root, onShow };');
+      return at >= 0 && /\brail\b/.test(code.slice(at));
+    },
+    patch: (code) =>
+      code
+        .replace('  return { root, onShow };\n\n', '')
+        .replace(/(\n  function onShow\(\): void \{[\s\S]*?\n  \})\n\}\n$/, '$1\n\n  return { root, onShow };\n}\n'),
+  },
+];
+const defectsPresent = UI_DEFECTS.filter((d) => d.detect(readFileSync(resolve(ROOT, d.file), 'utf8')));
+
+await build({
+  configFile: false,
+  root: ROOT,
+  logLevel: 'warn',
+  plugins: [
+    {
+      name: 'smoke-ui-defect-emulation',
+      enforce: 'pre',
+      transform(code, id) {
+        const defect = defectsPresent.find((d) => id.endsWith(`/${d.file}`));
+        if (defect === undefined) return null;
+        const patched = defect.patch(code);
+        if (patched === code) throw new Error(`SMOKE-PATCH не применился: ${defect.id} (${defect.file}) — шаблон устарел`);
+        return { code: patched, map: null };
+      },
+    },
+  ],
+  resolve: {
+    alias: [
+      { find: /^\.\/sim\/sim$/, replacement: resolve(PROBE, 'sim-probe.ts') },
+      { find: /^\.\/net\/sink$/, replacement: resolve(PROBE, 'sink-probe.ts') },
+    ],
+  },
+  build: {
+    outDir: OUT,
+    emptyOutDir: true,
+    minify: false,
+    lib: {
+      entry: { main: 'src/main.ts', gate: 'src/net/gate.ts', stats: 'src/sim/data/stats.ts' },
+      formats: ['es'],
+      fileName: (_format, entryName) => `${entryName}.mjs`,
+    },
+  },
+});
+const load = (name) => import(pathToFileURL(resolve(OUT, `${name}.mjs`)).href);
+
+// ============================================================================
+const { window, document, canvas } = installDom();
+await load('main'); // main() исполняется при импорте — сборка игры
+const { InputGate } = await load('gate');
+const { CLASSES, TIMER } = await load('stats');
+
+const TICK_MS = 1000 / 60;
+
+// --- доступ к тому, что видит игрок и что пришло в sim ----------------------
+/** Элемент в документе: цепочка родителей доходит до document. */
+const attached = (element) => {
+  for (let n = element; n !== null && n !== undefined; n = n._parent) if (n === document) return true;
+  return false;
+};
+/** Все созданные элементы — в документе и вне его (поиск не зависит от вёрстки). */
+const all = (pred) => created.filter(pred);
+const uiRoot = all((el) => el.classList.contains('sumwolf-ui'))[0];
+const screenEls = () => all((el) => el.classList.contains('sw-screen'));
+const visibleScreens = () => screenEls().filter((el) => !el.hidden).map((el) => el.className.replace(' sw-enter', ''));
+/** Состояние экранной машины — как его видит игрок: 'game' либо видимый экран. */
+const state = () => (uiRoot.hidden ? 'game' : visibleScreens().join(' | '));
+/** Текст видимых экранов. */
+const uiText = () => screenEls().filter((el) => !el.hidden).map((el) => el.textContent).join(' ');
+const button = (text) => all((el) => el.tagName === 'BUTTON' && el.textContent.trim() === text)[0];
+const snap = (index) => log.raids[index].sim.getSnapshot();
+/** Поза оперативника — позиция и угол: сравнивать «до/после». */
+const pose = (index) => {
+  const p = snap(index).player;
+  return { x: p.x, y: p.y, angle: p.angle };
+};
+const samePose = (index, before) => {
+  const p = pose(index);
+  return p.x === before.x && p.y === before.y && p.angle === before.angle;
+};
+const showPose = ({ x, y, angle }) => `${x.toFixed(4)};${y.toFixed(4)};${angle.toFixed(4)}`;
+const commands = () => log.commands.map(({ cmd }) => cmd);
+const brief = (cmd) =>
+  cmd.kind === 'angleDelta' ? `angleDelta ${cmd.delta.toFixed(4)}` : JSON.stringify(cmd);
+
+/** event.key по event.code: экранная машина читает key, KeyboardController — code. */
+const KEY_BY_CODE = {
+  ArrowDown: 'ArrowDown', ArrowUp: 'ArrowUp', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight',
+  Enter: 'Enter', Escape: 'Escape', Space: ' ',
+};
+const keyName = (code) => KEY_BY_CODE[code] ?? (code.startsWith('Key') ? code.slice(3).toLowerCase() : code.startsWith('Digit') ? code.slice(5) : code);
+const key = (type, code, extra = {}) =>
+  new FakeEvent(type, { bubbles: true, cancelable: true, code, key: keyName(code), repeat: false, ...extra });
+const keydown = (target, code, extra) => target.dispatchEvent(key('keydown', code, extra));
+const keyup = (target, code, extra) => target.dispatchEvent(key('keyup', code, extra));
+const mouse = (type, extra = {}) => window.dispatchEvent(new FakeEvent(type, { bubbles: true, cancelable: true, ...extra }));
+
+/** Игровой кадр — не нули: пиксели, где есть хотя бы один ненулевой байт. */
+const litPixels = (y0, y1) => {
+  const data = canvas.lastImage.data;
+  let lit = 0;
+  for (let i = y0 * 320 * 4; i < y1 * 320 * 4; i += 4) {
+    if (data[i] !== 0 || data[i + 1] !== 0 || data[i + 2] !== 0) lit++;
+  }
+  return lit;
+};
+/** Элемент внутри видимого экрана (цепочка родителей доходит до не скрытого .sw-screen). */
+const inVisibleScreen = (element) => {
+  for (let n = element; n instanceof FakeElement; n = n._parent) {
+    if (n.classList.contains('sw-screen')) return !n.hidden;
+  }
+  return false;
+};
+/** Строка отчёта ВИДИМОГО экрана исхода: значение по подписи («Класс», «Время», …). */
+const reportValue = (label) => {
+  for (const row of all((el) => el.classList.contains('sw-report-row'))) {
+    if (!inVisibleScreen(row)) continue;
+    const cells = row.children;
+    if (cells[0]?.textContent.trim() === label) return cells[cells.length - 1].textContent.trim();
+  }
+  return null;
+};
+
+console.log('\n== S. Сборка: меню до Рейда, без Sim ==');
+check('S1 canvas#game обёрнут экранной машиной (.sumwolf-frame-wrap)', canvas.parentElement.classList.contains('sumwolf-frame-wrap'));
+eq('S2 старт — главное меню, оверлей видим', state(), 'sw-screen sw-menu');
+// Экраны — DOM-оверлеи (DESIGN §4.1): игрок видит их, только когда они в документе.
+check(
+  'S2b экраны ПРИКРЕПЛЕНЫ к оверлею (иначе игрок видит пустой чёрный кадр)',
+  screenEls().length > 0 && screenEls().every(attached),
+  `${screenEls().filter(attached).length} из ${screenEls().length} в документе`,
+);
+eq('S3 Sim не создан, пока игрок в меню', log.raids.length, 0);
+step(30);
+eq('S4 без Рейда цикл не рисует: 30 кадров → putImageData', canvas.puts, 0);
+
+console.log('\n== N. Экранная машина: меню → класс → брифинг ==');
+const startButton = button('Начать Рейд');
+check('N1 в меню кнопка «Начать Рейд» доступна', startButton !== undefined && !startButton.disabled);
+startButton.click();
+eq('N2 «Начать Рейд» → выбор класса', state(), 'sw-screen sw-class');
+// Клавиша, зажатая вне Рейда (мимо глушения ui — прямо в вентиль): не копится.
+window.dispatchEvent(key('keydown', 'KeyW'));
+eq('N3 вентиль закрыт вне Рейда: транспорт не получал команд', log.commands.length, 0);
+keydown(document.activeElement, 'ArrowDown');
+const cards = all((el) => el.classList.contains('sw-card'));
+eq('N4 ↑/↓ рейла: выбрана вторая карточка (aria-selected)', cards[1]?.getAttribute('aria-selected'), 'true');
+check('N5 выбранная карточка — Штурмовик', cards[1]?.getAttribute('aria-label')?.startsWith('Штурмовик МИСП') === true);
+keydown(document.activeElement, 'Enter');
+keyup(document.activeElement, 'Enter');
+eq('N6 Enter → брифинг', state(), 'sw-screen sw-briefing');
+check('N7 брифинг показывает выбранный класс', uiText().includes('Штурмовик МИСП'));
+const enterButton = button('Вход в пузырь');
+check('N8 «Вход в пузырь» разблокирован (setRaidAvailable)', enterButton !== undefined && !enterButton.disabled);
+
+console.log('\n== R. Старт Рейда: «Вход в пузырь» ==');
+enterButton.click();
+const raid0 = log.raids[0];
+eq('R1 создан ровно один Sim', log.raids.length, 1);
+eq('R2 сид Рейда — константа точки сборки', raid0?.seed, 20261126);
+check('R3 карта — createRaidMap()', raid0?.mapIsRaidMap === true);
+eq('R4 класс входит в Sim при создании', raid0?.classId, 'assault');
+check('R5 транспорт ровно один, его цель — созданный Sim', log.sinks.length === 1 && log.sinks[0]?.target === raid0?.sim);
+eq('R6 экранная машина перешла в game (оверлей скрыт)', state(), 'game');
+const spawn0 = pose(0);
+const tick0 = snap(0).tick;
+step(60);
+eq('R7 60 кадров по 1/60 с → тики (fixed 60 Гц)', snap(0).tick - tick0, expectedTicks(60, TICK_MS));
+eq('R8 один putImageData на кадр', canvas.puts, 60);
+eq('R9 класс оперативника в снапшоте', snap(0).player.classId, 'assault');
+eq('R10 максимум здоровья — класса Штурмовик [К]', snap(0).player.maxHp, CLASSES.assault.maxHp);
+check('R11 Арсенал Штурмовика: «Марсельеза» в слоте 4', snap(0).player.weapons.some((w) => w.weaponId === 'marseleza' && w.slot === 4));
+check('R12 зажатая в меню клавиша не перетекла в Рейд (W держали с N3)', samePose(0, spawn0), showPose(spawn0) + ' → ' + showPose(pose(0)));
+check('R13 HUD рисуется: статусбар (строки 160–199) залит', litPixels(160, 200) >= 320 * 40 * 0.9, `${litPixels(160, 200)} из ${320 * 40} px`);
+window.dispatchEvent(key('keyup', 'KeyW'));
+
+console.log('\n== I. Ввод: клавиатура и мышь идут через вентиль ==');
+const moves = () => commands().filter((c) => c.kind === 'move');
+const turn0 = () => commands().filter((c) => c.kind === 'turn');
+let mark = log.commands.length;
+keydown(document.body, 'KeyW');
+check('I1 W → в транспорт ушло move 1 + turn 0', JSON.stringify(commands().slice(mark)) === JSON.stringify([{ kind: 'move', dir: 1 }, { kind: 'turn', dir: 0 }]), commands().slice(mark).map(brief).join(' '));
+const beforeMove = pose(0);
+step(30);
+check('I2 оперативник сдвинулся', !samePose(0, beforeMove), `${showPose(beforeMove)} → ${showPose(pose(0))}`);
+mark = log.commands.length;
+keyup(document.body, 'KeyW');
+check('I3 отпускание W → move 0 + turn 0', JSON.stringify(commands().slice(mark)) === JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'turn', dir: 0 }]));
+step(10);
+const stopped = pose(0);
+step(30);
+check('I4 после отпускания оперативник стоит', samePose(0, stopped));
+
+const shots = (fromTick) => snap(0).events.filter((e) => e.kind === 'playerShot' && e.tick > fromTick);
+let tickA = snap(0).tick;
+mark = log.commands.length;
+keydown(document.body, 'KeyF');
+eq('I5 F (keydown) → курок зажат: trigger held=true', brief(commands()[mark]), '{"kind":"trigger","held":true}');
+step(3);
+check('I6 trigger → выстрел: событие playerShot «Судьёй»', shots(tickA).length >= 1 && shots(tickA).every((e) => e.weaponId === 'judge'), `${shots(tickA).length} выстрел(ов)`);
+keyup(document.body, 'KeyF');
+eq('I7 F (keyup) → курок отпущен: trigger held=false', brief(commands()[log.commands.length - 1]), '{"kind":"trigger","held":false}');
+
+const angleBefore = snap(0).player.angle;
+mark = log.commands.length;
+mouse('mousemove', { clientX: 100 });
+mouse('mousemove', { clientX: 140 });
+eq('I8 проводка мыши на 40 px → angleDelta 0.1 рад', brief(commands()[mark]), 'angleDelta 0.1000');
+step(2);
+check('I9 оперативник повернулся мышью', Math.abs(snap(0).player.angle - angleBefore - 0.1) < 1e-9, `${angleBefore.toFixed(4)} → ${snap(0).player.angle.toFixed(4)}`);
+mark = log.commands.length;
+mouse('mousedown', { button: 0 });
+eq('I10 ЛКМ → курок зажат', brief(commands()[mark]), '{"kind":"trigger","held":true}');
+mouse('mouseup', { button: 0 });
+eq('I11 отпускание ЛКМ → курок отпущен', brief(commands()[log.commands.length - 1]), '{"kind":"trigger","held":false}');
+
+mark = log.commands.length;
+keydown(document.body, 'Digit4');
+keyup(document.body, 'Digit4');
+eq('I12 клавиша «4» → выбор слота 4 без пересчёта', brief(commands()[mark]), '{"kind":"select","slot":4}');
+step(180);
+eq('I13 в руках — ствол слота 4', snap(0).player.weaponId, 'marseleza');
+
+console.log('\n== G. Вентиль: уход из Рейда с зажатой клавишей ==');
+keydown(document.body, 'KeyW'); // держим движение…
+keydown(document.body, 'Escape'); // …и уходим в паузу (SUMWOLF-7/8: Esc — пауза, не меню)
+keyup(document.body, 'Escape');
+eq('G1 Esc в Рейде → пауза', state(), 'sw-screen sw-pause');
+step(1); // вентиль закрывается на первом же кадре вне 'game'
+const neutral = [
+  { kind: 'move', dir: 0 },
+  { kind: 'turn', dir: 0 },
+  { kind: 'trigger', held: false },
+];
+const neutralizeIndex = log.commands.findIndex(({ cmd }, i) => i > mark && cmd.kind === 'move' && cmd.dir === 0);
+check(
+  'G2 в транспорт ушла нейтрализация move 0 / turn 0 / курок отпущен',
+  JSON.stringify(commands().slice(neutralizeIndex, neutralizeIndex + 3)) === JSON.stringify(neutral),
+  commands().slice(neutralizeIndex, neutralizeIndex + 3).map(brief).join(' '),
+);
+const frozenTick = snap(0).tick;
+const frozenPuts = canvas.puts;
+step(30);
+check('G3 Рейд заморожен: тики и кадр стоят', snap(0).tick === frozenTick && canvas.puts === frozenPuts, `тик ${snap(0).tick}, putImageData ${canvas.puts}`);
+mark = log.commands.length;
+window.dispatchEvent(key('keydown', 'KeyD'));
+step(5);
+eq('G4 вентиль отсоединён: ввод из меню в транспорт не доходит', log.commands.length - mark, 0);
+
+console.log('\n== C. «Продолжить» из паузы: Рейд тот же, ввод снова идёт ==');
+const pausedPose = pose(0);
+// В G4 клавишу D зажали белым ящиком (прямо в window) — отпускаем тем же путём.
+window.dispatchEvent(key('keyup', 'KeyD'));
+const resumeButton = button('Продолжить');
+check('C1 в паузе есть «Продолжить»', resumeButton !== undefined && !resumeButton.disabled);
+resumeButton.click();
+eq('C2 «Продолжить» → game; Sim и транспорт те же (не пересоздавались)', `${state()}/${log.raids.length}/${log.sinks.length}`, 'game/1/1');
+step(60);
+check('C3 Рейд снова идёт: тики пошли', snap(0).tick > frozenTick, `тик ${frozenTick} → ${snap(0).tick}`);
+check('C4 W, зажатая до паузы, не движет после «Продолжить» (нейтрализация применена)', samePose(0, pausedPose), showPose(pausedPose) + ' → ' + showPose(pose(0)));
+mark = log.commands.length;
+keyup(document.body, 'KeyW');
+eq('C5 ввод снова доходит до транспорта', JSON.stringify(commands().slice(mark)), JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'turn', dir: 0 }]));
+const angleC = pose(0).angle;
+keydown(document.body, 'KeyD');
+step(30);
+keyup(document.body, 'KeyD');
+check('C6 оперативник поворачивается клавишей после «Продолжить»', pose(0).angle !== angleC, `${angleC.toFixed(4)} → ${pose(0).angle.toFixed(4)}`);
+keydown(document.body, 'Escape');
+keyup(document.body, 'Escape');
+eq('C7 Esc в Рейде → пауза', state(), 'sw-screen sw-pause');
+step(1);
+keydown(document.activeElement, 'Escape');
+keyup(document.activeElement, 'Escape');
+eq('C8 Esc в паузе → «Продолжить» → game', state(), 'game');
+mark = log.commands.length;
+keydown(document.body, 'KeyS');
+step(5);
+keyup(document.body, 'KeyS');
+check('C9 ввод жив и после возврата по Esc', commands().slice(mark).some((c) => c.kind === 'move' && c.dir === -1), commands().slice(mark).map(brief).join(' '));
+// Снова пауза с зажатой W: так P проверяет «зажатая клавиша не перетекает».
+keydown(document.body, 'KeyW');
+step(10);
+keydown(document.body, 'Escape');
+keyup(document.body, 'Escape');
+step(1);
+eq('C10 Esc в Рейде → пауза (второй раз)', state(), 'sw-screen sw-pause');
+
+console.log('\n== P. Новый Рейд после паузы: зажатая клавиша не перетекает ==');
+button('В главное меню').click();
+eq('P0 «В главное меню» из паузы → меню', state(), 'sw-screen sw-menu');
+button('Начать Рейд').click();
+eq('P1 выбор класса: прежний выбор сохранён', cards[1]?.getAttribute('aria-selected'), 'true');
+keydown(document.activeElement, 'Enter');
+keyup(document.activeElement, 'Enter');
+button('Вход в пузырь').click();
+eq('P2 создан новый Sim (старый не переиспользуется)', log.raids.length, 2);
+eq('P3 класс тот же — assault', log.raids[1]?.classId, 'assault');
+check('P4 у нового Рейда новый транспорт', log.sinks.length === 2 && log.sinks[1]?.target === log.raids[1]?.sim);
+eq('P5 экранная машина в game', state(), 'game');
+const spawn1 = pose(1);
+step(60);
+check('P6 W, зажатая с прошлого Рейда, не движет оперативника', samePose(1, spawn1), showPose(spawn1) + ' → ' + showPose(pose(1)));
+keyup(document.body, 'KeyW');
+
+console.log('\n== O. Исход Рейда: Таймер необратимости истёк → «Провал» ==');
+let frames = 0;
+while (snap(1).outcome === undefined && frames < 6000) {
+  step(1, 250); // предел кадра 250 мс = 15 тиков
+  frames++;
+}
+eq('O1 Рейд дошёл до исхода: fail на тике TIMER.totalTicks', `${snap(1).outcome}@${snap(1).tick}`, `fail@${TIMER.totalTicks}`);
+eq('O2 маршрут исхода → экран «Провал»', state(), 'sw-screen sw-outcome sw-fail');
+check('O3 заголовок и текст экрана', uiText().includes('Необратимость') && uiText().includes('Таймер необратимости истёк'));
+eq('O4 «Класс» — Штурмовик', reportValue('Класс'), 'Штурмовик');
+eq('O5 «Время» — весь Таймер', reportValue('Время'), '12:00');
+eq('O6 «Убито» — из снапшота', reportValue('Убито'), String(snap(1).player.kills));
+const retryButton = button('Повторить Рейд');
+check('O7 «Повторить Рейд» разблокирован (setOutcomeActionsReady)', retryButton !== undefined && !retryButton.disabled);
+const outcomeTick = snap(1).tick;
+const outcomePuts = canvas.puts;
+step(30);
+check('O8 после исхода Рейд заморожен: тики и кадр стоят', snap(1).tick === outcomeTick && canvas.puts === outcomePuts);
+mark = log.commands.length;
+window.dispatchEvent(key('keydown', 'KeyF'));
+step(5);
+eq('O9 ввод после исхода в транспорт не доходит', log.commands.length - mark, 0);
+retryButton.click();
+eq('O10 «Повторить Рейд» → новый Sim тем же классом', `${log.raids.length}/${log.raids[2]?.classId}/${log.raids[2]?.seed}`, `3/assault/20261126`);
+eq('O11 экранная машина снова в game', state(), 'game');
+
+console.log('\n== M. Пауза → «В главное меню» ==');
+keydown(document.body, 'Escape');
+keyup(document.body, 'Escape');
+step(1);
+eq('M1 Esc из Рейда → пауза', state(), 'sw-screen sw-pause');
+const pauseMenuButton = button('В главное меню');
+check('M2 в паузе есть пункт «В главное меню»', pauseMenuButton !== undefined && !pauseMenuButton.disabled);
+pauseMenuButton.click();
+step(1);
+eq('M3 «В главное меню» из паузы → меню', state(), 'sw-screen sw-menu');
+
+console.log('\n== V. Вентиль вне сборки (unit) ==');
+const transport = () => {
+  const got = [];
+  return { got, apply: (cmd) => got.push(cmd) };
+};
+{
+  const t = transport();
+  const gate = new InputGate(() => true);
+  gate.apply({ kind: 'use' });
+  eq('V1 закрытый вентиль отбрасывает команду', t.got.length, 0);
+  const cmd = { kind: 'use' };
+  gate.open(t);
+  gate.apply(cmd);
+  check('V2 открытый вентиль пропускает команду как есть', t.got.length === 1 && t.got[0] === cmd);
+  gate.close();
+  gate.close();
+  check('V3 close: нейтрализация ровно один раз (идемпотентно)', JSON.stringify(t.got.slice(1)) === JSON.stringify(neutral) && t.got.length === 4, JSON.stringify(t.got.slice(1)));
+  gate.apply(cmd);
+  eq('V4 после close команды не доходят', t.got.length, 4);
+}
+{
+  const t = transport();
+  let running = false;
+  const gate = new InputGate(() => running);
+  gate.open(t);
+  gate.apply({ kind: 'use' });
+  eq('V5 вентиль открыт, но Рейд не идёт: команда отброшена, транспорт получил только нейтрализацию', JSON.stringify(t.got), JSON.stringify(neutral));
+  gate.apply({ kind: 'use' });
+  eq('V6 …и вентиль отсоединился: вторая команда не дошла и нейтрализации нет', t.got.length, 3);
+  running = true;
+  gate.open(t);
+  gate.apply({ kind: 'use' });
+  eq('V7 повторный open тем же транспортом (возврат в game) пропускает команды', t.got.length, 4);
+  const next = transport();
+  gate.open(next);
+  check('V8 open нового транспорта закрывает прежний (нейтрализация ушла в него)', JSON.stringify(t.got.slice(4)) === JSON.stringify(neutral) && next.got.length === 0, JSON.stringify(t.got.slice(4)));
+  gate.apply({ kind: 'switch' });
+  eq('V9 команды идут только в новый транспорт', `${t.got.length}/${next.got.length}`, '7/1');
+}
+
+console.log('\n== U. Дефекты src/ui, найденные сборкой (статика исходников) ==');
+for (const d of UI_DEFECTS) {
+  check(`${d.id} ${d.file}: ${d.title}`, !defectsPresent.includes(d), defectsPresent.includes(d) ? 'дефект на месте — в бандле смоука эмулирована правка' : 'исправлено');
+}
+
+console.log('\n== W. Гвард CSS: каскад скрытия (статика src/ui/styles.ts) ==');
+// Мини-DOM таблицу стилей не применяет: каскад здесь не поймать. Правила
+// проверяются статикой — их отсутствие не падает, а кладёт экраны стопкой
+// (ревью SUMWOLF-8, CRITICAL) либо показывает игру поверх меню.
+const stylesSrc = readFileSync(resolve(ROOT, 'src/ui/styles.ts'), 'utf8');
+check(
+  'W1 корень: .sumwolf-ui[hidden] { display: none } — оверлей убирается в game, кадр рисуется без стопки экранов',
+  /\.sumwolf-ui\[hidden\]\s*\{\s*display:\s*none/.test(stylesSrc),
+);
+check(
+  'W2 экраны: .sumwolf-ui [hidden] { display: none !important } — атрибут hidden сильнее любого авторского display (иначе UA-правило [hidden] проигрывает и экраны ложатся стопкой)',
+  /\.sumwolf-ui\s+\[hidden\]\s*\{\s*display:\s*none\s*!important/.test(stylesSrc),
+);
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\nИтог: ${results.length - failed.length}/${results.length} проверок пройдено (исход: ${frames} кадров по 250 мс).`);
+for (const f of failed) console.log(`  ПРОВАЛЕНО: ${f.label}`);
+process.exitCode = failed.length ? 1 : 0;

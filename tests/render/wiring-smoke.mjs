@@ -1,0 +1,1265 @@
+/**
+ * Смоук wiring'а точки сборки (SUMWOLF-18/20/4): node, без браузера.
+ * Запуск: npm run test:wiring   (или node tests/render/wiring-smoke.mjs)
+ *
+ * Чем отличается от tests/render/engine-smoke.mjs (движок с инъекцией стиля):
+ * здесь проверяется САМА точка сборки — настоящий CanvasRenderer.draw(snap)
+ * со стилем «П-32», заглушкой-ошибкой, таблицей спрайтов и шрифтом «М-8».
+ * Canvas подменён заглушкой (createImageData/putImageData), снапшот — от
+ * настоящего Sim. Ожидаемые пиксели считаются независимо: геометрия — по
+ * lodev, затемнение — по DESIGN.md §2.7, знаки — по маскам атласа.
+ *
+ * Разделы: W — сборка (стиль, заглушка), D — двери из снапшота, S — сущности
+ * по ключам, T — текст, U — детерминизм и скорость, A — аллокации (число GC
+ * за большой прогон; чувствительность метода калибруется эталоном 16 Б/вызов).
+ * Кадры для арт-директора: tmp/wiring-smoke/*.png
+ */
+import { writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { performance, PerformanceObserver } from 'node:perf_hooks';
+import { build } from 'vite';
+import { framesToPng } from './png.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const OUT = resolve(ROOT, 'tmp', 'wiring-smoke', 'out');
+const PNG_DIR = resolve(ROOT, 'tmp', 'wiring-smoke');
+const W = 320;
+const H = 200;
+const CENTER = 160;
+
+async function bundle() {
+  await build({
+    configFile: false,
+    root: ROOT,
+    logLevel: 'warn',
+    build: {
+      outDir: OUT,
+      emptyOutDir: true,
+      minify: false,
+      lib: {
+        entry: {
+          engine: 'src/render/engine/index.ts',
+          renderer: 'src/render/canvas-renderer.ts',
+          sim: 'src/sim/sim.ts',
+          assets: 'src/assets/textures.ts',
+          sprites: 'src/assets/sprites.ts',
+          font: 'src/assets/font.ts',
+          palette: 'src/render/palette.ts',
+          view: 'src/render/renderer.ts',
+        },
+        formats: ['es'],
+        fileName: (_format, entryName) => `${entryName}.mjs`,
+      },
+    },
+  });
+  const load = (name) => import(pathToFileURL(resolve(OUT, `${name}.mjs`)).href);
+  return {
+    engine: await load('engine'),
+    renderer: await load('renderer'),
+    sim: await load('sim'),
+    assets: await load('assets'),
+    sprites: await load('sprites'),
+    font: await load('font'),
+    palette: await load('palette'),
+    view: await load('view'),
+  };
+}
+
+// ---------- учёт результатов ----------
+const results = [];
+function report(ok, label, detail = '') {
+  results.push({ ok, label });
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? `  [${detail}]` : ''}`);
+  return ok;
+}
+const equal = (label, actual, expected) =>
+  report(String(actual) === String(expected), label, `ожидалось ${String(expected)}, получено ${String(actual)}`);
+const near = (label, actual, expected, eps = 1e-9) =>
+  report(Math.abs(actual - expected) <= eps, label, `ожидалось ${expected}, получено ${actual}`);
+const isTrue = (label, cond, detail = '') => report(Boolean(cond), label, detail);
+const rgbHex = (n) => `0x${n.toString(16).padStart(6, '0')}`;
+/** Список проверок: провалившиеся перечисляются в детали. */
+const allOf = (label, checks) => {
+  const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+  return report(failed.length === 0, label, failed.length ? `сбой: ${failed.join('; ')}` : `${checks.length} проверок`);
+};
+const throws = (fn) => {
+  try {
+    fn();
+    return null;
+  } catch (e) {
+    return e;
+  }
+};
+
+const { engine, renderer: rendererMod, sim: simMod, assets, sprites, font, palette, view } = await bundle();
+const { CanvasRenderer, frameText } = rendererMod;
+const { Sim } = simMod;
+const { P } = palette;
+const { VIEW_3D } = view;
+const { FrameBuffer, pixelToRgb, toPixel, shadePixel, FOV_DEG } = engine;
+
+/** 3D-вид игры (DESIGN.md §4.1): верхние 160 строк кадра 320×200 (ADR-0005). */
+const VIEW_END = VIEW_3D.y + VIEW_3D.height; // 160 — первая строка статусбара
+/** Горизонт — середина вида (ADR-0005), не кадра. */
+const HORIZON = VIEW_3D.y + VIEW_3D.height / 2; // 80
+
+const PLANE = Math.tan(((FOV_DEG * Math.PI) / 180) / 2);
+/** Фокус проекции (DESIGN.md §11.5, ADR-0005 п. 4): W / (2·PLANE) — один на обеих осях; на кадре 320 ≈ 246.4. */
+const FOCAL = W / (2 * PLANE);
+/** Высота глаз над полом, px: половина высоты стены с дистанции 1 (≈ 123.2). */
+const EYE = FOCAL / 2;
+/** cameraX столбца: -1 — левый край кадра, +1 — правый. */
+const cameraX = (col) => (2 * (col + 0.5)) / W - 1;
+/** Затемнение DESIGN.md §2.7, независимый пересчёт: фактор 0..256 по дистанции. */
+function shade(dist) {
+  if (dist <= 1) return 256;
+  if (dist >= 18) return 0;
+  const level = Math.round(((18 - dist) / 17) * 15);
+  return Math.round((level * 256) / 15);
+}
+/** Карта из ASCII: '#' — стена с id 1, '.' и 'D' — пусто. */
+const mapFromAscii = (rows) => ({
+  width: rows[0].length,
+  height: rows.length,
+  cells: rows.flatMap((row) => [...row].map((ch) => (ch === '#' ? 1 : 0))),
+});
+
+// ---------- заглушка canvas ----------
+function makeCanvas() {
+  const state = { image: null, puts: 0 };
+  const ctx = {
+    createImageData: (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
+    putImageData: (image) => {
+      state.image = image;
+      state.puts++;
+    },
+  };
+  return { canvas: { width: 0, height: 0, getContext: () => ctx }, state };
+}
+/** Кадр последнего putImageData как Uint32 — тот же буфер, без копии. */
+const shown = (state) => new Uint32Array(state.image.data.buffer, state.image.byteOffset, W * H);
+
+const playerAt = (x, y, angle) => ({ x, y, angle, weaponSlot: 1 });
+const entity = (id, x, y, key) => ({ id, kind: 'item', x, y, angle: 0, spriteKey: key, anim: 'idle', animPhase: 0, dead: false });
+const snap = (map, player, doors, entities) => ({ tick: 0, map, doors, entities, player });
+let MISSING; // текстура заглушки — из движка, ниже (шахматка §2.8)
+/** Номер задачи SUMWOLF о найденных аллокациях в WallRenderer.draw (справочная строка A). */
+const KNOWN_ALLOC_TASK = '28';
+
+// ============================================================================
+console.log('\n== W. Сборка: стиль «П-32», заглушка-ошибка ==');
+const { canvas, state } = makeCanvas();
+const game = new CanvasRenderer(canvas);
+// Белый ящик: private-поля TS в рантайме — обычные свойства.
+const rc = game.raycaster;
+/** Заглушка-ошибка точки сборки (DESIGN §2.8): шахматка pelena4 / g8, клетка 16×16 текселов. */
+const MISSING_TEXTURE = rc.sprites.missing;
+MISSING = MISSING_TEXTURE.pixels;
+/** Тексель заглушки в пикселе (col, row) стены с дистанции dist (грань E/W, along — вдоль грани). */
+const stubTexel = (col, row, dist, along) => {
+  const lineHeight = FOCAL / dist;
+  const top = HORIZON - lineHeight / 2;
+  const texX = Math.min(63, Math.floor(along * 64));
+  const texY = Math.min(63, Math.max(0, Math.floor((row - top) * (64 / lineHeight))));
+  return shadePixel(MISSING[texY * 64 + texX], shade(dist));
+};
+const world = game.world;
+const px = (col, row) => shown(state)[row * W + col];
+
+{
+  equal('W0 canvas кадра 320×200', `${canvas.width}x${canvas.height}`, '320x200');
+  equal(
+    'W0 CanvasRenderer передаёт движку VIEW_3D точки сборки (ADR-0005, не литералы 160/80)',
+    `${rc.viewport.x},${rc.viewport.y},${rc.viewport.width}x${rc.viewport.height}`,
+    `${VIEW_3D.x},${VIEW_3D.y},${VIEW_3D.width}x${VIEW_3D.height}`,
+  );
+  const style = rc.style;
+  equal(
+    'W1 RenderStyle точки сборки = зона A §2.5/§2.7: пол g2, потолок g1, 1/18/16/0.72',
+    [style.floor, style.ceiling, style.darkNear, style.darkFar, style.darkLevels, style.darkSideFactor].join(','),
+    [P.G2, P.G1, 1, 18, 16, 0.72].join(','),
+  );
+  isTrue('W1 …пол и потолок — токены палитры (P.G2/P.G1), не литералы', style.floor === P.G2 && style.ceiling === P.G1);
+  isTrue(
+    'W1 …не NEUTRAL_STYLE и не поверх него: все поля заданы явно (ADR-0004 п. 8)',
+    style !== engine.NEUTRAL_STYLE && style.floor !== engine.NEUTRAL_STYLE.floor && style.ceiling !== engine.NEUTRAL_STYLE.ceiling,
+  );
+  equal('W1 …затемнение движка: darkNear/darkFar/darkLevels', `${rc.shading.darkNear}/${rc.shading.darkFar}/${rc.shading.darkLevels}`, '1/18/16');
+}
+
+const sim = new Sim(20261125);
+const real = sim.getSnapshot(); // тик 0: сущности в точках спавна
+game.draw(real);
+{
+  // Кадр из Точки входа (настоящий снапшот Sim): оперативник смотрит на юг, в
+  // 1.5 клетки — торец коридора, его грань во всём виде (высота колонки 164 px
+  // больше вида). Это проверка данных карты и спавна, не стиля.
+  let allSame = true;
+  for (let col = 0; col < W; col++) if (Math.abs(rc.zBuffer[col] - 1.5) > 1e-6) allSame = false;
+  isTrue('W2 кадр из Точки входа: торец коридора в 1.5 клетки закрывает весь вид', allSame, `zBuffer[160] = ${rc.zBuffer[CENTER]}`);
+
+  // Пол и потолок §2.7 — из открытого коридора той же карты Рейда: юг перекрыт,
+  // поэтому для строк берём вид на восток из коридора 15 (двери и стены дальше
+  // dark-far; сущности — вне столбца). Вид — строки 0..159, горизонт — 80.
+  state.puts = 0; // счётчик — только за этот кадр
+  game.draw({ ...real, player: playerAt(11.5, 15.5, 0) });
+  const buf = shown(state);
+  const checks = [];
+  for (const row of [159, 150, 140, 135]) {
+    checks.push([`пол, строка ${row}`, buf[row * W + CENTER] === shadePixel(toPixel(P.G2), shade(EYE / (row + 0.5 - HORIZON)))]);
+  }
+  for (const row of [0, 10, 20, 25]) {
+    checks.push([`потолок, строка ${row}`, buf[row * W + CENTER] === shadePixel(toPixel(P.G1), shade(EYE / (HORIZON - (row + 0.5))))]);
+  }
+  allOf('W2 открытый коридор карты Рейда: пол g2 и потолок g1 с затемнением §2.7 построчно (внутри вида)', checks);
+  equal(
+    'W2 …вплотную (строки 0 и 159 — края вида) — чистые токены g1/g2',
+    `${rgbHex(pixelToRgb(buf[CENTER]))}/${rgbHex(pixelToRgb(buf[(VIEW_END - 1) * W + CENTER]))}`,
+    `${rgbHex(P.G1)}/${rgbHex(P.G2)}`,
+  );
+  isTrue('W2 …стиль больше не нейтральный: пол и потолок вида не чёрные', buf[(VIEW_END - 1) * W + CENTER] !== 0 && buf[CENTER] !== 0);
+  equal('W2 putImageData вызван один раз за кадр', state.puts, 1);
+  let transparent = 0;
+  for (let row = VIEW_3D.y; row < VIEW_END; row++) {
+    for (let col = 0; col < W; col++) if ((buf[row * W + col] >>> 24) !== 255) transparent++;
+  }
+  equal('W2 …кадр внутри вида непрозрачный', transparent, 0);
+  equal('W2 …строки 160..199 — владение оверлея: движок их не пишет (альфа 0, как дал заглушке кадр)', buf.subarray(VIEW_END * W).some((v) => v !== 0), false);
+}
+
+const room = (() => {
+  const w = 8;
+  const h = 8;
+  const cells = [];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) cells.push(x === 0 || y === 0 || x === w - 1 || y === h - 1 ? 1 : 0);
+  return { width: w, height: h, cells };
+})();
+const UNKNOWN_ID = 99;
+const unknownWall = { ...room, cells: room.cells.map((v, i) => (i === 4 * room.width + 6 ? UNKNOWN_ID : v)) };
+
+{
+  game.draw(snap(unknownWall, playerAt(2.5, 4.5, 0), undefined, undefined));
+  near('W3 ячейка с id 99: z-буфер центрального столбца 3.5', rc.zBuffer[CENTER], 3.5);
+  const buf = shown(state);
+  const checks = [];
+  // Стена с 3.5: колонка 70.4 px, верх = 80 − 35.2 = 44.8 → строки 44..115; 80 — строка
+  // горизонта (тексель 31/32 плавает, SUMWOLF-30) — выборки смещены от границ.
+  // Заглушка — шахматка (§2.8): пиксель — её тексель в этой точке колонки, с затемнением дистанции.
+  const alongWall = (4.5 + 3.5 * PLANE * cameraX(CENTER)) % 1; // грань x = 6 при камере в (2.5, 4.5), взгляд на восток
+  for (const row of [55, 75, 105]) checks.push([`строка ${row}`, buf[row * W + CENTER] === stubTexel(CENTER, row, 3.5, alongWall)]);
+  allOf('W3 …рисуется заглушкой-ошибкой с затемнением дистанции 3.5: тексель шахматки', checks);
+  equal('W3 …цвета заглушки — ровно pelena4 и g8 (шахматка §2.8)', [...new Set(Array.from(MISSING, pixelToRgb))].map(rgbHex).sort().join('/'), `${rgbHex(P.PELENA4)}/${rgbHex(P.G8)}`);
+  isTrue('W3 …клетка шахматки 16×16 текселов, чередование по обеим осям', [[0, 0], [16, 0], [0, 16], [15, 15], [31, 31], [48, 32]].every(([x, y]) => MISSING[y * 64 + x] === toPixel(((x >> 4) + (y >> 4)) & 1 ? P.G8 : P.PELENA4)));
+
+  const unknown = entity(99, 4.5, 4.5, 'no-such-key');
+  game.draw(snap(room, playerAt(2.5, 4.5, 0), undefined, [unknown]));
+  const list = world.sprites([unknown]);
+  equal('W4 ключа нет в таблице: id текстуры не задан', list[0].texture, -1);
+  equal('W4 …размер — целая клетка на уровне глаз', `${list[0].width}x${list[0].height}/${list[0].vMove}`, '1x1/0');
+  equal('W4 …позиция сущности сохранена', `${list[0].x},${list[0].y}`, '4.5,4.5');
+  // 1×1 с дистанции 2: 124×123 px, столбцы 98..221, строки 19..141 (горизонт 80).
+  const frame = shown(state);
+  const spots = new Set([P.PELENA4, P.G8].map((token) => shadePixel(toPixel(token), shade(2.0)))); // оба цвета шахматки × затемнение 2
+  let count = 0;
+  let minX = W;
+  let maxX = -1;
+  let minY = H;
+  let maxY = -1;
+  for (let row = 0; row < H; row++) {
+    for (let col = 0; col < W; col++) {
+      if (!spots.has(frame[row * W + col])) continue;
+      count++;
+      minX = Math.min(minX, col);
+      maxX = Math.max(maxX, col);
+      minY = Math.min(minY, row);
+      maxY = Math.max(maxY, row);
+    }
+  }
+  equal('W4 …в кадре заглушка 1×1 с дистанции 2: столбцы / строки', `${minX}..${maxX} / ${minY}..${maxY}`, '98..221 / 19..141');
+  equal('W4 …целиком шахматка pelena4 / g8 с затемнением дистанции 2: пикселей', count, 124 * 123);
+}
+
+// ============================================================================
+console.log('\n== D. Двери из снапшота ==');
+const corridor = mapFromAscii(['#######', '#..D..#', '#######']);
+const corridorNs = mapFromAscii(['#####', '#...#', '#.D.#', '#...#', '#####']);
+const wallTex = assets.createWallTextures();
+const doorTex = wallTex[assets.DOOR_TEXTURE];
+const stoneTex = wallTex[assets.WALL_STONE];
+/** Ожидаемый пиксель колонки: независимая проекция грани E/W (стена или дверь). */
+function expectedColumnPixel(tex, dist, along, row) {
+  const lineHeight = FOCAL / dist;
+  const top = HORIZON - lineHeight / 2;
+  const texX = Math.min(63, Math.floor(along * 64));
+  const texY = Math.min(63, Math.floor((row - top) * (64 / lineHeight)));
+  return shadePixel(tex.pixels[texY * 64 + texX], shade(dist));
+}
+const doorRecord = (doorState, openness, extra = {}) => ({
+  x: 3,
+  y: 1,
+  axis: 'x',
+  texture: assets.DOOR_TEXTURE,
+  state: doorState,
+  openness,
+  lockTier: 0,
+  ...extra,
+});
+const doorFrames = [];
+
+{
+  const closed = snap(corridor, playerAt(1.5, 1.5, 0), [doorRecord('closed', 0)], undefined);
+  game.draw(closed);
+  near('D1 state=closed: z-буфер центрального столбца = 2.0 (плоскость в середине ячейки)', rc.zBuffer[CENTER], 2.0);
+  {
+    const buf = shown(state);
+    const checks = [];
+    // Дверь с 2.0: колонка 100 px, верх = 30 → строки 30..129; горизонт (80) и
+    // края колонки попиксельно не проверяем — тексель на границе плавает (SUMWOLF-30).
+    for (const row of [40, 60, 95, 115, 125]) checks.push([`строка ${row}`, buf[row * W + CENTER] === expectedColumnPixel(doorTex, 2.0, 0.5, row)]);
+    allOf('D1 …колонка — тексели текстуры двери с затемнением дистанции 2', checks);
+    isTrue('D1 …не текстура каменной стены', buf[95 * W + CENTER] !== expectedColumnPixel(stoneTex, 2.0, 0.5, 95));
+    isTrue(
+      'D1 …над полотном потолок, под ним пол',
+      buf[17 * W + CENTER] === shadePixel(toPixel(P.G1), shade(EYE / (HORIZON - 17.5))) &&
+        buf[142 * W + CENTER] === shadePixel(toPixel(P.G2), shade(EYE / (142.5 - HORIZON))),
+    );
+  }
+  report(world.doorAt(3, 1) === closed.doors[0], 'D1 doorAt отдаёт ЗАПИСЬ СНАПШОТА как есть (без копирования)');
+  equal('D1 doorAt в ячейке без двери → null', world.doorAt(2, 1), null);
+  equal('D1 doorAt вне карты → null', [world.doorAt(-1, 0), world.doorAt(7, 1), world.doorAt(3, 5)].map(String).join(','), 'null,null,null');
+  doorFrames.push(new Uint32Array(shown(state)));
+
+  const half = snap(corridor, playerAt(1.5, 1.5, 0), [doorRecord('opening', 0.5)], undefined);
+  game.draw(half);
+  near('D2 state=opening, openness 0.5: центр (u = 0.5) — ещё полотно', rc.zBuffer[CENTER], 2.0);
+  isTrue('D2 …столбец 100 (u < 0.5) — проём: луч дальше плоскости', rc.zBuffer[100] > 2.0, `z=${rc.zBuffer[100].toFixed(4)}`);
+  near('D2 …столбец 200 (u ≈ 0.83) — полотно на 2.0', rc.zBuffer[200], 2.0);
+  {
+    // Текстура приклеена к полотну: along = u − openness. Строку для проверки
+    // берём не у границ текселей (SUMWOLF-30): первая от низа колонки, где
+    // эталонные тексели «сдвинут» и «закрыт» оба непрозрачны и различаются.
+    const u = (1.5 + 2.0 * PLANE * cameraX(200)) % 1;
+    const shiftRow = (() => {
+      for (let row = 141; row > 18; row--) {
+        const a = expectedColumnPixel(doorTex, 2.0, u - 0.5, row);
+        const b = expectedColumnPixel(doorTex, 2.0, u, row);
+        if (a !== 0 && b !== 0 && a !== b) return row;
+      }
+      return -1;
+    })();
+    const shifted = expectedColumnPixel(doorTex, 2.0, u - 0.5, shiftRow);
+    const closedTexel = expectedColumnPixel(doorTex, 2.0, u, shiftRow);
+    isTrue(`D2 …эталонная строка колонки 200: тексели сдвига и закрытого полотна различимы (строка ${shiftRow})`, shiftRow > 0, `строка ${shiftRow}`);
+    isTrue('D2 …тексель столбца 200 сдвинут на openness (along = u − 0.5)', px(200, shiftRow) === shifted, `строка ${shiftRow}, u=${u.toFixed(4)}, ${rgbHex(pixelToRgb(shifted))}`);
+    isTrue(
+      'D2 …и отличен от текселя закрытой двери в том же столбце',
+      px(200, shiftRow) !== closedTexel && closedTexel !== shifted,
+      `закрытая: ${rgbHex(pixelToRgb(closedTexel))}`,
+    );
+  }
+  report(world.doorAt(3, 1) === half.doors[0], 'D2 doorAt отдаёт запись уже НОВОГО снапшота (свежий массив)');
+  const halfFrame = new Uint32Array(shown(state));
+  doorFrames.push(halfFrame);
+
+  game.draw(snap(corridor, playerAt(1.5, 1.5, 0), [doorRecord('closed', 0.5)], undefined));
+  report(shown(state).every((v, i) => v === halfFrame[i]), 'D2 движок читает только openness: state=closed при openness 0.5 даёт тот же кадр, что opening');
+
+  const open = snap(corridor, playerAt(1.5, 1.5, 0), [doorRecord('open', 1)], undefined);
+  game.draw(open);
+  near('D3 state=open: за дверью дальняя стена, 4.5', rc.zBuffer[CENTER], 4.5);
+  {
+    const buf = shown(state);
+    const checks = [];
+    // Каменная стена с 4.5: колонка 44 px, верх = 80 − 22.22 = 57.78 → строки 58..102.
+    for (const row of [60, 70, 95]) checks.push([`строка ${row}`, buf[row * W + CENTER] === expectedColumnPixel(stoneTex, 4.5, 0.5, row)]);
+    allOf('D3 …колонка — каменная стена за проёмом', checks);
+  }
+  doorFrames.push(new Uint32Array(shown(state)));
+
+  game.draw(snap(corridor, playerAt(1.5, 1.5, 0), undefined, undefined));
+  equal('D4 doors отсутствует → дверей нет', world.doorAt(3, 1), null);
+  near('D4 …кадр без двери: дальняя стена 4.5', rc.zBuffer[CENTER], 4.5);
+  game.draw(snap(corridor, playerAt(1.5, 1.5, 0), [], undefined));
+  equal('D4 doors = [] → дверей нет', world.doorAt(3, 1), null);
+
+  // Дверь оси y: поля снапшота — те же, что у Door движка.
+  const nsDoor = { x: 2, y: 2, axis: 'y', texture: assets.DOOR_TEXTURE, state: 'closed', openness: 0, lockTier: 2 };
+  game.draw(snap(corridorNs, playerAt(2.5, 1.5, Math.PI / 2), [nsDoor], undefined));
+  near('D4 дверь оси y из снапшота: закрыта, полотно на 1.0', rc.zBuffer[CENTER], 1.0);
+  equal('D4 …запись снапшота доступна движку как есть', [world.doorAt(2, 2) === nsDoor, world.doorAt(2, 2)?.lockTier].map(String).join('/'), 'true/2');
+}
+
+{
+  // Контракт (types.ts, «стабильность ссылок»): у записей дверей нет идентичности
+  // по ссылке, дверь узнают по ячейке. Индекс строится на каждый кадр — за O(n)
+  // по готовым буферам, без новых массивов.
+  game.draw(snap(corridor, playerAt(1.5, 1.5, 0), [doorRecord('closed', 0.25), doorRecord('opening', 0.75, { x: 5, y: 1 })], undefined));
+  const builds0 = world.doorIndexBuilds;
+  equal('D5 две двери в снапшоте: обе в индексе по ячейке', [world.doorAt(3, 1) !== null, world.doorAt(5, 1) !== null].join('/'), 'true/true');
+  near('D5 …открытость каждой — своя', world.doorAt(3, 1).openness + world.doorAt(5, 1).openness, 1.0);
+
+  const slotObject = world.doorSlot;
+  const cellsObject = world.doorCells;
+  // Как Sim: каждый getSnapshot() — новый массив с новыми записями.
+  for (let i = 0; i < 200; i++) {
+    game.draw(snap(corridor, playerAt(1.5, 1.5, 0), [doorRecord('opening', i / 200), doorRecord('opening', i / 200, { x: 5, y: 1 })], undefined));
+  }
+  equal('D5 200 свежих списков (как Sim): индекс строился на каждый кадр', world.doorIndexBuilds - builds0, 200);
+  isTrue('D5 …буферы индекса — те же объекты (новых массивов нет)', slotObject === world.doorSlot && cellsObject === world.doorCells);
+  near('D5 …открытость читается из текущей записи снапшота', world.doorAt(3, 1).openness, 199 / 200);
+
+  game.draw(snap(corridor, playerAt(1.5, 1.5, 0), [doorRecord('closed', 0)], undefined));
+  equal('D5 дверей стало меньше: лишняя дверь убрана из индекса', world.doorAt(5, 1), null);
+  isTrue('D5 …буфер ячеек не пересоздан (ёмкость сохранена)', cellsObject === world.doorCells);
+
+  // В тот же массив добавили дверь: следующий кадр обязан её увидеть.
+  const mutable = [doorRecord('closed', 0)];
+  const grown = snap(corridor, playerAt(1.5, 1.5, 0), mutable, undefined);
+  game.draw(grown);
+  equal('D5 список, в который добавят дверь: до добавления в ячейке (5,1) пусто', world.doorAt(5, 1), null);
+  mutable.push(doorRecord('closed', 0, { x: 5, y: 1 }));
+  game.draw(grown);
+  isTrue('D5 …после добавления в тот же массив дверь в индексе (ссылка — не признак «не изменилось»)', world.doorAt(5, 1) !== null);
+
+  // Смена карты: индекс посчитан в ячейках прежней. Карта — единственная часть,
+  // на ссылку которой контракт разрешает опираться.
+  const mapBuilds = world.doorIndexBuilds;
+  game.draw(snap(room, playerAt(3.5, 4.5, 0), undefined, undefined));
+  equal('D6 другая карта: двери прежней карты больше не находятся', world.doorAt(3, 1), null);
+  const slotRoom = world.doorSlot;
+  equal('D6 …сетка слотов пересоздана под размер карты', slotRoom.length, room.width * room.height);
+  isTrue('D6 …это новый буфер', slotRoom !== slotObject);
+  game.draw(snap(room, playerAt(3.5, 4.5, 0), [doorRecord('closed', 0, { x: 4, y: 4 })], undefined));
+  isTrue('D6 …дверь находится уже в ячейках новой карты', world.doorAt(4, 4) !== null);
+  game.draw(snap(room, playerAt(3.5, 4.5, 0), undefined, undefined));
+  equal('D6 снапшот без дверей после карты с дверью: двери нет', world.doorAt(4, 4), null);
+  equal('D6 …индекс строился на каждый кадр, включая пустые списки', world.doorIndexBuilds - mapBuilds, 3);
+
+  // Ошибка данных: дверь вне карты или на дробной ячейке не роняет кадр.
+  const thrown = throws(() => {
+    game.draw(
+      snap(
+        room,
+        playerAt(3.5, 4.5, 0),
+        [doorRecord('closed', 0, { x: 99, y: -3 }), doorRecord('closed', 0, { x: 2.5, y: 2 }), doorRecord('closed', 0)],
+        undefined,
+      ),
+    );
+  });
+  equal('D7 двери вне карты и на дробной ячейке не роняют рендер', thrown, null);
+  equal('D7 …дробная и вне-картная ячейки не индексируются', [world.doorAt(2, 2), world.doorAt(99, -3)].map(String).join('/'), 'null/null');
+  isTrue('D7 …корректная дверь того же списка индексируется', world.doorAt(3, 1) !== null);
+}
+
+// ============================================================================
+console.log('\n== S. Сущности снапшота → спрайты по таблице ==');
+const table = sprites.createSpriteTable();
+const spriteTex = assets.createSpriteTextures();
+const assetOf = (key) => table.get(key);
+
+{
+  game.draw(real);
+  const list = world.sprites(real.entities);
+  equal('S1 снапшот настоящего Sim: спрайтов в кадре столько, сколько сущностей', list.length, real.entities.length);
+  isTrue('S1 …сущности в снапшоте есть', real.entities.length > 0, `${real.entities.length}`);
+  const checks = [];
+  for (let i = 0; i < real.entities.length; i++) {
+    const e = real.entities[i];
+    const s = list[i];
+    const asset = assetOf(e.spriteKey);
+    const placed = s.x === e.x && s.y === e.y;
+    if (asset) {
+      checks.push([`#${e.id} «${e.spriteKey}»: вид из таблицы`, placed && s.texture === asset.texture && s.width === asset.width && s.height === asset.height && s.vMove === asset.vMove]);
+    } else {
+      checks.push([`#${e.id} «${e.spriteKey}»: заглушка`, placed && spriteTex[s.texture] === undefined && s.width === 1 && s.height === 1 && s.vMove === 0]);
+    }
+  }
+  allOf('S1 …каждая сущность: вид из таблицы, позиция из снапшота; незнакомый ключ — заглушка', checks);
+  const keys = [...new Set(real.entities.map((e) => e.spriteKey))];
+  const unknownKeys = keys.filter((k) => !table.has(k));
+  console.log(`     ключи снапшота Sim: ${keys.join(', ')}`);
+  console.log(`     вне таблицы src/assets: ${unknownKeys.length ? unknownKeys.join(', ') : '—'}`);
+  equal(
+    'S1 …у каждого id из таблицы есть непустая текстура',
+    [...table.values()].filter((a) => !(spriteTex[a.texture] && spriteTex[a.texture].pixels.some((v) => v !== 0))).length,
+    0,
+  );
+
+  const first = list[0];
+  const eighth = list[8];
+  const sameList = world.sprites(real.entities);
+  report(sameList === list && sameList[0] === first, 'S2 записи переиспользуются: тот же массив и те же объекты между кадрами');
+  for (let i = 0; i < 90; i++) sim.update(1000 / 60);
+  const later = sim.getSnapshot(); // свежие объекты
+  const moved = world.sprites(later.entities);
+  report(moved === list && moved[0] === first, 'S2 …и на новом снапшоте (свежие объекты) — те же записи');
+  equal('S2 …поля позиции обновлены по снапшоту', `${moved[0].x},${moved[0].y}`, `${later.entities[0].x},${later.entities[0].y}`);
+  isTrue(
+    'S2 …позиции в снапшоте за 90 тиков изменились',
+    later.entities.some((e, i) => e.x !== real.entities[i].x || e.y !== real.entities[i].y),
+  );
+
+  const none = world.sprites(undefined);
+  equal('S3 entities отсутствует → пустой список', none.length, 0);
+  report(none === list, 'S3 …возвращён тот же массив');
+  equal('S3 сущностей стало меньше: длина 1', world.sprites([entity(1, 1.5, 1.5, 'raider')]).length, 1);
+  const again = world.sprites(later.entities);
+  report(again.length === later.entities.length && again[8] === eighth, 'S3 …снова больше: записи пула не пересоздавались');
+  equal('S3 пустой список → длина 0', world.sprites([]).length, 0);
+
+  // Контракт снапшота: пустой ключ — «не задано», рисовать нечего; прочие смыкаются.
+  const mixed = world.sprites([entity(1, 1, 1, ''), entity(2, 2, 2, 'no-such-key'), entity(3, 3, 3, 'raider'), entity(4, 4, 4, '')]);
+  equal('S6 пустой ключ не попадает в кадр, список смыкается без пустых мест', mixed.map((s) => `${s.texture}@${s.x}`).join(' '), '-1@2 1@3');
+  game.draw({ ...real, entities: undefined });
+  const noEntities = new Uint32Array(shown(state));
+  game.draw({ ...real, entities: [entity(1, 5.5, 1.5, ''), entity(2, 1.5, 1.5, '')] });
+  report(shown(state).every((v, i) => v === noEntities[i]), 'S6 …кадр с «незаданными» сущностями побайтно равен кадру без сущностей');
+}
+
+/** Глубина спрайта — расстояние до плоскости камеры (обратная матрица камеры, как в SpriteRenderer). */
+function cameraDepth(sprite, player) {
+  const cos = Math.cos(player.angle);
+  const sin = Math.sin(player.angle);
+  const planeX = -sin * PLANE;
+  const planeY = cos * PLANE;
+  const invDet = 1 / (planeX * sin - cos * planeY);
+  return (-planeY * (sprite.x - player.x) + planeX * (sprite.y - player.y)) * invDet;
+}
+/** Границы спрайта на экране (lodev) с запасом в пиксель. */
+function expectedBounds(sprite, asset, player, depth) {
+  const cos = Math.cos(player.angle);
+  const sin = Math.sin(player.angle);
+  const invDet = 1 / (-sin * PLANE * sin - cos * cos * PLANE);
+  const lateral = (sin * (sprite.x - player.x) - cos * (sprite.y - player.y)) * invDet;
+  const hpx = (FOCAL * asset.height) / depth;
+  const wpx = (W * asset.width) / (2 * PLANE * depth);
+  const top = HORIZON + (asset.vMove * FOCAL) / depth - hpx / 2;
+  const center = ((lateral / depth + 1) * W) / 2;
+  return { x0: Math.floor(center - wpx / 2) - 1, x1: Math.ceil(center + wpx / 2) + 1, y0: Math.floor(top) - 1, y1: Math.ceil(top + hpx) + 1 };
+}
+/** Строки спрайта на экране (lodev): верх и высота в пикселях. */
+function spriteRows(asset, depth) {
+  const hpx = (FOCAL * asset.height) / depth;
+  const top = HORIZON + (asset.vMove * FOCAL) / depth - hpx / 2;
+  return { top, hpx };
+}
+/** Независимая проекция (lodev) спрайта точно по взгляду: пиксель в строке row. */
+function expectedAheadPixel(texture, asset, depth, row) {
+  const { top, hpx } = spriteRows(asset, depth);
+  const texX = Math.floor(texture.width / 2);
+  const texY = Math.floor(((row + 0.5 - top) / hpx) * texture.height);
+  if (texY < 0 || texY >= texture.height) return { pixel: -1, texel: 0, texY };
+  const texel = texture.pixels[texY * texture.width + texX];
+  return { pixel: texel === 0 ? 0 : shadePixel(texel, shade(depth)), texel, texY };
+}
+/**
+ * Поза оперативника в dist клетках от цели по одной из осей: все клетки между —
+ * свободны (стены и незакрытые двери по контракту снапшота). Взгляд — ровно на
+ * цель: lateral = 0, спрайт в центральном столбце. Расстановка спавнов — данные
+ * content, поэтому поза ищется по фактической позиции, не по литералу карты.
+ */
+function poseAhead(map, doors, target, dist) {
+  const cx = Math.floor(target.x);
+  const cy = Math.floor(target.y);
+  const free = (x, y) =>
+    x >= 0 && y >= 0 && x < map.width && y < map.height && map.cells[y * map.width + x] === 0 &&
+    !(doors ?? []).some((d) => d.x === x && d.y === y && d.state !== 'open');
+  // Шаг [dx, dy] идёт ОТ цели к позе, поэтому взгляд — в противоположную сторону.
+  for (const [dx, dy, angle] of [[0, -1, Math.PI / 2], [0, 1, -Math.PI / 2], [-1, 0, 0], [1, 0, Math.PI]]) {
+    let clear = true;
+    for (let i = 1; i <= dist; i++) {
+      if (!free(cx + dx * i, cy + dy * i)) {
+        clear = false;
+        break;
+      }
+    }
+    if (clear) return playerAt(cx + dx * dist + 0.5, cy + dy * dist + 0.5, angle);
+  }
+  return null;
+}
+{
+  // Сам эталон: спрайт на клетку восточнее — глубина 1; сбоку от взгляда — 0.
+  near('S4 эталон глубины: на клетку восточнее — 1', cameraDepth({ x: 2.5, y: 1.5 }, playerAt(1.5, 1.5, 0)), 1);
+  near('S4 эталон глубины: сбоку от взгляда — 0', cameraDepth({ x: 1.5, y: 2.5 }, playerAt(1.5, 1.5, 0)), 0, 1e-12);
+  near('S4 эталон глубины: взгляд на юг, спрайт южнее — 2', cameraDepth({ x: 3.5, y: 11.5 }, playerAt(3.5, 9.5, Math.PI / 2)), 2, 1e-12);
+
+  // Каждая сущность настоящей карты по отдельности против кадра без сущностей:
+  // изменившиеся пиксели — только внутри её проекции и только её цветами.
+  game.draw({ ...real, entities: undefined });
+  const empty = new Uint32Array(shown(state));
+  const checks = [];
+  const seen = [];
+  for (const e of real.entities) {
+    const asset = assetOf(e.spriteKey);
+    const view = asset ?? { texture: -1, width: 1, height: 1, vMove: 0 };
+    const depth = cameraDepth(e, real.player);
+    game.draw({ ...real, entities: [e] });
+    const buf = shown(state);
+    let diff = 0;
+    let outside = 0;
+    const bounds = expectedBounds(e, view, real.player, depth);
+    const source = asset ? spriteTex[asset.texture] : MISSING_TEXTURE;
+    const colors = new Set();
+    for (const v of source.pixels) if (v !== 0) colors.add(shadePixel(v, shade(depth)));
+    for (let row = 0; row < H; row++) {
+      for (let col = 0; col < W; col++) {
+        const i = row * W + col;
+        if (buf[i] === empty[i]) continue;
+        diff++;
+        if (col < Math.max(0, bounds.x0) || col >= Math.min(W, bounds.x1) || row < Math.max(0, bounds.y0) || row >= Math.min(H, bounds.y1) || !colors.has(buf[i])) outside++;
+      }
+    }
+    if (diff > 0) seen.push(`#${e.id} ${e.spriteKey} (${diff} px)`);
+    checks.push([`#${e.id} «${e.spriteKey}»: ${diff ? `${diff} пикселей в своей проекции` : 'за стенами'}`, outside === 0]);
+  }
+  allOf('S4 каждая сущность по отдельности: кадр отличается от пустого только её проекцией и её цветами', checks);
+  console.log(`     видны с точки входа: ${seen.join(', ')}`);
+
+  const raider = real.entities.find((e) => e.spriteKey === 'raider');
+  const asset = assetOf('raider');
+  // Спрайт по взгляду — в позе на 4 клетки от фактической позиции рейдера:
+  // расстановка спавнов карты Рейда — данные content, прежний литерал устарел.
+  const raiderPose = poseAhead(real.map, real.doors, raider, 4);
+  isTrue('S4 у рейдера есть свободная линия взгляда в 4 клетки', raiderPose !== null, raiderPose ? `поза (${raiderPose.x}, ${raiderPose.y})` : 'нет');
+  game.draw({ ...real, player: raiderPose, entities: [raider] });
+  const raiderDepth = cameraDepth(raider, raiderPose);
+  near('S4 …глубина рейдера по взгляду = 4', raiderDepth, 4, 1e-9);
+  // Опорная строка — от середины проекции рейдера: первая, где эталонный тексел
+  // непрозрачен (границы текселей попиксельно не проверяем — SUMWOLF-30).
+  const { top: raiderTop, hpx: raiderH } = spriteRows(asset, raiderDepth);
+  const raiderMid = Math.floor(raiderTop + raiderH / 2);
+  const expected = (() => {
+    for (let d = 0; d < raiderH / 2; d++) {
+      for (const row of [raiderMid + d, raiderMid - d]) {
+        const e = expectedAheadPixel(spriteTex[asset.texture], asset, raiderDepth, row);
+        if (e.texel !== 0) return { row, ...e };
+      }
+    }
+    return { row: -1, pixel: -1, texel: 0, texY: -1 };
+  })();
+  isTrue('S4 …опорный тексель рейдера непрозрачен', expected.row >= 0, `строка ${expected.row}, texY=${expected.texY}, тексел ${rgbHex(pixelToRgb(expected.texel))}`);
+  equal(
+    `S4 …в полном кадре пиксель (160,${expected.row}) — тексель спрайта рейдера с затемнением дистанции 4`,
+    px(CENTER, expected.row),
+    expected.pixel,
+  );
+}
+
+const poseFrames = [];
+{
+  // Кукловод по взгляду (глубина 2), настоящий предмет и предмет с незнакомым
+  // ключом. Позы — от фактических позиций снапшота (poseAhead), в кадре —
+  // только цель: проверка спрайта, а не расстановки остальных сущностей.
+  const puppeteer = real.entities.find((e) => e.spriteKey === 'puppeteer');
+  const medkit = real.entities.find((e) => e.spriteKey === 'item:medkit') ?? real.entities.find((e) => e.kind === 'item');
+  const itemPose = poseAhead(real.map, real.doors, medkit, 2);
+  const unknown = entity(99, medkit.x, medkit.y, 'no-such-key');
+  const poses = [
+    { name: 'Кукловод', key: 'puppeteer', player: poseAhead(real.map, real.doors, puppeteer, 2), target: puppeteer, entities: [puppeteer] },
+    { name: 'аптечка', key: medkit.spriteKey, player: itemPose, target: medkit, entities: [medkit] },
+    { name: 'незнакомый ключ', key: 'no-such-key', player: itemPose, target: unknown, entities: [unknown] },
+  ];
+  for (const pose of poses) {
+    const s = { ...real, player: pose.player, entities: pose.entities };
+    game.draw(s);
+    const asset = assetOf(pose.key);
+    const depth = cameraDepth(pose.target, pose.player);
+    const view = asset ?? { texture: -1, width: 1, height: 1, vMove: 0 };
+    // Предмет стоит на полу: опорная строка — центр спрайта по вертикали, а не уровень глаз.
+    const { top, hpx } = spriteRows(view, depth);
+    const row = Math.min(VIEW_END - 1, Math.max(VIEW_3D.y, Math.floor(top + hpx / 2)));
+    near(`S5 ${pose.name} по взгляду: глубина 2`, depth, 2, 1e-9);
+    const expected = asset
+      ? expectedAheadPixel(spriteTex[asset.texture], asset, depth, row)
+      : expectedAheadPixel(MISSING_TEXTURE, view, depth, row);
+    isTrue('S5 …опорный тексель непрозрачен', expected.texel !== 0);
+    equal(`S5 …пиксель (160,${row}) — ${asset ? 'тексель спрайта' : 'заглушка-ошибка'} с затемнением дистанции 2`, px(CENTER, row), expected.pixel);
+    poseFrames.push(new Uint32Array(shown(state)));
+  }
+}
+
+// ============================================================================
+console.log('\n== T. Текст кадра «М-8» ==');
+const atlas = frameText.atlas;
+const zeros = () => new Uint32Array(W * H);
+/** Независимая растеризация глифа: Map «индекс пикселя → Rgb». */
+function referenceGlyph(glyph, x, y, color, scale) {
+  const set = new Map();
+  glyph.rows.forEach((row, gy) => {
+    for (let gx = 0; gx < glyph.width; gx++) {
+      if (!((row >>> gx) & 1)) continue;
+      for (let dy = 0; dy < scale; dy++) {
+        for (let dx = 0; dx < scale; dx++) {
+          const cx = x + gx * scale + dx;
+          const cy = y + gy * scale + dy;
+          if (cx >= 0 && cx < W && cy >= 0 && cy < H) set.set(cy * W + cx, color);
+        }
+      }
+    }
+  });
+  return set;
+}
+/** Независимая растеризация строки по кодовым точкам и маскам атласа. */
+function referenceText(source, text, x, y, color, scale = 1) {
+  const set = new Map();
+  Array.from(text).forEach((sign, i) => {
+    if (sign.codePointAt(0) <= 0x20) return;
+    const glyph = source.glyphs.get(sign) ?? source.glyphs.get(source.fallback);
+    if (!glyph) return;
+    for (const [index, value] of referenceGlyph(glyph, x + i * source.advance * scale, y, color, scale)) set.set(index, value);
+  });
+  return set;
+}
+/** Первый несовпавший пиксель всего кадра против эталона (-1 — кадры равны). */
+function firstMismatch(frame, expected, background = zeros()) {
+  const buf = frame.pixels;
+  for (let i = 0; i < buf.length; i++) {
+    const want = expected.has(i) ? toPixel(expected.get(i)) : background[i];
+    if (buf[i] !== want) return i;
+  }
+  return -1;
+}
+const G8 = { color: P.G8 };
+const TITLE = 'СУМРАК 2096'; // 11 кодовых точек: 6 букв, пробел, 4 цифры
+const TITLE_WIDTH = Array.from(TITLE).length * 6;
+
+{
+  equal('T0 доступ к тексту — замороженный объект из 5 членов, Renderer не тронут', `${Object.isFrozen(frameText)}/${Object.keys(frameText).sort().join(',')}`, 'true/atlas,draw,drawGlyph,icons,measure');
+  equal(
+    'T0 …у CanvasRenderer собственных методов ровно три — контракт Renderer (draw/setOverlay/dispose)',
+    Object.getOwnPropertyNames(rendererMod.CanvasRenderer.prototype).filter((n) => n !== 'constructor').sort().join(','),
+    'dispose,draw,setOverlay',
+  );
+  equal('T0 …frameText.drawGlyph — та же операция движка, что в public API', frameText.drawGlyph === engine.drawGlyph, true);
+  equal('T0 …frameText.atlas — тот атлас, что генерирует src/assets (по значению)', [...frameText.atlas.glyphs].every(([k, g]) => font.createFontM8().glyphs.get(k)?.rows.join() === g.rows.join()) && frameText.atlas.glyphs.size === font.createFontM8().glyphs.size, true);
+  equal('T0 метрики «М-8» (DESIGN §3.1): шаг 6, строка 8', `${atlas.advance}/${atlas.lineHeight}`, '6/8');
+  isTrue('T0 …набор знаков непустой, fallback в наборе', atlas.glyphs.size > 100 && atlas.glyphs.has(atlas.fallback), `${atlas.glyphs.size} знаков, fallback U+${atlas.fallback.codePointAt(0).toString(16).toUpperCase()}`);
+  equal('T0 …знак замены — тот же, что объявляет src/assets', atlas.fallback, font.M8_FALLBACK);
+  equal(
+    'T0 …каждый знак атласа согласован: рядов = высота, ширина и высота — метрики атласа',
+    [...atlas.glyphs].filter(([, g]) => g.rows.length !== g.height || g.width !== atlas.glyphW || g.height !== atlas.glyphH).length,
+    0,
+  );
+  const iconAtlas = font.createHudIcons();
+  const icons = frameText.icons;
+  const sameIcons = [...icons].every(([k, g]) => {
+    const other = iconAtlas.get(k);
+    return other && other.width === g.width && other.height === g.height && other.rows.length === g.rows.length && g.rows.every((row, i) => row === other.rows[i]);
+  });
+  equal(
+    'T0 иконки HUD: те же глифы по тем же ключам, что генерирует src/assets',
+    `${icons.size}/${sameIcons}/${iconAtlas.size}`,
+    `${iconAtlas.size}/true/${iconAtlas.size}`,
+  );
+  isTrue('T0 …каждая иконка — согласованный глиф', [...icons.values()].every((g) => g.rows.length === g.height && g.width > 0));
+
+  equal(`T1 measureText «${TITLE}» 1× = 11 знаков × 6`, frameText.measure(TITLE), TITLE_WIDTH);
+  equal('T1 …2× = 132', frameText.measure(TITLE, { scale: 2 }), TITLE_WIDTH * 2);
+  equal('T1 …3× = 198', frameText.measure(TITLE, { scale: 3 }), TITLE_WIDTH * 3);
+  equal('T1 …пустая строка = 0', frameText.measure(''), 0);
+  equal('T1 …по кодовым точкам: суррогатная пара — один знак', `${frameText.measure('\u{1F600}')}/${frameText.measure('\u{1F600}\u{1F600}')}`, '6/12');
+  equal('T1 …одиночный суррогат — тоже один знак', frameText.measure('\ud83d'), 6);
+  equal('T1 …опции не заданы = 1×', frameText.measure(TITLE, undefined), TITLE_WIDTH);
+  equal('T1 …единая передача масштаба: объект DrawTextOptions годится для measure', frameText.measure(TITLE, { color: P.G8, scale: 2 }), TITLE_WIDTH * 2);
+}
+
+{
+  const frame = new FrameBuffer(W, H);
+  const lit = (buf) => {
+    let n = 0;
+    for (let i = 0; i < buf.length; i++) if (buf[i] !== 0) n++;
+    return n;
+  };
+  equal(`T2 drawText «${TITLE}» возвращает ширину строки`, frameText.draw(frame, TITLE, 10, 10, G8), TITLE_WIDTH);
+  equal('T2 …весь кадр равен эталону (маски атласа, цвет g8)', firstMismatch(frame, referenceText(atlas, TITLE, 10, 10, P.G8)), -1);
+  const litCount = lit(frame.pixels);
+  isTrue('T2 …знаки дают пиксели, фон не тронут', litCount > 100 && litCount < TITLE_WIDTH * 8, `${litCount} пикселей`);
+  equal('T2 …пиксель знака — точный токен g8, без затемнения', rgbHex(pixelToRgb(frame.pixels[10 * W + 11])), rgbHex(P.G8));
+
+  const frame2 = new FrameBuffer(W, H);
+  equal('T3 масштаб 2×: ширина 132', frameText.draw(frame2, TITLE, 94, 4, { color: P.G7, scale: 2 }), TITLE_WIDTH * 2);
+  equal('T3 …весь кадр равен эталону (каждый бит — квадрат 2×2)', firstMismatch(frame2, referenceText(atlas, TITLE, 94, 4, P.G7, 2)), -1);
+  equal('T3 …пикселей ровно в 4 раза больше', lit(frame2.pixels), litCount * 4);
+
+  const frame3 = new FrameBuffer(W, H);
+  equal('T4 строчные, цифры, слэш: ширина 15 знаков', frameText.draw(frame3, 'Здоровье 100/75', 4, 164, { color: P.G5 }), 90);
+  equal('T4 …весь кадр равен эталону', firstMismatch(frame3, referenceText(atlas, 'Здоровье 100/75', 4, 164, P.G5)), -1);
+}
+
+{
+  // За краем кадра: рисуется только видимая часть, ошибкой не считается.
+  const cases = [
+    ['x = -3', -3, 12],
+    ['x = 317', 317, 12],
+    ['y = -4', 12, -4],
+    ['y = 197', 12, 197],
+    ['x = 400 (целиком вне)', 400, 12],
+    ['y = 250 (целиком вне)', 12, 250],
+  ];
+  const checks = [];
+  for (const [name, x, y] of cases) {
+    const frame = new FrameBuffer(W, H);
+    const width = frameText.draw(frame, 'АБВ', x, y, G8);
+    checks.push([`${name}: кадр = эталон`, firstMismatch(frame, referenceText(atlas, 'АБВ', x, y, P.G8)) === -1]);
+    checks.push([`${name}: ширина 18`, width === 18]);
+  }
+  allOf('T5 обрезка краем кадра', checks);
+  const glyphA = atlas.glyphs.get('А');
+  equal('T5 drawGlyph целиком за краем → false', frameText.drawGlyph(new FrameBuffer(W, H), glyphA, 400, 10, G8), false);
+  equal('T5 drawGlyph целиком за краем по y → false', frameText.drawGlyph(new FrameBuffer(W, H), glyphA, 10, 200, G8), false);
+  equal('T5 drawGlyph в кадре → true', frameText.drawGlyph(new FrameBuffer(W, H), glyphA, 10, 10, G8), true);
+  const partial = new FrameBuffer(W, H);
+  report(frameText.drawGlyph(partial, glyphA, -3, 10, G8), 'T5 drawGlyph частично за краем → true (хотя бы один пиксель)');
+  equal('T5 …обрезанный глиф = эталону', firstMismatch(partial, referenceGlyph(glyphA, -3, 10, P.G8, 1)), -1);
+}
+
+{
+  // Пробел и служебные знаки — пустая клетка полного шага, без fallback.
+  const frame = new FrameBuffer(W, H);
+  frameText.draw(frame, '\n\t\rА', 10, 10, G8);
+  equal('T6 "\\n\\t\\r" = три пустые клетки: «А» на месте, глифа замены нет', firstMismatch(frame, referenceText(atlas, 'А', 28, 10, P.G8)), -1);
+  const frame2 = new FrameBuffer(W, H);
+  frameText.draw(frame2, 'СУ РАК', 10, 10, G8);
+  const spaced = new Map([...referenceText(atlas, 'СУ', 10, 10, P.G8), ...referenceText(atlas, 'РАК', 28, 10, P.G8)]);
+  equal('T6 …пробел — пустая клетка полного шага', firstMismatch(frame2, spaced), -1);
+  equal('T6 …ширина не зависит от того, что не нарисовано', frameText.measure('\n\t\rА'), 24);
+
+  // Отсутствующий знак → fallback; нет и его — пустая клетка.
+  const sign = atlas.glyphs.get(atlas.fallback);
+  const missing = new FrameBuffer(W, H);
+  frameText.draw(missing, 'АËБ', 10, 10, G8);
+  equal(
+    'T7 отсутствующий в наборе знак → глиф замены',
+    firstMismatch(missing, new Map([...referenceText(atlas, 'А', 10, 10, P.G8), ...referenceGlyph(sign, 16, 10, P.G8, 1), ...referenceText(atlas, 'Б', 22, 10, P.G8)])),
+    -1,
+  );
+  const emoji = new FrameBuffer(W, H);
+  frameText.draw(emoji, '\u{1F600}', 10, 10, G8);
+  equal('T7 …эмодзи (суррогатная пара) — тоже глиф замены, одна клетка', firstMismatch(emoji, referenceGlyph(sign, 10, 10, P.G8, 1)), -1);
+  const lone = new FrameBuffer(W, H);
+  frameText.draw(lone, '\ud83dБ', 10, 10, G8);
+  equal(
+    'T7 …одиночный суррогат не роняет отрисовку: глиф замены и следующий знак на месте',
+    firstMismatch(lone, new Map([...referenceGlyph(sign, 10, 10, P.G8, 1), ...referenceText(atlas, 'Б', 16, 10, P.G8)])),
+    -1,
+  );
+  const hollow = new FrameBuffer(W, H);
+  const widthHollow = engine.drawText(hollow, { ...atlas, fallback: 'Ë' }, 'АËБ', 10, 10, G8);
+  equal(
+    'T7 …нет и fallback → пустая клетка полного шага',
+    `${widthHollow}/${firstMismatch(hollow, new Map([...referenceText(atlas, 'А', 10, 10, P.G8), ...referenceText(atlas, 'Б', 22, 10, P.G8)]))}`,
+    '18/-1',
+  );
+  const voidAtlas = new FrameBuffer(W, H);
+  equal(
+    'T7 …пустой атлас: строка не рисуется, но занимает место',
+    `${engine.drawText(voidAtlas, { ...atlas, glyphs: new Map() }, TITLE, 0, 0, G8)}/${voidAtlas.pixels.some((v) => v !== 0)}`,
+    `${TITLE_WIDTH}/false`,
+  );
+  const control = new FrameBuffer(W, H);
+  engine.drawText(control, { ...atlas, glyphs: new Map() }, '', 10, 10, G8);
+  equal('T7 …служебный знак не подменяется глифом замены: U+0001 пуст даже в пустом атласе', control.pixels.some((v) => v !== 0), false);
+  // Кэш атласа не замечает подмены набора: другой атлас — другая таблица.
+  const other = { ...atlas, glyphs: new Map([['А', atlas.glyphs.get('Б')]]) };
+  const swapped = new FrameBuffer(W, H);
+  engine.drawText(swapped, other, 'А', 10, 10, G8);
+  equal('T7 …знаки разных атласов не смешиваются', firstMismatch(swapped, referenceText(other, 'А', 10, 10, P.G8)), -1);
+}
+
+{
+  // Иконки HUD 8×8 — drawGlyph, цвет задаёт состояние.
+  const iconKey = [...frameText.icons.keys()].find((k) => k === 'icon:medkit') ?? [...frameText.icons.keys()][0];
+  const icon = frameText.icons.get(iconKey);
+  const frame = new FrameBuffer(W, H);
+  report(frameText.drawGlyph(frame, icon, 20, 20, { color: P.G7, scale: 2 }), `T8 иконка «${iconKey}» в масштабе 2× нарисована`);
+  equal('T8 …весь кадр равен эталону по маскам иконки', firstMismatch(frame, referenceGlyph(icon, 20, 20, P.G7, 2)), -1);
+  let bits = 0;
+  for (const row of icon.rows) for (let gx = 0; gx < icon.width; gx++) bits += (row >>> gx) & 1;
+  let litCount = 0;
+  for (let i = 0; i < frame.pixels.length; i++) if (frame.pixels[i] !== 0) litCount++;
+  equal('T8 …пикселей = 4 × число единичных битов иконки', litCount, 4 * bits);
+  const muted = new FrameBuffer(W, H);
+  frameText.drawGlyph(muted, icon, 20, 20, { color: P.G4, scale: 2 });
+  isTrue('T8 …цвет задаёт вызывающий: тот же глиф цветом g4', muted.pixels.some((v) => v === toPixel(P.G4)) && !muted.pixels.some((v) => v === toPixel(P.G7)));
+}
+
+{
+  // Отказ — исключением; проверки срабатывают до первого пикселя.
+  const frame = new FrameBuffer(W, H);
+  const glyph = atlas.glyphs.get('А');
+  const cases = [
+    ['drawText x = 1.5', () => frameText.draw(frame, TITLE, 1.5, 10, G8)],
+    ['drawText y = 0.5', () => frameText.draw(frame, TITLE, 10, 0.5, G8)],
+    ['drawText scale = 1.5', () => frameText.draw(frame, TITLE, 10, 10, { color: P.G8, scale: 1.5 })],
+    ['drawText scale = 0', () => frameText.draw(frame, TITLE, 10, 10, { color: P.G8, scale: 0 })],
+    ['drawText scale = -1', () => frameText.draw(frame, TITLE, 10, 10, { color: P.G8, scale: -1 })],
+    ['drawText scale = NaN', () => frameText.draw(frame, TITLE, 10, 10, { color: P.G8, scale: Number.NaN })],
+    ['drawText scale = Infinity', () => frameText.draw(frame, TITLE, 10, 10, { color: P.G8, scale: Number.POSITIVE_INFINITY })],
+    ['drawText x = NaN', () => frameText.draw(frame, TITLE, Number.NaN, 10, G8)],
+    ['drawText y = -0.25', () => frameText.draw(frame, TITLE, 10, -0.25, G8)],
+    ['drawGlyph x = 3.5', () => frameText.drawGlyph(frame, glyph, 3.5, 10, G8)],
+    ['drawGlyph y = -1.5', () => frameText.drawGlyph(frame, glyph, 10, -1.5, G8)],
+    ['drawGlyph scale = 2.5', () => frameText.drawGlyph(frame, glyph, 10, 10, { color: P.G8, scale: 2.5 })],
+    ['measureText scale = 0.5', () => frameText.measure(TITLE, { scale: 0.5 })],
+    ['measureText scale = NaN', () => frameText.measure(TITLE, { scale: Number.NaN })],
+    ['measureText: дробный шаг атласа', () => engine.measureText({ ...atlas, advance: 5.5 }, TITLE)],
+    ['drawText: нулевой шаг атласа', () => engine.drawText(frame, { ...atlas, advance: 0 }, TITLE, 0, 0, G8)],
+  ];
+  const silent = cases.filter(([, fn]) => !(throws(fn) instanceof Error)).map(([name]) => name);
+  equal('T9 нецелые масштаб и координаты, испорченный атлас — исключение', silent.join('; ') || `все ${cases.length} бросают`, `все ${cases.length} бросают`);
+
+  const broken = { width: 6, height: 7, rows: [1, 2, 3] };
+  isTrue('T9 rows.length ≠ glyph.height → исключение (drawGlyph)', throws(() => frameText.drawGlyph(frame, broken, 10, 10, G8)) instanceof Error);
+  isTrue('T9 …и через drawText', throws(() => engine.drawText(frame, { ...atlas, glyphs: new Map([['А', broken]]) }, 'А', 10, 10, G8)) instanceof Error);
+  equal('T9 …после исключений кадр не тронут', frame.pixels.some((v) => v !== 0), false);
+
+  const fine = throws(() => {
+    frameText.draw(frame, TITLE, -12, -3, { color: P.G8, scale: 3 });
+    frameText.draw(frame, TITLE, -0, -0, G8);
+  });
+  equal('T10 целые отрицательные координаты и −0 допустимы (глиф обрезается)', fine, null);
+  const scaled = new FrameBuffer(W, H);
+  equal(
+    'T10 …масштаб 3× без верхней границы = эталону',
+    [frameText.draw(scaled, TITLE, -12, -3, { color: P.G8, scale: 3 }), firstMismatch(scaled, referenceText(atlas, TITLE, -12, -3, P.G8, 3))].join('/'),
+    `${TITLE_WIDTH * 3}/-1`,
+  );
+  // Абсурдный масштаб: работа ограничена кадром, а не масштабом; результат = эталону.
+  const huge = new FrameBuffer(W, H);
+  const tHuge = performance.now();
+  const hugeWidth = frameText.draw(huge, 'А', -4000, -7000, { color: P.G8, scale: 1000000 });
+  const msHuge = performance.now() - tHuge;
+  equal(
+    'T10 …масштаб 10⁶ с глифом за краем: кадр пуст, ширина 6 000 000',
+    [huge.pixels.some((v) => v !== 0), hugeWidth].join('/'),
+    'false/6000000',
+  );
+  isTrue('T10 …и не зависает: < 50 мс', msHuge < 50, `${msHuge.toFixed(2)} мс`);
+  // Эталон для огромного масштаба — тоже только видимая часть: пересечение квадрата
+  // пикселя знака с кадром, по строкам кадра (иначе сам эталон перебирает scale²).
+  const wideGlyph = [...atlas.glyphs].find(([, g]) => ((g.rows[0] >>> 0) & 1) === 1)?.[0] ?? 'А';
+  const wide = atlas.glyphs.get(wideGlyph);
+  const HUGE = 1000000;
+  const hugeX = -2;
+  const hugeY = -3;
+  const expectedHuge = new Map();
+  wide.rows.forEach((row, gy) => {
+    for (let gx = 0; gx < wide.width; gx++) {
+      if (!((row >>> gx) & 1)) continue;
+      const x0 = hugeX + gx * HUGE;
+      const y0 = hugeY + gy * HUGE;
+      const x1 = Math.min(W, x0 + HUGE);
+      const y1 = Math.min(H, y0 + HUGE);
+      for (let py = Math.max(0, y0); py < y1; py++) for (let px = Math.max(0, x0); px < x1; px++) expectedHuge.set(py * W + px, P.G8);
+    }
+  });
+  const hugeVisible = new FrameBuffer(W, H);
+  const tHugeVisible = performance.now();
+  const drawnHuge = frameText.drawGlyph(hugeVisible, wide, hugeX, hugeY, { color: P.G8, scale: HUGE });
+  const msHugeVisible = performance.now() - tHugeVisible;
+  isTrue(`T10 …масштаб 10⁶, знак «${wideGlyph}» виден в кадр: ${expectedHuge.size} пикселей`, drawnHuge && expectedHuge.size > 0);
+  equal('T10 …видимая часть = эталону', firstMismatch(hugeVisible, expectedHuge), -1);
+  isTrue('T10 …и не зависает: < 50 мс', msHugeVisible < 50, `${msHugeVisible.toFixed(2)} мс`);
+}
+
+const textFramePixels = (() => {
+  // Текст поверх настоящего кадра: знаки точные, остальной кадр не тронут.
+  game.draw(real);
+  const frame = new FrameBuffer(W, H, new Uint32Array(shown(state)));
+  const before = new Uint32Array(frame.pixels);
+  const titleX = (W - TITLE_WIDTH * 2) / 2;
+  frameText.draw(frame, TITLE, titleX, 4, { color: P.G8, scale: 2 });
+  // Пробные подписи (не раскладка HUD): «Таймер 11:52» — 72 px, вторая строка правее.
+  frameText.draw(frame, 'Таймер 11:52', 4, 182, { color: P.G8 });
+  frameText.draw(frame, 'Здоровье 100', 80, 182, { color: P.G7 });
+  const textSet = new Map([
+    ...referenceText(atlas, 'Таймер 11:52', 4, 182, P.G8),
+    ...referenceText(atlas, 'Здоровье 100', 80, 182, P.G7),
+    ...referenceText(atlas, TITLE, titleX, 4, P.G8, 2),
+  ]);
+  let wrong = 0;
+  for (let i = 0; i < frame.pixels.length; i++) {
+    const want = textSet.has(i) ? toPixel(textSet.get(i)) : before[i];
+    if (frame.pixels[i] !== want) wrong++;
+  }
+  equal('T11 текст поверх кадра игры: вне знаков кадр побайтно прежний', wrong, 0);
+  return new Uint32Array(frame.pixels);
+})();
+
+// ============================================================================
+console.log('\n== U. Детерминизм и скорость ==');
+let msFrame = 0;
+let msText = 0;
+{
+  const a = makeCanvas();
+  const b = makeCanvas();
+  const ra = new CanvasRenderer(a.canvas);
+  const rb = new CanvasRenderer(b.canvas);
+  ra.draw(real);
+  const first = new Uint32Array(shown(a.state));
+  ra.draw(real);
+  const second = shown(a.state);
+  rb.draw(real);
+  const other = shown(b.state);
+  report(first.every((v, i) => v === second[i]), 'U1 тот же снапшот → тот же кадр');
+  report(first.every((v, i) => v === other[i]), 'U1 …другой экземпляр рендерера → тот же кадр');
+
+  const many = {
+    ...real,
+    entities: Array.from({ length: 24 }, (_, i) => ({ ...real.entities[i % real.entities.length], id: 100 + i, x: 1.5 + (i % 6) * 0.3, y: 1.2 + Math.floor(i / 6) * 0.15 })),
+  };
+  const dt = (0.5 * Math.sqrt(2)) / 60;
+  for (let i = 0; i < 100; i++) {
+    ra.draw(real);
+    sim.update(dt);
+  }
+  let t0 = performance.now();
+  const frames = 600;
+  for (let i = 0; i < frames; i++) {
+    sim.update(dt);
+    ra.draw(sim.getSnapshot());
+  }
+  msFrame = (performance.now() - t0) / frames;
+  isTrue('U2 скорость: CanvasRenderer.draw(snap) со снапшотом Sim, среднее < 8 мс/кадр', msFrame < 8, `${msFrame.toFixed(3)} мс/кадр (бюджет 16.7 мс)`);
+  t0 = performance.now();
+  for (let i = 0; i < frames; i++) ra.draw(many);
+  const msMany = (performance.now() - t0) / frames;
+  isTrue('U2 …24 перекрывающихся спрайта: < 8 мс/кадр', msMany < 8, `${msMany.toFixed(3)} мс/кадр`);
+
+  const textFrame = new FrameBuffer(W, H, new Uint32Array(shown(a.state)));
+  const lines = [
+    ['Таймер', 4, 168, P.G5, 1],
+    ['11:52', 4, 176, P.G8, 2],
+    ['Здоровье', 72, 168, P.G5, 1],
+    ['100', 76, 176, P.G8, 2],
+    ['Патроны', 186, 168, P.G5, 1],
+    ['5/36', 186, 176, P.G8, 2],
+    ['Убито 12', 120, 176, P.G8, 1],
+    ['Цель: уничтожить Кукловода', 80, 4, P.G7, 1],
+  ];
+  // Индексный цикл по готовому массиву записей: for-of с деструктуризацией в
+  // Maglev аллоцирует на каждой итерации — мусор самого теста, тиры плавают.
+  const rows = lines.map(([text, x, y, color, scale]) => [text, x, y, { color, scale }]);
+  const drawHud = (n) => {
+    for (let i = 0; i < n; i++)
+      for (let k = 0; k < rows.length; k++) {
+        const row = rows[k];
+        frameText.draw(textFrame, row[0], row[1], row[2], row[3]);
+      }
+  };
+  drawHud(200);
+  t0 = performance.now();
+  drawHud(frames);
+  msText = (performance.now() - t0) / frames;
+  msText = (performance.now() - t0) / frames;
+  isTrue('U3 скорость: 8 строк HUD кириллицей и цифрами, среднее < 0.5 мс/кадр', msText < 0.5, `${msText.toFixed(4)} мс/кадр`);
+}
+
+// ============================================================================
+console.log('\n== A. Аллокации: число GC за большой прогон ==');
+// Метод: цикл, который ничего не создаёт, сборщик мусора не будит вовсе; любое
+// создание в young generation рано или поздно даёт Scavenge. Чувствительность
+// проверяется эталоном — 16 Б на вызов при том же N обязаны ловиться.
+// Два правила измерения, найденные опытным путём:
+//  - прогрев — тем же замыканием, что и замер: компиляция нового замыкания
+//    внутри окна сама даёт GC;
+//  - никаких литералов объектов в теле измеряемого цикла: опции создаются
+//    заранее, иначе считается мусор самого теста;
+//  - ни for-of, ни деструктуризаций в теле измеряемого цикла: for-of по
+//    массиву с деструктуризацией аллоцирует в Maglev на каждой итерации
+//    (в TurboFan тот же цикл чистый — отсюда плавающие результаты).
+// Эталон 16 Б/вызов на N = 400 000 ловится, пока молодое поколение мало:
+// после аллоцирующего цикла new space растёт и метод слепнет. Поэтому смоук
+// запускается с --max-semi-space-size=1 (npm run test:wiring).
+// Сэмплирующий профилировщик здесь не годится: он не видит inline-аллокации
+// скомпилированного кода и занижает объём в сотни раз.
+let gcEvents = 0;
+new PerformanceObserver((list) => {
+  gcEvents += list.getEntries().length;
+}).observe({ entryTypes: ['gc'] });
+const tick = () => new Promise((resolve_) => setImmediate(resolve_));
+/**
+ * Число GC за n вызовов run(n). Прогрев — тем же run; замер — два окна
+ * подряд, возвращается второе (в первом могут осесть GC от компиляции).
+ */
+async function gcsDuring(run, n) {
+  run(20000);
+  let result = 0;
+  for (let w = 0; w < 2; w++) {
+    await tick();
+    await tick();
+    const before = gcEvents;
+    run(n);
+    await tick();
+    await tick();
+    result = gcEvents - before;
+  }
+  return result;
+}
+/** Проверка «GC нет» и сразу проверка самого метода на эталоне с аллокацией. */
+async function noGC(label, run, n) {
+  const gcs = await gcsDuring(run, n);
+  report(gcs === 0, label, `${gcs} GC`);
+  return gcs;
+}
+{
+  const N = 400_000;
+  const sink = { value: null };
+  const make = (n) => {
+    for (let i = 0; i < n; i++) sink.value = { v: i }; // объект с одним полем — 16 Б
+  };
+  const smi = (n) => {
+    for (let i = 0; i < n; i++) sink.value = i;
+  };
+  isTrue(`A0 калибровка метода: эталон 16 Б/вызов × ${N} ловится`, (await gcsDuring(make, N)) >= 1);
+  await noGC(`A0 …пустой цикл × ${N}`, smi, N);
+
+  // Адаптер снапшота.
+  world.setMap(real.map);
+  const entities = real.entities;
+  const sameList = (n) => {
+    for (let i = 0; i < n; i++) world.sprites(entities);
+  };
+  await noGC(`A1 адаптер sprites(): тот же список сущностей × ${N}`, sameList, N);
+  // Как Sim: каждый кадр — новый массив с новыми записями, сущности те же.
+  const fresh = Array.from({ length: 64 }, () => entities.map((e) => ({ ...e })));
+  const freshLists = (n) => {
+    for (let i = 0; i < n; i++) world.sprites(fresh[i & 63]);
+  };
+  await noGC(`A2 …64 свежих списка той же длины по кругу (как Sim) × ${N}`, freshLists, N);
+  // Справочно: длина списка меняется на каждом вызове. Аллокация здесь допустима
+  // только при самом изменении длины (V8 пересоздаёт backing store массива).
+  const shrinking = Array.from({ length: 10 }, (_, k) => entities.slice(0, k).map((e) => ({ ...e })));
+  const varying = (n) => {
+    for (let i = 0; i < n; i++) world.sprites(shrinking[i % 10]);
+  };
+  const varyingGcs = await gcsDuring(varying, N);
+  console.log(`     справочно A2: длина списка меняется каждый вызов × ${N} → ${varyingGcs} GC (аллокации только при изменении числа сущностей)`);
+
+  world.setMap(corridor);
+  const doorLists = Array.from({ length: 64 }, (_, k) => [doorRecord('opening', k / 64), doorRecord('closed', 0, { x: 5, y: 1 })]);
+  const mixedDoorLists = [[], doorLists[0], [], doorLists[3], [doorLists[5][0]]];
+  const sameDoors = (n) => {
+    for (let i = 0; i < n; i++) world.setDoors(doorLists[i & 63]);
+  };
+  const mixedDoors = (n) => {
+    for (let i = 0; i < n; i++) world.setDoors(mixedDoorLists[i & 3]);
+  };
+  await noGC(`A3 адаптер setDoors(): 64 свежих списка дверей по кругу × ${N}`, sameDoors, N);
+  await noGC(`A3 …в том числе пустые и другой длины (двери то есть, то нет) × ${N}`, mixedDoors, N);
+
+  // Текст кадра. Опоры создаются заранее — иначе считается мусор самого теста.
+  const textFrame = new FrameBuffer(W, H);
+  const CYR = 'Цель: уничтожить Кукловода';
+  const MIX = 'Таймер\t11:52 / Æ \u{1F600} Ë — 100% ';
+  const G8x2 = { color: P.G8, scale: 2 };
+  const G7x2 = { color: P.G7, scale: 2 };
+  const SCALE2 = { scale: 2 };
+  const icon = frameText.icons.get('icon:medkit') ?? [...frameText.icons.values()][0];
+  await noGC(
+    `A4 drawText кириллицей (${Array.from(CYR).length} знаков) × ${N}`,
+    (n) => {
+      for (let i = 0; i < n; i++) frameText.draw(textFrame, CYR, 8, 8, G8);
+    },
+    N,
+  );
+  await noGC(
+    `A5 drawText: табуляция, отсутствующие знаки, эмодзи, масштаб 2× × ${N}`,
+    (n) => {
+      for (let i = 0; i < n; i++) frameText.draw(textFrame, MIX, 8, 8, G8x2);
+    },
+    N,
+  );
+  await noGC(
+    `A6 drawGlyph (иконка, 2×) × ${N}`,
+    (n) => {
+      for (let i = 0; i < n; i++) frameText.drawGlyph(textFrame, icon, 8, 8, G7x2);
+    },
+    N,
+  );
+  await noGC(
+    `A7 measureText × ${N}`,
+    (n) => {
+      for (let i = 0; i < n; i++) frameText.measure(CYR, SCALE2);
+    },
+    N,
+  );
+
+  const hud = [
+    ['Таймер', 4, 168, P.G5, 1],
+    ['11:52', 4, 176, P.G8, 2],
+    ['Здоровье', 72, 168, P.G5, 1],
+    ['100', 76, 176, P.G8, 2],
+    ['Патроны', 186, 168, P.G5, 1], // координаты — пробные, не раскладка HUD
+    ['5/36', 186, 176, P.G8, 2],
+    ['Убито 12', 120, 176, P.G8, 1],
+    ['Цель: уничтожить Кукловода', 80, 4, P.G7, 1],
+  ].map(([text, x, y, color, scale]) => [text, x, y, { color, scale }]);
+  const M = 100_000;
+  await noGC(
+    `A8 набор из 8 строк HUD × ${M} кадров`,
+    (n) => {
+      // Индексный цикл по готовым записям: for-of с деструктуризацией в Maglev
+      // аллоцирует на каждой итерации — это мусор теста, а не движка (плавающий
+      // «[2 GC]» ловился именно на нём).
+      for (let i = 0; i < n; i++)
+        for (let k = 0; k < hud.length; k++) {
+          const row = hud[k];
+          frameText.draw(textFrame, row[0], row[1], row[2], row[3]);
+        }
+    },
+    M,
+  );
+
+  // Справочно, вне итога этой задачи: целый кадр движка и его компоненты.
+  world.setMap(real.map);
+  for (let i = 0; i < 3000; i++) game.draw(real);
+  const K = 1000;
+  const full = await gcsDuring(
+    (n) => {
+      for (let i = 0; i < n; i++) game.draw(real);
+    },
+    K,
+  );
+  const spritesList = world.sprites(real.entities);
+  const hit = engine.createRayHit(); // переиспользуемая запись — как в WallRenderer
+  const part = async (name, body) => {
+    for (let i = 0; i < 3000; i++) body();
+    console.log(`     ${name.padEnd(26)} ${String(await gcsDuring(body, K)).padStart(4)} GC`);
+  };
+  console.log(`     СПРАВОЧНО, вне итога (SUMWOLF-${KNOWN_ALLOC_TASK}): GC за ${K} вызовов`);
+  console.log(`     ${'CanvasRenderer.draw'.padEnd(26)} ${String(full).padStart(4)} GC`);
+  await part('Raycaster.planes.draw', () => rc.planes.draw(game.frame));
+  await part('Raycaster.walls.draw', () => rc.walls.draw(game.frame, world, game.camera, rc.shading));
+  await part('Raycaster.sprites.draw', () => rc.sprites.draw(game.frame, game.camera, spritesList, rc.zBuffer, rc.shading));
+  await part('engine.castRay × 320', () => {
+    for (let c = 0; c < W; c++) engine.castRay(world, game.camera.x, game.camera.y, game.camera.dirX + game.camera.planeX * cameraX(c), game.camera.dirY + game.camera.planeY * cameraX(c), hit);
+  });
+}
+
+// ============================================================================
+// Кадры для арт-директора
+const dumps = [];
+function dump(name, frames, scale = 3) {
+  const file = resolve(PNG_DIR, `${name}.png`);
+  writeFileSync(file, framesToPng(frames.map((pixels) => ({ width: W, height: H, pixels })), pixelToRgb, scale));
+  dumps.push(file.slice(ROOT.length + 1));
+}
+world.setMap(real.map);
+game.draw(real);
+dump('game-spawn', [new Uint32Array(shown(state))]);
+dump('game-entities', poseFrames);
+game.draw(snap(unknownWall, playerAt(2.5, 4.5, 0), undefined, undefined));
+const missingWallFrame = new Uint32Array(shown(state));
+game.draw(snap(room, playerAt(2.5, 4.5, 0), undefined, [entity(99, 4.5, 4.5, 'no-such-key')]));
+dump('missing-texture', [missingWallFrame, new Uint32Array(shown(state))]);
+dump('doors-closed-half-open', doorFrames);
+dump('text-sumrak-2096', [textFramePixels]);
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\nИтог: ${results.length - failed.length}/${results.length} проверок пройдено; draw(snap) ${msFrame.toFixed(3)} мс/кадр, текст HUD ${msText.toFixed(4)} мс/кадр.`);
+for (const f of failed) console.log(`  ПРОВАЛЕНО: ${f.label}`);
+console.log(`Кадры: ${dumps.join(', ')}`);
+process.exitCode = failed.length ? 1 : 0;

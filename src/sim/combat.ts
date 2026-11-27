@@ -1,0 +1,342 @@
+/**
+ * Урон, боль, смерть и тревога (SUMWOLF-10 — принимающая сторона боя).
+ *
+ * Что здесь есть:
+ *  - damageEnemy — попадание по врагу: формула спеки §3.3 (броня → Щит рабов
+ *    Кукловода), боль (флинч), смерть и тревога от урона рядовому
+ *    (ALARM.painAlertsWithoutShout). Вызывает оружие оперативника (SUMWOLF-5,
+ *    weapons.ts и perseus.ts): лучи и снаряды приходят сюда с уже
+ *    посчитанным уроном.
+ *  - damagePlayer — урон оперативнику (спека §3.3, п. 4): Силовое поле
+ *    Инженера, затем Броня класса, затем Аура Храмовника, затем Щит Сил Воина
+ *    Ордена, остаток — HP; психический удар Кукловода Броню пропускает.
+ *    Вызывает ИИ врагов (ai.ts).
+ *  - healPlayer — лечение (аптечка, инъектор): не выше maxHp.
+ *  - targetsAlongRay / firstTargetAlongRay — геометрия попадания по лучу
+ *    (спека §3.3, п. 2) по списку врагов: кто стоит по лучу до первой стены.
+ *  - raiseAlarm / makeNoise — тревога (ALARM, спека баланса §6.5): крик того,
+ *    кто впервые увидел оперативника, и шум выстрела (WEAPONS[ствол].
+ *    noiseRadiusCells, у «Персея» — PERSEUS.noiseRadiusCells; зовут
+ *    weapons.ts и perseus.ts).
+ *
+ * Числа — [К] из data/stats.ts: ALARM (крик), COMBAT (боль, смерть,
+ * минимальный урон, задержка слуха), AURA и SHIELD_OF_POWER (шаги входящего
+ * урона). Броню и ресурс класса combat.ts спрашивает у состояния оперативника
+ * (player.ts), Щит рабов — у boss.ts, Силовое поле — у fields.ts.
+ *
+ * Решения о смерти — не здесь: кто погиб (кукла, Кукловод), знает boss.ts.
+ * combat.ts лишь сообщает об этом через хуки состояния (state.ts) — иначе
+ * получился бы цикл модулей boss.ts ↔ combat.ts.
+ *
+ * СОБЫТИЯ БОЯ (ADR-0004 п. 19) — здесь единая точка их возникновения: одно
+ * применение урона — одно событие, ничего не теряется и не считается дважды.
+ *  - enemyHit — в damageEnemy: по событию на каждое применение урона врагу,
+ *    смертельное тоже; дробовик даёт до пяти за выстрел (по дробине).
+ *  - playerHit — в damagePlayer: одна дошедшая атака — одно событие; точка
+ *    мира «откуда пришла атака» (fromX, fromY) передаёт ИИ врага (ai.ts).
+ * Урона нет (цель уже мертва, Рейд закончен; атаку приняло Силовое поле) —
+ * события нет. Событие выстрела оперативника (playerShot) — не здесь: его
+ * записывает weapons.ts.
+ *
+ * ЕЩЁ НЕ ПОСТРОЕНО (не выдумывать здесь): боль оперативника — в спеке [К] нет
+ * ни шанса, ни длительности.
+ */
+import type { EntityState } from './entities';
+import { startAnim } from './anim';
+import { ALARM, AURA, COMBAT, SHIELD_OF_POWER } from './data/stats';
+import { alertByPain, scheduleWake } from './ai';
+import { absorbAttack } from './fields';
+import { lineClear, rayHitsCircle } from './rays';
+import type { SimState } from './state';
+
+/**
+ * Номер оперативника в событиях (SimEvent.playerId): в одиночном Рейде всегда
+ * 0, в коопе — номер в отряде (ADR-0002).
+ *
+ * Живёт здесь, а не в player.ts: события боя записывает combat.ts, а player.ts
+ * сам импортирует combat.ts (healPlayer) — константа в player.ts замкнула бы
+ * цикл модулей. weapons.ts берёт её отсюда же.
+ */
+export const PLAYER_ID = 0;
+
+/** Причина гибели Кукловода — та же пара, что у события puppeteerKilled. */
+export type PuppeteerDeathCause = 'damage' | 'allPuppetsDead';
+
+/** Что попадание знает о своём снаряде (спека §3.3). */
+export interface HitOptions {
+  /** Пробитие: снимает показатель брони цели (канон, гл. 3). */
+  readonly piercing: number;
+  /** Пробивает Щит рабов Кукловода («Персей»: 15 пробитий, канон ст. 1096). */
+  readonly piercesSlaveShield: boolean;
+  /** Прибавка к шансу боли цели, процентные пункты (WEAPONS.painBonusPct). */
+  readonly painBonusPct: number;
+}
+
+/** Живая цель на карте: враг, который ещё стоит — не убит и не убран с карты. Трупы и предметы луч не ловят. */
+export function isEnemyTarget(e: EntityState): boolean {
+  return e.enemy !== null && !e.dead && !e.removed;
+}
+
+/**
+ * Все цели по лучу до первой стены (спека §3.3, п. 2), по возрастанию
+ * дистанции — для прошивающего удара («Болт» Персея). При равной дистанции
+ * порядок — по id сущностей. Направление — единичный вектор (разброс уже
+ * применён вызывающим кодом).
+ */
+export function targetsAlongRay(
+  s: SimState,
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+  range: number,
+): EntityState[] {
+  const hits: { readonly target: EntityState; readonly along: number }[] = [];
+  for (const e of s.entities) {
+    if (!isEnemyTarget(e)) continue;
+    const along = rayHitsCircle(s.map, s.doors, x, y, dx, dy, range, e.x, e.y, e.hitRadius);
+    if (along >= 0) hits.push({ target: e, along });
+  }
+  hits.sort((a, b) => a.along - b.along);
+  return hits.map((hit) => hit.target);
+}
+
+/** Ближайшая по лучу цель до первой стены (спека §3.3, п. 2); null — луч никого не задел. */
+export function firstTargetAlongRay(
+  s: SimState,
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+  range: number,
+): EntityState | null {
+  let best: EntityState | null = null;
+  let bestAlong = Infinity;
+  for (const e of s.entities) {
+    if (!isEnemyTarget(e)) continue;
+    const along = rayHitsCircle(s.map, s.doors, x, y, dx, dy, range, e.x, e.y, e.hitRadius);
+    if (along >= 0 && along < bestAlong) {
+      best = e;
+      bestAlong = along;
+    }
+  }
+  return best;
+}
+
+/**
+ * Урон врагу. Возвращает снятые HP (0 — попадание не было: цель уже мертва или
+ * Рейд закончен).
+ *
+ * Спека §3.3: dmg − max(0, armor − piercing), не менее 1; Кукловоду затем
+ * × (100 − Щит рабов) / 100, кроме «Персея». Все доли — целые проценты, урон —
+ * целые числа: никакого float-накопления в состоянии (ADR-0002).
+ *
+ * Порядок при смертельном ударе: сначала смерть (killEnemy и её хук
+ * onEnemyKilled), хук onEnemyDamaged — только выжившему.
+ *
+ * Событие enemyHit записывается сразу после снятия HP — до смерти и её
+ * последствий (для Кукловода это puppeteerKilled): попадание произошло раньше.
+ */
+export function damageEnemy(s: SimState, target: EntityState, damage: number, hit: HitOptions): number {
+  if (target.enemy === null || target.dead || target.removed || s.outcome !== undefined) return 0;
+  const armor = Math.max(0, target.enemy.armor - hit.piercing);
+  let applied = Math.max(COMBAT.minDamage, damage - armor);
+  if (target.kind === 'puppeteer' && !hit.piercesSlaveShield) {
+    // Щит рабов: +10 % за каждую живую куклу логова, до 50 % (ст. 1699).
+    applied = Math.max(COMBAT.minDamage, Math.floor((applied * (100 - s.slaveShieldPct())) / 100));
+  }
+  target.hp -= applied;
+  s.events.emit(s.tick + 1, { kind: 'enemyHit', playerId: PLAYER_ID, entityId: target.id, damage: applied });
+  if (target.hp <= 0) {
+    // Смертельный удар хук «получил урон и выжил» не вызывает: последствия
+    // гибели — хук onEnemyKilled (boss.ts; для куклы — приказ волне и тревога
+    // хозяина, В-5c), лежащую куклу перед смертью не поднимают.
+    killEnemy(s, target, 'damage');
+    return applied;
+  }
+  s.onEnemyDamaged(target);
+  // Урон настораживает раненого рядового — без крика (крик только по зрению):
+  // иначе любое бесшумное оружие бьёт патрульного в спину безответно.
+  if (ALARM.painAlertsWithoutShout) painAlert(s, target);
+  // Боль: с шансом painChancePct + painBonusPct враг замирает, замах сброшен.
+  // Кукла в ожидании и в подъёме не флинчит: у неё нет замаха, а боль сбрасывала
+  // бы телеграф подъёма — очередь «Шквала» держала бы встающую куклу вечно.
+  const canFlinch = target.puppetState === null || target.puppetState === 'active';
+  const painChance = target.enemy.painChancePct + hit.painBonusPct;
+  if (canFlinch && painChance > 0 && s.rng() * 100 < painChance) inflictPain(s, target);
+  return applied;
+}
+
+/** Боль (флинч): COMBAT.painTicks враг стоит; замах сбрасывается. */
+export function inflictPain(s: SimState, target: EntityState): void {
+  if (target.ai === null || target.dead) return;
+  target.ai.attack = null;
+  target.ai.painUntilTick = s.tick + COMBAT.painTicks;
+  startAnim(target, 'pain', s.tick, COMBAT.painTicks);
+}
+
+/**
+ * Тревога от урона (ALARM.painAlertsWithoutShout, спека §6.5, п. 3): рядовой
+ * (рейдер, солдат), получивший урон и выживший, узнаёт позицию оперативника и
+ * вступает в бой — крика нет. Куклы и Кукловод — не здесь: их тревожит boss.ts
+ * (хуки onEnemyDamaged / onEnemyKilled) — от своего ранения и от урона кукле,
+ * ранения или гибели.
+ */
+function painAlert(s: SimState, target: EntityState): void {
+  const ai = target.ai;
+  if (ai === null || !isRankAndFile(target)) return;
+  alertByPain(target, ai, s.tick, s.player.x, s.player.y);
+}
+
+/**
+ * Убить врага. Смерть — сразу, на этом тике: тройка по контракту (dead,
+ * anim 'death'), тело перестаёт быть твёрдым, «Убито» растёт. Последствия
+ * по виду (куклы, Кукловод) — хук boss.ts.
+ */
+export function killEnemy(s: SimState, target: EntityState, cause: PuppeteerDeathCause): void {
+  if (target.enemy === null || target.dead || target.removed) return;
+  target.hp = 0;
+  target.dead = true;
+  target.alerted = false;
+  if (target.ai !== null) target.ai.attack = null;
+  startAnim(target, 'death', s.tick, COMBAT.deathTicks);
+  s.player.kills++;
+  s.onEnemyKilled(target, cause);
+}
+
+/**
+ * Урон оперативнику. Возвращает снятые HP; 0 — Рейд уже закончен либо атаку
+ * приняло Силовое поле или Щит Сил, до HP ничего не дошло.
+ *
+ * Спека §3.3, п. 4 — шаги по порядку, все доли целые проценты, урон целые:
+ *  1. Силовое поле Инженера на пути атаки поглощает её целиком (fields.ts).
+ *  2. Броня класса: floor(dmg × (100 − Броня) / 100), не менее 1. Психический
+ *     удар Кукловода пропускает этот шаг (ст. 1467: «без учёта стойкости и
+ *     брони»).
+ *  3. Аура Храмовника, если активна: × AURA.damageTakenPct / 100 (от Кукловода
+ *     — × AURA.puppeteerDamageTakenPct / 100), тоже не менее 1: Аура, как
+ *     Броня, не даёт иммунитета.
+ *  4. Щит Сил Воина Ордена поглощает первым, остаток снимается с HP. Удар
+ *     отодвигает регенерацию Щита на SHIELD_OF_POWER.regenDelayTicks.
+ * HP = 0 — исход Рейда 'death'.
+ *
+ * (fromX, fromY) — центр атакующего на тике удара: событие playerHit несёт
+ * точку мира, откуда пришла атака (ADR-0004 п. 19), а не угол экрана. Одна
+ * дошедшая атака — одно событие, смертельная — тоже; урон Отказа «Персея» —
+ * не здесь (врага-источника нет, его показывает perseusFailed).
+ *
+ * `damage` события — урон атаки после Брони и Ауры (шаги 2–3), не потеря HP:
+ * удар, который целиком принял Щит, всё равно дошёл до оперативника, и отклик
+ * на него (колормап «Урон», направление) должен быть. Потерю HP потребитель
+ * видит по полю hp того же снапшота.
+ *
+ * `psychic` — удар Кукловода: без него Аура не различит, чей урон принимает.
+ */
+export function damagePlayer(
+  s: SimState,
+  damage: number,
+  ignoresArmor: boolean,
+  fromX: number,
+  fromY: number,
+  psychic: boolean = false,
+): number {
+  const p = s.player;
+  if (s.outcome !== undefined || p.hp <= 0) return 0;
+  if (absorbAttack(s, fromX, fromY)) return 0;
+  const armorPct = ignoresArmor ? 0 : p.armorPct;
+  let applied = Math.max(COMBAT.minDamage, Math.floor((damage * (100 - armorPct)) / 100));
+  if (p.abilities.auraActive) {
+    const takenPct = psychic ? AURA.puppeteerDamageTakenPct : AURA.damageTakenPct;
+    applied = Math.max(COMBAT.minDamage, Math.floor((applied * takenPct) / 100));
+  }
+  let lost = applied;
+  if (p.resourceKind === 'shield') {
+    const absorbed = Math.min(p.resource, applied);
+    p.resource -= absorbed;
+    lost = applied - absorbed;
+    p.abilities.shieldRegenTick = s.tick + SHIELD_OF_POWER.regenDelayTicks;
+  }
+  if (lost > 0) p.hp = Math.max(0, p.hp - lost);
+  s.events.emit(s.tick + 1, { kind: 'playerHit', playerId: PLAYER_ID, damage: applied, fromX, fromY });
+  if (p.hp === 0) s.outcome = 'death';
+  return lost;
+}
+
+/**
+ * Лечение оперативника (аптечка — PICKUPS.medkit; инъектор Медика вводит им
+ * по единице — abilities.ts): не выше maxHp. Возвращает восстановленные HP;
+ * 0 — здоровья не прибавилось или Рейд уже закончен.
+ */
+export function healPlayer(s: SimState, amount: number): number {
+  const p = s.player;
+  if (s.outcome !== undefined || p.hp <= 0) return 0;
+  const healed = Math.min(amount, p.maxHp - p.hp);
+  if (healed > 0) p.hp += healed;
+  return healed;
+}
+
+/** Рядовой — рейдер или солдат: только они кричат и слышат крик. Куклы глухи, Кукловод не кричит. */
+function isRankAndFile(e: EntityState): boolean {
+  return e.kind === 'raider' || e.kind === 'soldier';
+}
+
+/** Слышит ли враг шум и крик: живой рейдер, солдат или Кукловод. */
+function canHear(e: EntityState): boolean {
+  return e.enemy !== null && e.ai !== null && !e.dead && !e.removed && e.kind !== 'puppet';
+}
+
+/**
+ * Крик (спека §6.5, п. 1): рядовой, впервые увидевший оперативника своими
+ * глазами, окликает соседей — те через COMBAT.hearingDelayTicks услышат
+ * позицию, которую он видел.
+ *
+ * КТО кричит, решает ai.ts (переход из патруля в погоню зрением): услышавший
+ * и раненый не передают тревогу дальше — каскада нет. Здесь — физика крика:
+ * слышат рядовые не дальше ALARM.shoutRadiusCells от кричащего и на прямой
+ * видимости от него (стена и закрытая дверь глушат, открытая — пропускает).
+ * Два канала разведены по физике источника: окрик — ближний, по прямой;
+ * выстрел — дальний, сквозь стены (makeNoise).
+ *
+ * Кукловод не кричит: его связь с куклами — PUPPETEER.linkRadiusCells
+ * (boss.ts), а не тревога на карту; иначе первый контакт в логове поднимал бы
+ * все крылья Рейда.
+ */
+export function raiseAlarm(s: SimState, source: EntityState): void {
+  const sourceAi = source.ai;
+  if (sourceAi === null || !isRankAndFile(source)) return;
+  const radius = ALARM.shoutRadiusCells;
+  if (radius <= 0) return;
+  const x = sourceAi.knownX;
+  const y = sourceAi.knownY;
+  for (const e of s.entities) {
+    if (e === source || !isRankAndFile(e) || !canHear(e)) continue;
+    const dx = e.x - source.x;
+    const dy = e.y - source.y;
+    if (dx * dx + dy * dy > radius * radius) continue;
+    if (ALARM.shoutNeedsLineOfSight && !lineClear(s.map, s.doors, source.x, source.y, e.x, e.y)) continue;
+    const ai = e.ai;
+    if (ai !== null) scheduleWake(ai, s.tick + COMBAT.hearingDelayTicks, x, y);
+  }
+}
+
+/**
+ * Шум (выстрел оперативника): враги в радиусе настороживаются через
+ * COMBAT.hearingDelayTicks и идут к источнику. Шум проходит сквозь стены и
+ * закрытые двери (ALARM.noisePassesWalls): выстрел собирает крыло и часть
+ * соседнего. Кукол шум не поднимает — те встают только по приказу волны или
+ * когда оперативник подходит близко.
+ * Вызывает оружие оперативника (SUMWOLF-5): weapons.ts — с
+ * WEAPONS[ствол].noiseRadiusCells, perseus.ts — с PERSEUS.noiseRadiusCells.
+ */
+export function makeNoise(s: SimState, x: number, y: number, radiusCells: number): void {
+  if (radiusCells <= 0 || s.outcome !== undefined) return;
+  for (const e of s.entities) {
+    if (!canHear(e)) continue;
+    const dx = e.x - x;
+    const dy = e.y - y;
+    if (dx * dx + dy * dy > radiusCells * radiusCells) continue;
+    if (!ALARM.noisePassesWalls && !lineClear(s.map, s.doors, x, y, e.x, e.y)) continue;
+    const ai = e.ai;
+    if (ai !== null) scheduleWake(ai, s.tick + COMBAT.hearingDelayTicks, x, y);
+  }
+}

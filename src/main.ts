@@ -1,35 +1,162 @@
 /**
- * Сборка (SPEC.md, main.ts): game loop — render(rAF) + sim(fixed 60 Гц).
- * rAF только измеряет реальное время; симуляция шагает тиками внутри
- * Sim.update(dt), рендер читает снапшот. Прово́ды ввода: input → CommandSink
- * (loopback) → sim.
+ * Сборка игры (ADR-0006). main.ts — единственный модуль, знающий все слои, и
+ * единственный, кто ищет элементы страницы; остальные слои знают только
+ * контракты и смотрят вниз. Кадр — один элемент `<canvas id="game">` и три
+ * владельца: разметка и CSS (index.html), буфер (рендер), DOM вокруг кадра (ui).
+ *
+ * Цикл: rAF только меряет время; тики 60 Гц — внутри Sim.update (ADR-0002);
+ * один снапшот на кадр — рендеру и маршруту исхода. Вне 'game' цикл не шагает
+ * и не рисует: кадр и HUD замирают (ADR-0001), экраны непрозрачны.
+ *
+ * Жизненный цикл Рейда: пока игрок в меню, Sim нет. Sim возникает на «Вход в
+ * пузырь» — сразу с выбранным классом — и живёт ровно один Рейд; «Повторить
+ * Рейд» и «Новый Рейд» — новый Sim тем же путём, сброса состояния внутри Sim
+ * нет. Рендер, ввод и экранная машина переживают Рейд; HUD-оверлей — нет.
+ *
+ * Прово́ды ввода: клавиатура и мышь → вентиль → транспорт (LoopbackSink; в
+ * коопе его заменит сеть) → Sim. Замена транспорта не трогает sim и input.
+ * Пауза — тот же Рейд: цикл стоит, «Продолжить» лишь переоткрывает вентиль.
+ *
+ * Звук (SUMWOLF-12): аудио читает тот же снапшот кадра, что и рендер. Пока
+ * Рейд идёт — события и эмбиент Пелены; вне 'game' Рейд молчит, звуки
+ * интерфейса остаются. Экранная машина получает движок как UiAudio.
  */
-import { Sim } from './sim/sim';
-import { LoopbackSink, type CommandSink } from './net/sink';
-import { CanvasRenderer } from './render/canvas-renderer';
+import { AudioEngine, type AudioHandle } from './audio';
 import { KeyboardController } from './input/keyboard';
+import { MouseController } from './input/mouse';
+import { InputGate } from './net/gate';
+import { LoopbackSink, type CommandSink } from './net/sink';
+import { CanvasRenderer, frameText } from './render/canvas-renderer';
+import type { Renderer } from './render/renderer';
+import { Sim } from './sim/sim';
+import { createRaidMap } from './sim/data/raid-map';
+import type { ClassId } from './sim/data/stats';
+import type { RaidOutcome, Snapshot } from './sim/types';
+import { createHudOverlay } from './ui/hud/overlay';
+import { mountScreens } from './ui/screens';
+import type { OutcomeData } from './ui/types';
 
-/** Сид рейда фиксирован (ADR-0002: повторяемость); выбор Рейда появится позже. */
-const REID_SEED = 20261125;
+/**
+ * Сид Рейда [game] (ADR-0002, ADR-0006): фиксирован — один и тот же Рейд
+ * воспроизводится тик в тик (патрули, разброс, боль). Рандомизация сида и
+ * выбор Рейда — решение game-designer; и тогда сид приходит в Sim извне:
+ * внутри sim случайность только через makeRng(сид).
+ */
+const RAID_SEED = 20261126;
 
 /** Защита от спирали смерти: кадр длиннее 250 мс считается как 250 мс. */
 const MAX_FRAME_MS = 250;
+
+/**
+ * Рейд, начатый «Входом в пузырь»: Sim, класс, с которым он вошёл, и его
+ * транспорт — один на Рейд.
+ */
+interface Raid {
+  readonly sim: Sim;
+  readonly classId: ClassId;
+  readonly transport: CommandSink;
+}
+
+/**
+ * Данные экрана исхода — из снапшота последнего тика Рейда (OutcomeData, ui).
+ * Время Рейда — по Таймеру необратимости: сколько из него истекло.
+ */
+function outcomeDataOf(snap: Snapshot, outcome: RaidOutcome): OutcomeData {
+  return {
+    outcome,
+    classId: snap.player.classId,
+    elapsedMs: snap.timerTotalMs - snap.timerRemainMs,
+    kills: snap.player.kills,
+    secretsFound: snap.secretsFound,
+    secretsTotal: snap.secretsTotal,
+    passTiers: snap.player.passTiers,
+  };
+}
 
 function main(): void {
   const canvas = document.querySelector<HTMLCanvasElement>('#game');
   if (!canvas) throw new Error('Не найден canvas#game');
 
-  const sim = new Sim(REID_SEED);
-  const sink: CommandSink = new LoopbackSink(sim);
-  new KeyboardController(sink); // слушатели window, живут со страницей
-  const renderer = new CanvasRenderer(canvas);
+  // Порядок не значим: рендер держит элемент, экранная машина — место в DOM.
+  const renderer: Renderer = new CanvasRenderer(canvas); // буфер 320×200
+  // Слушатель жеста автоплея движок вешает сам; до первого жеста — тишина.
+  const audio: AudioHandle = new AudioEngine();
+  // Экраны получают движок как UiAudio: звук кнопок с первого клика, mute.
+  const screens = mountScreens(canvas, audio); // DOM вокруг кадра
+
+  /** «Рейд идёт» — единственный предикат ввода; источник один — экранная машина. */
+  const raidIsRunning = (): boolean => screens.state === 'game';
+  const gate = new InputGate(raidIsRunning);
+  // Слушатели window, живут со страницей.
+  new KeyboardController(gate);
+  new MouseController(gate, raidIsRunning);
+
+  /** Текущий Рейд; null — Рейда нет (Sim ещё не создан). */
+  let raid: Raid | null = null;
+
+  /** Начать Рейд с классом — единственная точка, где возникает Sim. */
+  const startRaid = (classId: ClassId): void => {
+    // Класс входит в sim один раз — здесь (ADR-0006 п. 4). Ошибка данных Рейда
+    // не глотается: до show('game') дело не доходит, UI остаётся на брифинге.
+    const sim = new Sim(RAID_SEED, createRaidMap(), classId);
+    const transport = new LoopbackSink(sim);
+    raid = { sim, classId, transport };
+    // HUD-оверлей — на Рейд: его презентационное состояние (курсор событий)
+    // начинается с нового Рейда. Шрифт кадра («М-8») вводится здесь — ui не
+    // собирает точку сборки, только получает инструмент (ADR-0006 п. 3).
+    renderer.setOverlay(createHudOverlay(frameText));
+    // Новый Рейд для звука: курсор событий с нуля — история не проигрывается.
+    audio.beginRaid();
+    gate.open(transport);
+    screens.show('game'); // ввод открыт: вентиль смотрит на screens.state
+  };
+  screens.onStartRaid(startRaid);
+
+  // «Продолжить» из паузы: Рейд тот же, ввод — снова в его транспорт. Без этого
+  // ввод в Рейде мёртв: вентиль закрывается на каждом кадре вне 'game', а
+  // нейтрализация паузы применена на первом тике после возврата. Саму паузу и
+  // Esc ведёт экранная машина (DESIGN §4.10); ui вызывает слушатель до 'game'.
+  screens.onResume(() => {
+    if (raid !== null) gate.open(raid.transport);
+  });
+
+  // Кнопки экранов исхода. «Повторить Рейд» / «Новый Рейд» — тот же путь с
+  // новым Sim и тем же классом: читать выбранный в рейле класс нельзя — рейл
+  // мог остаться позади (ADR-0006 п. 4).
+  screens.onOutcomeAction((action) => {
+    if (action === 'retry' && raid !== null) startRaid(raid.classId);
+    else screens.show('menu');
+  });
+  screens.setOutcomeActionsReady(true);
+
+  screens.setRaidAvailable(true); // старт Рейда готов
+  screens.show('menu');
 
   let last = performance.now();
   const frame = (now: number): void => {
     const dtMs = Math.min(Math.max(now - last, 0), MAX_FRAME_MS);
     last = now;
-    sim.update(dtMs);
-    renderer.draw(sim.getSnapshot());
+    if (raid !== null && raidIsRunning()) {
+      raid.sim.update(dtMs);
+      const snap = raid.sim.getSnapshot(); // один снапшот на кадр: рендеру, звуку и маршруту
+      // Возврат из паузы: эмбиент и тик Таймера снова слышны — до разбора кадра.
+      audio.setRaidAudioActive(true);
+      audio.onSnapshot(snap);
+      renderer.draw(snap); // 3D-вид → HUD (слот) → кадр
+      // Маршрут исхода. Поле финальное и липкое, событие не нужно: «появилось
+      // и ещё не показано» — это «Рейд ещё в 'game'»: показанный исход уже увёл
+      // экраны из 'game'. Финальный кадр нарисован строкой выше.
+      const outcome = snap.outcome;
+      if (outcome !== undefined) screens.showOutcome(outcomeDataOf(snap, outcome));
+    } else {
+      // Вне 'game' ввод отсоединён. Уход из 'game' инициирует не только main.ts
+      // (исход), но и ui (пауза) — поэтому вентиль закрывается здесь, на первом
+      // же кадре вне Рейда; вентиль закрылся и сам, если команда пришла раньше.
+      // Возврат в 'game' переоткрывает его слушатель onResume.
+      gate.close();
+      // Рейд молчит (пауза, меню, экран исхода); звуки интерфейса остаются.
+      audio.setRaidAudioActive(false);
+    }
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);

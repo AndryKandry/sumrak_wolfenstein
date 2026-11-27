@@ -1,0 +1,621 @@
+/**
+ * AudioEngine (SUMWOLF-12): владелец AudioContext, мастер-громкости и
+ * разбора снапшота. Политики:
+ *  - АВТОПЛЕЙ: контекст создаётся и возобновляется по первому user gesture —
+ *    одноразовые слушатели жеста, которые движок вешает сам и снимает после
+ *    первого срабатывания (висящих listeners нет). До жеста всё — тихий no-op
+ *    без ошибок в консоли; в Node (смоук) движок живёт без AudioContext.
+ *  - КУРСОР СОБЫТИЙ: seq последнего показанного события (ADR-0004 п. 12) —
+ *    презентационное состояние аудио; в первом снапшоте Рейда курсор = seq
+ *    последнего события, историю не проигрывают. Курсор ведётся даже без
+ *    контекста: включившийся жест не ретранслирует прошлое.
+ *  - ПРОИЗВОДНЫЕ ЗВУКИ: фронты полей и края списков снапшота (derived-sounds).
+ *  - ПРОИЗВОДИТЕЛЬНОСТЬ: события группируются по стволу и цели за разбор
+ *    снапшота (автомат даёт несколько playerShot за кадр, «Марсельеза» —
+ *    до пяти enemyHit), бюджет голосов, общий буфер шума; в горячем пути нет
+ *    таймеров и слушателей, таблицы наблюдения чистятся за тот же проход.
+ */
+
+import type { AudioHandle } from './api';
+import { PelenaAmbient } from './ambient';
+import {
+  DOOR_OPENING,
+  ENEMY_ALERT,
+  OUTCOME_SOUNDS,
+  PROJECTILE_LAUNCH,
+  PUPPETEER_SEEN,
+  PUPPET_RISING,
+  RELOAD_END,
+  RELOAD_START,
+  STEP,
+  TIMER_WARN,
+  timerTick,
+} from './derived-sounds';
+import { EVENT_SOUNDS } from './event-sounds';
+import { UI_CLICK, UI_CONFIRM, UI_DENY, UI_HOVER } from './ui-sounds';
+import { shotSound, shotSoundKey } from './weapon-sounds';
+import {
+  createNoiseBuffer,
+  renderSpec,
+  VoiceBudget,
+  type SoundParams,
+  type SoundSpec,
+  type SynthEnv,
+} from './synth';
+import type { EntitySnapshot, RaidOutcome, SimEvent, Snapshot } from '../sim/types';
+
+/** Общая громкость до mute: по умолчанию, ui меняет ползунком. */
+const DEFAULT_VOLUME = 0.8;
+/** Предел одновременных голосов: лишние слои молча пропадают. */
+const MAX_VOICES = 24;
+/** Доля Таймера, ниже которой тикаем и включаем тревогу (DESIGN §4.9.6). */
+const TIMER_WARN_RATIO = 0.25;
+/** Ниже этой доли тик чаще. */
+const TIMER_FAST_RATIO = 0.1;
+/** Период тика Таймера, с. */
+const TIMER_TICK_SEC = 0.5;
+const TIMER_TICK_FAST_SEC = 0.22;
+/** Минимальная пауза между шагами, с. */
+const STEP_MIN_SEC = 0.26;
+/** Длительность общего буфера шума, с. */
+const NOISE_SECONDS = 2;
+
+/** Ключи localStorage: mute и громкость переживают страницу (контракт с ui). */
+const STORAGE_MUTED = 'sumwolf:audio:muted';
+const STORAGE_VOLUME = 'sumwolf:audio:volume';
+
+/** Запись наблюдения за сущностью — обновляется на месте, без аллокаций. */
+interface WatchEntry {
+  /** Номер снапшота, где сущность была в последний раз: по нему чистится таблица. */
+  frame: number;
+  puppet: string | undefined;
+  alerted: boolean | undefined;
+  /** «Уже объявлен» — появление Кукловода считается один раз за Рейд. */
+  seen: boolean;
+}
+
+/** Запись наблюдения за дверью. */
+interface DoorEntry {
+  state: string;
+  frame: number;
+}
+
+/** Группировка выстрелов за разбор снапшота: ствол и Схема → сколько раз. */
+interface ShotGroup {
+  weaponId: string;
+  schemeId: string | undefined;
+  count: number;
+}
+
+/** Группировка попаданий за разбор: враг → сумма урона и место. */
+interface HitGroup {
+  damage: number;
+  x: number;
+  y: number;
+}
+
+const NEUTRAL_PARAMS: SoundParams = { pan: 0, dist: 0, intensity: 1 };
+
+export class AudioEngine implements AudioHandle {
+  private ctx: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private env: SynthEnv | null = null;
+  private readonly ambient = new PelenaAmbient();
+
+  private muted = false;
+  /** Общая громкость до mute; читается ui через геттер `volume`. */
+  private volumeValue = DEFAULT_VOLUME;
+  /** Эмбиент и тики Таймера — только пока Рейд идёт (пауза, экран исхода). */
+  private raidAudioActive = false;
+
+  /** Курсор событий — seq последнего показанного (ADR-0004 п. 12). */
+  private seqCursor: number | null = null;
+  /** Номер разбора снапшота: метка свежести записей наблюдения. */
+  private frameNo = 0;
+
+  // Оперативник последнего снапшота — точка отсчёта панорамы и дистанции.
+  private playerX = 0;
+  private playerY = 0;
+  private playerAngle = 0;
+
+  // Производные состояния — фронты полей и края списков.
+  private timerWarned = false;
+  private lastTimerTickSec = -Infinity;
+  private reloading = false;
+  private stepCell = '';
+  private lastStepSec = -Infinity;
+  private outcomeShown: RaidOutcome | '' = '';
+  private readonly entityWatch = new Map<number, WatchEntry>();
+  private readonly doorWatch = new Map<string, DoorEntry>();
+  private readonly projectileWatch = new Map<number, number>();
+  /** Группы за разбор снапшота — переиспользуются, растёт только содержимое. */
+  private readonly shotGroups = new Map<string, ShotGroup>();
+  private readonly hitGroups = new Map<number, HitGroup>();
+
+  /** Слушатель жеста: один на движок, снимается после первого срабатывания. */
+  private readonly onGesture = (): void => {
+    this.unbindGesture(); // первый жест: слушатели больше не нужны
+    this.unlock();
+  };
+  private gestureBound = false;
+
+  constructor() {
+    const storedMuted = readStorage(STORAGE_MUTED);
+    if (storedMuted === '1') this.muted = true;
+    const storedVolume = readStorage(STORAGE_VOLUME);
+    if (storedVolume !== null) {
+      const parsed = Number(storedVolume);
+      if (Number.isFinite(parsed)) this.volumeValue = clampVolume(parsed);
+    }
+    this.bindGesture();
+  }
+
+  // ── Жизненный цикл ───────────────────────────────────────────────────────
+
+  init(): void {
+    this.ensureCtx();
+  }
+
+  /** По первому user gesture: создать контекст, если нет, и возобновить. */
+  unlock(): void {
+    const ctx = this.ensureCtx();
+    if (ctx !== null && ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
+  }
+
+  dispose(): void {
+    this.unbindGesture();
+    this.clearRaidState();
+    if (this.ctx !== null) void this.ctx.close().catch(() => undefined);
+    this.ctx = null;
+    this.master = null;
+    this.env = null;
+  }
+
+  /**
+   * Контекст, мастер, шум, эмбиент — один раз; без жеста остаётся suspended.
+   * WebAudio недоступен (headless, старый браузер) — движок живёт в тишине:
+   * null вместо контекста, все звуки — no-op, ошибок в консоли нет.
+   */
+  private ensureCtx(): AudioContext | null {
+    if (this.ctx !== null) return this.ctx;
+    if (typeof AudioContext === 'undefined') return null;
+    let ctx: AudioContext;
+    try {
+      ctx = new AudioContext();
+    } catch {
+      return null;
+    }
+    const master = ctx.createGain();
+    master.gain.value = this.muted ? 0 : this.volume;
+    // Компрессор в мастере: очередь и грохот не клипуют.
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -12;
+    limiter.knee.value = 6;
+    limiter.ratio.value = 8;
+    limiter.attack.value = 0.003;
+    limiter.release.value = 0.15;
+    master.connect(limiter);
+    limiter.connect(ctx.destination);
+
+    this.ctx = ctx;
+    this.master = master;
+    this.env = {
+      ctx,
+      dest: master,
+      noise: createNoiseBuffer(ctx, NOISE_SECONDS),
+      voices: new VoiceBudget(MAX_VOICES),
+    };
+    return ctx;
+  }
+
+  /** Слушатели жеста: pointerdown, keydown, touchstart — снимаются первыми же. */
+  private bindGesture(): void {
+    if (this.gestureBound || typeof window === 'undefined') return;
+    window.addEventListener('pointerdown', this.onGesture, { passive: true });
+    window.addEventListener('keydown', this.onGesture);
+    window.addEventListener('touchstart', this.onGesture, { passive: true });
+    this.gestureBound = true;
+  }
+
+  private unbindGesture(): void {
+    if (!this.gestureBound || typeof window === 'undefined') return;
+    window.removeEventListener('pointerdown', this.onGesture);
+    window.removeEventListener('keydown', this.onGesture);
+    window.removeEventListener('touchstart', this.onGesture);
+    this.gestureBound = false;
+  }
+
+  // ── mute / громкость (контракт с ui) ─────────────────────────────────────
+
+  get isMuted(): boolean {
+    return this.muted;
+  }
+
+  get volume(): number {
+    return this.volumeValue;
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    writeStorage(STORAGE_MUTED, muted ? '1' : '0');
+    this.applyMasterGain();
+  }
+
+  /** Переключить mute; возвращает новое состояние — для кнопки ui. */
+  toggleMuted(): boolean {
+    this.setMuted(!this.muted);
+    return this.muted;
+  }
+
+  setVolume(volume: number): void {
+    this.volumeValue = clampVolume(volume);
+    writeStorage(STORAGE_VOLUME, String(this.volumeValue));
+    this.applyMasterGain();
+  }
+
+  private applyMasterGain(): void {
+    if (this.master === null || this.ctx === null) return;
+    this.master.gain.setTargetAtTime(this.muted ? 0 : this.volumeValue, this.ctx.currentTime, 0.02);
+  }
+
+  // ── Звуки интерфейса (UiAudio) ───────────────────────────────────────────
+
+  uiClick(): void {
+    this.play(UI_CLICK);
+  }
+
+  uiHover(): void {
+    this.play(UI_HOVER);
+  }
+
+  uiConfirm(): void {
+    this.play(UI_CONFIRM);
+  }
+
+  uiDeny(): void {
+    this.play(UI_DENY);
+  }
+
+  // ── Рейд ─────────────────────────────────────────────────────────────────
+
+  /** Новый Рейд: курсор с нуля, наблюдения чисты, эмбиент соберётся заново. */
+  beginRaid(): void {
+    this.clearRaidState();
+    this.raidAudioActive = true;
+  }
+
+  setRaidAudioActive(active: boolean): void {
+    this.raidAudioActive = active;
+    this.ambient.setActive(active);
+  }
+
+  /** Курсор, таблицы наблюдения и производные флаги — чистый Рейд. */
+  private clearRaidState(): void {
+    this.seqCursor = null;
+    this.frameNo = 0;
+    this.timerWarned = false;
+    this.lastTimerTickSec = -Infinity;
+    this.reloading = false;
+    this.stepCell = '';
+    this.lastStepSec = -Infinity;
+    this.outcomeShown = '';
+    this.entityWatch.clear();
+    this.doorWatch.clear();
+    this.projectileWatch.clear();
+    this.shotGroups.clear();
+    this.hitGroups.clear();
+    this.ambient.dispose();
+  }
+
+  /**
+   * Разбор снапшота — один вызов на кадр (ADR-0006 п. 6). Без контекста
+   * курсор всё равно ведётся: история не проиграется после первого жеста.
+   */
+  onSnapshot(snap: Snapshot): void {
+    this.frameNo++;
+    this.playerX = snap.player.x;
+    this.playerY = snap.player.y;
+    this.playerAngle = snap.player.angle;
+    if (this.seqCursor === null) {
+      // Первый снапшот Рейда: курсор = seq последнего события (sim/types.ts,
+      // «правила канала») — историю не проигрывают.
+      let maxSeq = 0;
+      for (const e of snap.events) if (e.seq > maxSeq) maxSeq = e.seq;
+      this.seqCursor = maxSeq;
+    }
+    this.trackAmbientStage(snap);
+    this.trackTimer(snap);
+    this.trackReload(snap);
+    this.trackSteps(snap);
+    this.trackEntities(snap);
+    this.trackDoors(snap);
+    this.trackProjectiles(snap);
+    this.trackOutcome(snap);
+    this.playEvents(snap);
+  }
+
+  // ── Производные: эмбиент, Таймер, оперативник, мир ───────────────────────
+
+  private trackAmbientStage(snap: Snapshot): void {
+    const env = this.env;
+    const master = this.master;
+    if (this.ctx === null || env === null || master === null) return;
+    this.ambient.start(env, master);
+    this.ambient.setActive(this.raidAudioActive && snap.outcome === undefined);
+    this.ambient.setStage(snap.stage);
+  }
+
+  /** Таймер: <25 % — тревога один раз и тик; <10 % — тик чаще. */
+  private trackTimer(snap: Snapshot): void {
+    const ctx = this.ctx;
+    if (ctx === null || snap.outcome !== undefined || snap.timerTotalMs <= 0) return;
+    const ratio = snap.timerRemainMs / snap.timerTotalMs;
+    if (ratio > TIMER_WARN_RATIO) {
+      this.timerWarned = false;
+      return;
+    }
+    if (!this.timerWarned) {
+      this.timerWarned = true;
+      this.play(TIMER_WARN);
+    }
+    const now = ctx.currentTime;
+    const fast = ratio <= TIMER_FAST_RATIO;
+    const period = fast ? TIMER_TICK_FAST_SEC : TIMER_TICK_SEC;
+    if (now - this.lastTimerTickSec >= period) {
+      this.lastTimerTickSec = now;
+      this.play(timerTick(fast));
+    }
+  }
+
+  /** Перезарядка — по фронту поля reloadProgress (sim/types.ts). */
+  private trackReload(snap: Snapshot): void {
+    const reloading = snap.player.reloadProgress !== undefined;
+    if (reloading === this.reloading) return;
+    this.reloading = reloading;
+    if (this.ctx === null) return;
+    this.play(reloading ? RELOAD_START : RELOAD_END);
+  }
+
+  /** Шаги — смена ячейки оперативника; частота ограничена. */
+  private trackSteps(snap: Snapshot): void {
+    const ctx = this.ctx;
+    const cell = `${Math.floor(snap.player.x)},${Math.floor(snap.player.y)}`;
+    if (cell === this.stepCell) return;
+    const firstFix = this.stepCell === ''; // старт Рейда — позиция, не шаг
+    this.stepCell = cell;
+    if (ctx === null || firstFix) return;
+    const now = ctx.currentTime;
+    if (this.lastStepSec > -Infinity && now - this.lastStepSec < STEP_MIN_SEC) return;
+    this.lastStepSec = now;
+    this.play(STEP);
+  }
+
+  /** Сущности: подъём куклы, крик-тревога, появление Кукловода. */
+  private trackEntities(snap: Snapshot): void {
+    const ctx = this.ctx;
+    if (ctx === null) return;
+    const frame = this.frameNo;
+    for (const entity of snap.entities) {
+      const entry = this.entityWatch.get(entity.id);
+      if (entry === undefined) {
+        const puppeteer = entity.kind === 'puppeteer' && !entity.dead;
+        this.entityWatch.set(entity.id, {
+          frame,
+          puppet: entity.puppetState,
+          alerted: entity.alerted,
+          seen: puppeteer,
+        });
+        if (puppeteer) this.play(PUPPETEER_SEEN, this.positionParams(entity.x, entity.y));
+        continue;
+      }
+      entry.frame = frame;
+      const rising = entity.puppetState === 'rising' && entry.puppet === 'dormant';
+      const alarmed = entity.alerted === true && entry.alerted === false && !entity.dead;
+      const puppeteer = entity.kind === 'puppeteer' && !entity.dead && !entry.seen;
+      if (rising) this.play(PUPPET_RISING, this.positionParams(entity.x, entity.y));
+      if (alarmed) this.play(ENEMY_ALERT, this.positionParams(entity.x, entity.y));
+      if (puppeteer) {
+        entry.seen = true;
+        this.play(PUPPETEER_SEEN, this.positionParams(entity.x, entity.y));
+      }
+      entry.puppet = entity.puppetState;
+      entry.alerted = entity.alerted;
+    }
+    // Ушедшие сущности (подобранное, убранное поле) — прочь за тот же проход.
+    for (const [id, entry] of this.entityWatch) {
+      if (entry.frame !== frame) this.entityWatch.delete(id);
+    }
+  }
+
+  /** Двери: state 'closed' → 'opening' — полотно пошло (закрывания в v1 нет). */
+  private trackDoors(snap: Snapshot): void {
+    const ctx = this.ctx;
+    if (ctx === null) return;
+    const frame = this.frameNo;
+    for (const door of snap.doors) {
+      const key = `${door.x},${door.y}`;
+      const prev = this.doorWatch.get(key);
+      if (prev === undefined) {
+        this.doorWatch.set(key, { state: door.state, frame });
+        continue;
+      }
+      prev.frame = frame;
+      if (prev.state !== 'opening' && door.state === 'opening') {
+        this.play(DOOR_OPENING, this.positionParams(door.x + 0.5, door.y + 0.5));
+      }
+      prev.state = door.state;
+    }
+    for (const [key, entry] of this.doorWatch) {
+      if (entry.frame !== frame) this.doorWatch.delete(key);
+    }
+  }
+
+  /** «Шар» в полёте: новый id — запуск (взрыв — событием, ADR-0004 п. 18). */
+  private trackProjectiles(snap: Snapshot): void {
+    const ctx = this.ctx;
+    if (ctx === null) return;
+    const frame = this.frameNo;
+    for (const projectile of snap.projectiles) {
+      const prev = this.projectileWatch.get(projectile.id);
+      if (prev !== undefined) {
+        this.projectileWatch.set(projectile.id, frame);
+        continue;
+      }
+      this.projectileWatch.set(projectile.id, frame);
+      this.play(PROJECTILE_LAUNCH, this.positionParams(projectile.x, projectile.y));
+    }
+    for (const [id, seenFrame] of this.projectileWatch) {
+      if (seenFrame !== frame) this.projectileWatch.delete(id);
+    }
+  }
+
+  /** Исход Рейда: финальное поле, звук один раз за Рейд; эмбиент уходит. */
+  private trackOutcome(snap: Snapshot): void {
+    const outcome = snap.outcome;
+    if (outcome === undefined || this.outcomeShown !== '') return;
+    this.outcomeShown = outcome;
+    if (this.ctx === null) return;
+    this.play(OUTCOME_SOUNDS[outcome]);
+    this.ambient.setActive(false);
+  }
+
+  // ── События sim ──────────────────────────────────────────────────────────
+
+  /**
+   * События по курсору seq. Частые группируются за разбор снапшота: выстрелы
+   * по стволу (автомат даёт несколько за кадр — один звук, сила по счёту),
+   * попадания по врагу (дробь «Марсельезы» — один звук на цель, сумма урона).
+   */
+  private playEvents(snap: Snapshot): void {
+    const cursor = this.seqCursor;
+    if (cursor === null) return;
+    let maxSeq = cursor;
+    for (const event of snap.events) {
+      if (event.seq <= cursor) continue;
+      if (event.seq > maxSeq) maxSeq = event.seq;
+      if (event.kind === 'playerShot') {
+        this.groupShot(event);
+        continue;
+      }
+      if (event.kind === 'enemyHit') {
+        this.groupHit(event, snap);
+        continue;
+      }
+      this.playEvent(event);
+    }
+    this.seqCursor = maxSeq;
+    this.playShotGroups();
+    this.playHitGroups();
+  }
+
+  /** Таблица событий: exhaustive по SimEventKind (event-sounds.ts). */
+  private playEvent(event: SimEvent): void {
+    // Ключ — дискриминанта того же объединения, что и таблица: запись
+    // соответствует событию по построению; сужение делает сама таблица.
+    const synth = EVENT_SOUNDS[event.kind] as (params: SoundParams, ev: SimEvent) => SoundSpec;
+    const params = event.kind === 'playerHit'
+      ? this.positionParams(event.fromX, event.fromY)
+      : NEUTRAL_PARAMS;
+    this.play(synth(params, event), params);
+  }
+
+  private groupShot(event: Extract<SimEvent, { kind: 'playerShot' }>): void {
+    const key = shotSoundKey(event.weaponId, event.schemeId);
+    const group = this.shotGroups.get(key);
+    if (group === undefined) {
+      this.shotGroups.set(key, { weaponId: event.weaponId, schemeId: event.schemeId, count: 1 });
+      return;
+    }
+    group.count++;
+  }
+
+  private groupHit(event: Extract<SimEvent, { kind: 'enemyHit' }>, snap: Snapshot): void {
+    const entity = findEntity(snap, event.entityId);
+    if (entity === undefined) return; // враг покинул список — звука места нет
+    const group = this.hitGroups.get(event.entityId);
+    if (group === undefined) {
+      this.hitGroups.set(event.entityId, { damage: event.damage, x: entity.x, y: entity.y });
+      return;
+    }
+    group.damage += event.damage;
+  }
+
+  /** Выстрелы за разбор: один звук на ствол, сила по числу выстрелов. */
+  private playShotGroups(): void {
+    if (this.shotGroups.size === 0) return;
+    for (const group of this.shotGroups.values()) {
+      const synth = shotSound(group.weaponId, group.schemeId);
+      const intensity = Math.min(1.8, 0.8 + 0.2 * (group.count - 1));
+      this.play(synth({ pan: 0, dist: 0, intensity }));
+    }
+    this.shotGroups.clear();
+  }
+
+  /** Попадания за разбор: один звук на врага, сила по сумме урона. */
+  private playHitGroups(): void {
+    if (this.hitGroups.size === 0) return;
+    for (const group of this.hitGroups.values()) {
+      const params = this.positionParams(group.x, group.y);
+      const loud = { ...params, intensity: Math.min(1.8, 0.7 + group.damage / 40) };
+      this.play(EVENT_SOUNDS.enemyHit(loud, {
+        tick: 0,
+        seq: 0,
+        playerId: 0,
+        kind: 'enemyHit',
+        entityId: 0,
+        damage: group.damage,
+      }), loud);
+    }
+    this.hitGroups.clear();
+  }
+
+  // ── Место звука ──────────────────────────────────────────────────────────
+
+  /** Панорама и дистанция по точке мира относительно взгляда оперативника. */
+  private positionParams(x: number, y: number): SoundParams {
+    const dx = x - this.playerX;
+    const dy = y - this.playerY;
+    const rel = Math.atan2(dy, dx) - this.playerAngle;
+    const pan = Math.max(-1, Math.min(1, Math.sin(rel)));
+    const dist = Math.hypot(dx, dy);
+    return { pan, dist, intensity: 1 };
+  }
+
+  // ── Исполнение ───────────────────────────────────────────────────────────
+
+  /** Спецификация в мастер; без контекста — тишина, без ошибок. */
+  private play(spec: SoundSpec, params: SoundParams = NEUTRAL_PARAMS): void {
+    const env = this.env;
+    if (env === null) return;
+    renderSpec(env, spec, params);
+  }
+}
+
+/** Враг снапшота по id — попадание приходит id, место берём из сущности. */
+function findEntity(snap: Snapshot, id: number): EntitySnapshot | undefined {
+  for (const entity of snap.entities) if (entity.id === id) return entity;
+  return undefined;
+}
+
+/** Громкость в границах контракта AudioControl. */
+function clampVolume(volume: number): number {
+  if (Number.isNaN(volume)) return DEFAULT_VOLUME;
+  return Math.min(1, Math.max(0, volume));
+}
+
+/** localStorage без исключений: приватный режим, недоступное хранилище. */
+function readStorage(key: string): string | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(key, value);
+  } catch {
+    // хранилище недоступно — состояние живёт до перезагрузки, не ошибка
+  }
+}

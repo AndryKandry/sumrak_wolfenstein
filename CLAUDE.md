@@ -16,7 +16,7 @@
 |---|---|
 | `docs/GLOSSARY.md` | Термины, Avoid, инварианты. Канон без синонимов |
 | `docs/SPEC.md` | Цели, сценарии, границы, контракты модулей |
-| `docs/adr/` | ADR-0001 рейкастер, ADR-0002 netcode-ready, ADR-0003 процедурные ассеты |
+| `docs/adr/` | ADR-0001 рейкастер, ADR-0002 netcode-ready, ADR-0003 процедурные ассеты, ADR-0004 движок без палитры + контракт снапшота, ADR-0005 viewport 3D-вида и горизонт, ADR-0006 интеграция слоёв main.ts |
 | `WORKFLOW.md` | Обязательный процесс: intake → design gate → exec → integration → review → validation → report |
 | `dev-report/` | Отчёты и E2E-сценарий (не коммитится) |
 
@@ -45,11 +45,11 @@
 
 | Агент | Scope |
 |---|---|
-| `architect` | shared-контракты (`src/sim/types.ts`, `src/sim/commands.ts`, `src/net/sink.ts`, `src/render/renderer.ts`), `main.ts`, `index.html`, корневые конфиги, кросс-слойное |
+| `architect` | shared-контракты (`src/sim/types.ts`, `src/sim/commands.ts`, `src/net/sink.ts`, `src/render/renderer.ts`, сигнатуры `src/render/engine/raycaster.ts`/`index.ts`/`text.ts`/`sprite-table.ts`/`style.ts`), `main.ts`, `index.html`, корневые конфиги, кросс-слойное; реализация этих файлов — `engine-dev` |
 | `sim-dev` | `src/sim/**` кроме `types.ts`/`commands.ts` (логика сим, сущности, ИИ, урон, классы, таймер) |
 | `engine-dev` | `src/render/engine/**`, `src/render/canvas-renderer.ts` (рейкастер) |
 | `visuals` | `src/assets/**` (процедурные текстуры/спрайты), `src/render/palette.ts` |
-| `content` | `src/sim/data/**` кроме `stats.ts` (карта рейда, враги, оружие, классы, предметы) |
+| `content` | `src/sim/data/**` кроме `stats.ts` (карта Рейда, враги, оружие, классы, предметы) |
 | `game-designer` | `src/sim/data/stats.ts`, балансовые значения [К] |
 | `audio` | `src/audio/**` |
 | `ui` | `src/ui/**`, `src/input/**` |

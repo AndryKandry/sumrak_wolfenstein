@@ -3,16 +3,42 @@
  * ввод НИКОГДА не трогает симуляцию напрямую — только отправляет команды в
  * CommandSink (v1 — LoopbackSink, будущий кооп — сетевой транспорт).
  *
- * Непрерывные действия (движение/поворот) эмятся как намерения: нажатие —
+ * Непрерывные действия (движение/поворот) эмитятся как намерения: нажатие —
  * dir ±1, отпускание — dir 0; состояние клавиш агрегируется, поэтому зажатые
  * W+S дают 0, а отпускание одной из двух не «залипает». Одноразовые
- * (использовать/огонь/смена ствола) — на keydown.
+ * (использовать/смена ствола/выбор слота) — на keydown.
+ *
+ * ТРИГГЕР — УРОВЕНЬ (SUMWOLF-8, commands.ts TriggerCmd): клавиши огня шлют
+ * пару «зажат на keydown / отпущен на keyup». Темп автоматического огня
+ * задаёт sim тиками; FireCmd вводом не эмитится (это эквивалент пары
+ * «зажат → отпущен» в одном тике, инструмент смоуков и коопа). Автоповтор
+ * клавиши ОС игнорируется: намерение уже активно.
+ *
+ * Способность класса (SpecialCmd) — G (клавиатурный fallback; ПКМ — в
+ * mouse.ts), Схема Персея (SchemeCmd) — R. Слоты Арсенала: клавиши 1–6 (и
+ * продублированный нумпад) → SelectCmd { slot: N } без пересчёта — клавиша «1»
+ * выбирает слот 1 (ADR-0004 п. 16).
+ *
+ * Курок — АГРЕГАТ (trigger.ts, ревью SUMWOLF-8): клавиатура сообщает в него
+ * уровень своего множества зажатых клавиш (F, Ctrl — курок отпущен, когда
+ * отпущены все), мышь — уровень ЛКМ; TriggerCmd уходит один, на фронте суммы
+ * «клавиатура ИЛИ мышь». Иначе отпускание F при зажатой ЛКМ снимало курок.
+ *
+ * Поведение браузера глушится на ВСЕХ игровых клавишах, не только на скролле:
+ * курок на Ctrl без preventDefault пропускает Ctrl+R (перезагрузка — потеря
+ * Рейда) и Ctrl+G. Набор выводится из биндингов — новая клавиша не может
+ * «забыться» в отдельном списке.
+ *
+ * Потеря фокуса окна сбрасывает ВСЁ: намерения движения/поворота и курок —
+ * иначе движение и огонь «залипают» до конца Рейда.
  */
 import type { CommandSink } from '../net/sink';
+import type { ArsenalSlot } from '../sim/types';
 import type { IntentDir } from '../sim/commands';
+import { triggerAggregateOf, type TriggerAggregate } from './trigger';
 
 type ContinuousAction = 'forward' | 'back' | 'turnLeft' | 'turnRight';
-type EdgeAction = 'use' | 'fire' | 'switch';
+type EdgeAction = 'use' | 'switch' | 'trigger' | 'special' | 'scheme';
 
 interface Binding {
   continuous?: ContinuousAction;
@@ -30,22 +56,49 @@ const KEY_MAP: Record<string, Binding> = {
   ArrowRight: { continuous: 'turnRight' },
   KeyE: { edge: 'use' },
   Space: { edge: 'use' },
-  KeyF: { edge: 'fire' },
-  ControlLeft: { edge: 'fire' },
-  ControlRight: { edge: 'fire' },
+  KeyF: { edge: 'trigger' },
+  ControlLeft: { edge: 'trigger' },
+  ControlRight: { edge: 'trigger' },
   KeyQ: { edge: 'switch' },
   Tab: { edge: 'switch' },
+  KeyG: { edge: 'special' },
+  KeyR: { edge: 'scheme' },
 };
 
-/** Клавиши, чьё поведение браузера (скролл, фокус) надо глушить. */
-const PREVENT_DEFAULT = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab']);
+/** Прямой выбор слота Арсенала: клавиши 1–6 (§ «Арсенал», ADR-0004 п. 16). */
+const SLOT_KEYS: Readonly<Record<string, ArsenalSlot>> = {
+  Digit1: 1,
+  Digit2: 2,
+  Digit3: 3,
+  Digit4: 4,
+  Digit5: 5,
+  Digit6: 6,
+  Numpad1: 1,
+  Numpad2: 2,
+  Numpad3: 3,
+  Numpad4: 4,
+  Numpad5: 5,
+  Numpad6: 6,
+};
+
+/**
+ * Поведение браузера глушится на всех игровых клавишах (скролл стрелками и
+ * Space, фокус Tab, перезагрузка Ctrl+R, поиск Ctrl+G): набор выводится из
+ * KEY_MAP и SLOT_KEYS — новый биндинг попадает сюда сам.
+ */
+const PREVENT_DEFAULT = new Set([...Object.keys(KEY_MAP), ...Object.keys(SLOT_KEYS)]);
 
 const intent = (v: number): IntentDir => (v > 0 ? 1 : v < 0 ? -1 : 0);
 
 export class KeyboardController {
   private readonly held = new Set<ContinuousAction>();
+  /** Зажатые клавиши огня: уровень клавиатуры снят, когда отпущены все. */
+  private readonly triggerKeys = new Set<string>();
+  /** Общий с мышью агрегат курка (trigger.ts) — канал ввода из точки сборки. */
+  private readonly trigger: TriggerAggregate;
 
   constructor(private readonly sink: CommandSink) {
+    this.trigger = triggerAggregateOf(sink);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
@@ -59,28 +112,51 @@ export class KeyboardController {
 
   private onKeyDown = (e: KeyboardEvent): void => {
     const binding = KEY_MAP[e.code];
-    if (!binding) return;
+    const isSlot = SLOT_KEYS[e.code] !== undefined;
+    if (!binding && !isSlot) return;
     if (PREVENT_DEFAULT.has(e.code)) e.preventDefault();
-    if (e.repeat) return; // автоповтор браузера не нужен: намерение уже активно
+    if (e.repeat) return; // автоповтор браузера не нужен: SelectCmd повторять тем более нельзя
 
-    if (binding.continuous) {
-      if (!this.held.has(binding.continuous)) {
-        this.held.add(binding.continuous);
+    if (isSlot) {
+      // Границы слота (1..6) проверяет sim (commands.ts): тип — гарантия компиляции.
+      this.sink.apply({ kind: 'select', slot: SLOT_KEYS[e.code]! });
+      return;
+    }
+    if (binding!.continuous) {
+      if (!this.held.has(binding!.continuous)) {
+        this.held.add(binding!.continuous);
         this.emitIntents();
       }
-    } else if (binding.edge) {
-      this.sink.apply({ kind: binding.edge });
+    } else if (binding!.edge === 'trigger') {
+      // Уровень клавиатуры — в общий агрегат (trigger.ts): TriggerCmd уйдёт,
+      // только если курок был отпущен целиком (и клавиатура, и мышь).
+      if (!this.triggerKeys.has(e.code)) {
+        this.triggerKeys.add(e.code);
+        this.trigger.set('keyboard', true);
+      }
+    } else if (binding!.edge) {
+      this.sink.apply({ kind: binding!.edge });
     }
   };
 
   private onKeyUp = (e: KeyboardEvent): void => {
+    if (this.triggerKeys.delete(e.code)) {
+      // Агрегат сам решит, фронт ли это: пока зажата ЛКМ или вторая клавиша,
+      // команды не будет.
+      this.trigger.set('keyboard', this.triggerKeys.size > 0);
+      return;
+    }
     const binding = KEY_MAP[e.code];
     if (!binding?.continuous) return;
     if (this.held.delete(binding.continuous)) this.emitIntents();
   };
 
-  /** Alt-Tab и т.п.: сброс намерений, иначе движение «залипает». */
+  /** Alt-Tab и т.п.: сброс намерений И курка — иначе движение и огонь «залипают». */
   private onBlur = (): void => {
+    if (this.triggerKeys.size > 0) {
+      this.triggerKeys.clear();
+      this.trigger.set('keyboard', false);
+    }
     if (this.held.size === 0) return;
     this.held.clear();
     this.emitIntents();
