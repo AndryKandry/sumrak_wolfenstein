@@ -1,8 +1,14 @@
 /**
- * Общее для смоуков эффектов боя (tests/render/fx/fx.mjs, ball.mjs): сборка
- * бандла (vite lib из entry.ts — настоящая цепочка Sim → CanvasRenderer.draw),
- * заглушка canvas, PNG-дампы и учёт проверок. Перенос из tmp/fx78-79
- * (build.mjs + harness.mjs, SUMWOLF-78/79); дампы складываются в tmp/fx-smoke.
+ * Общее для смоуков эффектов боя (tests/render/fx/fx.mjs, ball.mjs,
+ * hit-flash.mjs): сборка бандла (vite lib из entry.ts — настоящая цепочка Sim →
+ * CanvasRenderer.draw), заглушка canvas, PNG-дампы и учёт проверок. Перенос из
+ * tmp/fx78-79 (build.mjs + harness.mjs, SUMWOLF-78/79); дампы складываются в
+ * tmp/fx-smoke/<имя смоука>.
+ *
+ * Имя смоука (loadBundle(name)) — свой подкаталог и для сборки, и для дампов:
+ * сборка очищает свой каталог целиком, и с общим каталогом каждый следующий
+ * смоук стирал дампы предыдущего (SUMWOLF-100: у «ball» оставались только его
+ * кадры, «fx-muzzle-*» и «fx-damage-*» гибли).
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -11,24 +17,34 @@ import { build } from 'vite';
 import { framesToPng } from '../png.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-export const ROOT = resolve(HERE, '../..');
+/** Корень репозитория. Прежде указывал на tests/, и дампы лежали в tests/tmp/fx-smoke — не там, где заявлено. */
+export const ROOT = resolve(HERE, '../../..');
 export const OUT = resolve(ROOT, 'tmp', 'fx-smoke');
 const ENTRY = resolve(HERE, 'entry.ts');
+/** Каталог текущего смоука: сборка бандла и его дампы. Назначает loadBundle. */
+let outDir = OUT;
 mkdirSync(OUT, { recursive: true });
 
-export async function loadBundle() {
+/**
+ * Собрать бандл точки сборки и загрузить его.
+ *
+ * @param name имя смоука — подкаталог tmp/fx-smoke (очищается); не задан —
+ *             общий каталог tmp/fx-smoke целиком
+ */
+export async function loadBundle(name = '') {
+  outDir = name ? resolve(OUT, name) : OUT;
   await build({
     configFile: false,
     root: ROOT,
     logLevel: 'warn',
     build: {
-      outDir: OUT,
+      outDir,
       emptyOutDir: true,
       minify: false,
       lib: { entry: ENTRY, formats: ['es'], fileName: () => 'bundle.mjs' },
     },
   });
-  return import(pathToFileURL(resolve(OUT, 'bundle.mjs')).href);
+  return import(pathToFileURL(resolve(outDir, 'bundle.mjs')).href);
 }
 
 export const W = 320;
@@ -109,7 +125,7 @@ export function crop(frame, rect, scale = 1) {
 
 /** Кадры (pixels — 0xRRGGBB) в один PNG рядом; возвращает путь относительно корня репо. */
 export function writeSheet(root, name, frames, scale = 1) {
-  const file = resolve(OUT, `${name}.png`);
+  const file = resolve(outDir, `${name}.png`);
   writeFileSync(file, framesToPng(frames.map((f) => ({ ...f })), (rgb) => rgb, scale));
   return file.slice(root.length + 1);
 }

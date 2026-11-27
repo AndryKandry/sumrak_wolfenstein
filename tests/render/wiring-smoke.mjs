@@ -10,8 +10,9 @@
  * lodev, затемнение — по DESIGN.md §2.7, знаки — по маскам атласа.
  *
  * Разделы: W — сборка (стиль, заглушка), D — двери из снапшота, S — сущности
- * по ключам, T — текст, U — детерминизм и скорость, A — аллокации (число GC
- * за большой прогон; чувствительность метода калибруется эталоном 16 Б/вызов).
+ * по ключам (и вспышка попадания адаптера, SUMWOLF-100), T — текст, U —
+ * детерминизм и скорость, A — аллокации (число GC за большой прогон;
+ * чувствительность метода калибруется эталоном 16 Б/вызов).
  * Кадры для арт-директора: tmp/wiring-smoke/*.png
  */
 import { writeFileSync } from 'node:fs';
@@ -680,6 +681,39 @@ const poseFrames = [];
   }
 }
 
+{
+  // Вспышка попадания (SUMWOLF-100): адаптер читает возраст свежего попадания по
+  // id сущности из индекса событий боя и выставляет его записи спрайта — только
+  // живому врагу. Признак переписывается каждым кадром: прошлого кадра не протекает.
+  const NO_AGE = engine.NO_EVENT_AGE; // 2147483647: события нет
+  const enemy = real.entities.find((e) => e.spriteKey === 'raider');
+  const item = real.entities.find((e) => e.kind === 'item') ?? real.entities[real.entities.length - 1];
+  const hitEvent = (entityId, tick, seq) => ({ kind: 'enemyHit', tick, seq, playerId: 0, entityId, damage: 5 });
+  const combat = engine.createCombatAges();
+  equal('S7 без индекса попаданий у записи нет возраста (NO_EVENT_AGE)', world.sprites([enemy, item])[0].flashAge, NO_AGE);
+  engine.scanCombatAges([hitEvent(enemy.id, 40, 1), hitEvent(enemy.id, 42, 2)], 45, undefined, combat);
+  const list = world.sprites([enemy, item], undefined, combat.enemyHits);
+  equal('S7 два попадания в окне (тики 40 и 42, снапшот 45): возраст свежего — 3, вспышка перезапускается', `${list[0].flashAge}/${list[1].flashAge}`, `3/${NO_AGE}`);
+  engine.scanCombatAges([hitEvent(enemy.id, 43, 3), hitEvent(enemy.id, 41, 4)], 45, undefined, combat);
+  world.sprites([enemy, item], undefined, combat.enemyHits);
+  equal('S7 …и вне зависимости от порядка событий в окне', String(list[0].flashAge), '2');
+  const dead = world.sprites([{ ...enemy, dead: true }, { ...enemy, id: enemy.id + 500, dead: true }], undefined, combat.enemyHits);
+  equal('S7 убитому вспышки нет (dead сильнее попадания того же тика)', dead.map((s) => String(s.flashAge)).join(','), `${NO_AGE},${NO_AGE}`);
+  const shots = world.sprites([], [{ id: enemy.id, x: enemy.x, y: enemy.y, spriteKey: 'projectile:ball' }], combat.enemyHits);
+  equal('S7 снаряд попаданий не имеет — даже если id совпал с раненым врагом', String(shots[0].flashAge), String(NO_AGE));
+  const noHits = world.sprites([enemy], undefined);
+  report(noHits[0] === list[0] && noHits[0].flashAge === NO_AGE, 'S7 кадр без индекса: та же запись, возраст прошлого кадра не протёк');
+  engine.scanCombatAges([hitEvent(enemy.id, 45, 5)], 45, undefined, combat);
+  world.sprites([enemy], undefined, combat.enemyHits);
+  equal('S7 …и снова с попаданием: возраст 0', String(list[0].flashAge), '0');
+  engine.scanCombatAges(undefined, 46, undefined, combat);
+  world.sprites([enemy], undefined, combat.enemyHits);
+  equal('S7 …журнала нет (снапшот без events) — прошлого кадра не протекло: NO_EVENT_AGE', String(list[0].flashAge), String(NO_AGE));
+  engine.scanCombatAges([hitEvent(enemy.id, 50, 6)], 45, undefined, combat);
+  world.sprites([enemy], undefined, combat.enemyHits);
+  equal('S7 событие из «будущего» не показывается', String(list[0].flashAge), String(NO_AGE));
+}
+
 // ============================================================================
 console.log('\n== T. Текст кадра «М-8» ==');
 const atlas = frameText.atlas;
@@ -1212,6 +1246,48 @@ async function noGC(label, run, n) {
     },
     M,
   );
+
+  // События боя → вспышка попадания (SUMWOLF-100): журнал с попаданиями по
+  // врагам и список спрайтов с возрастом попадания. Опоры — заранее.
+  const combat = engine.createCombatAges();
+  const windowHits = Array.from({ length: 30 }, (_, i) => ({
+    kind: 'enemyHit',
+    tick: 100 - (i % 10),
+    seq: i + 1,
+    playerId: 0,
+    entityId: real.entities[i % 10].id,
+    damage: 5,
+  }));
+  await noGC(
+    `A9 scanCombatAges: окно с ${windowHits.length} попаданиями по 10 врагам × ${N}`,
+    (n) => {
+      for (let i = 0; i < n; i++) engine.scanCombatAges(windowHits, 100, undefined, combat);
+    },
+    N,
+  );
+  world.setMap(real.map);
+  engine.scanCombatAges(windowHits, 100, undefined, combat);
+  await noGC(
+    `A10 адаптер sprites(entities, projectiles, hits) с возрастом попадания × ${N}`,
+    (n) => {
+      for (let i = 0; i < n; i++) world.sprites(real.entities, real.projectiles, combat.enemyHits);
+    },
+    N,
+  );
+  // Индекс попаданий растёт один раз — когда разных врагов за окно больше
+  // половины таблицы; после роста те же буферы, аллокаций нет.
+  const grown = new engine.EnemyHitIndex();
+  const fillGrown = (n) => {
+    for (let i = 0; i < n; i++) {
+      grown.clear();
+      for (let k = 0; k < 400; k++) grown.set(1000 + k, k % 7);
+    }
+  };
+  fillGrown(20);
+  let found = 0;
+  for (let k = 0; k < 400; k++) if (grown.ageOf(1000 + k) === k % 7) found++;
+  equal('A10 …индекс после роста: 400 разных врагов за окно — все находятся со своим возрастом', found, 400);
+  await noGC('A10 …тот же заполненный индекс, очистка и запись 400 ключей × 100 000 кадров', fillGrown, 100_000);
 
   // Справочно, вне итога этой задачи: целый кадр движка и его компоненты.
   world.setMap(real.map);

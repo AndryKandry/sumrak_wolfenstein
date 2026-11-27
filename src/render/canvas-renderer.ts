@@ -10,7 +10,10 @@
  *
  * Порядок кадра (ADR-0001): 3D-вид → оверлей (Renderer.setOverlay — HUD и
  * прочее поверх вида) → эффекты кадра → putImageData. Эффекты идут после
- * оверлея и действуют на кадр поверх HUD (DESIGN.md §2.8, §5.3). Этап эффектов:
+ * оверлея и действуют на кадр поверх HUD (DESIGN.md §2.8, §5.3).
+ * Вспышка попадания по врагу (SUMWOLF-100) — в самом 3D-виде, вместе со
+ * спрайтом: она раньше и HUD, и каймы «Урона», и Деградации, как любой враг.
+ * Этап эффектов:
  *  1. эффекты боя (SUMWOLF-79) — по событиям из окна журнала снапшота: колормап
  *     «Урон» (playerHit), затем поверх него вспышка выстрела (playerShot). Время
  *     эффектов — возраст события в тиках, поэтому кадр остаётся чистой функцией
@@ -46,7 +49,9 @@
  *    стадий — [К] из данных баланса (TIMER, src/sim/data/stats.ts);
  *  - стили эффектов боя — токены §2.8 (вспышка выстрела, колормап «Урон») и
  *    числа среза; вспышка по семейству стволов выбирается по данным Арсенала
- *    (WEAPONS.fireMode: ближнему бою вспышки нет).
+ *    (WEAPONS.fireMode: ближнему бою вспышки нет);
+ *  - стиль вспышки попадания — токены §2.8 (строка «Попадание по врагу») и
+ *    жизнь в тиках.
  */
 import { VIEW_3D, type FrameOverlay, type Renderer } from './renderer';
 import {
@@ -72,6 +77,7 @@ import {
   type DrawTextOptions,
   type Glyph,
   type GlyphAtlas,
+  type HitFlashStyle,
   type MuzzleFlashStyle,
   type RenderStyle,
   type TextScaleOptions,
@@ -237,6 +243,27 @@ const DAMAGE_FLASH_STYLE: DamageFlashStyle = Object.freeze({
   keepOut: Object.freeze([KEEP_OUT_CENTER]),
 });
 
+/**
+ * Стиль вспышки попадания (DESIGN.md §2.8, строка «Попадание по врагу») —
+ * канон и число задачи. Заморожен: сборщик не аллоцирует на кадр.
+ *
+ * Канон: `pelena4` — 1 кадр, затем колормап-вспышка у врага. Первый тик —
+ * сплошной силуэт `pelena4`: его нет на стенах ни в одной зоне (§2.5), поэтому
+ * вспышка читается и в казармах, и в багровом логове. Затем — колормап
+ * «Урон» (`g0`, `pelena1`–`pelena4`; строка «Урон оперативнику»): враг на
+ * несколько тиков становится багровым монохромом, рисунок читается. Спад —
+ * дизером Байера к своим токенам.
+ *
+ * Жизнь — 4 тика (SUMWOLF-100): один сплошной силуэт, три — колормап со спадом.
+ * Вспышка — не светящееся ядро (§2.7): вдали она затемняется вместе со спрайтом
+ * и не выдаёт врага, который уже растворился в черноте.
+ */
+const HIT_FLASH_STYLE: HitFlashStyle = Object.freeze({
+  solid: P.PELENA4,
+  family: Object.freeze([P.G0, P.PELENA1, P.PELENA2, P.PELENA3, P.PELENA4]),
+  ticks: 4,
+});
+
 /** Текст и глифы кадра — собранный шрифт «М-8», иконки HUD и операции движка. */
 export interface FrameText {
   /** Атлас шрифта «М-8»: знаки по одному символу, метрики клетки 6×8. */
@@ -292,7 +319,10 @@ export class CanvasRenderer implements Renderer {
   private readonly damageFlash: DamageFlash;
   /** Вспышка выстрела (DESIGN.md §2.8): засветка у низа 3D-вида — после колормапа, до Деградации. */
   private readonly muzzleFlash: MuzzleFlash;
-  /** События боя текущего кадра — возраст свежих playerShot и playerHit; запись переиспользуется. */
+  /**
+   * События боя текущего кадра — возраст свежих playerShot и playerHit и
+   * попаданий по врагам (enemyHit → вспышка попадания); запись переиспользуется.
+   */
   private readonly combat: CombatAges = createCombatAges();
   /** Оверлей кадра (Renderer.setOverlay): рисуется поверх 3D-вида до putImageData. */
   private overlay: FrameOverlay | null = null;
@@ -321,6 +351,7 @@ export class CanvasRenderer implements Renderer {
       missingTexture: createMissingTexture(),
       textures: createWallTextures(),
       spriteTextures: createSpriteTextures(),
+      hitFlash: HIT_FLASH_STYLE,
     });
     this.degradation = new Degradation({
       width: VIEW_W,
@@ -361,18 +392,26 @@ export class CanvasRenderer implements Renderer {
     this.world.setMap(snap.map);
     this.world.setDoors(snap.doors);
     this.camera.set(snap.player.x, snap.player.y, snap.player.angle);
+    // События боя — по окну журнала снапшота: возраст свежего выстрела, свежего
+    // попадания по оперативнику и свежего попадания по каждому врагу, в тиках.
+    // Без курсора seq: кадр — функция снапшота (engine/combat-events.ts).
+    const combat = this.combat;
+    scanCombatAges(snap.events, snap.tick, SHOT_FLASH_STYLES, combat);
     // Сущности и снаряды («Шар» Персея) — один список спрайтов: общие сортировка
     // по глубине и обрезка о стены (Snapshot.projectiles, ADR-0004 п. 18).
-    this.raycaster.render(this.frame, this.world, this.camera, this.world.sprites(snap.entities, snap.projectiles));
+    // Врагу с попаданием моложе жизни вспышки адаптер выставляет flashAge —
+    // спрайт рисуется вспышкой попадания (SUMWOLF-100).
+    this.raycaster.render(
+      this.frame,
+      this.world,
+      this.camera,
+      this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits),
+    );
     // 3D-вид → оверлей → эффекты кадра → putImageData. Слот читается один раз:
     // смена оверлея изнутри оверлея действует со следующего кадра.
     this.overlay?.(this.frame, snap);
-    // Эффекты боя — по окну журнала снапшота: возраст свежего попадания по
-    // оперативнику и свежего выстрела, в тиках. Без курсора seq: кадр — функция
-    // снапшота (engine/combat-events.ts). Сначала кайма «Урона», поверх —
-    // вспышка: у дула она важнее отклика попадания.
-    const combat = this.combat;
-    scanCombatAges(snap.events, snap.tick, SHOT_FLASH_STYLES, combat);
+    // Сначала кайма «Урона», поверх — вспышка выстрела: у дула она важнее
+    // отклика попадания.
     this.damageFlash.draw(this.frame, combat.hitAge);
     this.muzzleFlash.draw(this.frame, combat.shotStyle, combat.shotAge);
     // Деградация — только пока Рейд идёт: поле исхода появляется в снапшоте

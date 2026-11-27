@@ -33,6 +33,7 @@
  * означает «дверей нет».
  */
 import type { DoorSnapshot, EntitySnapshot, MapSnapshot, ProjectileSnapshot } from '../../sim/types';
+import { NO_EVENT_AGE, type EnemyHitAges } from './combat-events';
 import type { Door, EngineWorld } from './world';
 import type { EngineSprite } from './sprites';
 import type { SpriteAsset, SpriteTable } from './sprite-table';
@@ -74,6 +75,8 @@ interface SpriteRecord {
   width: number;
   height: number;
   vMove: number;
+  /** Возраст свежего попадания, тиков; NO_EVENT_AGE — спрайт рисуется обычно. */
+  flashAge: number;
 }
 
 export class SnapshotWorld implements EngineWorld {
@@ -191,13 +194,25 @@ export class SnapshotWorld implements EngineWorld {
    *    заглушкой-ошибкой (sprite-table.ts). Для снаряда правило то же: ключ
    *    с префиксом `projectile:`, которого нет в src/assets, виден как сбой,
    *    а не пропадает тихо.
+   *
+   * `hits` — возраст свежего попадания по врагам окна журнала (события enemyHit;
+   * combat-events.ts): живому врагу он уходит в flashAge записи, и тот рисуется
+   * вспышкой попадания (hit-flash.ts). Убитому — нет: смерть sim выдаёт тройкой
+   * dead + anim 'death' + animPhase 1, и смертельный удар приходит в том же
+   * тике, что и death, — труп не вспыхивает. Снаряды попаданий не имеют.
+   * Не задан — вспышек нет (смоуки собирают снапшоты вручную). Возраст
+   * переписывается каждой записью на каждом кадре: прошлого кадра не протекает.
    */
-  sprites(entities?: readonly EntitySnapshot[], projectiles?: readonly ProjectileSnapshot[]): readonly EngineSprite[] {
+  sprites(
+    entities?: readonly EntitySnapshot[],
+    projectiles?: readonly ProjectileSnapshot[],
+    hits?: EnemyHitAges,
+  ): readonly EngineSprite[] {
     const source = entities ?? NO_ENTITIES;
     const shots = projectiles ?? NO_PROJECTILES;
     let count = 0;
-    for (let i = 0; i < source.length; i++) count = this.place(source[i]!, count);
-    for (let i = 0; i < shots.length; i++) count = this.place(shots[i]!, count);
+    for (let i = 0; i < source.length; i++) count = this.placeEntity(source[i]!, count, hits);
+    for (let i = 0; i < shots.length; i++) count = this.place(shots[i]!, count, NO_EVENT_AGE);
     const list = this.spriteList;
     // Длину меняем только при реальном изменении числа спрайтов: запись length
     // заставляет V8 выбросить backing store, и следующая запись в массив его
@@ -206,11 +221,17 @@ export class SnapshotWorld implements EngineWorld {
     return list;
   }
 
+  /** Записать сущность: спрайт и вспышка попадания по её id — только живому. */
+  private placeEntity(item: EntitySnapshot, slot: number, hits: EnemyHitAges | undefined): number {
+    return this.place(item, slot, hits !== undefined && !item.dead ? hits.ageOf(item.id) : NO_EVENT_AGE);
+  }
+
   /**
-   * Записать спрайт записи снапшота в позицию `slot` списка; возвращает позицию
-   * следующего. Пустой ключ список не сдвигает.
+   * Записать спрайт записи снапшота в позицию `slot` списка с возрастом
+   * попадания `flashAge`; возвращает позицию следующего. Пустой ключ список
+   * не сдвигает.
    */
-  private place(item: PositionedSprite, slot: number): number {
+  private place(item: PositionedSprite, slot: number, flashAge: number): number {
     const key = item.spriteKey;
     const known = this.table.get(key);
     // Пустой ключ — «не задано» (контракт снапшота): рисовать нечего. Пустой ключ
@@ -220,7 +241,7 @@ export class SnapshotWorld implements EngineWorld {
     const pool = this.spritePool;
     let record = pool[slot];
     if (record === undefined) {
-      record = { x: 0, y: 0, texture: MISSING_TEXTURE_ID, width: 1, height: 1, vMove: 0 };
+      record = { x: 0, y: 0, texture: MISSING_TEXTURE_ID, width: 1, height: 1, vMove: 0, flashAge: NO_EVENT_AGE };
       pool[slot] = record;
     }
     record.x = item.x;
@@ -229,6 +250,7 @@ export class SnapshotWorld implements EngineWorld {
     record.width = asset.width;
     record.height = asset.height;
     record.vMove = asset.vMove;
+    record.flashAge = flashAge;
     this.spriteList[slot] = record;
     return slot + 1;
   }

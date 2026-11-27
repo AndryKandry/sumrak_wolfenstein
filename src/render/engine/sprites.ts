@@ -15,6 +15,13 @@
  * Texture.fullbright; у текстуры без маски цикл прежний. Обрезка о стены по
  * z-буферу действует и на светящийся тексел: глаз не светится сквозь стену.
  *
+ * Вспышка попадания (hit-flash.ts, DESIGN.md §2.8): спрайту, у которого задан
+ * flashAge моложе жизни вспышки, вместо текселов текстуры читается кадр
+ * вспышки — той же маски прозрачности и того же формата, поэтому цикл тот же.
+ * Геометрия, сортировка, обрезка о стены и затемнение общие: вспышка остаётся
+ * за стеной и под ближним спрайтом, вдали темнеет вместе со спрайтом.
+ * Отдельного прохода по спрайту нет.
+ *
  * Без аллокаций в цикле (SUMWOLF-28). Правило: через границу вызова не проходит
  * ни одно число вне Smi — V8 боксит такое в HeapNumber, если вызов не инлайнен
  * (Maglev не инлайнит большие функции). Поэтому drawSprite получает номер
@@ -24,6 +31,7 @@
  * непрозрачный пиксель в int32 — отрицательное число, это Smi.
  */
 import type { Camera } from './camera';
+import { bakeHitFlash, type HitFlash, type HitFlashStyle } from './hit-flash';
 import { shadeInt32 } from './pixel';
 import type { Texture } from './texture';
 import type { FrameBuffer, Viewport } from './frame';
@@ -42,6 +50,12 @@ export interface EngineSprite {
   readonly height: number;
   /** Вертикальный сдвиг центра, клетки: > 0 — вниз, 0 — центр на уровне глаз. */
   readonly vMove: number;
+  /**
+   * Возраст свежего попадания по спрайту, тиков — вспышка попадания
+   * (hit-flash.ts). Не задан, отрицателен или не меньше жизни вспышки — спрайт
+   * рисуется обычно. Выставляет адаптер снапшота по событиям enemyHit.
+   */
+  readonly flashAge?: number;
 }
 
 /** Сдвиг vMove, при котором спрайт высотой height стоит на полу. */
@@ -71,6 +85,10 @@ export class SpriteRenderer {
   /** Дистанция текущего спрайта — для затемнения: запись, не аргумент (см. шапку). */
   private readonly sample: DistanceSample = { dist: Number.NaN };
   private textures: Texture[] = [];
+  /** Стиль вспышки попадания — тот, для которого собраны кадры; не задан — вспышки нет. */
+  private flashStyle: HitFlashStyle | undefined;
+  /** Кадры вспышки по id текстуры (hit-flash.ts); null — вспышка выключена. */
+  private flash: HitFlash | null = null;
 
   constructor(focal: number, viewport: Viewport, missing: Texture) {
     this.focal = focal;
@@ -79,9 +97,22 @@ export class SpriteRenderer {
     this.missing = missing;
   }
 
-  /** Текстуры спрайтов по id; вместо отсутствующей — заглушка. */
+  /** Текстуры спрайтов по id; вместо отсутствующей — заглушка. Кадры вспышки пересобираются под новую таблицу. */
   setTextures(textures: readonly Texture[]): void {
     this.textures = [...textures];
+    if (this.flashStyle !== undefined) this.flash = bakeHitFlash(this.textures, this.flashStyle);
+  }
+
+  /**
+   * Стиль вспышки попадания (hit-flash.ts). Кадры вспышки собираются здесь же,
+   * один раз на таблицу и стиль; не задан — вспышки нет, кадр как без неё.
+   */
+  setHitFlash(style: HitFlashStyle | undefined): void {
+    // Собранные кадры и стиль меняются вместе: негодный стиль бросает при сборке,
+    // и рендер остаётся с прежней вспышкой, а не со стилем, у которого нет кадров.
+    const flash = style === undefined ? null : bakeHitFlash(this.textures, style);
+    this.flashStyle = style;
+    this.flash = flash;
   }
 
   draw(
@@ -156,10 +187,23 @@ export class SpriteRenderer {
     const width = frame.width;
     // Текстура по id; негодный id (нецелое, строка) и отсутствующий слот — заглушка-ошибка.
     const id = sprite.texture;
-    const texture = Number.isInteger(id) ? (this.textures[id] ?? this.missing) : this.missing;
+    const knownId = Number.isInteger(id);
+    const texture = knownId ? (this.textures[id] ?? this.missing) : this.missing;
     const texW = texture.width;
     const texH = texture.height;
-    const texels = texture.pixels;
+
+    // Вспышка попадания (hit-flash.ts): возраст задан и моложе жизни — вместо
+    // текселов текстуры читается кадр вспышки: тот же размер, тот же формат и
+    // та же прозрачность, поэтому цикл спрайта один и прежний. Заглушка-ошибка
+    // вспышки не получает: собранного кадра у неё нет, и шахматка (§2.8)
+    // переживает эффект.
+    const flash = this.flash;
+    const flashAge = sprite.flashAge;
+    const flashPixels =
+      flash !== null && knownId && flashAge !== undefined && flashAge >= 0 && flashAge < flash.ticks
+        ? flash.frame(id, flashAge)
+        : null;
+    const texels = flashPixels ?? texture.pixels;
 
     // Обе оси — от одного фокуса (изотропия, ADR-0005 п. 4): спрайт width × height
     // клеток занимает на экране width × height квадратов клетки, без поправки на
@@ -184,7 +228,8 @@ export class SpriteRenderer {
     const factor = shading.factorAt(this.sample);
     // Маска светящихся текселов есть только у текстур, где их пометил художник
     // (глаза кукол); «маски нет» решено на текстуру, в цикле проверки нет.
-    const bright = texture.fullbright;
+    // На кадр вспышки маска не действует: его текселы — обычные, затемняются все.
+    const bright = flashPixels === null ? texture.fullbright : undefined;
 
     for (let x = x0; x < x1; x++) {
       if (depth >= (zBuffer[x] ?? 0)) continue; // столбец закрыт стеной ближе

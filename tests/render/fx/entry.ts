@@ -1,13 +1,14 @@
 // Точка сборки смоуков эффектов боя (tests/render/fx/): настоящая цепочка
 // Sim → CanvasRenderer.draw (движок → HUD → эффекты кадра).
-// Настоящая цепочка: CanvasRenderer.draw (движок → HUD → эффекты кадра).
 export { CanvasRenderer, frameText } from '../../../src/render/canvas-renderer';
 export { createHudOverlay } from '../../../src/ui/hud/overlay';
 export {
   DamageFlash,
+  EnemyHitIndex,
   MuzzleFlash,
   NO_EVENT_AGE,
   NO_FLASH_STYLE,
+  bakeHitFlash,
   createCombatAges,
   scanCombatAges,
   Degradation,

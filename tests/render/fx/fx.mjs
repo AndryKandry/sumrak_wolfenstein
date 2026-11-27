@@ -1,6 +1,6 @@
 // SUMWOLF-79: вспышка выстрела и колормап «Урон» — настоящая цепочка
 // Sim → CanvasRenderer.draw (движок → HUD → эффекты кадра).
-//   npm run test:fx (tests/render/fx/fx.mjs) — проверки + дампы PNG в tmp/fx-smoke
+//   npm run test:fx (tests/render/fx/fx.mjs) — проверки + дампы PNG в tmp/fx-smoke/fx
 //
 // Метод: «кадр без эффекта» — тот же снапшот тем же рендером (HUD и его состояние
 // те же), но эффекты боя подменены пустышкой (белый ящик, как смоук wiring).
@@ -9,7 +9,7 @@
 import { ROOT, loadBundle } from './lib.mjs';
 import { W, H, makeCanvas, shown, copy, diffCount, diffBounds, colorsIn, crop, writeSheet, rgbFrame, check, finish } from './lib.mjs';
 
-const m = await loadBundle();
+const m = await loadBundle('fx');
 const {
   CanvasRenderer, frameText, createHudOverlay, Sim, createRaidMap, P, VIEW_3D, pixelToRgb,
   DamageFlash, FrameBuffer, scanCombatAges, createCombatAges, NO_EVENT_AGE, NO_FLASH_STYLE,

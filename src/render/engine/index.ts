@@ -17,6 +17,11 @@
  *              низа вида, DamageFlash (damage-flash.ts) — колормап «Урон» от
  *              краёв вида; их время — возраст событий боя из окна журнала
  *              снапшота (combat-events.ts). Накладываются до Деградации.
+ *              Вспышка попадания по врагу (hit-flash.ts) — не слой поверх
+ *              кадра, а способ рисовать спрайт: SpriteRenderer берёт кадры
+ *              вспышки вместо текселов; возраст попадания адаптер снапшота
+ *              читает из окна журнала (events enemyHit) и выставляет
+ *              EngineSprite.flashAge. В 3D-виде — раньше HUD и эффектов кадра.
  * Текст:       drawText / drawGlyph / measureText (text.ts).
  * Снапшот:     SnapshotWorld (snapshot-world.ts) — адаптер снапшота sim:
  *              карта, двери, спрайты сущностей и снарядов по SpriteTable.
@@ -48,8 +53,10 @@ export { MuzzleFlash } from './muzzle-flash';
 export type { MuzzleFlashOptions, MuzzleFlashStyle } from './muzzle-flash';
 export { DamageFlash } from './damage-flash';
 export type { DamageFlashOptions, DamageFlashStyle } from './damage-flash';
-export { NO_EVENT_AGE, NO_FLASH_STYLE, createCombatAges, scanCombatAges } from './combat-events';
-export type { CombatAges } from './combat-events';
+export { NO_EVENT_AGE, NO_FLASH_STYLE, EnemyHitIndex, createCombatAges, scanCombatAges } from './combat-events';
+export type { CombatAges, EnemyHitAges } from './combat-events';
+export { bakeHitFlash } from './hit-flash';
+export type { HitFlash, HitFlashFrames, HitFlashStyle } from './hit-flash';
 export { SnapshotWorld } from './snapshot-world';
 export type { SpriteAsset, SpriteTable } from './sprite-table';
 export { drawGlyph, drawText, measureText } from './text';

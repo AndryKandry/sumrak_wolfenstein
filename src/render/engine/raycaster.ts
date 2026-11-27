@@ -13,6 +13,7 @@
  */
 import { projectionFocal, type Camera } from './camera';
 import type { FrameBuffer, Viewport } from './frame';
+import type { HitFlashStyle } from './hit-flash';
 import { PlaneRenderer } from './planes';
 import { createTexture, TEX_SIZE, type Texture } from './texture';
 import { SpriteRenderer, type EngineSprite } from './sprites';
@@ -41,6 +42,13 @@ export interface RaycasterOptions {
   readonly textures?: readonly Texture[];
   /** Текстуры спрайтов по id (индекс = id). */
   readonly spriteTextures?: readonly Texture[];
+  /**
+   * Стиль вспышки попадания по врагам (hit-flash.ts, DESIGN.md §2.8): токены и
+   * жизнь. Не передан — вспышки нет. Спрайты попадают под неё полем flashAge,
+   * которое выставляет адаптер снапшота (SnapshotWorld.sprites) по событиям
+   * enemyHit из окна журнала.
+   */
+  readonly hitFlash?: HitFlashStyle;
   /**
    * Прямоугольник кадра, в котором рисуется 3D-вид, px (ADR-0005). Не задан —
    * весь кадр. Горизонт — середина вида: viewport.y + viewport.height / 2.
@@ -114,6 +122,7 @@ export class Raycaster {
     this.sprites = new SpriteRenderer(this.focal, this.viewport, missing);
     if (options.textures) this.walls.setTextures(options.textures);
     if (options.spriteTextures) this.sprites.setTextures(options.spriteTextures);
+    if (options.hitFlash !== undefined) this.sprites.setHitFlash(options.hitFlash);
   }
 
   /** Стиль последнего применённого кадра — замороженная копия: только чтение. */
@@ -154,6 +163,15 @@ export class Raycaster {
   /** Текстуры спрайтов по id (индекс = id). */
   setSpriteTextures(textures: readonly Texture[]): void {
     this.sprites.setTextures(textures);
+  }
+
+  /**
+   * Стиль вспышки попадания (hit-flash.ts); не задан — вспышки нет. Кадры
+   * вспышки пересобираются под текущие текстуры спрайтов — аллокации только
+   * здесь, при смене стиля, не на кадре.
+   */
+  setHitFlash(style: HitFlashStyle | undefined): void {
+    this.sprites.setHitFlash(style);
   }
 
   /** z-буфер последнего кадра: перпендикулярная дистанция до стены по столбцам. */

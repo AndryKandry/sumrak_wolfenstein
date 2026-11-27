@@ -1,9 +1,9 @@
 // SUMWOLF-78: снаряд «Шара» в кадре — настоящая цепочка Sim → CanvasRenderer.draw (с HUD).
-//   npm run test:fx (tests/render/fx/ball.mjs) — проверки + дампы PNG в tmp/fx-smoke
+//   npm run test:fx (tests/render/fx/ball.mjs) — проверки + дампы PNG в tmp/fx-smoke/ball
 import { ROOT, loadBundle } from './lib.mjs';
 import { W, H, makeCanvas, shown, copy, diffCount, diffBounds, colorsIn, crop, writeSheet, rgbFrame, check, finish } from './lib.mjs';
 
-const m = await loadBundle();
+const m = await loadBundle('ball');
 const { CanvasRenderer, frameText, createHudOverlay, Sim, createRaidMap, createSpriteTable, createSpriteTextures, P, VIEW_3D, pixelToRgb, toPixel } = m;
 const table = createSpriteTable();
 const spriteTex = createSpriteTextures();

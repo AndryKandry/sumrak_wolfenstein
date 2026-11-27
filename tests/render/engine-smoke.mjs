@@ -21,6 +21,10 @@
  *  - STB: негодный id ячейки/спрайта — заглушка-ошибка; плохие текстуры и
  *    параметры затемнения — исключения; стиль наружу отдаётся замороженным
  *    (SUMWOLF-28);
+ *  - HF: вспышка попадания — спрайт с flashAge рисуется кадром вспышки: сплошной
+ *    силуэт, колормап семейства по L*, спад дизером Байера; обрезка о стены,
+ *    сортировка, затемнение и заглушка-ошибка — как у обычного спрайта
+ *    (SUMWOLF-100);
  *  - устойчивость, детерминизм, скорость.
  * Кадры для визуальной проверки складываются в tmp/engine-smoke/*.png.
  */
@@ -102,6 +106,7 @@ const {
   darkenRgb,
   ditherRgb,
   DistanceShading,
+  bakeHitFlash,
 } = engine;
 /** Длина плоскости камеры (tan(FOV/2)) — как в движке. */
 const PLANE = Math.tan(((engine.FOV_DEG * Math.PI) / 180) / 2);
@@ -253,10 +258,19 @@ equal('darkenRgb: k = 1 — токен без изменений, k > 1 не о�
   equal('словарь id: WALL_STONE — texture-ids.ts и textures.ts совпадают', ids.WALL_STONE, tex.WALL_STONE);
   equal('словарь id: WALL_METAL — texture-ids.ts и textures.ts совпадают', ids.WALL_METAL, tex.WALL_METAL);
   equal('словарь id: DOOR_TEXTURE — texture-ids.ts и textures.ts совпадают', ids.DOOR_TEXTURE, tex.DOOR_TEXTURE);
+  equal('словарь id: WALL_PELENA_SPARK — texture-ids.ts и textures.ts совпадают', ids.WALL_PELENA_SPARK, tex.WALL_PELENA_SPARK);
+  equal('словарь id: WALL_PELENA_SPARK2 — texture-ids.ts и textures.ts совпадают', ids.WALL_PELENA_SPARK2, tex.WALL_PELENA_SPARK2);
   equal(
-    'словарь id: таблица стен построена по id (длина = макс id + 1, слоты 1..3 заняты)',
-    [wall.length, Boolean(wall[tex.WALL_STONE]), Boolean(wall[tex.WALL_METAL]), Boolean(wall[tex.DOOR_TEXTURE])].join('/'),
-    '4/true/true/true',
+    'словарь id: таблица стен построена по id (длина = макс id + 1, слоты 1..5 заняты)',
+    [
+      wall.length,
+      Boolean(wall[tex.WALL_STONE]),
+      Boolean(wall[tex.WALL_METAL]),
+      Boolean(wall[tex.DOOR_TEXTURE]),
+      Boolean(wall[tex.WALL_PELENA_SPARK]),
+      Boolean(wall[tex.WALL_PELENA_SPARK2]),
+    ].join('/'),
+    '6/true/true/true/true/true',
   );
 }
 
@@ -924,6 +938,244 @@ function bounds(color) {
   equal('S8 …только A (столбец 50) и только B (столбец 300)', `${hex(rgb(50, 100))}/${hex(rgb(300, 100))}`, '0xffffff/0xe74c3c');
   flat.render(frame, MAP_B, cam, [aside, centered]);
   isTrue('S8 …порядок в массиве не влияет', once.every((v, i) => v === frame.pixels[i]));
+}
+
+// ============================================================================
+console.log('\n== HF. Вспышка попадания (SUMWOLF-100, DESIGN §2.8) ==');
+// Спрайт с попаданием (EngineSprite.flashAge моложе жизни вспышки) рисуется кадром
+// вспышки вместо текселов: возраст 0 — сплошной силуэт, дальше — колормап
+// семейства с дизером Байера. Стиль движку приносит точка сборки (ADR-0004);
+// здесь он задан руками, а ожидаемые пиксели считаются независимо: проекция
+// lodev, затемнение §2.7, L* по CIE, матрица Байера 4×4 из §2.4.
+{
+  const SOLID = 0xf2656b; // pelena4 (§2.1) — канон строки «Попадание по врагу»
+  const FAMILY = [0x000000, 0x1c0509, 0x480c15, 0x8e1620, 0xf2656b]; // g0, pelena1..pelena4 — семейство «Урон»
+  const PELENA2 = 0x480c15;
+  const DARK = 0x202020;
+  const LIGHT = 0x808080;
+  const BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+  const STYLE4 = { solid: SOLID, family: FAMILY, ticks: 4 };
+  // id 0 — тёмно-серый, id 1 — светло-серый, id 2 — 4×4 (верхние два ряда светло-серые, низ прозрачен), id 3 — светящийся светло-серый.
+  const textures = [
+    createTexture(1, 1, () => DARK),
+    createTexture(1, 1, () => LIGHT),
+    createTexture(4, 4, (x, y) => (y < 2 ? DARK : null)),
+    createTexture(1, 1, () => LIGHT, () => true),
+  ];
+  const options = { width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, spriteTextures: textures };
+  const hf = new Raycaster({ ...options, hitFlash: STYLE4 });
+  const hfFrame = new FrameBuffer(W, H);
+  const at = (col, row) => hfFrame.pixels[row * W + col];
+  const litCount = (pixel) => {
+    let n = 0;
+    for (let i = 0; i < hfFrame.pixels.length; i++) if (hfFrame.pixels[i] === pixel) n++;
+    return n;
+  };
+  /** Светлота CIE L* (sRGB → Y → L*) и ближайший по ней токен семейства; при равенстве — первый. */
+  const lStar = (c) => {
+    const lin = (v) => {
+      v /= 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    const y = 0.2126 * lin((c >> 16) & 255) + 0.7152 * lin((c >> 8) & 255) + 0.0722 * lin(c & 255);
+    return y <= 216 / 24389 ? (24389 / 27) * y : 116 * Math.cbrt(y) - 16;
+  };
+  const nearest = (c) => FAMILY.reduce((best, t) => (Math.abs(lStar(t) - lStar(c)) < Math.abs(lStar(best) - lStar(c)) ? t : best), FAMILY[0]);
+  const shaded = (token, depth) => shadePixel(toPixel(token), hf.shading.factor(depth));
+  /** Список проверок [имя, верно]: провалившиеся перечисляются в детали. */
+  const allOf = (label, checks) => {
+    const failedNames = checks.filter(([, ok]) => !ok).map(([name]) => name);
+    return report(failedNames.length === 0, label, failedNames.length ? `сбой: ${failedNames.slice(0, 4).join('; ')}` : `${checks.length} проверок`);
+  };
+  /** Пиксель центра текселя (tx, ty) спрайта 1×1 точно по взгляду с глубины depth. */
+  const texelCenter = (tx, ty, depth, size) => ({
+    col: Math.round(W / 2 - 0.5 - FOCAL / depth / 2 + (tx + 0.5) * (FOCAL / depth / size)),
+    row: Math.round(H / 2 - FOCAL / depth / 2 + (ty + 0.5) * (FOCAL / depth / size)),
+  });
+
+  // ---------------------------------------------------------------- HF1
+  const bad = [
+    ['жизнь 0', { solid: SOLID, family: FAMILY, ticks: 0 }],
+    ['жизнь дробная', { solid: SOLID, family: FAMILY, ticks: 1.5 }],
+    ['пустое семейство', { solid: SOLID, family: [], ticks: 4 }],
+  ];
+  const thrownAtCreate = bad.filter(([, style]) => {
+    try {
+      new Raycaster({ ...options, hitFlash: style });
+      return false;
+    } catch {
+      return true;
+    }
+  }).length;
+  equal(`HF1 недопустимый стиль (${bad.map(([name]) => name).join(', ')}) — исключение при создании движка`, thrownAtCreate, bad.length);
+  cam.set(3.5, 3.5, 0);
+  hf.render(hfFrame, MAP_B, cam, [{ ...sprite(0, 5.5, 3.5), flashAge: 0 }]);
+  const beforeBad = new Uint32Array(hfFrame.pixels);
+  const thrownAtSet = bad.filter(([, style]) => {
+    try {
+      hf.setHitFlash(style);
+      return false;
+    } catch {
+      return true;
+    }
+  }).length;
+  hf.render(hfFrame, MAP_B, cam, [{ ...sprite(0, 5.5, 3.5), flashAge: 0 }]);
+  equal(`HF1 …и при смене стиля (setHitFlash): ${bad.length} из ${bad.length}`, thrownAtSet, bad.length);
+  isTrue('HF1 …после отказа прежняя вспышка цела: кадр тот же', beforeBad.every((v, i) => v === hfFrame.pixels[i]));
+
+  // ---------------------------------------------------------------- HF2
+  const plain = sprite(0, 5.5, 3.5); // глубина 2
+  hf.render(hfFrame, MAP_B, cam, [plain]);
+  const noFlash = new Uint32Array(hfFrame.pixels);
+  const sameAsPlain = (s) => {
+    hf.render(hfFrame, MAP_B, cam, s);
+    return noFlash.every((v, i) => v === hfFrame.pixels[i]);
+  };
+  isTrue('HF2 без flashAge спрайт рисуется обычно', sameAsPlain([plain]));
+  isTrue('HF2 …возраст 4 — жизнь вспышки вышла: обычно', sameAsPlain([{ ...plain, flashAge: 4 }]));
+  const ages = [5, 100, 0x7fffffff, -1, Number.NaN, Number.POSITIVE_INFINITY, null, 'x', undefined];
+  const odd = ages.filter((age) => !sameAsPlain([{ ...plain, flashAge: age }]));
+  equal(`HF2 …и негодный возраст (${ages.length} значений: большие, отрицательный, NaN, Infinity, null, строка): обычно, без исключений`, odd.length, 0);
+  hf.setHitFlash(undefined);
+  isTrue('HF2 setHitFlash(undefined): вспышка выключена — спрайт с возрастом 0 рисуется обычно', sameAsPlain([{ ...plain, flashAge: 0 }]));
+  hf.setHitFlash(STYLE4);
+
+  // ---------------------------------------------------------------- HF3
+  hf.render(hfFrame, MAP_B, cam, [{ ...plain, flashAge: 0 }]);
+  equal('HF3 возраст 0, глубина 2: центр — сплошной pelena4 с затемнением дистанции', hex(pixelToRgb(at(CENTER, 100))), hex(pixelToRgb(shaded(SOLID, 2))));
+  equal('HF3 …весь силуэт — этот токен: 124×123 пикселя, как маркер S1', litCount(shaded(SOLID, 2)), 124 * 123);
+  isTrue('HF3 …вне силуэта кадр не тронут: каждый пиксель — прежний или токен силуэта', hfFrame.pixels.every((v, i) => v === noFlash[i] || v === shaded(SOLID, 2)));
+  isTrue('HF3 …это не токен текстуры: сплошная заливка не зависит от рисунка', at(CENTER, 100) !== noFlash[100 * W + CENTER]);
+
+  // ---------------------------------------------------------------- HF4
+  equal('HF4 эталон колормапа: светло-серый 0x808080 → ближайший по L* — pelena4; тёмный 0x202020 — pelena2', `${hex(nearest(LIGHT))}/${hex(nearest(DARK))}`, `${hex(SOLID)}/${hex(PELENA2)}`);
+  const colormap = [];
+  for (const [id, token] of [[0, PELENA2], [1, SOLID], [3, SOLID]]) {
+    for (const age of [1, 2, 3]) {
+      hf.render(hfFrame, MAP_B, cam, [{ ...sprite(id, 5.5, 3.5), flashAge: age }]);
+      colormap.push([`текстура ${id}, возраст ${age}`, at(CENTER, 100) === shaded(token, 2)]);
+    }
+  }
+  allOf('HF4 возрасты 1–3, глубина 2: тексел — ближайший по L* токен семейства, с затемнением', colormap);
+
+  // ---------------------------------------------------------------- HF5
+  const quarter = sprite(2, 4.5, 3.5); // 4×4, глубина 1: тексел — FOCAL/4 ≈ 61.6 px
+  hf.render(hfFrame, MAP_B, cam, []);
+  const backdrop = new Uint32Array(hfFrame.pixels);
+  const density = (age) => (STYLE4.ticks - age) / (STYLE4.ticks - 1);
+  const counts = [];
+  const dither = [];
+  for (const age of [0, 1, 2, 3, 4]) {
+    hf.render(hfFrame, MAP_B, cam, [{ ...quarter, flashAge: age }]);
+    let mapped = 0;
+    for (let ty = 0; ty < 4; ty++) {
+      for (let tx = 0; tx < 4; tx++) {
+        const { col, row } = texelCenter(tx, ty, 1, 4);
+        const actual = at(col, row);
+        if (ty >= 2) {
+          dither.push([`возраст ${age}: прозрачный тексел (${tx},${ty}) не тронут`, actual === backdrop[row * W + col]]);
+          continue;
+        }
+        const isMapped = age === 0 || (BAYER[ty][tx] + 0.5) / 16 < density(age);
+        if (isMapped) mapped++;
+        const expected = age === 0 ? SOLID : isMapped ? PELENA2 : DARK; // возраст 0 — сплошной силуэт
+        dither.push([`возраст ${age}: тексел (${tx},${ty}) ${age === 0 ? 'сплошной' : isMapped ? 'колормап' : 'свой токен'}`, actual === shaded(expected, 1)]);
+      }
+    }
+    counts.push(mapped);
+  }
+  equal('HF5 спад дизером Байера 4×4: текселов колормапа из 8 по возрастам 0..3 — 8, 8, 6, 3 (1 → 2/3 → 1/3)', counts.slice(0, 4).join(','), '8,8,6,3');
+  equal('HF5 …с возраста 4 — ни одного: спрайт обычный', counts[4], 0);
+  allOf('HF5 …каждый тексел — ожидаемый (колормап или свой токен, с затемнением глубины 1), прозрачные не тронуты', dither);
+
+  // ---------------------------------------------------------------- HF6
+  const hall = mapFromAscii(Array.from({ length: 3 }, (_, y) => Array.from({ length: 24 }, (_, x) => (y !== 1 || x === 0 || x === 23 ? '#' : '.')).join('')));
+  const far = [];
+  for (const depth of [1, 4, 10]) {
+    cam.set(1.5, 1.5, 0);
+    hf.render(hfFrame, hall, cam, [{ ...sprite(1, 1.5 + depth, 1.5), flashAge: 0 }]);
+    far.push([`глубина ${depth}`, at(CENTER, 100) === shaded(SOLID, depth)]);
+  }
+  allOf('HF6 вспышка затемняется по дистанции (§2.7: не светящееся ядро) — как спрайт, на 1, 4 и 10 клетках', far);
+  cam.set(1.5, 1.5, 0);
+  hf.render(hfFrame, hall, cam, [{ ...sprite(1, 11.5, 1.5), flashAge: 0 }]);
+  isTrue('HF6 …с 10 клеток сплошная не чистый токен: темнее', at(CENTER, 100) !== toPixel(SOLID) && pixelToRgb(at(CENTER, 100)) !== SOLID);
+  cam.set(1.5, 1.5, 0);
+  hf.render(hfFrame, hall, cam, [sprite(3, 5.5, 1.5)]); // светящаяся текстура, без вспышки
+  const glowNormal = at(CENTER, 100);
+  hf.render(hfFrame, hall, cam, [{ ...sprite(3, 5.5, 1.5), flashAge: 0 }]);
+  isTrue(
+    'HF6 маска светящихся на кадр вспышки не действует: светящаяся текстура обычно — чистый токен (§2.7), со вспышкой — затемнённый',
+    glowNormal === toPixel(LIGHT) && at(CENTER, 100) === shaded(SOLID, 4),
+    `${hex(pixelToRgb(glowNormal))} → ${hex(pixelToRgb(at(CENTER, 100)))}`,
+  );
+
+  // ---------------------------------------------------------------- HF7
+  const { map, door } = corridor();
+  door.openness = 0;
+  cam.set(1.5, 1.5, 0);
+  hf.render(hfFrame, map, cam, [{ ...sprite(0, 5.0, 1.5, 0.5, 0.5, onFloor(0.5)), flashAge: 0 }]);
+  equal('HF7 спрайт за закрытой дверью не вспыхивает сквозь стену (z-буфер)', litCount(shaded(SOLID, 3.5)), 0);
+  door.openness = 1;
+  hf.render(hfFrame, map, cam, [{ ...sprite(0, 5.0, 1.5, 0.5, 0.5, onFloor(0.5)), flashAge: 0 }]);
+  isTrue('HF7 …за открытой дверью та же вспышка видна', litCount(shaded(SOLID, 3.5)) > 0, `${litCount(shaded(SOLID, 3.5))} px`);
+
+  // ---------------------------------------------------------------- HF8
+  const front = sprite(1, 4.5, 3.5); // глубина 1
+  const flashingBack = { ...sprite(0, 5.5, 3.5), flashAge: 0 }; // глубина 2, целиком под ближним
+  cam.set(3.5, 3.5, 0);
+  const order = [[front, flashingBack], [flashingBack, front]].map((list) => {
+    hf.render(hfFrame, MAP_B, cam, list);
+    return at(CENTER, 100) === shaded(LIGHT, 1);
+  });
+  equal('HF8 вспышка не пробивает ближний спрайт (сортировка по глубине), в любом порядке в списке', order.join('/'), 'true/true');
+
+  // ---------------------------------------------------------------- HF9
+  const stub = shadePixel(toPixel(0xe74c3c), hf.shading.factor(2.0));
+  const stubs = [99, -1, 2.5, Number.NaN, 'x'].map((id) => {
+    cam.set(3.5, 3.5, 0);
+    hf.render(hfFrame, MAP_B, cam, [{ ...sprite(id, 5.5, 3.5), flashAge: 0 }]);
+    return at(CENTER, 100);
+  });
+  equal(`HF9 негодный id текстуры + вспышка (${[99, -1, 2.5, 'NaN', 'x'].join(', ')}): заглушка-ошибка как была — узор переживает эффект`, stubs.map((v) => String(v === stub)).join('/'), Array(5).fill('true').join('/'));
+
+  // ---------------------------------------------------------------- HF10
+  cam.set(3.5, 3.5, 0);
+  hf.render(hfFrame, MAP_B, cam, [{ ...plain, flashAge: 1 }]);
+  const once = new Uint32Array(hfFrame.pixels);
+  hf.render(hfFrame, MAP_B, cam, [{ ...plain, flashAge: 1 }]);
+  const again = hfFrame.pixels.every((v, i) => v === once[i]);
+  const other = new FrameBuffer(W, H);
+  new Raycaster({ ...options, hitFlash: STYLE4 }).render(other, MAP_B, cam, [{ ...plain, flashAge: 1 }]);
+  isTrue('HF10 детерминизм: тот же ввод → тот же кадр; другой экземпляр движка → тот же кадр', again && once.every((v, i) => v === other.pixels[i]));
+
+  // ---------------------------------------------------------------- HF11
+  const baked = bakeHitFlash(textures, STYLE4);
+  equal('HF11 bakeHitFlash: жизнь — из стиля', baked.ticks, STYLE4.ticks);
+  equal('HF11 …кадр вне таблицы (id 7) и возраст вне жизни (−1, 4) → null', [baked.frame(7, 0), baked.frame(0, -1), baked.frame(0, 4)].map(String).join('/'), 'null/null/null');
+  isTrue('HF11 …возраст 0 — сплошной токен силуэта, прозрачные текселы прозрачны', [0, 1].every((id) => [...baked.frame(id, 0)].every((v, i) => (textures[id].pixels[i] === 0 ? v === 0 : v === toPixel(SOLID)))));
+  const single = bakeHitFlash(textures, { solid: SOLID, family: [SOLID], ticks: 4 });
+  const texel = (frame, tx, ty) => frame[ty * 4 + tx];
+  isTrue(
+    'HF11 …семейство из одного токена: после сплошного тика силуэт дизером растворяется в свой токен',
+    // Текселы первого ряда (Байер 0, 8, 2, 10) и второго (12, 4, 14, 6) по порогам 1 → 2/3 → 1/3.
+    [1, 2, 3].every((age) => texel(single.frame(2, age), 0, 0) === toPixel(SOLID) && texel(single.frame(2, age), 3, 2) === 0) &&
+      texel(single.frame(2, 3), 1, 0) === toPixel(DARK) && texel(single.frame(2, 3), 2, 0) === toPixel(SOLID) &&
+      texel(single.frame(2, 3), 0, 1) === toPixel(DARK) && texel(single.frame(2, 3), 1, 1) === toPixel(SOLID) &&
+      texel(single.frame(2, 2), 3, 1) === toPixel(SOLID) && texel(single.frame(2, 2), 0, 1) === toPixel(DARK),
+  );
+  const oneTick = bakeHitFlash(textures, { solid: SOLID, family: FAMILY, ticks: 1 });
+  equal('HF11 …жизнь 1 тик: единственный кадр — сплошной, возраста 1 нет', `${oneTick.frame(0, 0)[0] === toPixel(SOLID)}/${oneTick.frame(0, 1)}`, 'true/null');
+  const broken = [];
+  for (const [, style] of bad) {
+    try {
+      bakeHitFlash(textures, style);
+      broken.push('не бросил');
+    } catch {
+      broken.push('бросил');
+    }
+  }
+  equal('HF11 …недопустимый стиль — исключение и здесь', broken.join(','), Array(bad.length).fill('бросил').join(','));
 }
 
 // ============================================================================
@@ -1709,6 +1961,21 @@ function dump(name, frames, scale = 3) {
   cam.set(7.5, 7.5, -0.9);
   rc.render(frame, yard, cam, [sprite(tex.SPRITE_ENEMY, 9.0, 5.8, 0.7, 0.75, onFloor(0.75))]);
   dump('yard', [first, frame]);
+}
+{
+  // Вспышка попадания на настоящих спрайтах «П-32» (стиль — как у точки сборки:
+  // pelena4, семейство «Урон», 4 тика): без вспышки и по возрастам 0..3.
+  const SOLID = 0xf2656b;
+  const FAMILY = [0x000000, 0x1c0509, 0x480c15, 0x8e1620, 0xf2656b];
+  const hitRc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, spriteTextures: tex.createSpriteTextures(), hitFlash: { solid: SOLID, family: FAMILY, ticks: 4 } });
+  cam.set(3.5, 3.5, 0);
+  const raider = { ...sprite(1, 5.5, 3.5, 0.75, 0.75, onFloor(0.75)), flashAge: undefined };
+  const scenes = [undefined, 0, 1, 2, 3, 4].map((age) => {
+    const f = new FrameBuffer(W, H);
+    hitRc.render(f, MAP_B, cam, age === undefined ? [raider] : [{ ...raider, flashAge: age }]);
+    return f;
+  });
+  dump('hit-flash', scenes);
 }
 
 // ============================================================================
