@@ -779,6 +779,37 @@ function stepAside(e: EntityState, ctx: AiContext, aimX: number, aimY: number, s
   return tryStep(e, ctx, (-ay * side) / len, (ax * side) / len, e.x, e.y, step) !== null;
 }
 
+/** Шаг боком в клине (stepAroundBody): рядом с союзником на этой стороне есть место для тела — и шаг прошёл. */
+function wedgeAside(
+  e: EntityState,
+  ctx: AiContext,
+  other: EntityState,
+  aimX: number,
+  aimY: number,
+  side: number,
+  step: number,
+): boolean {
+  return roomAside(e, ctx, other, aimX, aimY, side) && stepAside(e, ctx, aimX, aimY, side, step);
+}
+
+/**
+ * Место рядом с союзником на стороне `side` от направления на цель шага:
+ * точка, где тело врага стоит ВПЛОТНУЮ к союзнику сбоку (сумма радиусов),
+ * свободна от стен. Без такого места боковой шаг бессмыслен — мимо союзника
+ * телу не пройти (проход шириной в клетку: рядом с телом 0,6 стены не дальше
+ * 0,4), и враг ждёт, как и раньше, не притаптываясь к стене.
+ */
+function roomAside(e: EntityState, ctx: AiContext, other: EntityState, aimX: number, aimY: number, side: number): boolean {
+  const ax = aimX - e.x;
+  const ay = aimY - e.y;
+  const len = Math.sqrt(ax * ax + ay * ay);
+  if (len === 0) return false;
+  const contact = e.radius + other.radius;
+  const px = other.x + ((-ay * side) / len) * contact;
+  const py = other.y + ((ax * side) / len) * contact;
+  return isFree(ctx.map, px, py, e.radius, [], null, ctx.blockers);
+}
+
 /**
  * Союзник уже у ЦЕЛИ врага — стоит от неё не дальше радиуса удара врага: по
  * ней он и бьёт. За таким очередь: враг ждёт (onBodyBlock). Союзник же, до
@@ -844,7 +875,7 @@ function stepAroundBody(
   if (toAim <= contact) {
     // Цель шага — вплотную к союзнику (или в нём): касания нет, дуги нет.
     if (!pressed || allyAtGoal(e, other)) return false;
-    return stepAside(e, ctx, aimX, aimY, first, step) || stepAside(e, ctx, aimX, aimY, -first, step);
+    return wedgeAside(e, ctx, other, aimX, aimY, first, step) || wedgeAside(e, ctx, other, aimX, aimY, -first, step);
   }
   const half = Math.acos(Math.min(1, contact / toAim));
   const base = Math.atan2(gy, gx);
@@ -855,8 +886,9 @@ function stepAroundBody(
     const wy = other.y + Math.sin(base + side * half) * reach;
     if (!isFree(ctx.map, wx, wy, e.radius, [], null, ctx.blockers)) {
       // Та сторона — стена. Заперший шаг союзник — клин: шаг боком в ту же
-      // сторону; не вышло (зазора для тела нет) — пробуем другую, как раньше.
-      if (pressed && stepAside(e, ctx, aimX, aimY, side, step)) return true;
+      // сторону, если рядом с ним есть место для тела; не вышло — пробуем
+      // другую, как раньше.
+      if (pressed && wedgeAside(e, ctx, other, aimX, aimY, side, step)) return true;
       continue;
     }
     const len = Math.sqrt((wx - e.x) * (wx - e.x) + (wy - e.y) * (wy - e.y));
