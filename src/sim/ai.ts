@@ -85,8 +85,9 @@
  *  - ОЖИДАНИЕ. Обхода нет (проход в клетку, стены) — враг ЖДЁТ кадром простоя:
  *    в очереди за идущим союзником отступать некуда.
  *  - ЛЕЖАЩАЯ КУКЛА. Идущий к цели союзник, подпирающий куклу в ожидании
- *    суммарно PUPPET_NUDGE_TICKS тиков, поднимает её (AiContext.nudgePuppet,
- *    boss.ts) — той идти к цели первой и освободить проход.
+ *    суммарно PUPPETEER.wakeByNudgeTicks тиков, поднимает её
+ *    (AiContext.nudgePuppet, boss.ts) — той идти к цели первой и освободить
+ *    проход.
  * Оперативник телом не уступает никому: в него упёршийся ждёт.
  *
  * ПУТИ НЕТ (STEP_NONE): враг идёт напрямую, пока не упрётся в стену — и стоит:
@@ -116,18 +117,6 @@ const FULL_FOV_DEG = 360;
 
 const TWO_PI = Math.PI * 2;
 const HALF_PI = Math.PI / 2;
-
-/**
- * Сколько тиков суммарно союзник, идущий к цели, упирается в лежащую куклу, прежде
- * чем поднимет её (SUMWOLF-47): 1,5 с. НЕ [К]: в data/stats.ts поля нет;
- * значение — из ревью вехи («~90»), ждёт game-designer
- * (PUPPETEER.wakeByNudgeTicks).
- *
- * Канон — ст. 1700: куклы лежат и ожидают приказов, но опасны; глоссарий
- * «Кукла»: боеспособна и без активных приказов. Подъём одной куклы — не приказ
- * волны: её соседки по волне лежат дальше.
- */
-export const PUPPET_NUDGE_TICKS = 90;
 
 /**
  * Сколько тиков стоит враг, уступивший дорогу союзнику (onBodyBlock): 0,2 с.
@@ -229,7 +218,7 @@ export interface AiState {
   wallTick: number;
   /** До этого тика враг, уступивший дорогу союзнику, стоит и не идёт к цели (onBodyBlock). */
   yieldUntilTick: number;
-  /** Сколько тиков суммарно шаг упирался в лежащую куклу: PUPPET_NUDGE_TICKS — кукла поднята, счёт обнулён. */
+  /** Сколько тиков суммарно шаг упирался в лежащую куклу: PUPPETEER.wakeByNudgeTicks — кукла поднята, счёт обнулён. */
   pushTicks: number;
   /**
    * Враг в обходе союзников (approach). Держится, пока впереди по прямой есть
@@ -320,7 +309,7 @@ export interface AiContext {
    */
   nextStepAroundAllies(cx: number, cy: number, tx: number, ty: number): number;
   /**
-   * Союзник подпирал лежащую куклу суммарно PUPPET_NUDGE_TICKS тиков — поднять её
+   * Союзник подпирал лежащую куклу суммарно PUPPETEER.wakeByNudgeTicks тиков — поднять её
    * (boss.ts): вне очереди волн и потолка активных кукол. Кукла пойдёт к
    * (knownX, knownY) — цели подпиравшего. Зовёт ai.ts (onBodyBlock).
    */
@@ -827,8 +816,8 @@ function arcAround(e: EntityState, ctx: AiContext, other: EntityState, aimX: num
  * (noteStep того же шага). Вызывается только сразу после шага, вернувшего 'body'.
  *
  *  - ЛЕЖАЩАЯ КУКЛА на пути у идущего к цели: счётчик упора растёт; на
- *    PUPPET_NUDGE_TICKS кукла поднята (boss.ts) — она идёт к цели первой и
- *    освобождает проход. Счётчик суммарный: подталкивания рвутся, когда
+ *    PUPPETEER.wakeByNudgeTicks кукла поднята (boss.ts) — она идёт к цели
+ *    первой и освобождает проход. Счётчик суммарный: подталкивания рвутся, когда
  *    прибывающие союзники расталкивают подпиравшего; без цели (патруль,
  *    ожидание) и после подъёма счётчик обнуляется.
  *  - СОЮЗНИК с правом первого хода, стоящий вплотную, которому враг мешает:
@@ -848,7 +837,7 @@ function onBodyBlock(e: EntityState, ai: AiState, ctx: AiContext, aimX: number, 
     ai.pushTicks = 0;
   } else if (blockingDormant !== null) {
     ai.pushTicks++;
-    if (ai.pushTicks >= PUPPET_NUDGE_TICKS) {
+    if (ai.pushTicks >= PUPPETEER.wakeByNudgeTicks) {
       ctx.nudgePuppet(blockingDormant, ai.goalX, ai.goalY);
       ai.pushTicks = 0;
     }
