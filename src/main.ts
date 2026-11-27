@@ -20,6 +20,12 @@
  * Звук (SUMWOLF-12): аудио читает тот же снапшот кадра, что и рендер. Пока
  * Рейд идёт — события и эмбиент Пелены; вне 'game' Рейд молчит, звуки
  * интерфейса остаются. Экранная машина получает движок как UiAudio.
+ *
+ * Полноэкранный режим (SUMWOLF-101): в режим входит вся страница — корень
+ * документа через Fullscreen API, — поэтому на экране остаются и кадр, и
+ * полоса подсказок под ним. Здесь только клавиша и запрос режима: размер
+ * кадра в режиме считает CSS (index.html, целый k), плоскость вёрстки экранов
+ * ui пересчитывает по факту размера кадра. Сим не знает о режиме.
  */
 import { AudioEngine, type AudioHandle } from './audio';
 import { KeyboardController } from './input/keyboard';
@@ -46,6 +52,36 @@ const RAID_SEED = 20261126;
 
 /** Защита от спирали смерти: кадр длиннее 250 мс считается как 250 мс. */
 const MAX_FRAME_MS = 250;
+
+/**
+ * Клавиша полноэкранного режима — V (`code`, физическая): не занята ни
+ * биндингами ввода (KeyboardController), ни навигацией экранов. F11 не берём:
+ * его обрабатывает браузер или ОС, и до страницы событие может не дойти.
+ */
+const FULLSCREEN_KEY = 'KeyV';
+
+/** V без Ctrl/Alt/Meta: с модификатором это чужая комбинация (Ctrl — курок, Ctrl+V — вставка). */
+function onFullscreenKey(event: KeyboardEvent): void {
+  if (event.code !== FULLSCREEN_KEY || event.repeat) return; // автоповтор — не переключать
+  if (event.ctrlKey || event.altKey || event.metaKey) return;
+  if (!document.fullscreenEnabled) return; // режим запрещён (встраиваемый фрейм): клавиша не наша
+  event.preventDefault();
+  void setFullscreen(document.fullscreenElement === null);
+}
+
+/**
+ * Ввести страницу в полноэкранный режим (on) или вывести из него. Отказ
+ * браузера — состояние среды, а не ошибка игры: жеста пользователя не было
+ * или режим запрещён встроившей страницей — игра остаётся в окне, как шла.
+ */
+async function setFullscreen(on: boolean): Promise<void> {
+  try {
+    if (on) await document.documentElement.requestFullscreen();
+    else await document.exitFullscreen();
+  } catch {
+    // Только отказ браузера: других ошибок у этих двух вызовов нет.
+  }
+}
 
 /**
  * Рейд, начатый «Входом в пузырь»: Sim, класс, с которым он вошёл, и его
@@ -90,6 +126,11 @@ function main(): void {
   // Слушатели window, живут со страницей.
   new KeyboardController(gate);
   new MouseController(gate, raidIsRunning);
+  // Полноэкранный режим (SUMWOLF-101): клавиша действует в любом состоянии —
+  // от меню до Рейда. Capture на window: оверлей экранов глушит keydown на
+  // bubble-фазе, а режим переключается и из меню, и из паузы. Слушатель живёт
+  // со страницей.
+  window.addEventListener('keydown', onFullscreenKey, true);
 
   /** Текущий Рейд; null — Рейда нет (Sim ещё не создан). */
   let raid: Raid | null = null;

@@ -72,6 +72,15 @@
         border: 1px solid var(--line);
       }
 
+      /* Место кадра: canvas и DOM-обёртка экранов (ui кладёт её в тот же
+         родитель, что и кадр). В окне место не влияет на раскладку — его
+         размер равен размеру кадра; в полноэкранном режиме место — вся
+         площадь над полосой подсказок (правила :fullscreen ниже). */
+      #frame-area {
+        display: grid;
+        place-items: center;
+      }
+
       #hint {
         margin: 0;
         color: var(--ink-soft);
@@ -79,10 +88,49 @@
         font-size: 13px;
         user-select: none;
       }
+
+      /*
+        Полноэкранный режим (SUMWOLF-101, ADR-0006 «Дополнение»). Страницу
+        вводит в режим main.ts — корень документа через Fullscreen API, поэтому
+        на экране остаются и кадр, и полоса подсказок. Экран делят место кадра
+        (первый ряд) и полоса (второй).
+
+        Целый k считается здесь, без JavaScript (ADR-0006 п. 7): наибольшее k,
+        при котором k×320 ≤ ширина места и k×200 ≤ его высота. Второе условие
+        то же, что k×320 ≤ 1,6 высоты места, поэтому оба заданы шириной кадра:
+        round(down, …, 320px) округляет её вниз до кратной 320. Нижний предел
+        320px — k не меньше 1 (иначе round(down) на маленьком экране даёт 0).
+        Место кадра — контейнер запросов: его размер не зависит от самого
+        кадра (size containment), иначе «кадр ← место ← кадр» замыкается в круг.
+
+        Правила действуют только пока страница в режиме; выход возвращает
+        оконную раскладку — общие правила выше. Поля входят в высоту body
+        (box-sizing): его height: 100% — высота содержимого, иначе поля
+        выталкивают полосу подсказок за нижний край экрана.
+      */
+      :fullscreen body {
+        box-sizing: border-box;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) auto;
+        padding: 12px;
+      }
+      :fullscreen #frame-area {
+        align-self: stretch;
+        justify-self: stretch;
+        container-type: size;
+      }
+      :fullscreen #game {
+        width: max(320px, min(round(down, 100cqw, 320px), round(down, 160cqh, 320px)));
+      }
+      :fullscreen #hint {
+        text-align: center;
+      }
     </style>
   </head>
   <body>
-    <canvas id="game"></canvas>
+    <div id="frame-area">
+      <canvas id="game"></canvas>
+    </div>
     <p id="hint">WASD / стрелки — движение · мышь — обзор · E — использовать · F / ЛКМ — огонь · Q — сменить ствол · G / ПКМ — способность · R — Схема · Esc — пауза</p>
     <script type="module" src="/src/main.ts"></script>
   </body>
