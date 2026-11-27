@@ -17,6 +17,11 @@
  *
  * Ячейка 6: сетка 2×3 глифов оружия 8×8 с шагом 10 px; у Оператора — 2×2
  * Схем «Персея».
+ *
+ * Аллокации на кадре (SUMWOLF-84, правило движка — SUMWOLF-28): ствол в руках
+ * ищется индексным циклом (замыкание .find — объект на кадр), строки чисел и
+ * резерва — кэш по значению, ключи глифов Схем — готовая таблица, опции
+ * текста — разделяемые (options.ts), списки — индексные циклы вместо for-of.
  */
 import type { FrameBuffer } from '../../render/engine/frame';
 import type { Rgb } from '../../render/engine/pixel';
@@ -25,7 +30,8 @@ import { PERSEUS_SCHEMES, WEAPONS, type SchemeId } from '../../sim/data/stats';
 import type { Snapshot } from '../../sim/types';
 import type { FrameText } from '../../render/canvas-renderer';
 import { BAR_Y, FACE_TOP, LABEL_ROW, VALUE_ROW, cell, fillRect, type CellIndex } from './geometry';
-import { blink, stateColor } from './values';
+import { blink, numberText, stateColor } from './values';
+import { hudOpts } from './options';
 
 /** Ячейка «Патроны» (§4.9.1 таблица, №4). */
 const AMMO_CELL: CellIndex = 3;
@@ -50,11 +56,45 @@ const WEAPON_ICON: Readonly<Record<string, string>> = {
 /** Порядок Схем — словарь Схем (stats.ts: stream, arc, bolt, ball). */
 const SCHEME_ORDER: readonly SchemeId[] = ['stream', 'arc', 'bolt', 'ball'];
 
+/** Схема → ключ глифа (§4.9.4): готовая таблица вместо строки-шаблона на кадре. */
+const SCHEME_ICON: Readonly<Record<string, string>> = {
+  stream: 'icon:scheme:stream',
+  arc: 'icon:scheme:arc',
+  bolt: 'icon:scheme:bolt',
+  ball: 'icon:scheme:ball',
+};
+
+/** Кэш строк чисел: обойма и резерв строятся только при смене значения. */
+const ammoStr = numberText();
+
+/** Резерв «/NN» в строке подписи (§4.9.1): строка — кэш по значению (SUMWOLF-84). */
+function reserveText(): (reserve: number) => string {
+  let value = Number.NaN;
+  let text = '';
+  return (next) => {
+    if (next !== value) {
+      value = next;
+      text = `/${next}`;
+    }
+    return text;
+  };
+}
+const reserveStr = reserveText();
+
 /** Ячейка «Патроны». Стабильна: на выстрел не реагирует (§4.9.5 v1.3). */
 export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
   const c = cell(AMMO_CELL);
   const p = snap.player;
-  const active = p.weapons.find((w) => w.weaponId === p.weaponId);
+  // Ствол в руках — индексный цикл: замыкание .find аллоцировало бы на кадре.
+  const weapons = p.weapons;
+  let active: Snapshot['player']['weapons'][number] | undefined;
+  for (let i = 0; i < weapons.length; i++) {
+    const weapon = weapons[i]!;
+    if (weapon.weaponId === p.weaponId) {
+      active = weapon;
+      break;
+    }
+  }
   const labelY = BAR_Y + LABEL_ROW;
   const valueY = BAR_Y + VALUE_ROW;
 
@@ -63,7 +103,7 @@ export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot):
   // которую читают как отказ индикатора (§4.9.2 v1.3). Глифа боеприпаса нет:
   // клинок его не носит.
   if (active !== undefined && active.ammo === undefined) {
-    ft.draw(frame, '—', c.x + 3, valueY, { color: P.G5, scale: 2 });
+    ft.draw(frame, '—', c.x + 3, valueY, hudOpts(P.G5, 2));
     return;
   }
 
@@ -71,11 +111,11 @@ export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot):
   // бесконечного запаса (ammoReserve = null) резерва нет — слот пустой:
   // тире канон держит только за клинком (§4.9.2 v1.3).
   const icon = ft.icons.get(AMMO_ICON);
-  if (icon !== undefined) ft.drawGlyph(frame, icon, c.x + 4, labelY, { color: P.G5 });
+  if (icon !== undefined) ft.drawGlyph(frame, icon, c.x + 4, labelY, hudOpts(P.G5));
   if (typeof p.ammoReserve === 'number') {
-    const reserve = `/${p.ammoReserve}`;
+    const reserve = reserveStr(p.ammoReserve);
     const width = ft.measure(reserve);
-    ft.draw(frame, reserve, c.faceR - 2 - width, labelY, { color: P.G5 });
+    ft.draw(frame, reserve, c.faceR - 2 - width, labelY, hudOpts(P.G5));
   }
 
   // Обойма: доля от объёма ствола; «Персей» — обойма активной Схемы.
@@ -87,7 +127,7 @@ export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot):
   // и Здоровья.
   const color = reloading ? P.G5 : stateColor(state);
   if (reloading || state !== 'empty' || blink(snap.tick)) {
-    ft.draw(frame, String(p.ammo), c.x + 3, valueY, { color, scale: 2 });
+    ft.draw(frame, ammoStr(p.ammo), c.x + 3, valueY, hudOpts(color, 2));
   }
 
   // ▲: на время перезарядки не показывается (§4.9.2 v1.3); иначе — мало
@@ -158,9 +198,12 @@ function drawSchemes(
     const x = origin.x + col * 10;
     const y = origin.y + row * 10;
     const active = id === schemeId;
+    // Глиф Схемы — из готовой таблицы; незнакомая Схема рисует плитку без
+    // глифа (drawIcon молча пропускает незнакомый ключ), как прежде.
+    const icon = SCHEME_ICON[id] ?? '';
     if (!active) {
       fillRect(frame, P.G2, x, y, 8, 8); // неактивная: плитка g2
-      drawIcon(frame, ft, `icon:scheme:${id}`, x, y, P.G4);
+      drawIcon(frame, ft, icon, x, y, P.G4);
       continue;
     }
     // Активная: рамка 1 px g8 вокруг плитки, плитка plasma1, глиф plasma2.
@@ -172,7 +215,7 @@ function drawSchemes(
       const steps = Math.max(0, Math.min(4, Math.ceil(schemeProgress * 4)));
       if (steps > 0) fillRect(frame, P.PLASMA2, x, y, steps * 2, 8);
     }
-    drawIcon(frame, ft, `icon:scheme:${id}`, x, y, P.PLASMA2);
+    drawIcon(frame, ft, icon, x, y, P.PLASMA2);
   }
 }
 
@@ -180,14 +223,17 @@ function drawSchemes(
 function drawWeaponsGrid(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
   const c = cell(WEAPON_CELL);
   const origin = gridOrigin(c.faceL, c.faceR, 3);
-  for (const weapon of snap.player.weapons) {
+  const weapons = snap.player.weapons;
+  const activeId = snap.player.weaponId;
+  for (let i = 0; i < weapons.length; i++) {
+    const weapon = weapons[i]!;
     const key = WEAPON_ICON[weapon.weaponId];
     if (key === undefined) continue; // незнакомый ствол — глифа в наборе нет
     const col = (weapon.slot - 1) % 2;
     const row = Math.floor((weapon.slot - 1) / 2);
     const x = origin.x + col * 10;
     const y = origin.y + row * 10;
-    if (weapon.weaponId === snap.player.weaponId) {
+    if (weapon.weaponId === activeId) {
       // Активный: глиф g8 на плитке g1, рамка 1 px amber.
       fillRect(frame, P.AMBER, x - 1, y - 1, 10, 10);
       fillRect(frame, P.G1, x, y, 8, 8);
@@ -215,7 +261,7 @@ function drawIcon(
   color: Rgb,
 ): void {
   const glyph = ft.icons.get(key);
-  if (glyph !== undefined) ft.drawGlyph(frame, glyph, x, y, { color });
+  if (glyph !== undefined) ft.drawGlyph(frame, glyph, x, y, hudOpts(color));
 }
 
 /**
@@ -234,5 +280,5 @@ export function drawWarnMark(
   color: Rgb,
 ): void {
   const glyph = ft.atlas.glyphs.get('▲');
-  if (glyph !== undefined) ft.drawGlyph(frame, glyph, slotX + 1, y, { color });
+  if (glyph !== undefined) ft.drawGlyph(frame, glyph, slotX + 1, y, hudOpts(color));
 }

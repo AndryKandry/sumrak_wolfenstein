@@ -9,7 +9,7 @@
  * Состав: valueState/stateColor — шкала по доле остатка; blink — полупериод
  * --t-alarm (200 мс = 12 тиков); TIMER_ALARM_MS и HP_ALARM_RATIO — [К]
  * абсолютные пороги тревоги; formatTimer — «М:СС», пять знаков, минуты не
- * шире 99 (§4.9.1).
+ * шире 99 (§4.9.1); numberText/timerText — кэши строк значений (SUMWOLF-84).
  *
  * Время HUD — номер тика из снапшота (60 Гц), не performance.now(): под паузой
  * HUD замирает вместе с симуляцией (ADR-0002, контракт Renderer.setOverlay).
@@ -65,4 +65,36 @@ export function formatTimer(ms: number): string {
   const mm = Math.floor(total / 60);
   const ss = total % 60;
   return `${String(Math.min(mm, 99)).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+/**
+ * Строка числа с кэшем по значению (SUMWOLF-84). Строки значений HUD
+ * («Здоровье», обойма, «Убито») меняются редко, а String() на каждом кадре —
+ * аллокация: замыкание держит прошлое число и его строку, новая строится
+ * только когда число изменилось. Один экземпляр на место вызова — заводи
+ * его на уровне модуля, не на кадре.
+ */
+export function numberText(): (value: number) => string {
+  let value = Number.NaN;
+  let text = '';
+  return (next) => {
+    if (next !== value) {
+      value = next;
+      text = String(next);
+    }
+    return text;
+  };
+}
+
+/** Строка «М:СС» Таймера с кэшем по миллисекундам — тот же приём, что numberText. */
+export function timerText(): (ms: number) => string {
+  let ms = Number.NaN;
+  let text = '';
+  return (next) => {
+    if (next !== ms) {
+      ms = next;
+      text = formatTimer(next);
+    }
+    return text;
+  };
 }

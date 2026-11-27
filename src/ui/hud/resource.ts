@@ -23,11 +23,15 @@ import { CLASSES } from '../../sim/data/stats';
 import type { Snapshot } from '../../sim/types';
 import type { FrameText } from '../../render/canvas-renderer';
 import { BAR_Y, LABEL_ROW, VALUE_ROW, cell, fillRect, type CellIndex } from './geometry';
-import { blink } from './values';
+import { blink, numberText } from './values';
 import { drawWarnMark, warnSlotX } from './weapons';
+import { hudOpts } from './options';
 
 /** Ячейка 3 (§4.9.1 таблица, №3). */
 const RESOURCE_CELL: CellIndex = 2;
+
+/** Строка «Убито» Разведчика — кэш по значению (SUMWOLF-84). */
+const killsStr = numberText();
 
 /** Сегментов в шкале и их размер (§4.9.3). */
 const SCALE_SEGS = 10;
@@ -75,8 +79,8 @@ export function drawResourceCell(frame: FrameBuffer, ft: FrameText, snap: Snapsh
       return;
     default:
       // Разведчик, класс не задан (фикстуры): ресурса нет — счётчик «Убито».
-      ft.draw(frame, 'Убито', labelX, labelY, { color: P.G5 });
-      ft.draw(frame, String(p.kills), labelX, valueY, { color: P.G8, scale: 2 });
+      ft.draw(frame, 'Убито', labelX, labelY, hudOpts(P.G5));
+      ft.draw(frame, killsStr(p.kills), labelX, valueY, hudOpts(P.G8, 2));
   }
 }
 
@@ -95,7 +99,7 @@ function scaleCell(
   regen: boolean,
   tick: number,
 ): void {
-  ft.draw(frame, label, labelX, labelY, { color: P.G5 });
+  ft.draw(frame, label, labelX, labelY, hudOpts(P.G5));
   const filled = max > 0 ? Math.min(SCALE_SEGS, Math.ceil((value / max) * SCALE_SEGS)) : 0;
   for (let i = 0; i < SCALE_SEGS; i++) {
     const x = rect.faceL + 3 + i * SEG_STEP;
@@ -128,7 +132,7 @@ function heatCell(
   const hot = ratio >= 0.8 || jammed;
   const label = jammed ? 'Отказ' : 'Перегрев';
   const labelColor = hot ? P.PELENA4 : P.G5;
-  if (!hot || blink(tick)) ft.draw(frame, label, labelX, labelY, { color: labelColor });
+  if (!hot || blink(tick)) ft.draw(frame, label, labelX, labelY, hudOpts(labelColor));
   if (ratio >= 0.5 && !jammed && blink(tick)) {
     // 50–80 %: ▲ amber у правого края строки подписи (§4.9.4).
     drawWarnMark(frame, ft, warnSlotX(rect.faceR), labelY, P.AMBER);
@@ -165,7 +169,7 @@ function pipsCell(
   active: number,
   activeColor: Rgb,
 ): void {
-  ft.draw(frame, label, labelX, labelY, { color: P.G5 });
+  ft.draw(frame, label, labelX, labelY, hudOpts(P.G5));
   const glyph = ft.atlas.glyphs.get(sign);
   if (glyph === undefined) return;
   // Ряд пипсов — по максимуму ресурса (§11.2: до шести); пусто — g3.
@@ -173,14 +177,17 @@ function pipsCell(
   // Активные устройства — правее заполненных пипсов, в пределах ряда.
   const deployed = Math.min(active, Math.max(0, PIP_MAX - Math.max(value, track)));
   const rows = Math.min(PIP_MAX, Math.max(track, value + deployed));
+  const filledOpts = hudOpts(fill);
+  const activeOpts = hudOpts(activeColor);
+  const emptyOpts = hudOpts(P.G3);
   for (let i = 0; i < rows; i++) {
     const x = rect.faceL + 4 + i * PIP_STEP;
     if (i < value) {
-      ft.drawGlyph(frame, glyph, x + 1, valueY, { color: fill }); // заполнено
+      ft.drawGlyph(frame, glyph, x + 1, valueY, filledOpts); // заполнено
     } else if (i < value + deployed) {
-      ft.drawGlyph(frame, glyph, x + 1, valueY, { color: activeColor }); // активное устройство
+      ft.drawGlyph(frame, glyph, x + 1, valueY, activeOpts); // активное устройство
     } else {
-      ft.drawGlyph(frame, glyph, x + 1, valueY, { color: P.G3 }); // пусто
+      ft.drawGlyph(frame, glyph, x + 1, valueY, emptyOpts); // пусто
     }
   }
 }
@@ -188,6 +195,10 @@ function pipsCell(
 /** Число Силовых полей Инженера на карте (сущности kind 'field'). */
 function countFields(snap: Snapshot): number {
   let count = 0;
-  for (const e of snap.entities) if (e.kind === 'field' && !e.dead) count++;
+  const entities = snap.entities;
+  for (let i = 0; i < entities.length; i++) {
+    const e = entities[i]!;
+    if (e.kind === 'field' && !e.dead) count++;
+  }
   return count;
 }

@@ -64,9 +64,12 @@ export function createHudOverlay(ft: FrameText): FrameOverlay {
 
   return (frame, snap) => {
     const p = snap.player;
+    const events = snap.events;
     let maxSeq = 0;
     let evacTick: number | undefined;
-    for (const e of snap.events) {
+    // Индексный цикл (SUMWOLF-84): итератор for-of — объект на каждый кадр.
+    for (let i = 0; i < events.length; i++) {
+      const e = events[i]!;
       if (e.seq > maxSeq) maxSeq = e.seq;
       if (e.kind === 'puppeteerKilled' && snap.tick - e.tick < EVAC_BLINK_TICKS) evacTick = e.tick;
     }
@@ -79,7 +82,8 @@ export function createHudOverlay(ft: FrameText): FrameOverlay {
       // через ~60 тиков, а плашка живёт 96 — строки держатся в замыкании с
       // bornTick. messageCursor — отдельный курсор: primeSeq дальше фильтрует
       // только «до монтирования HUD» и не двигается.
-      for (const e of snap.events) {
+      for (let i = 0; i < events.length; i++) {
+        const e = events[i]!;
         if (e.seq <= messageCursor) continue;
         messageCursor = e.seq;
         const row = messageOf(e);

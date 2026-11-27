@@ -12,6 +12,13 @@
  *
  * Отдача живёт только у оружия от первого лица (§4.9.5 v1.3): ячейки
  * статусбара стоят на месте, playerShot на них не влияет.
+ *
+ * Аллокации на кадре (SUMWOLF-84, правило движка — SUMWOLF-28): списки
+ * снапшота обходятся индексными циклами (итератор for-of — объект на кадр),
+ * опции текста — разделяемые (options.ts), руки прицела — без литерала
+ * массива направлений. Полоса направления урона пишется только по своей
+ * кромке: прежний обход всех 320×160 px вида с проверкой края стоил ~40 мкс
+ * на кадр попадания — теперь работа пропорциональна полосе 12 px.
  */
 import { VIEW_3D } from '../../render/renderer';
 import type { FrameBuffer } from '../../render/engine/frame';
@@ -20,6 +27,7 @@ import { P } from '../../render/palette';
 import type { SimEvent, Snapshot } from '../../sim/types';
 import type { FrameText } from '../../render/canvas-renderer';
 import { fillRect } from './geometry';
+import { hudOpts } from './options';
 
 /** Жизнь плашки сообщения: 1600 мс = 96 тиков (§4.8, §5.1). */
 export const MSG_TICKS = 96;
@@ -65,13 +73,17 @@ const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5] as const;
 export function drawReticle(frame: FrameBuffer): void {
   const cx = CENTER_X;
   const cy = CENTER_Y;
-  // Обводка: g0 по 1 px с обеих сторон линии руки.
-  for (const dir of [-1, 1] as const) {
+  // Обводка: g0 по 1 px с обеих сторон линии руки. Направления — по счётчику:
+  // литерал [-1, 1] и итератор for-of аллоцировали бы на каждом кадре.
+  for (let d = 0; d < 2; d++) {
+    const dir = d === 0 ? -1 : 1;
     fillRect(frame, P.G0, cx + dir, cy - 1, dir * 6, 3);
     fillRect(frame, P.G0, cx - 1, cy + dir, 3, dir * 6);
   }
-  // Руки: 4 px g8, от центра — 2 px просвета.
-  for (const dir of [-1, 1] as const) {
+  // Руки: 4 px g8, от центра — 2 px просвета. Порядок прежний: вся обводка,
+  // потом все руки — обводка и рука перекрываются на просвете (§4.9.6).
+  for (let d = 0; d < 2; d++) {
+    const dir = d === 0 ? -1 : 1;
     fillRect(frame, P.G8, cx + dir * 2, cy, dir * 4, 1);
     fillRect(frame, P.G8, cx, cy + dir * 2, 1, dir * 4);
   }
@@ -96,14 +108,16 @@ export function drawTargetLine(frame: FrameBuffer, ft: FrameText, snap: Snapshot
       if (Math.floor(age / 15) % 2 === 1) color = P.G1; // фон полосы: «мигает два раза»
     }
   }
-  ft.draw(frame, text, x, y, { color });
+  ft.draw(frame, text, x, y, hudOpts(color));
 }
 
 /** Полоса Кукловода: под целью, когда он насторожен (§4.9.6). */
 export function drawPuppeteerBar(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
   let bossHp = -1;
   let bossMaxHp = -1;
-  for (const e of snap.entities) {
+  const entities = snap.entities;
+  for (let i = 0; i < entities.length; i++) {
+    const e = entities[i]!;
     if (
       e.kind === 'puppeteer' && !e.dead && e.alerted === true &&
       e.hp !== undefined && e.maxHp !== undefined && e.maxHp > 0
@@ -121,7 +135,7 @@ export function drawPuppeteerBar(frame: FrameBuffer, ft: FrameText, snap: Snapsh
   // полоса y 26, сообщения y 36 — без наездов и прыжков.
   const labelY = VIEW_3D.y + 16;
   const barY = VIEW_3D.y + 26;
-  ft.draw(frame, 'Кукловод', x, labelY, { color: P.G5 });
+  ft.draw(frame, 'Кукловод', x, labelY, hudOpts(P.G5));
   fillRect(frame, P.G4, x - 1, barY - 1, width + 2, 8); // рамка g4
   fillRect(frame, P.PELENA2, x, barY, width, 6); // трек pelena2
   const fill = Math.max(0, Math.min(width, Math.round((bossHp / bossMaxHp) * width)));
@@ -157,14 +171,14 @@ export function drawMessages(
     let penX = VIEW_3D.x + 6;
     if (row.icon !== undefined) {
       const glyph = ft.icons.get(row.icon);
-      if (glyph !== undefined) ft.drawGlyph(frame, glyph, penX, y, { color: row.iconColor ?? row.color });
+      if (glyph !== undefined) ft.drawGlyph(frame, glyph, penX, y, hudOpts(row.iconColor ?? row.color));
       penX += 10;
     } else if (row.marker === true) {
       const glyph = ft.atlas.glyphs.get('▪');
-      if (glyph !== undefined) ft.drawGlyph(frame, glyph, penX, y, { color: row.color });
+      if (glyph !== undefined) ft.drawGlyph(frame, glyph, penX, y, hudOpts(row.color));
       penX += 8;
     }
-    ft.draw(frame, row.text, penX, y, { color: row.color });
+    ft.draw(frame, row.text, penX, y, hudOpts(row.color));
   }
 }
 
@@ -205,10 +219,52 @@ export function messageOf(e: SimEvent): MsgRow | null {
   }
 }
 
+/** Токены дизера, преобразованные один раз (см. шапку: без смешения «в третий»). */
+const DITHER_LIGHT = toPixel(P.PELENA3);
+const DITHER_DARK = toPixel(P.PELENA2);
+
+/** Полоса направления урона, px кромки (§4.9.6). */
+const DAMAGE_EDGE = 12;
+
+/**
+ * Узор дизера, посчитанный один раз (SUMWOLF-84): матрица Байера периодична
+ * по обеим осям с периодом 4, поэтому узор полосы — четыре строки ширины вида
+ * (для горизонтальных кромок) и по четыре столбца длиной кромки на левую и
+ * правую стороны (для вертикальных). Те же пороги Байера, что в engine/pixel.ts:
+ * кадр совпадает пиксель-в-пиксель с прежним пересчётом на каждом пикселе.
+ * Горизонтальная полоса пишется в кадр одной строкой set на ряд кадра,
+ * вертикальная — готовыми значениями, без пересчёта порога.
+ */
+const DITHER_ROWS: Uint32Array[] = [];
+const DITHER_LEFT: Uint32Array[] = [];
+const DITHER_RIGHT: Uint32Array[] = [];
+for (let row = 0; row < 4; row++) {
+  const line = new Uint32Array(VIEW_3D.width);
+  for (let k = 0; k < VIEW_3D.width; k++) {
+    const x = VIEW_3D.x + k;
+    line[k] = (BAYER[(row << 2) | (x & 3)] ?? 0) < 8 ? DITHER_LIGHT : DITHER_DARK;
+  }
+  DITHER_ROWS.push(line);
+  const left = new Uint32Array(DAMAGE_EDGE);
+  const right = new Uint32Array(DAMAGE_EDGE);
+  for (let k = 0; k < DAMAGE_EDGE; k++) {
+    left[k] = (BAYER[(row << 2) | ((VIEW_3D.x + k) & 3)] ?? 0) < 8 ? DITHER_LIGHT : DITHER_DARK;
+    right[k] = (BAYER[(row << 2) | ((VIEW_3D.x + VIEW_3D.width - DAMAGE_EDGE + k) & 3)] ?? 0) < 8
+      ? DITHER_LIGHT
+      : DITHER_DARK;
+  }
+  DITHER_LEFT.push(left);
+  DITHER_RIGHT.push(right);
+}
+
 /**
  * Направление урона (§4.9.6, простая версия): дизер pelena2/pelena3 полосой
  * ≤ 12 px по краю со стороны попадания, 120 мс. «Фронта» у вспышки нет —
  * полоса на одной кромке вида за раз: последняя из свежих.
+ *
+ * Пишется только полоса своей кромки (SUMWOLF-84): условие onEdge прежнего
+ * обхода всего вида (320×160 = 51 200 px на кадр попадания, ~40 мкс) выбирает
+ * ровно эти же пиксели.
  */
 export function drawDamageDirection(
   frame: FrameBuffer,
@@ -225,31 +281,25 @@ export function drawDamageDirection(
     side = hitSide(snap, e.fromX, e.fromY);
   }
   if (side === undefined) return;
-  const thickness = 12;
   const x0 = VIEW_3D.x;
   const y0 = VIEW_3D.y;
-  const w = VIEW_3D.width;
-  const h = VIEW_3D.height;
-  const x1 = x0 + w - thickness;
-  const y1 = y0 + h - thickness;
-  for (let y = y0; y < y0 + h; y++) {
-    for (let x = x0; x < x0 + w; x++) {
-      const onEdge =
-        side === 'front' ? y < y0 + thickness
-        : side === 'back' ? y >= y1
-        : side === 'left' ? x < x0 + thickness
-        : x >= x1;
-      if (!onEdge) continue;
-      const lit = (BAYER[((y & 3) << 2) | (x & 3)] ?? 0) < 8; // как в engine/pixel.ts
-      const offset = y * frame.width + x;
-      frame.pixels[offset] = lit ? DITHER_LIGHT : DITHER_DARK;
+  const buf = frame.pixels;
+  const frameW = frame.width;
+  if (side === 'front' || side === 'back') {
+    const band = side === 'front' ? y0 : y0 + VIEW_3D.height - DAMAGE_EDGE;
+    for (let y = band; y < band + DAMAGE_EDGE; y++) {
+      buf.set(DITHER_ROWS[y & 3]!, y * frameW + x0);
     }
+    return;
+  }
+  const strip = side === 'left' ? DITHER_LEFT : DITHER_RIGHT;
+  const band = side === 'left' ? x0 : x0 + VIEW_3D.width - DAMAGE_EDGE;
+  for (let y = y0; y < y0 + VIEW_3D.height; y++) {
+    const pattern = strip[y & 3]!;
+    const base = y * frameW + band;
+    for (let k = 0; k < DAMAGE_EDGE; k++) buf[base + k] = pattern[k]!;
   }
 }
-
-/** Токены дизера, преобразованные один раз (см. шапку: без смешения «в третий»). */
-const DITHER_LIGHT = toPixel(P.PELENA3);
-const DITHER_DARK = toPixel(P.PELENA2);
 
 /** Сторона попадания: угол на источник относительно взгляда, четыре кромки. */
 function hitSide(snap: Snapshot, fromX: number, fromY: number): 'front' | 'right' | 'back' | 'left' {
