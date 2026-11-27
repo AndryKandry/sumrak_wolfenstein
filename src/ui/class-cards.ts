@@ -38,26 +38,6 @@ const METER_WORDS: readonly string[] = [
   'очень высокая',
 ];
 
-/** Ключ CSS-знака класса (стили .sw-sign-*, DESIGN §4.11). */
-export type ClassSign =
-  | 'shield'
-  | 'chevron'
-  | 'crosshair'
-  | 'gear'
-  | 'coil'
-  | 'book'
-  | 'cross-ring';
-
-const SIGN_BY_CLASS: Readonly<Record<ClassId, ClassSign>> = {
-  warrior: 'shield',
-  assault: 'chevron',
-  scout: 'crosshair',
-  engineer: 'gear',
-  operator: 'coil',
-  templar: 'book',
-  medic: 'cross-ring',
-};
-
 /** Канонические имена стволов (GLOSSARY «Арсенал», stats.ts WEAPONS). */
 const WEAPON_NAMES: Readonly<Record<string, string>> = {
   knife: 'Кинжал',
@@ -72,7 +52,6 @@ const WEAPON_NAMES: Readonly<Record<string, string>> = {
 
 export interface ClassCard {
   readonly id: ClassId;
-  readonly sign: ClassSign;
   /** Краткое имя для рейла («Оператор»). */
   readonly shortName: string;
   /** Полное имя для панели деталей. */
@@ -202,7 +181,6 @@ function buildCard(id: ClassId): ClassCard {
   const isOperator = id === 'operator';
   return {
     id,
-    sign: SIGN_BY_CLASS[id],
     shortName: copy.shortName,
     fullName: copy.fullName,
     role: copy.role,

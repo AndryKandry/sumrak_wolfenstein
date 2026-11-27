@@ -11,9 +11,17 @@
  * 5 Пропуска, 6 Оружие / Схемы, 7 Портрет. Таймер — первая ячейка и самое
  * широкое число: читается первым (§4.9.1).
  *
- * Портрет (ячейка 7): бюст класса 24×28 — ассетов портретов ещё нет
- * (процедурные портреты — слот visuals), поэтому в срезе рисуется ЗНАК класса
- * 8×8 в масштабе 2× по центру лица (§4.11 допускает знак для портретов).
+ * Портрет (ячейка 7): бюст класса 24×30 (SUMWOLF-114, HUD-01; §2.6, §4.9.1 —
+ * допуск 1 px у бюста 24 px в лице 26 px) — tall() в (294, ряд 5 бара) через
+ * blitBust, поверх — слой порчи Пеленой pelena() в ту же точку (§1.2: Пелена —
+ * та же чернота, что полоса Деградации). Гримаса — по состоянию здоровья
+ * ячейки (§4.9.2: норма → calm, внимание → hurt, критично/тревога/пусто →
+ * critical); стадия порчи — по остатку Таймера необратимости, те же пороги
+ * [К] Т-4 (TIMER.degrade*Pct), что включают Деградацию кадра (§5.3). Фаза
+ * шума порчи — tick / noise-tick (§5.1: 100 мс = 6 тиков) по модулю 4; при
+ * reduced motion фаза зафиксирована — стадия статична, кромка не дрожит
+ * (§5.5). Класс не задан (фикстуры) — ячейка пустая, как прежде: заглушку-
+ * ошибку атласа в HUD не рисуем.
  *
  * ПОДЛОЖКА ПАНЕЛИ — offscreen-буфер (SUMWOLF-84): линии, шахматка лица
  * (~5800 fillRect) и углубления семи ячеек не зависят от снапшота, поэтому
@@ -30,8 +38,11 @@
 import { FrameBuffer } from '../../render/engine/frame';
 import { P } from '../../render/palette';
 import type { Snapshot } from '../../sim/types';
+import { TICKS_PER_SEC, TIMER } from '../../sim/data/stats';
 import type { DrawTextOptions } from '../../render/engine';
 import type { FrameText } from '../../render/canvas-renderer';
+import { BUST_TALL_H, BUST_W, PELENA_PHASES, blitBust, type BustFace, type PelenaStage } from '../../assets/busts';
+import { busts } from '../busts';
 import {
   BAR_H,
   BAR_Y,
@@ -65,16 +76,27 @@ const PASS_TIER_COLOR: Readonly<Record<number, number>> = {
   3: P.PELENA4,
 };
 
-/** Значок класса → ключ иконки (§4.11). */
-const CLASS_ICON: Readonly<Record<string, string>> = {
-  warrior: 'icon:class:warrior',
-  assault: 'icon:class:assault',
-  scout: 'icon:class:scout',
-  engineer: 'icon:class:engineer',
-  operator: 'icon:class:operator',
-  templar: 'icon:class:templar',
-  medic: 'icon:class:medic',
-};
+/** Классы ростера: отличие «класса не задан» (фикстуры) от заглушки-ошибки атласа. */
+const KNOWN_CLASSES: ReadonlySet<string> = new Set([
+  'warrior',
+  'assault',
+  'scout',
+  'engineer',
+  'operator',
+  'templar',
+  'medic',
+]);
+
+/** Шаг шума порчи портрета, тиков: --noise-tick 100 мс (§5.1) — тот же, что у полосы Деградации. */
+const PELENA_NOISE_TICK_MS = 100;
+const PELENA_NOISE_TICK = Math.round((PELENA_NOISE_TICK_MS * TICKS_PER_SEC) / 1000);
+
+/**
+ * Точка бюста в ячейке 7, px от (0, 0) кадра: лицо 26×32, бюст 24×30 — по
+ * центру с зазором 1 px (§4.9.1). Посчитано один раз (SUMWOLF-84).
+ */
+const PORTRAIT_X = cell(6).faceL + Math.floor((cell(6).faceR - cell(6).faceL + 1 - BUST_W) / 2);
+const PORTRAIT_Y = BAR_Y + FACE_TOP + Math.floor((FACE_BOTTOM - FACE_TOP + 1 - BUST_TALL_H) / 2);
 
 /** Опции строк значений — 2× по состоянию (§4.9.2); цвет — токен состояния. */
 const valueOpts = (state: ReturnType<typeof valueState>): DrawTextOptions =>
@@ -139,15 +161,17 @@ function blitPanel(frame: FrameBuffer): void {
 
 /**
  * Рисует весь статусбар по снапшоту. Чистая функция от (frame, snap) плюс
- * флаг презентации regen — ресурс класса на доборе (мигающий сегмент шкалы,
- * §4.9.3). Ячейки стабильны: отдача только у оружия от первого лица
- * (§4.9.5 v1.3).
+ * флаги презентации: regen — ресурс класса на доборе (мигающий сегмент шкалы,
+ * §4.9.3), reducedMotion — настройка §5.5 (фаза шума порчи портрета
+ * зафиксирована, стадия статична). Ячейки стабильны: отдача только у оружия
+ * от первого лица (§4.9.5 v1.3).
  */
 export function drawStatusBar(
   frame: FrameBuffer,
   ft: FrameText,
   snap: Snapshot,
   regen: boolean,
+  reducedMotion = false,
 ): void {
   blitPanel(frame);
   drawTimerCell(frame, ft, snap);
@@ -156,7 +180,7 @@ export function drawStatusBar(
   drawAmmoCell(frame, ft, snap);
   drawPassCell(frame, ft, snap);
   drawWeaponCell(frame, ft, snap);
-  drawPortraitCell(frame, ft, snap);
+  drawPortraitCell(frame, snap, reducedMotion);
 }
 
 /** Ячейка 1 «Таймер»: М:СС 2×, состояния §4.9.2, тревога ≤ 60 с — мигание. */
@@ -225,14 +249,38 @@ function drawPassCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
   }
 }
 
-/** Ячейка 7 «Портрет»: знак класса 8×8 в масштабе 2× по центру (см. шапку). */
-function drawPortraitCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
-  const c = cell(6);
-  const key = CLASS_ICON[snap.player.classId];
-  if (key === undefined) return; // класс не задан (фикстуры) — ячейка пустая
-  const glyph = ft.icons.get(key);
-  if (glyph === undefined) return;
-  const x = c.faceL + Math.floor((c.faceR - c.faceL + 1 - 16) / 2);
-  const y = BAR_Y + FACE_TOP + Math.floor((FACE_BOTTOM - FACE_TOP + 1 - 16) / 2);
-  ft.drawGlyph(frame, glyph, x, y, hudOpts(P.G7, 2));
+/**
+ * Ячейка 7 «Портрет» (см. шапку): бюст класса со слоем порчи Пеленой поверх.
+ * Обе текстуры — в одну точку: прозрачные тексели слоя бюст не трогают, порча
+ * ест силуэт от краёв, оставляя выражение лица (§4.9.2).
+ */
+function drawPortraitCell(frame: FrameBuffer, snap: Snapshot, reducedMotion: boolean): void {
+  const classId = snap.player.classId;
+  if (!KNOWN_CLASSES.has(classId)) return; // класс не задан (фикстуры) — ячейка пустая
+  blitBust(frame, PORTRAIT_X, PORTRAIT_Y, busts.tall(classId, portraitFace(snap)));
+  const stage = pelenaStage(snap);
+  const phase = reducedMotion ? 0 : Math.floor(snap.tick / PELENA_NOISE_TICK) % PELENA_PHASES;
+  const layer = busts.pelena(classId, stage, phase);
+  if (layer !== null) blitBust(frame, PORTRAIT_X, PORTRAIT_Y, layer);
+}
+
+/** Гримаса по состоянию здоровья (§4.9.2): тревога и пусто — как критичное. */
+function portraitFace(snap: Snapshot): BustFace {
+  const p = snap.player;
+  const state = valueState(p.maxHp > 0 ? p.hp / p.maxHp : 1);
+  if (state === 'norm') return 'calm';
+  return state === 'attention' ? 'hurt' : 'critical';
+}
+
+/**
+ * Стадия порчи по остатку Таймера необратимости — пороги [К] Т-4, те же, что
+ * включают Деградацию кадра (§5.3): < 25 % «Шёпот», < 15 % «Давление», < 7 %
+ * «Необратимость». Таймер не задан (фикстуры) — порчи нет.
+ */
+function pelenaStage(snap: Snapshot): PelenaStage {
+  const ratio = snap.timerTotalMs > 0 ? snap.timerRemainMs / snap.timerTotalMs : 1;
+  if (ratio > TIMER.degradeStartPct / 100) return 0;
+  if (ratio > TIMER.degradePressurePct / 100) return 1;
+  if (ratio > TIMER.degradeIrreversiblePct / 100) return 2;
+  return 3;
 }

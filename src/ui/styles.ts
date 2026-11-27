@@ -503,7 +503,6 @@ const CSS = `
 @media (hover: hover) {
   .sw-card:hover { border-color: var(--ink-soft); }
   .sw-card:hover .sw-card-name { color: var(--ink-hi); }
-  .sw-card:hover .sw-sign { color: var(--ink-hi); }
 }
 /* Выбранная: лицо g3, планка 4 px amber слева, рамка 2 px amber. */
 .sw-card[aria-selected='true'] {
@@ -522,89 +521,18 @@ const CSS = `
 }
 .sw-card[aria-selected='true'] .sw-card-name { color: var(--accent); }
 .sw-card[aria-selected='true'] .sw-card-role { color: var(--ink); }
-.sw-card[aria-selected='true'] .sw-sign { color: var(--ink-hi); }
 
-/* Знаки классов (DESIGN §4.11, DOM-версия — CSS из токенов, 8×8 в масштабе
-   2×): форма задаёт clip-path/жёсткие стопы, цвет — currentColor. */
-.sw-sign {
-  position: relative;
-  width: 16px;
-  height: 16px;
-  color: var(--ink-soft);
+/* Бюст класса — растер атласа (src/assets/busts.ts) в canvas (SUMWOLF-114,
+   UI-04/HUD-01; §2.6): атрибуты canvas — тексели (24×24 рейл, 24×30 детали),
+   размер на экране задаёт поверхность ЦЕЛЫМ масштабом — рейл 2× (§4.5),
+   панель деталей 4×; image-rendering: pixelated держит честный пиксель.
+   Выбранная карточка бюст не перекрашивает: класс = силуэт, не цвет (§1.3). */
+.sw-bust {
+  display: block;
+  image-rendering: pixelated;
 }
-.sw-sign-shield {
-  background: currentColor;
-  clip-path: polygon(50% 0, 100% 12%, 100% 50%, 50% 100%, 0 50%, 0 12%);
-}
-.sw-sign-chevron::before,
-.sw-sign-chevron::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 45%;
-  background: currentColor;
-  clip-path: polygon(0 100%, 0 65%, 50% 0, 100% 65%, 100% 100%, 50% 35%);
-}
-.sw-sign-chevron::before { top: 0; }
-.sw-sign-chevron::after { bottom: 0; }
-/* Перекрестие с пустым центром, без кольца (Разведчик). */
-.sw-sign-crosshair {
-  background:
-    linear-gradient(to right, currentColor 0 6px, transparent 6px 10px, currentColor 10px 16px),
-    linear-gradient(to bottom, currentColor 0 6px, transparent 6px 10px, currentColor 10px 16px);
-}
-/* Шестерня: зубцы выступают на тексел, между ними впадина (Инженер). */
-.sw-sign-gear {
-  background: currentColor;
-  clip-path: polygon(6px 0, 10px 0, 10px 3px, 13px 3px, 13px 6px, 16px 6px,
-    16px 10px, 13px 10px, 13px 13px, 10px 13px, 10px 16px, 6px 16px,
-    6px 13px, 3px 13px, 3px 10px, 0 10px, 0 6px, 3px 6px, 3px 3px, 6px 3px);
-}
-/* Катушка «Персея»: кольцо в два тексела, ядро 2×2, просвет в тексел. */
-.sw-sign-coil {
-  background:
-    linear-gradient(to right, currentColor 0 4px, transparent 4px 12px, currentColor 12px 16px),
-    linear-gradient(to bottom, currentColor 0 4px, transparent 4px 12px, currentColor 12px 16px);
-}
-.sw-sign-coil::after {
-  content: '';
-  position: absolute;
-  inset: 6px;
-  background: currentColor;
-}
-/* Раскрытая книга (Храмовник). */
-.sw-sign-book::before,
-.sw-sign-book::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  bottom: 2px;
-  width: 7px;
-  background: currentColor;
-}
-.sw-sign-book::before {
-  left: 0;
-  clip-path: polygon(0 18%, 100% 40%, 100% 100%, 0 78%);
-}
-.sw-sign-book::after {
-  right: 0;
-  clip-path: polygon(0 40%, 100% 18%, 100% 78%, 0 100%);
-}
-/* Крест в круге: кольцо в один тексел, крест в четыре плеча (Медик). */
-.sw-sign-cross-ring {
-  background:
-    linear-gradient(to right, currentColor 0 2px, transparent 2px 14px, currentColor 14px 16px),
-    linear-gradient(to bottom, currentColor 0 2px, transparent 2px 14px, currentColor 14px 16px);
-}
-.sw-sign-cross-ring::after {
-  content: '';
-  position: absolute;
-  inset: 2px;
-  background:
-    linear-gradient(to right, currentColor 0 4px, transparent 4px 8px, currentColor 8px 12px),
-    linear-gradient(to bottom, currentColor 0 4px, transparent 4px 8px, currentColor 8px 12px);
-}
+.sw-card-face .sw-bust { width: 48px; height: 48px; }
+.sw-portrait .sw-bust { width: 96px; height: 120px; }
 
 /* Панель деталей (§4.5): bevel-out, полоса-заголовок g3 40 px, тело 24 px. */
 .sw-detail {
@@ -636,16 +564,17 @@ const CSS = `
   min-height: 0;
   padding: 24px;
 }
+/* Портрет деталей (§4.5): бюст 24×30 в масштабе 4× = 96×120, рамка 1 px g4
+   поверх — 98×122 (box-sizing: border-box). */
 .sw-portrait {
   display: grid;
   place-items: center;
-  width: 96px;
-  height: 120px;
+  width: 98px;
+  height: 122px;
   flex: none;
   background: var(--panel-well);
   border: 1px solid var(--line-hi);
 }
-.sw-portrait .sw-sign { transform: scale(4); }
 .sw-detail-info {
   display: flex;
   flex-direction: column;
@@ -1121,15 +1050,17 @@ const CSS = `
 
 /* Выбор класса: рейл 232 (краткая роль — одной строкой), карточки 40;
    лента в шапке снята — 12 px высоты решают перезаполнение панели деталей;
-   портрет не влезает по ширине панели и снят (масштабированный знак всё
-   равно снимет DS-02/UI-04). */
+   портрет не влезает по ширине панели и снят. Бюст рейла — масштаб 1×
+   (§4.5), лицо карточки 26×26 + рамка 1 px = 28: бюст 24 по центру с
+   зазором 1 px (DS-01, SUMWOLF-114). */
 .sumwolf-ui--compact .sw-class { padding: 16px; gap: 4px; }
 .sumwolf-ui--compact .sw-class-head { gap: 4px; }
 .sumwolf-ui--compact .sw-class-head .sw-ribbon { display: none; }
 .sumwolf-ui--compact .sw-class-body { gap: 8px; }
 .sumwolf-ui--compact .sw-rail { width: 232px; gap: 4px; }
 .sumwolf-ui--compact .sw-card { height: 40px; gap: 8px; padding: 0 8px; }
-.sumwolf-ui--compact .sw-card-face { width: 24px; height: 24px; }
+.sumwolf-ui--compact .sw-card-face { width: 26px; height: 26px; }
+.sumwolf-ui--compact .sw-card-face .sw-bust { width: 24px; height: 24px; }
 .sumwolf-ui--compact .sw-card-name { font-size: 13px; line-height: 16px; }
 .sumwolf-ui--compact .sw-card-role { margin-top: 0; line-height: 16px; }
 .sumwolf-ui--compact .sw-portrait { display: none; }

@@ -1,11 +1,15 @@
 /**
  * Выбор класса (DESIGN §4.5): вертикальный рейл 7 строк (304×64) + панель
  * деталей (роль, метры-сегменты, особенность, стартовое оружие, Схемы
- * «Персея» у Оператора). Навигация — ↑/↓, Enter — подтвердить, Esc — назад.
- * Клавиатура: roving tabindex, aria-selected, кольцо фокуса §4.11.
+ * «Персея» у Оператора). Класс в карточке — бюст 24×24 (масштаб 2×, компакт
+ * 1×), в панели деталей — бюст 24×30 (масштаб 4×): один ассет класса на обе
+ * поверхности (SUMWOLF-114, UI-04; §2.6). Навигация — ↑/↓, Enter —
+ * подтвердить, Esc — назад. Клавиатура: roving tabindex, aria-selected,
+ * кольцо фокуса §4.11.
  */
 import { meterWord, type ClassCard } from './class-cards';
 import { el } from './dom';
+import { bustCanvas, busts } from './busts';
 import { attachHoverSounds, type UiSounds } from './sounds';
 
 export interface ClassSelectScreen {
@@ -51,7 +55,8 @@ export function buildClassSelectScreen(deps: ClassSelectDeps): ClassSelectScreen
       cardButton.setAttribute('aria-label', `${card.fullName}. ${card.role}`);
 
       const face = el('span', 'sw-card-face');
-      face.append(el('span', `sw-sign sw-sign-${card.sign}`));
+      const railBust = bustCanvas(busts.rail(card.id));
+      if (railBust !== null) face.append(railBust); // среда без canvas — карточка без растра
       const text = el('span', 'sw-card-text');
       // Роль в двух формах (DS-01/UI-07): полная и краткая — какую показывать,
       // решает CSS по .sumwolf-ui--compact; aria-label всегда читает полную.
@@ -117,8 +122,10 @@ export function buildClassSelectScreen(deps: ClassSelectDeps): ClassSelectScreen
 
   const detailBody = el('div', 'sw-detail-body');
   const portrait = el('div', 'sw-portrait');
-  const portraitSign = el('span', 'sw-sign');
-  portrait.append(portraitSign);
+  const setPortraitBust = (classId: string): void => {
+    const bust = bustCanvas(busts.tall(classId, 'calm'));
+    if (bust !== null) portrait.replaceChildren(bust); // среда без canvas — рамка пустая
+  };
 
   const info = el('div', 'sw-detail-info');
   const desc = el('p', 'sw-desc');
@@ -205,7 +212,7 @@ export function buildClassSelectScreen(deps: ClassSelectDeps): ClassSelectScreen
   function renderDetail(card: ClassCard): void {
     detailTitle.textContent = card.fullName;
     detailChip.textContent = card.roleTag;
-    portraitSign.className = `sw-sign sw-sign-${card.sign}`;
+    setPortraitBust(card.id);
     desc.textContent = card.description;
     armorMeter.set(card.meters.armor);
     speedMeter.set(card.meters.speed);
