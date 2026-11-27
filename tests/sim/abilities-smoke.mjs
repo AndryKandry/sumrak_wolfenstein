@@ -140,12 +140,15 @@ section('2. Воин Ордена — Щит Сил (И-4)');
 // ═══════════════════════════════════════════════════════════════════════════
 section('3. Штурмовик — Заряд Адреналина (И-5, И-5b)');
 {
+  // Семь ближних постов в 2,5 кл от оперативника (1,5; 1,5), не ближе 0,6 друг к
+  // другу и к Точке эвакуации (2,5; 1,5): тело врага 0,3 ([К] В-16, SUMWOLF-90).
+  // a — ровно в 2,0 кл (к югу), b — ровно в 2,5 кл (к востоку).
   const s = createSimState(REID, raid([...ITEMS,
-    raider(3.5, 1.5), raider(4.0, 1.5), raider(2.5, 2.5), raider(3.5, 2.5), raider(2.0, 3.5), raider(1.5, 2.5), raider(2.5, 2.0),
+    raider(1.5, 3.5), raider(4.0, 1.5), raider(2.5, 2.5), raider(3.5, 2.5), raider(2.0, 1.9), raider(1.5, 2.5), raider(2.5, 3.5),
     raider(12.5, 2.5)]), 'assault');
   const at = (x, y) => s.entities.find((e) => e.kind === 'raider' && e.x === x && e.y === y);
   // Ссылки берутся до первого шага: живые рейдеры ходят уже с первого тика.
-  const far = at(12.5, 2.5); const a = at(3.5, 1.5); const b = at(4.0, 1.5);
+  const far = at(12.5, 2.5); const a = at(1.5, 3.5); const b = at(4.0, 1.5);
   const rest = s.entities.filter((e) => e.kind === 'raider' && e !== far && e !== a && e !== b);
   killEnemy(s, far, 'damage');
   ok('килл дальше 2,5 кл — Заряда нет', s.player.resource === 0, `${s.player.resource}`);

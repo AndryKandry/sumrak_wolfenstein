@@ -33,6 +33,7 @@ import { PathFields } from './path';
 import { lineClear } from './rays';
 import {
   createEvacPoint,
+  isSolidBody,
   spawnEntities,
   toEntitySnapshot,
   type EntityState,
@@ -105,6 +106,12 @@ export interface SimState extends AiContext {
   nextProjectileId: number;
   /** Твёрдые тела текущего тика: оперативник и живые враги. Массив переиспользуется. */
   readonly solids: Body[];
+  /**
+   * Живые враги текущего тика — те же тела, что в solids, без оперативника.
+   * Читают правила огневой дисциплины ИИ (ai.ts: союзник на линии огня, очередь
+   * стрелков). ИИ список не хранит — новый массив на каждый вопрос.
+   */
+  readonly enemies: EntityState[];
   /** ЕДИНСТВЕННЫЙ источник случайности Рейда (ADR-0002). */
   readonly rng: Rng;
   /** Журнал событий sim → ui / audio / render. */
@@ -197,6 +204,11 @@ export function createSimState(seed: number, raid: RaidMapData = createRaidMap()
     projectiles: [],
     nextProjectileId: 1,
     solids,
+    get enemies(): EntityState[] {
+      const list: EntityState[] = [];
+      for (const e of entities) if (isSolidBody(e)) list.push(e);
+      return list;
+    },
     rng,
     events: new EventLog(),
     evacPoint,

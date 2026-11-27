@@ -156,8 +156,10 @@ export function runBossLeashProbe(R, L) {
         pocketN === 0 && doorwayN === 0 && out.every((o) => !o.left),
         `мин. x ${Math.min(...out.map((o) => o.minX)).toFixed(1)} (горловина — x = 19–20)`);
       const maxAll = Math.max(...out.map((o) => o.maxD));
-      R.ok(`${name}: максимальное удаление от поста ${maxAll.toFixed(2)} кл (медиана ${quant(out.map((o) => o.maxD), 0.5).toFixed(2)}; спека — 3,0–3,28; без поводка 8,0)`,
-        maxAll <= LEASH + 0.3, '');
+      // Допуск +0,35 к поводку: тело врага 0,3 ([К] В-16, SUMWOLF-90) сдвинуло
+      // замер с 3,28 до 3,30; горловина прохода — 4,30.
+      R.ok(`${name}: максимальное удаление от поста ${maxAll.toFixed(2)} кл (медиана ${quant(out.map((o) => o.maxD), 0.5).toFixed(2)}; спека — 3,0–3,30; без поводка 8,0)`,
+        maxAll <= LEASH + 0.35, '');
     }
   }
 

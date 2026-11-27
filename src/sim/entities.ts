@@ -17,7 +17,7 @@ import { BODY_RADIUS, isFree } from './collision';
 import type { CellBlocks } from './world';
 import { createAiState, type AiState } from './ai';
 import { animPhaseAt as animPhaseAtInternal, type AnimState } from './anim';
-import { ENGINEER_DEVICE, ENEMIES, PICKUPS, PUPPET_WAVES, WEAPONS, type EnemyBalance, type PuppetWave } from './data/stats';
+import { ENGINEER_DEVICE, ENEMIES, ENEMY_BODY_RADIUS, PICKUPS, PUPPET_WAVES, WEAPONS, type EnemyBalance, type PuppetWave } from './data/stats';
 
 /** Анимация сущностей — leaf-модуль anim.ts; здесь переэкспорт для потребителей сущностей. */
 export { startAnim, animPhaseAt, IDLE_PERIOD_TICKS, WALK_PERIOD_TICKS } from './anim';
@@ -156,7 +156,9 @@ export interface EntityState extends Body, AnimState {
   readonly speed: number;
   /**
    * Радиус ПОПАДАНИЯ, клеток (ENEMIES[kind].hitRadius): полширины фигуры, его
-   * спрашивают лучи урона (rays.ts). Радиус коллизии — Body.radius, он другой.
+   * спрашивают лучи урона (rays.ts). Радиус коллизии — Body.radius, он другой:
+   * у врага ENEMY_BODY_RADIUS (0,3 — в проём проходит один), у предмета —
+   * BODY_RADIUS (предмет не тело).
    */
   readonly hitRadius: number;
   /** Живой враг — твёрдое тело и блокирует движение; предмет и убитый — нет. */
@@ -235,7 +237,8 @@ type SnapshotDraft = { -readonly [K in keyof EntitySnapshot]: EntitySnapshot[K] 
 /**
  * Поставить сущности на карту в порядке записей: id с единицы, по возрастанию.
  *
- * Спавн обязан быть свободным — стена, закрытая дверь или другое тело на месте
+ * Спавн обязан быть свободным для радиуса тела вида (враг — ENEMY_BODY_RADIUS,
+ * [К] В-16) — стена, закрытая дверь или другое тело на месте
  * спавна значит ошибку данных Рейда, и sim не стартует: тихо подвинуть
  * сущность нельзя, это ломало бы повторяемость. Твёрдые сущности добавляются
  * в `solids` по ходу, поэтому следующие спавны проверяются уже и против них.
@@ -318,12 +321,15 @@ export function spawnEntities(
       }
       if (spawn.wave !== undefined) wave = spawn.wave as PuppetWaveId;
     }
-    if (!isFree(map, spawn.x, spawn.y, BODY_RADIUS, solids, null, doors)) {
+    const enemy = spawn.kind !== 'item';
+    // Радиус тела вида: враг — ENEMY_BODY_RADIUS ([К] В-16: в проём шириной в
+    // клетку проходит один), предмет — BODY_RADIUS (предмет не тело, радиус формальный).
+    const bodyRadius = enemy ? ENEMY_BODY_RADIUS : BODY_RADIUS;
+    if (!isFree(map, spawn.x, spawn.y, bodyRadius, solids, null, doors)) {
       throw new Error(
         `Спавн «${spawn.kind}» #${id} в занятом месте (${spawn.x}, ${spawn.y}): стена, закрытая дверь или другое тело`,
       );
     }
-    const enemy = spawn.kind !== 'item';
     const balance: EnemyBalance | null = enemy ? ENEMIES[spawn.kind] : null;
     const isPuppet = spawn.kind === 'puppet';
     const e: EntityState = {
@@ -332,7 +338,7 @@ export function spawnEntities(
       spriteKey: enemy ? spawn.kind : (spawn as ItemSpawn).spriteKey,
       x: spawn.x,
       y: spawn.y,
-      radius: BODY_RADIUS,
+      radius: bodyRadius,
       // Предмет никуда не смотрит: у его записи спавна нет угла.
       angle: enemy ? ((spawn as EnemySpawn).angle ?? 0) : 0,
       speed: balance ? balance.speedPerSec : 0,

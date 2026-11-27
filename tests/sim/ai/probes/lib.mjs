@@ -70,7 +70,14 @@ export function makeLib(m) {
    * [[x, y, w, h], ...]. Один враг kind в (ex, ey) с углом eangle; оперативник
    * в (px, py). Изолирует геометрию сектора от авторской карты.
    */
-  const arena = (w, h, blocks, kind, ex, ey, eangle, px, py, seed = REID) => {
+  const arena = (w, h, blocks, kind, ex, ey, eangle, px, py, seed = REID) =>
+    arenaOf(w, h, blocks, [{ kind, x: ex + 0.5, y: ey + 0.5, angle: eangle }], px, py, seed);
+  /**
+   * Та же арена с ЛЮБЫМ списком спавнов (EntitySpawn, центры клеток) — для
+   * сценариев с несколькими врагами (огневая дисциплина, SUMWOLF-90). evac —
+   * позиция Точки эвакуации, если угол арены занят стеной (коридор).
+   */
+  const arenaOf = (w, h, blocks, spawns, px, py, seed = REID, classId = '', evac = null) => {
     const cells = new Array(w * h).fill(0);
     for (let x = 0; x < w; x++) {
       cells[x] = 1;
@@ -86,18 +93,19 @@ export function makeLib(m) {
     const raid = {
       map: { width: w, height: h, cells },
       doors: [],
-      spawns: [{ kind, x: ex + 0.5, y: ey + 0.5, angle: eangle }],
+      spawns,
       playerSpawn: { x: px + 0.5, y: py + 0.5, angle: 0 },
       passTiers: {},
       secrets: [],
-      evacPos: { x: w - 2.5, y: h - 2.5 },
+      // Точка эвакуации — юго-восточный угол арены либо явная (тесные арены).
+      evacPos: evac ?? { x: w - 2.5, y: h - 2.5 },
     };
-    const s = createSimState(seed, raid);
+    const s = createSimState(seed, raid, classId);
     return { s, e: s.entities[0] };
   };
 
   return {
     S, state, snapshotOf, stepSim, step, createRaidMap, makeNoise, raiseAlarm, lineClear, seesPlayerHimself,
-    REID, NO_HIT, KNIFE, dist, teleport, ofKind, hit, kill, keepOnly, solo, f2, f3, quant, god, arena,
+    REID, NO_HIT, KNIFE, dist, teleport, ofKind, hit, kill, keepOnly, solo, f2, f3, quant, god, arena, arenaOf,
   };
 }

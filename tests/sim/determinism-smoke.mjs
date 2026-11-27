@@ -136,6 +136,13 @@ const {
   ENEMY_WALK_SPEED,
 } = entities;
 const { slide, isFree, BODY_RADIUS, MOVED_NONE, MOVED_X, MOVED_Y, MOVED_XY } = collision;
+/**
+ * Радиус тела врага ([К] В-16, SUMWOLF-90): 0,3 против 0,2 у оперативника — в
+ * проём шириной в клетку проходит один. Контакт «оперативник — враг» и «враг —
+ * враг» считается из радиусов тел, а не из 2 × BODY_RADIUS.
+ */
+const { ENEMY_BODY_RADIUS } = stats;
+const PLAYER_ENEMY_CONTACT = BODY_RADIUS + ENEMY_BODY_RADIUS;
 const { makeRng } = rng;
 const { STUB_MAP, MAP_W, MAP_H, PLAYER_SPAWN, STUB_SPAWNS, STUB_RAID } = world;
 /**
@@ -792,14 +799,14 @@ function pursuit(seed, ticks) {
     minDist = Math.min(minDist, d);
     // Стена в радиусе шага не может быть причиной: путь на шаг свободен от стен.
     const wallFar = wallClearance(q.map, q.player.x, q.player.y) >= BODY_RADIUS + 3 / TICK_HZ + EPS;
-    if (Math.abs(diff) < 0.05 && d < 0.5 && along < 0.005 && wallFar) events++;
+    if (Math.abs(diff) < 0.05 && d < PLAYER_ENEMY_CONTACT + 0.02 && along < 0.005 && wallFar) events++;
     checkFrame(q, acc);
     checkEntities(prev, q, acc);
     checkPlayer(prev, q, acc);
     prev = q;
   }
   const end = s.getSnapshot();
-  isTrue(`сид ${seed}: игрок не заходит в тело врага (давит вплотную и стоит)`, events >= 10 && minDist >= 2 * BODY_RADIUS - EPS, `событий ${events}, мин. дистанция ${minDist.toFixed(4)} (норма ≥ 0.4)`);
+  isTrue(`сид ${seed}: игрок не заходит в тело врага (давит вплотную и стоит)`, events >= 10 && minDist >= PLAYER_ENEMY_CONTACT - EPS, `событий ${events}, мин. дистанция ${minDist.toFixed(4)} (норма ≥ ${PLAYER_ENEMY_CONTACT.toFixed(1)})`);
   isTrue(`сид ${seed}: враги наносят урон до исхода «death»`, end.player.hp === 0 && end.outcome === 'death', `hp ${end.player.hp}, outcome ${end.outcome}, тик ${end.tick}`);
   isTrue(`сид ${seed}: Таймер не виноват (исход раньше 43 200)`, end.tick < TIMER_TOTAL_TICKS, `${end.tick} < ${TIMER_TOTAL_TICKS}`);
   reportAcc(acc, `сид ${seed}: инварианты`);
@@ -1020,9 +1027,12 @@ console.log('\n== 12. Юнит: спавн, занятость и ключ пр�
   throws('спавн на другом теле — ошибка', () => spawnEntities([RAIDER, { kind: 'soldier', x: 5.6, y: 4.5 }], STUB_MAP, [], r()), BUSY);
   throws('спавн на оперативнике — ошибка (Точка входа занята)', () => spawnEntities([{ kind: 'puppet', x: 1.6, y: 1.5, wave: 'wave-1' }], STUB_MAP, [{ x: PLAYER_SPAWN.x, y: PLAYER_SPAWN.y, radius: BODY_RADIUS }], r()), BUSY);
   throws('заглушка карты: спавн, наложенный на уже стоящего врага, ловится', () => spawnEntities([...STUB_SPAWNS, { kind: 'raider', x: 5.5, y: 1.5 }], STUB_MAP, [], makeRng(REID)), BUSY);
-  isTrue('спавн рядом (0.45 > сумма радиусов) допустим', spawnEntities([RAIDER, { kind: 'soldier', x: 5.95, y: 4.5 }], STUB_MAP, [], r()).length === 2);
+  // Сумма радиусов двух врагов — 0,6 ([К] В-16: тело врага 0,3); 0,45 было допустимо при 0,2.
+  throws('спавн вплотную к другому врагу (0,45 < сумма радиусов 0,6) — ошибка', () => spawnEntities([RAIDER, { kind: 'soldier', x: 5.95, y: 4.5 }], STUB_MAP, [], r()), BUSY);
+  isTrue(`спавн рядом (${(2 * ENEMY_BODY_RADIUS + 0.05).toFixed(2)} > сумма радиусов ${(2 * ENEMY_BODY_RADIUS).toFixed(2)}) допустим`, spawnEntities([RAIDER, { kind: 'soldier', x: 5.5 + 2 * ENEMY_BODY_RADIUS + 0.05, y: 4.5 }], STUB_MAP, [], r()).length === 2);
   const solids = [];
   const all = spawnEntities(STUB_SPAWNS, STUB_MAP, solids, makeRng(REID));
+  isTrue('тело врага — ENEMY_BODY_RADIUS, не BODY_RADIUS оперативника', all.length > 0 && all.filter((e) => e.kind !== 'item').every((e) => e.radius === ENEMY_BODY_RADIUS && e.radius > 0.25 && e.radius < 0.5) && 2 * ENEMY_BODY_RADIUS > 1 - 2 * ENEMY_BODY_RADIUS, `radius ${ENEMY_BODY_RADIUS}: 2 × 0,3 = 0,6 > 1,0 − 2 × 0,3 = 0,4 — в проём шириной в клетку проходит один`);
   isTrue('твёрдые тела регистрируются по ходу спавна (враги, не предметы)', solids.length === all.filter((e) => e.kind !== 'item').length, `${solids.length}`);
   isTrue('сущности стоят в точках спавна', all.every((e, i) => e.x === STUB_SPAWNS[i].x && e.y === STUB_SPAWNS[i].y));
   isTrue('сдвиг фазы у каждой сущности из rng и в [0, 1)', all.every((e) => e.phaseOffset >= 0 && e.phaseOffset < 1) && new Set(all.map((e) => e.phaseOffset)).size === all.length);

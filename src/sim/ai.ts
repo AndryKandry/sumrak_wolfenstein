@@ -55,6 +55,18 @@
  * Дошедший удар ИИ передаёт combat.ts вместе со своей позицией (hitPlayer):
  * событие playerHit называет точку, откуда пришла атака (ADR-0004 п. 19).
  *
+ * ОГНЕВАЯ ДИСЦИПЛИНА РЯДОВЫХ ([К] ENEMY_FIRE и ENEMIES[kind].maxShooters;
+ * спека баланса §6.5, п. 9–10; SUMWOLF-90). Дальняя атака — не толпа:
+ *  - СОЮЗНИК НА ЛИНИИ ОГНЯ: враг не начинает замах и срывает начатый, если между
+ *    ним и оперативником стоит живой союзник (силуэт hitRadius) — тело союзника
+ *    для выстрела то же, что укрытие;
+ *  - ОЧЕРЕДЬ СТРЕЛКОВ: одновременно ведут дальний бой не более maxShooters
+ *    ближних рядовых своего вида; начатую атаку очередь не прерывает.
+ * Иначе 7 рейдеров у двери казарм стреляли сквозь друг друга залпом.
+ * Ближний бой и психический удар Кукловода — вне правил: стая кукол остаётся
+ * стаей (В-2), рабы не закрывают хозяина от удара по разуму. Огня по своим
+ * нет: снаряд в союзника не попадает — враг просто не стреляет.
+ *
  * ПУТЬ. Прямая проходима для тела — враг идёт напрямую; иначе шагает по полю
  * пути (path.ts). Тела союзников поле не учитывает — их обходит скольжение и
  * шаг вбок (advance).
@@ -71,7 +83,7 @@ import type { CellBlocks } from './world';
 import { circleAlongRay, lineClear, rayHitCell, rayHitsCircle } from './rays';
 import { startAnim } from './anim';
 import { TICK_SEC } from './tick';
-import { ALARM, COMBAT, ENEMY_PATROL, PLAYER, PUPPETEER, SOLDIER, type AttackBalance } from './data/stats';
+import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, PLAYER, PUPPETEER, SOLDIER, type AttackBalance } from './data/stats';
 import { STEP_NONE, stepDx, stepDy } from './path';
 import type { EntityState } from './entities';
 
@@ -195,6 +207,11 @@ export interface AiContext {
    */
   readonly blockers: CellBlocks | null;
   readonly solids: readonly Body[];
+  /**
+   * Живые враги тика — все, кроме оперативника (те же тела, что в solids).
+   * Читают правила огневой дисциплины: союзник на линии огня и очередь стрелков.
+   */
+  readonly enemies: readonly EntityState[];
   readonly playerX: number;
   readonly playerY: number;
   /** ЕДИНСТВЕННЫЙ источник случайности Рейда (ADR-0002). */
@@ -337,15 +354,97 @@ function perceive(ai: AiState, seesHimself: boolean): void {
  * [К] PUPPETEER.psychicNeedsLineOfSight (В-1: укрытие защищает); с флагом false
  * удар достаёт и из-за укрытия. ВСЕ проверки видимости дальней атаки (замах,
  * срыв, выстрел, «стоять и бить») идут через эти две функции — иначе флаг
- * читался бы в одном месте и был зашит в остальных.
+ * читался бы в одном месте и был зашит в остальных. Союзники здесь не учтены:
+ * для рядовых их прибавляет rangedLaneClear.
  */
 function rangedNeedsLineOfSight(e: EntityState): boolean {
   return e.kind !== 'puppeteer' || PUPPETEER.psychicNeedsLineOfSight;
 }
 
-/** Путь дальней атаки до оперативника свободен: видимость есть либо удару не нужна. */
+/** Путь дальней атаки до оперативника свободен от МИРА: видимость есть либо удару не нужна. */
 function rangedSightClear(e: EntityState, ctx: AiContext): boolean {
   return !rangedNeedsLineOfSight(e) || ctx.lineOfSightToPlayer(e.x, e.y);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Огневая дисциплина рядовых (спека баланса §6.5, п. 9–10; [К] ENEMY_FIRE и
+// ENEMIES[kind].maxShooters — SUMWOLF-90)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Рядовой с дальней атакой: рейдер и солдат. Кукла бьёт только в ближнем бою, Кукловод — психическим ударом. */
+function isGunner(e: EntityState): boolean {
+  return e.kind === 'raider' || e.kind === 'soldier';
+}
+
+/**
+ * Союзник на линии огня: отрезок от врага до центра оперативника задевает
+ * силуэт живого союзника раньше цели. Силуэт — hitRadius союзника, тот же круг,
+ * что ловят пули оперативника: выстрели навстречу — попал бы в своего. Лежащая
+ * кукла (ожидание) луч не перехватывает.
+ */
+function allyOnAimLine(e: EntityState, ctx: AiContext): boolean {
+  const vx = ctx.playerX - e.x;
+  const vy = ctx.playerY - e.y;
+  const len = Math.sqrt(vx * vx + vy * vy);
+  if (len === 0) return false;
+  const dx = vx / len;
+  const dy = vy / len;
+  for (const other of ctx.enemies) {
+    if (other === e || other.puppetState === 'dormant') continue;
+    const along = circleAlongRay(e.x, e.y, dx, dy, len, other.x, other.y, other.hitRadius);
+    if (along >= 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Путь дальней атаки свободен: мир (rangedSightClear) и — для рядовых, пока
+ * [К] ENEMY_FIRE.allyBlocksLineOfFire — союзники на линии огня. Все проверки
+ * дальней атаки рядовых (начало замаха, срыв, выстрел) идут через неё.
+ */
+function rangedLaneClear(e: EntityState, ctx: AiContext): boolean {
+  if (ENEMY_FIRE.allyBlocksLineOfFire && isGunner(e) && allyOnAimLine(e, ctx)) return false;
+  return rangedSightClear(e, ctx);
+}
+
+/** Может ли рядовой сейчас начать дальнюю атаку: видит оперативника, тот в дальности, линия огня свободна. */
+function rangedAble(e: EntityState, ctx: AiContext): boolean {
+  const ai = e.ai;
+  const ranged = e.enemy === null ? null : e.enemy.ranged;
+  return (
+    ranged !== null && ai !== null && ai.seesPlayer &&
+    distance(e.x, e.y, ctx.playerX, ctx.playerY) <= ranged.rangeCells && rangedLaneClear(e, ctx)
+  );
+}
+
+/** Ведёт ли рядовой дальнюю атаку в этом тике — замах, очередь или восстановление после них: место в очереди занято. */
+function holdsFireTurn(e: EntityState): boolean {
+  const attack = e.ai === null ? null : e.ai.attack;
+  return attack !== null && attack.kind === 'ranged';
+}
+
+/**
+ * Очередь стрелков ([К] ENEMIES[kind].maxShooters): враг вправе НАЧАТЬ дальнюю
+ * атаку, если в очереди своего вида есть место — среди прочих рядовых того же
+ * вида не больше maxShooters − 1 тех, кто атакует сейчас или может атаковать и
+ * стоит к оперативнику ближе (при равенстве — меньший id). Начатую атаку
+ * очередь не прерывает. Решение читает состояние тика и не пишет в него;
+ * сущности шагают по возрастанию id, так что тот же сид и те же команды дают
+ * ту же очередь (ADR-0002).
+ */
+function fireTurn(e: EntityState, ctx: AiContext): boolean {
+  const cap = e.enemy === null ? 0 : e.enemy.maxShooters;
+  if (cap <= 0 || !isGunner(e)) return true;
+  const mine = distance(e.x, e.y, ctx.playerX, ctx.playerY);
+  let ahead = 0;
+  for (const other of ctx.enemies) {
+    if (other === e || other.kind !== e.kind) continue;
+    const firing = holdsFireTurn(other);
+    if (!firing && !rangedAble(other, ctx)) continue;
+    const d = distance(other.x, other.y, ctx.playerX, ctx.playerY);
+    if (firing || d < mine || (d === mine && other.id < e.id)) ahead++;
+  }
+  return ahead < cap;
 }
 
 /**
@@ -700,8 +799,9 @@ function stepAttack(e: EntityState, ai: AiState, ctx: AiContext): boolean {
     beginRecovery(e, ai, ctx, dx, dy);
     return false;
   }
-  // Дальняя атака: выход из дальности или укрытие (нужное удару) срывает замах.
-  if (dist > attack.atk.rangeCells || !rangedSightClear(e, ctx)) {
+  // Дальняя атака: выход из дальности, укрытие (нужное удару) или союзник на
+  // линии огня срывает замах.
+  if (dist > attack.atk.rangeCells || !rangedLaneClear(e, ctx)) {
     beginRecovery(e, ai, ctx, dx, dy);
     return false;
   }
@@ -731,7 +831,9 @@ function tryStartAttack(e: EntityState, ai: AiState, ctx: AiContext): void {
     atk = melee;
   } else {
     const ranged = balance.ranged;
-    if (ranged !== null && dist <= ranged.rangeCells && rangedSightClear(e, ctx)) {
+    // Дальняя атака рядового: линия огня свободна и очередь подошла (огневая
+    // дисциплина). Не подошла — враг не стоит на замахе, а идёт сближаться.
+    if (ranged !== null && dist <= ranged.rangeCells && rangedLaneClear(e, ctx) && fireTurn(e, ctx)) {
       atk = ranged;
       kind = 'ranged';
     }
