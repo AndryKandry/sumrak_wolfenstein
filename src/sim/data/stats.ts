@@ -191,18 +191,6 @@ export interface WeaponBalance {
   /** Слот Арсенала [game]. */
   readonly slot: SlotId;
   readonly fireMode: FireMode;
-  /**
-   * Снятый [К] (О-8b; SUMWOLF-93): sim НЕ читает — под зажатым курком стреляет
-   * любой ствол темпом cooldownTicks, включая «Судью» и клинки (weapons.ts).
-   * Резервом не является: применения нет — HUD, звук и брифинг о режиме ствола
-   * не говорят. Значения исторические (бывший вывод из слота: слоты 3–6 —
-   * true) и поведению не соответствуют.
-   *
-   * Держится в данных только потому, что поле читает проба
-   * tests/sim/ai/probes/trigger-hold.mjs (раздел 6). Удалить одним коммитом
-   * с её правкой (test-devops; спека §4.2, §10.4) — иначе проба краснеет.
-   */
-  readonly automatic: boolean;
   /** [К] Урон одного снаряда (пули, дробины, удара), [game]. */
   readonly damage: number;
   /** [К] Снарядов за выстрел. */
@@ -240,62 +228,63 @@ export interface WeaponBalance {
  * КУРОК (О-8b): под зажатым курком стреляет каждый ствол темпом cooldownTicks
  * (SUMWOLF-93): «Судья» 24 т = 2,5/с, кинжал 36 т = 1,67/с, фазовый меч 72 т =
  * 0,83/с. Фронт курка даёт первый выстрел, дальше темп задаёт тик, а не ввод:
- * кликать чаще темпа бесполезно. Поле automatic ниже снято с баланса: sim его
- * не читает.
+ * кликать чаще темпа бесполезно. Флага режима стрельбы в данных нет (бывший
+ * [К] WEAPONS.*.automatic снят и удалён — SUMWOLF-107; спека баланса §4.2,
+ * §10.4): режим ствола выражен только темпом cooldownTicks.
  */
 export const WEAPONS = {
   /** Кинжал с монозаточкой (канон: 1 действие, 1d5+БС, 2 пробития, Скрытное). О-4, О-8b. */
   knife: {
-    slot: 1, fireMode: 'melee', ammo: null, automatic: false,
+    slot: 1, fireMode: 'melee', ammo: null,
     damage: 18, pellets: 1, piercing: 2, cooldownTicks: 36, magazine: null, reloadTicks: null,
     spreadDeg: 0, rangeCells: null, meleeRangeCells: 1.1, meleeArcDeg: 60,
     painBonusPct: 0, noiseRadiusCells: 0,
   },
   /** Фазовый меч Воина Ордена (канон: 3 действия, двуручное, 3d10+БС, 3 пробития). О-4, О-8b. */
   'phase-sword': {
-    slot: 1, fireMode: 'melee', ammo: null, automatic: false,
+    slot: 1, fireMode: 'melee', ammo: null,
     damage: 55, pellets: 1, piercing: 3, cooldownTicks: 72, magazine: null, reloadTicks: null,
     spreadDeg: 0, rangeCells: null, meleeRangeCells: 1.3, meleeArcDeg: 90,
     painBonusPct: 0, noiseRadiusCells: 0,
   },
   /** «Судья» (канон: 1 действие, 1d10+3, 2 пробития, обойма 5, крит 9/10, 50 м). Режима стрельбы канон не даёт (1021): 1 выстрел за Действие = потолок 2,5/с — под удержанием тем же. О-1, О-3, О-6, О-8b. */
   judge: {
-    slot: 2, fireMode: 'hitscan', ammo: 'pistol', automatic: false,
+    slot: 2, fireMode: 'hitscan', ammo: 'pistol',
     damage: 13, pellets: 1, piercing: 2, cooldownTicks: 24, magazine: 5, reloadTicks: 48,
     spreadDeg: 0.5, rangeCells: 25, meleeRangeCells: null, meleeArcDeg: null,
     painBonusPct: 0, noiseRadiusCells: 10,
   },
   /** «Шквал» (канон: 2 действия, 1d5+2, 0 пробития, обойма 50, режим 1/5, 50 м). О-2, О-5, О-8b. */
   shkval: {
-    slot: 3, fireMode: 'hitscan', ammo: 'light', automatic: true,
+    slot: 3, fireMode: 'hitscan', ammo: 'light',
     damage: 6, pellets: 1, piercing: 0, cooldownTicks: 6, magazine: 50, reloadTicks: 90,
     spreadDeg: 4, rangeCells: 25, meleeRangeCells: null, meleeArcDeg: null,
     painBonusPct: 0, noiseRadiusCells: 12,
   },
   /** «Марсельеза» (канон: 2 действия, 1d10+5, 0 пробития, обойма 10, режим 1/3, 30 м, Кучное). О-2, О-5, О-8b. */
   marseleza: {
-    slot: 4, fireMode: 'hitscan', ammo: 'shells', automatic: true,
+    slot: 4, fireMode: 'hitscan', ammo: 'shells',
     damage: 8, pellets: 5, piercing: 0, cooldownTicks: 16, magazine: 10, reloadTicks: 120,
     spreadDeg: 4.5, rangeCells: 15, meleeRangeCells: null, meleeArcDeg: null,
     painBonusPct: 0, noiseRadiusCells: 14,
   },
   /** «Персиваль» (канон: 2 действия, 1d10+5, 1 пробитие, обойма 36, режим 1/3, 100 м). О-1, О-3, О-5, О-8b. */
   persival: {
-    slot: 5, fireMode: 'hitscan', ammo: 'rifle', automatic: true,
+    slot: 5, fireMode: 'hitscan', ammo: 'rifle',
     damage: 16, pellets: 1, piercing: 1, cooldownTicks: 8, magazine: 36, reloadTicks: 108,
     spreadDeg: 1.5, rangeCells: 50, meleeRangeCells: null, meleeArcDeg: null,
     painBonusPct: 0, noiseRadiusCells: 12,
   },
   /** «Птица Рух» (канон: 1 действие, 1d10+3, 1 пробитие, обойма 33, режим 1/3, 100 м). О-3, О-4, О-8b. */
   rukh: {
-    slot: 5, fireMode: 'hitscan', ammo: 'rifle', automatic: true,
+    slot: 5, fireMode: 'hitscan', ammo: 'rifle',
     damage: 13, pellets: 1, piercing: 1, cooldownTicks: 5, magazine: 33, reloadTicks: 90,
     spreadDeg: 3, rangeCells: 50, meleeRangeCells: null, meleeArcDeg: null,
     painBonusPct: 0, noiseRadiusCells: 12,
   },
   /** «Сулейман» (канон: 1 действие, 1d10+6, 2 пробития, обойма 30, большая отдача, 120 м). О-3, О-4, О-8b. */
   suleiman: {
-    slot: 6, fireMode: 'hitscan', ammo: 'heavy', automatic: true,
+    slot: 6, fireMode: 'hitscan', ammo: 'heavy',
     damage: 30, pellets: 1, piercing: 2, cooldownTicks: 16, magazine: 30, reloadTicks: 96,
     spreadDeg: 1, rangeCells: 60, meleeRangeCells: null, meleeArcDeg: null,
     painBonusPct: 40, noiseRadiusCells: 14,

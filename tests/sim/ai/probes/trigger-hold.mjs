@@ -90,15 +90,13 @@ export function runTriggerHoldProbe(R, L, m) {
     for (let i = 0; i < 60; i++) stepSim(s, [{ kind: 'trigger', held: false }]);
     const shots = fireTicks(s, 60, () => true);
     const gaps = spacing(shots);
-    R.ok(`«Шквал» (автомат, [К] automatic = true) под удержанием: первый выстрел сразу, далее каждые ${w.cooldownTicks} тиков`, shots.length >= Math.floor(60 / w.cooldownTicks) - 1 && gaps.every((g) => g === w.cooldownTicks), `${shots.length} выстрелов, интервалы ${[...new Set(gaps)].join('/')}`);
+    R.ok(`«Шквал» под удержанием: первый выстрел сразу, далее каждые ${w.cooldownTicks} тиков`, shots.length >= Math.floor(60 / w.cooldownTicks) - 1 && gaps.every((g) => g === w.cooldownTicks), `${shots.length} выстрелов, интервалы ${[...new Set(gaps)].join('/')}`);
   }
 
-  // ── 6. Флаг [К] WEAPONS.*.automatic sim не читает: полуавтомат стреляет как автомат ──
+  // ── 6. Флага [К] WEAPONS.*.automatic в данных нет (удалён, SUMWOLF-107): решение статикой ──
   {
-    const flag = WEAPONS.judge.automatic;
-    R.ok(`[К] WEAPONS.judge.automatic = ${flag} (полуавтомат по данным) — а под курком стреляет темпом ${hz(judge.cooldownTicks)}/с`, flag === false, 'решение [К] за game-designer (спека §4.2, §10.4)');
-    const order = ['judge', 'shkval'].map((id) => WEAPONS[id].automatic);
-    R.ok('значения флага в данных не менялись: Судья false, Шквал true', order[0] === false && order[1] === true, order.join('/'));
+    const kept = Object.keys(WEAPONS).filter((id) => 'automatic' in WEAPONS[id]);
+    R.ok('флага automatic нет ни у одного ствола — под зажатым курком стреляет каждый темпом cooldownTicks', kept.length === 0, kept.join('/') || Object.keys(WEAPONS).join('/'));
   }
 
   // ── 7. Детерминизм ──
