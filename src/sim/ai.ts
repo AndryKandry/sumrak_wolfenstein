@@ -78,6 +78,11 @@
  *  - ОБХОД. Враг идёт в обход союзников — клетками (второе поле пути с
  *    помеченными занятыми клетками, AiContext.nextStepAroundAllies) или по дуге
  *    вокруг союзника в своей клетке (stepAroundBody), глядя на цель.
+ *  - КЛИН (SUMWOLF-106). Союзник сам запер шаг врага, идущего к цели, а дуги
+ *    не выходит, хотя телу пройти можно (точка касания — в стене; либо
+ *    промежуточная клетка пути — у него под телом, а до цели врага ему далеко):
+ *    шаг БОКОМ вдоль стены в ту же сторону, пока прямой шаг не освободится. За
+ *    союзником, уже бьющим по цели врага, это по-прежнему очередь — ждут.
  *  - УСТУПКА. Союзник с правом первого хода (ближе к своей цели; при равенстве
  *    — меньший id) запер врага взаимно или прижат стеной вплотную к нему —
  *    враг отступает на шаг прочь и стоит выдержку: двое в «карманах» по бокам
@@ -762,6 +767,30 @@ function hasPriority(e: EntityState, other: EntityState): boolean {
 }
 
 /**
+ * Шаг БОКОМ от направления на цель шага (aimX, aimY): перпендикуляр к нему,
+ * side +1 — влево, −1 — вправо. Враг смещается вдоль стены или вдоль тела
+ * союзника, глядя на цель (взгляд держит arcAround). true — шаг прошёл.
+ */
+function stepAside(e: EntityState, ctx: AiContext, aimX: number, aimY: number, side: number, step: number): boolean {
+  const ax = aimX - e.x;
+  const ay = aimY - e.y;
+  const len = Math.sqrt(ax * ax + ay * ay);
+  if (len === 0) return false;
+  return tryStep(e, ctx, (-ay * side) / len, (ax * side) / len, e.x, e.y, step) !== null;
+}
+
+/**
+ * Союзник уже у ЦЕЛИ врага — стоит от неё не дальше радиуса удара врага: по
+ * ней он и бьёт. За таким очередь: враг ждёт (onBodyBlock). Союзник же, до
+ * цели врага далеко стоящий, — не очередь, а препятствие на пути (клин).
+ */
+function allyAtGoal(e: EntityState, other: EntityState): boolean {
+  const ai = e.ai;
+  const reach = e.enemy === null || e.enemy.melee === null ? 0 : e.enemy.melee.rangeCells;
+  return ai !== null && ai.goalSet && distance(other.x, other.y, ai.goalX, ai.goalY) <= reach;
+}
+
+/**
  * Обойти союзника по дуге (местный обход). Союзник не взаимно запер врага — он
  * просто стоит между врагом и точкой (aimX, aimY), куда враг идёт сейчас:
  * стреляющий из горловины, бьющая в упор кукла, лежащая кукла на открытом месте.
@@ -773,29 +802,63 @@ function hasPriority(e: EntityState, other: EntityState): boolean {
  * дуге, глядя на цель. Пройдена точка касания — прямой шаг к цели свободен,
  * обход кончается сам. Сторона — где враг стоит; если там стена — другая.
  *
+ * КЛИН (SUMWOLF-106) — `pressed`: союзник сам запер последний шаг врага,
+ * идущего к цели, а дуги не выходит, хотя телу пройти можно:
+ *  - точка касания на стороне врага — в стене: союзник прижал его к стене, и
+ *    между их телами остаётся зазор, в который телу поместиться можно, а
+ *    промежуточной точке (она на целый радиус дальше точки касания) — нет.
+ *    Шаг к точке другой стороны идёт сквозь союзника и врага не сдвигает.
+ *  - цель шага — вплотную к союзнику (промежуточная клетка пути у него под
+ *    телом): касания нет, дуги нет. Очередью это будет, только если союзник
+ *    уже у цели врага (allyAtGoal) — тогда враг ждёт, как и раньше.
+ * Тогда не обход, а шаг БОКОМ (stepAside) — вдоль стены, в ту же сторону, как
+ * бок о стену в advance: враг смещается вдоль тела союзника, и прямой шаг к
+ * цели освобождается — обход кончается сам. Боком некуда (зазора для тела
+ * нет) — шаг не получается, и враг ждёт, как и раньше: очередь в проход
+ * шириной в клетку не меняется. Без клина (`pressed` false — обход без упора
+ * или враг без цели) — как было.
+ *
+ * До правила кукла волны, вставшая за Кукловодом у угла стены в нише логова,
+ * видела оперативника в 3 кл и стояла кадром простоя 90 с (спека баланса §10.5).
+ *
  * true — враг сдвинулся; false — с обеих сторон стена или другие тела: стоит.
  */
-function stepAroundBody(e: EntityState, ctx: AiContext, other: EntityState, aimX: number, aimY: number): boolean {
+function stepAroundBody(
+  e: EntityState,
+  ctx: AiContext,
+  other: EntityState,
+  aimX: number,
+  aimY: number,
+  pressed: boolean,
+): boolean {
   const contact = e.radius + other.radius;
   const gx = aimX - other.x;
   const gy = aimY - other.y;
   const toAim = Math.sqrt(gx * gx + gy * gy);
-  // Цель вплотную к союзнику (или в нём): обходить некуда — там и стоит враг.
-  if (toAim <= contact) return false;
-  const half = Math.acos(Math.min(1, contact / toAim));
-  const base = Math.atan2(gy, gx);
-  // Сторона врага относительно оси «союзник → цель»: знак векторного произведения.
-  const cross = gx * (e.y - other.y) - gy * (e.x - other.x);
-  const first = cross >= 0 ? 1 : -1;
-  const reach = contact + e.radius;
   const step = stepLength(e, ctx);
   if (step <= 0) return false;
+  // Сторона врага относительно оси «союзник → цель шага»: знак векторного
+  // произведения; +1 — слева от направления на цель, −1 — справа.
+  const cross = gx * (e.y - other.y) - gy * (e.x - other.x);
+  const first = cross >= 0 ? 1 : -1;
+  if (toAim <= contact) {
+    // Цель шага — вплотную к союзнику (или в нём): касания нет, дуги нет.
+    if (!pressed || allyAtGoal(e, other)) return false;
+    return stepAside(e, ctx, aimX, aimY, first, step) || stepAside(e, ctx, aimX, aimY, -first, step);
+  }
+  const half = Math.acos(Math.min(1, contact / toAim));
+  const base = Math.atan2(gy, gx);
+  const reach = contact + e.radius;
   for (let i = 0; i < 2; i++) {
     const side = i === 0 ? first : -first;
     const wx = other.x + Math.cos(base + side * half) * reach;
     const wy = other.y + Math.sin(base + side * half) * reach;
-    // Та сторона — стена (точка недостижима для тела): пробуем другую.
-    if (!isFree(ctx.map, wx, wy, e.radius, [], null, ctx.blockers)) continue;
+    if (!isFree(ctx.map, wx, wy, e.radius, [], null, ctx.blockers)) {
+      // Та сторона — стена. Заперший шаг союзник — клин: шаг боком в ту же
+      // сторону; не вышло (зазора для тела нет) — пробуем другую, как раньше.
+      if (pressed && stepAside(e, ctx, aimX, aimY, side, step)) return true;
+      continue;
+    }
     const len = Math.sqrt((wx - e.x) * (wx - e.x) + (wy - e.y) * (wy - e.y));
     if (len === 0) continue;
     if (tryStep(e, ctx, (wx - e.x) / len, (wy - e.y) / len, e.x, e.y, step) !== null) return true;
@@ -803,10 +866,21 @@ function stepAroundBody(e: EntityState, ctx: AiContext, other: EntityState, aimX
   return false;
 }
 
-/** Шаг дуги вокруг союзника, глядя на цель: враг обходит боком, не поворачиваясь к союзнику. */
-function arcAround(e: EntityState, ctx: AiContext, other: EntityState, aimX: number, aimY: number): boolean {
+/**
+ * Шаг дуги вокруг союзника, глядя на цель: враг обходит боком, не поворачиваясь
+ * к союзнику. `pressed` — союзник сам запер шаг врага, идущего к цели
+ * (onBodyBlock): в клине разрешён боковой шаг (stepAroundBody).
+ */
+function arcAround(
+  e: EntityState,
+  ctx: AiContext,
+  other: EntityState,
+  aimX: number,
+  aimY: number,
+  pressed: boolean = false,
+): boolean {
   const facing = e.angle;
-  const stepped = stepAroundBody(e, ctx, other, aimX, aimY);
+  const stepped = stepAroundBody(e, ctx, other, aimX, aimY, pressed);
   e.angle = facing;
   return stepped;
 }
@@ -825,7 +899,8 @@ function arcAround(e: EntityState, ctx: AiContext, other: EntityState, aimX: num
  *    прижат стеной и не может скользнуть вплотную. УСТУПИТЬ — шаг прочь от
  *    него, глядя на цель, и постоять YIELD_TICKS. Двое в «карманах» по бокам
  *    проёма иначе кружат друг вокруг друга: каждому нужна одна ось.
- *  - Прочий СОЮЗНИК на пути: обойти по дуге (stepAroundBody), глядя на цель.
+ *  - Прочий СОЮЗНИК на пути: обойти по дуге (stepAroundBody), глядя на цель;
+ *    дуги не выходит, а телу пройти можно, — шагом боком вдоль стены (клин).
  *  - ОПЕРАТИВНИК, обхода нет (стены, другие тела): ЖДАТЬ (кадр простоя).
  *    В очереди за идущим союзником отступать некуда: шаги назад-вперёд были бы
  *    той же дрожью.
@@ -868,9 +943,12 @@ function onBodyBlock(e: EntityState, ai: AiState, ctx: AiContext, aimX: number, 
       around = other;
     }
   }
-  // Обходят ближайшего запиравшего, глядя на цель.
+  // Обходят ближайшего запиравшего, глядя на цель. Идущего к цели союзник
+  // запер сам — в клине разрешён шаг боком вдоль стены (stepAroundBody,
+  // SUMWOLF-106); блуждающему без цели (патруль) клин не нужен — упёршись, он
+  // и так передумывает через паузу.
   if (around === null) return false;
-  return arcAround(e, ctx, around, aimX, aimY);
+  return arcAround(e, ctx, around, aimX, aimY, ai.goalSet);
 }
 
 /**
