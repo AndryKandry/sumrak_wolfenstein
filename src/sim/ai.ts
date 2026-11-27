@@ -68,8 +68,29 @@
  * нет: снаряд в союзника не попадает — враг просто не стреляет.
  *
  * ПУТЬ. Прямая проходима для тела — враг идёт напрямую; иначе шагает по полю
- * пути (path.ts). Тела союзников поле не учитывает — их обходит скольжение и
- * шаг вбок (advance).
+ * пути (path.ts).
+ *
+ * ТЕЛА СОЮЗНИКОВ (SUMWOLF-47). С 0,3 у тел врага ([К] В-16) в проём проходит
+ * один, и толпа у цели запирала саму себя: не занявшие дистанцию топтались на
+ * месте с кадром ходьбы (боковые шажки advance), преследователи вставали за
+ * лежащей куклой в проходе шириной в клетку. Шаг, запертый телом (не стеной),
+ * решает onBodyBlock:
+ *  - ОБХОД. Враг идёт в обход союзников — клетками (второе поле пути с
+ *    помеченными занятыми клетками, AiContext.nextStepAroundAllies) или по дуге
+ *    вокруг союзника в своей клетке (stepAroundBody), глядя на цель.
+ *  - УСТУПКА. Союзник с правом первого хода (ближе к своей цели; при равенстве
+ *    — меньший id) запер врага взаимно или прижат стеной вплотную к нему —
+ *    враг отступает на шаг прочь и стоит выдержку: двое в «карманах» по бокам
+ *    проёма иначе не расходятся, каждому нужна одна ось.
+ *  - ОЖИДАНИЕ. Обхода нет (проход в клетку, стены) — враг ЖДЁТ кадром простоя:
+ *    в очереди за идущим союзником отступать некуда.
+ *  - ЛЕЖАЩАЯ КУКЛА. Идущий к цели союзник, подпирающий куклу в ожидании
+ *    суммарно PUPPET_NUDGE_TICKS тиков, поднимает её (AiContext.nudgePuppet,
+ *    boss.ts) — той идти к цели первой и освободить проход.
+ * Оперативник телом не уступает никому: в него упёршийся ждёт.
+ *
+ * ПУТИ НЕТ (STEP_NONE): враг идёт напрямую, пока не упрётся в стену — и стоит:
+ * скольжение вбок превращало это в дрожь на углу (цель поводка в стене).
  *
  * ПОРЯДОК ВНУТРИ ТИКА фиксирован: боль → отложенная тревога → восприятие →
  * смена состояния → фазы атаки → новый замах (начав, враг стоит) → шаг →
@@ -77,7 +98,7 @@
  */
 import type { MapSnapshot } from './types';
 import type { Body } from './collision';
-import { isWalkableLine, slide } from './collision';
+import { BODY_RADIUS, isFree, isWalkableLine, slide } from './collision';
 import type { Rng } from './rng';
 import type { CellBlocks } from './world';
 import { circleAlongRay, lineClear, rayHitCell, rayHitsCircle } from './rays';
@@ -95,6 +116,25 @@ const FULL_FOV_DEG = 360;
 
 const TWO_PI = Math.PI * 2;
 const HALF_PI = Math.PI / 2;
+
+/**
+ * Сколько тиков суммарно союзник, идущий к цели, упирается в лежащую куклу, прежде
+ * чем поднимет её (SUMWOLF-47): 1,5 с. НЕ [К]: в data/stats.ts поля нет;
+ * значение — из ревью вехи («~90»), ждёт game-designer
+ * (PUPPETEER.wakeByNudgeTicks).
+ *
+ * Канон — ст. 1700: куклы лежат и ожидают приказов, но опасны; глоссарий
+ * «Кукла»: боеспособна и без активных приказов. Подъём одной куклы — не приказ
+ * волны: её соседки по волне лежат дальше.
+ */
+export const PUPPET_NUDGE_TICKS = 90;
+
+/**
+ * Сколько тиков стоит враг, уступивший дорогу союзнику (onBodyBlock): 0,2 с.
+ * Порог представления, не баланс [К]: без выдержки уступивший возвращался бы
+ * в тот же тик и пара дрожала «шаг назад — шаг вперёд».
+ */
+const YIELD_TICKS = 12;
 
 export type AiMode = 'patrol' | 'chase' | 'search';
 
@@ -165,6 +205,38 @@ export interface AiState {
   painUntilTick: number;
   /** Смещение солдата вбок; null — не смещается. */
   strafe: StrafeState | null;
+  /**
+   * Цель шага на этом тике — куда враг идёт: известная позиция, цель поводка
+   * Кукловода. Имеет смысл при goalSet: false — цели нет (патруль, ожидание),
+   * и по праву первого хода (hasPriority) такой враг уступает всякому идущему.
+   */
+  goalX: number;
+  goalY: number;
+  goalSet: boolean;
+  /**
+   * Тик, в который шаг последним упирался в ТЕЛО (не в стену), и кто его запер:
+   * id союзников по возрастанию (пусто — запер один оперативник). Читает
+   * взаимоуступ (onBodyBlock) у соседа — по этому или прошлому тику. -1 /
+   * пусто — последним шагом тела не запирали.
+   */
+  blockedTick: number;
+  readonly blockedBy: number[];
+  /**
+   * Тик, в который шаг последним запирала СТЕНА (не тело). Читает взаимоуступ:
+   * союзник, прижатый стеной вплотную к врагу, не пройдёт, пока враг не отойдёт.
+   * -1 — последним шагом стены на пути не было.
+   */
+  wallTick: number;
+  /** До этого тика враг, уступивший дорогу союзнику, стоит и не идёт к цели (onBodyBlock). */
+  yieldUntilTick: number;
+  /** Сколько тиков суммарно шаг упирался в лежащую куклу: PUPPET_NUDGE_TICKS — кукла поднята, счёт обнулён. */
+  pushTicks: number;
+  /**
+   * Враг в обходе союзников (approach). Держится, пока впереди по прямой есть
+   * союзник (с запасом радиуса) либо поле обхода не совпало с путём. true —
+   * прямой шаг к цели не пробуется: враг идёт полем обхода или дугой.
+   */
+  detour: boolean;
 }
 
 /** Новое состояние: не насторожен, патруль решает с первого тика. */
@@ -185,6 +257,15 @@ export function createAiState(): AiState {
     attack: null,
     painUntilTick: 0,
     strafe: null,
+    goalX: 0,
+    goalY: 0,
+    goalSet: false,
+    blockedTick: -1,
+    blockedBy: [],
+    wallTick: -1,
+    yieldUntilTick: -1,
+    pushTicks: 0,
+    detour: false,
   };
 }
 
@@ -227,6 +308,23 @@ export interface AiContext {
   lineOfSightToPlayer(x: number, y: number): boolean;
   /** Направление шага из клетки (cx, cy) к клетке цели (tx, ty): 0..3 из path.ts; STEP_NONE — пути нет. */
   nextStep(cx: number, cy: number, tx: number, ty: number): number;
+  /**
+   * Занята ли клетка (cx, cy) телом живого врага на этом тике (SUMWOLF-47).
+   * Карта занятия одна на тик для всех врагов — собирается до их шага (sim.ts).
+   */
+  cellOccupied(cx: number, cy: number): boolean;
+  /**
+   * Направление шага из клетки (cx, cy) к клетке цели (tx, ty) В ОБХОД занятых
+   * союзниками клеток: 0..3; STEP_NONE — обхода нет (проход один, и в нём
+   * стоит союзник) либо пути нет вовсе. Тогда враг ждёт за союзником.
+   */
+  nextStepAroundAllies(cx: number, cy: number, tx: number, ty: number): number;
+  /**
+   * Союзник подпирал лежащую куклу суммарно PUPPET_NUDGE_TICKS тиков — поднять её
+   * (boss.ts): вне очереди волн и потолка активных кукол. Кукла пойдёт к
+   * (knownX, knownY) — цели подпиравшего. Зовёт ai.ts (onBodyBlock).
+   */
+  nudgePuppet(puppet: EntityState, knownX: number, knownY: number): void;
   /**
    * Атака врага достала оперативника — урон (combat.ts). (fromX, fromY) —
    * центр атакующего на тике удара: событие playerHit несёт точку мира,
@@ -448,6 +546,12 @@ function fireTurn(e: EntityState, ctx: AiContext): boolean {
 }
 
 /**
+ * Запас «вплотную» для взаимоуступа: тела в контакте (сумма радиусов) и чуть
+ * ближе. Порог представления, не баланс [К].
+ */
+const YIELD_CONTACT_EPS = 0.05;
+
+/**
  * Доля шага, ниже которой сдвиг считается «упёрся», а не «идёт»: прижимаясь к
  * союзнику, враг ползёт вдоль него на доли процента шага. [game]-эвристика
  * представления, не баланс [К].
@@ -456,6 +560,18 @@ const WALK_MIN_FRACTION = 0.25;
 
 /** Итог шага тела: идёт, скользит вдоль препятствия по одной оси или упёрся. */
 type StepResult = 'moved' | 'slidX' | 'slidY' | 'blocked';
+
+/**
+ * Тот же итог шага, но «упёрся» разделён по тому, КТО запер: 'body' — тело
+ * (союзник, лежащая кукла, оперативник), 'blocked' — стена. Телу — правило
+ * союзников (settle), стене — скольжение вдоль неё.
+ */
+type Advance = StepResult | 'body';
+
+/** Сдвинулся ли враг (кадр ходьбы) по итогу шага. */
+function isWalking(result: Advance): boolean {
+  return result === 'moved' || result === 'slidX' || result === 'slidY';
+}
 
 /** Сдвиг по результату slide(): ось, по которой тело реально пошло. */
 function classify(e: EntityState, x0: number, y0: number): StepResult {
@@ -487,25 +603,119 @@ function stepLength(e: EntityState, ctx: AiContext): number {
   return pct === 100 ? e.speed * TICK_SEC : ((e.speed * pct) / 100) * TICK_SEC;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Тела союзников: кто запер шаг, правило ожидания и обхода (SUMWOLF-47)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Кто запер последний шаг тела — общий буфер без аллокаций. Заполняет
+ * findBlockingBodies в тот же тик и тому же врагу, чей шаг вернул 'body';
+ * читают noteStep (копирует id в состояние ИИ) и onBodyBlock. Между записью и
+ * чтением другого шага нет — буфер всегда принадлежит обрабатываемому шагу.
+ */
+const blocking: EntityState[] = [];
+let blockingDormant: EntityState | null = null;
+
+/** Задевает ли точка (qx, qy) круг тела радиуса rb с центром (bx, by)? */
+function touchesBody(qx: number, qy: number, bx: number, by: number, rb: number): boolean {
+  const dx = qx - bx;
+  const dy = qy - by;
+  return dx * dx + dy * dy < rb * rb;
+}
+
+/**
+ * Тела, запиравшие шаг на (dx, dy): проверяются все три точки, которые мог
+ * попробовать slide() — только по x, только по y и обе сразу. Результат — в
+ * общем буфере: союзники по возрастанию id, первая лежащая кукла среди них,
+ * блокировал ли оперативник. false — тел на пути нет: шаг заперла стена.
+ */
+function findBlockingBodies(e: EntityState, ctx: AiContext, x0: number, y0: number, dx: number, dy: number): boolean {
+  blocking.length = 0;
+  blockingDormant = null;
+  const playerR = e.radius + BODY_RADIUS;
+  const player =
+    touchesBody(x0 + dx, y0, ctx.playerX, ctx.playerY, playerR) ||
+    touchesBody(x0, y0 + dy, ctx.playerX, ctx.playerY, playerR) ||
+    touchesBody(x0 + dx, y0 + dy, ctx.playerX, ctx.playerY, playerR);
+  for (const other of ctx.enemies) {
+    if (other === e) continue;
+    const rr = e.radius + other.radius;
+    if (
+      !touchesBody(x0 + dx, y0, other.x, other.y, rr) &&
+      !touchesBody(x0, y0 + dy, other.x, other.y, rr) &&
+      !touchesBody(x0 + dx, y0 + dy, other.x, other.y, rr)
+    ) {
+      continue;
+    }
+    blocking.push(other);
+    if (blockingDormant === null && other.puppetState === 'dormant') blockingDormant = other;
+  }
+  return player || blocking.length > 0;
+}
+
+/**
+ * Ближайший СОЮЗНИК впереди — в полосе шага к цели (ширина — сумма радиусов
+ * тел) и не дальше `reach` от границы своего тела; null — впереди союзников
+ * нет. Оперативник не считается: его тело не обходят, в него упёршийся ждёт.
+ */
+function allyAhead(e: EntityState, ctx: AiContext, dirX: number, dirY: number, reach: number): EntityState | null {
+  let best: EntityState | null = null;
+  let bestGap = reach;
+  for (const other of ctx.enemies) {
+    if (other === e) continue;
+    const dx = other.x - e.x;
+    const dy = other.y - e.y;
+    const along = dx * dirX + dy * dirY;
+    const rr = e.radius + other.radius;
+    const side2 = dx * dx + dy * dy - along * along;
+    // Позади врага или вне полосы тела.
+    if (along <= 0 || side2 > rr * rr) continue;
+    const gap = along - Math.sqrt(rr * rr - side2);
+    if (gap < bestGap) {
+      bestGap = gap;
+      best = other;
+    }
+  }
+  return best;
+}
+
+/** Запомнить итог шага: кем он заперт — телом, стеной — или не заперт. */
+function noteStep(ai: AiState, ctx: AiContext, result: Advance): void {
+  ai.blockedTick = -1;
+  ai.wallTick = -1;
+  if (result === 'blocked') {
+    ai.wallTick = ctx.tick;
+    return;
+  }
+  if (result !== 'body') return;
+  ai.blockedTick = ctx.tick;
+  ai.blockedBy.length = 0;
+  for (const other of blocking) ai.blockedBy.push(other.id);
+}
+
 /**
  * Шаг тела в направлении (единичный вектор dirX, dirY). Упёршемуся скольжение
  * всё равно двигает вдоль препятствия на доли шага — такая поза не ходьба, а
  * стояние: сдвиг меньше четверти шага ВОЗВРАЩАЕТСЯ. Поэтому «walk ⇔ сдвинулся»
  * выполняется точно.
  *
- * Упёршись, тело не застывает, а соскользняет ВДОЛЬ препятствия: шаг боком
- * (сначала слева от направления, потом справа) — так оно огибает простенок,
- * угол и союзника. Без этого идущий напрямую мог навсегда застыть у угла стены:
- * шаг по одной оси заблокирован, по другой — крупицы. В теснине, где боком
- * тоже стена, тело остаётся на месте.
+ * Упёршись В СТЕНУ, тело не застывает, а соскользняет ВДОЛЬ неё: шаг боком
+ * (сначала слева от направления, потом справа) — так оно огибает простенок и
+ * угол. Без этого идущий напрямую мог навсегда застыть у угла стены: шаг по
+ * одной оси заблокирован, по другой — крупицы. В теснине, где боком тоже стена,
+ * тело остаётся на месте.
+ *
+ * Упёршись В ТЕЛО, боком не шагает: те шажки только топтались на месте в толпе
+ * у цели. Шаг возвращает 'body' — что дальше, решает правило тел (settle).
  */
-function advance(e: EntityState, ctx: AiContext, dirX: number, dirY: number): StepResult {
+function advance(e: EntityState, ctx: AiContext, dirX: number, dirY: number): Advance {
   const step = stepLength(e, ctx);
   if (step <= 0) return 'blocked';
   const x0 = e.x;
   const y0 = e.y;
   const head = tryStep(e, ctx, dirX, dirY, x0, y0, step);
   if (head !== null) return head;
+  if (findBlockingBodies(e, ctx, x0, y0, dirX * step, dirY * step)) return 'body';
   // Боком: поворот направления на +90° (влево), затем на −90° (вправо).
   for (let side = 1; side >= -1; side -= 2) {
     const along = tryStep(e, ctx, -dirY * side, dirX * side, x0, y0, step);
@@ -517,12 +727,194 @@ function advance(e: EntityState, ctx: AiContext, dirX: number, dirY: number): St
   return 'blocked';
 }
 
-/** Шаг врага в направлении (dx, dy); true — идёт. Смотрит туда же и упёршийся. */
-function stepToward(e: EntityState, ctx: AiContext, dx: number, dy: number): boolean {
+/**
+ * Шаг врага в направлении (dx, dy); смотрит туда же и упёршийся. Со скольжением
+ * вдоль стены (slide) или без него: без — когда пути нет и враг идёт напрямую,
+ * пока не упрётся (скольжение вбок превращало это в дрожь на углу).
+ */
+function stepDir(e: EntityState, ai: AiState, ctx: AiContext, dx: number, dy: number, slide: boolean): Advance {
   const len = Math.sqrt(dx * dx + dy * dy);
-  if (len === 0) return false;
+  if (len === 0) return 'blocked';
+  const dirX = dx / len;
+  const dirY = dy / len;
   e.angle = Math.atan2(dy, dx);
-  return advance(e, ctx, dx / len, dy / len) !== 'blocked';
+  let result: Advance;
+  if (slide) {
+    result = advance(e, ctx, dirX, dirY);
+  } else {
+    const step = stepLength(e, ctx);
+    const head = step <= 0 ? null : tryStep(e, ctx, dirX, dirY, e.x, e.y, step);
+    result = head !== null ? head : findBlockingBodies(e, ctx, e.x, e.y, dirX * step, dirY * step) ? 'body' : 'blocked';
+  }
+  noteStep(ai, ctx, result);
+  return result;
+}
+
+/**
+ * Завершить шаг к точке (aimX, aimY): упёрся в тело — правило тел; иначе идёт
+ * или стоит.
+ */
+function settle(e: EntityState, ai: AiState, ctx: AiContext, result: Advance, aimX: number, aimY: number): boolean {
+  return result === 'body' ? onBodyBlock(e, ai, ctx, aimX, aimY) : result !== 'blocked';
+}
+
+/** Дистанция врага до своей цели шага; без цели (патруль, ожидание) — бесконечность. */
+function goalDistance(e: EntityState): number {
+  const ai = e.ai;
+  if (ai === null || !ai.goalSet) return Infinity;
+  return distance(e.x, e.y, ai.goalX, ai.goalY);
+}
+
+/** Право первого хода: у того, чья цель ближе; при равенстве — у меньшего id. */
+function hasPriority(e: EntityState, other: EntityState): boolean {
+  const mine = goalDistance(e);
+  const theirs = goalDistance(other);
+  return mine === theirs ? e.id < other.id : mine < theirs;
+}
+
+/**
+ * Обойти союзника по дуге (местный обход). Союзник не взаимно запер врага — он
+ * просто стоит между врагом и точкой (aimX, aimY), куда враг идёт сейчас:
+ * стреляющий из горловины, бьющая в упор кукла, лежащая кукла на открытом месте.
+ * Клеточного обхода мало: оба в одной клетке.
+ *
+ * Промежуточная точка — за точкой касания круга союзника (сумма радиусов тел):
+ * направление «союзник → цель», повёрнутое на угол касания в ту сторону, где
+ * уже стоит враг. Шаг к ней скользит по телу союзника (slide) — враг идёт по
+ * дуге, глядя на цель. Пройдена точка касания — прямой шаг к цели свободен,
+ * обход кончается сам. Сторона — где враг стоит; если там стена — другая.
+ *
+ * true — враг сдвинулся; false — с обеих сторон стена или другие тела: стоит.
+ */
+function stepAroundBody(e: EntityState, ctx: AiContext, other: EntityState, aimX: number, aimY: number): boolean {
+  const contact = e.radius + other.radius;
+  const gx = aimX - other.x;
+  const gy = aimY - other.y;
+  const toAim = Math.sqrt(gx * gx + gy * gy);
+  // Цель вплотную к союзнику (или в нём): обходить некуда — там и стоит враг.
+  if (toAim <= contact) return false;
+  const half = Math.acos(Math.min(1, contact / toAim));
+  const base = Math.atan2(gy, gx);
+  // Сторона врага относительно оси «союзник → цель»: знак векторного произведения.
+  const cross = gx * (e.y - other.y) - gy * (e.x - other.x);
+  const first = cross >= 0 ? 1 : -1;
+  const reach = contact + e.radius;
+  const step = stepLength(e, ctx);
+  if (step <= 0) return false;
+  for (let i = 0; i < 2; i++) {
+    const side = i === 0 ? first : -first;
+    const wx = other.x + Math.cos(base + side * half) * reach;
+    const wy = other.y + Math.sin(base + side * half) * reach;
+    // Та сторона — стена (точка недостижима для тела): пробуем другую.
+    if (!isFree(ctx.map, wx, wy, e.radius, [], null, ctx.blockers)) continue;
+    const len = Math.sqrt((wx - e.x) * (wx - e.x) + (wy - e.y) * (wy - e.y));
+    if (len === 0) continue;
+    if (tryStep(e, ctx, (wx - e.x) / len, (wy - e.y) / len, e.x, e.y, step) !== null) return true;
+  }
+  return false;
+}
+
+/** Шаг дуги вокруг союзника, глядя на цель: враг обходит боком, не поворачиваясь к союзнику. */
+function arcAround(e: EntityState, ctx: AiContext, other: EntityState, aimX: number, aimY: number): boolean {
+  const facing = e.angle;
+  const stepped = stepAroundBody(e, ctx, other, aimX, aimY);
+  e.angle = facing;
+  return stepped;
+}
+
+/**
+ * Шаг к точке (aimX, aimY) упёрся в ТЕЛО — «кто это» уже в общем буфере
+ * (noteStep того же шага). Вызывается только сразу после шага, вернувшего 'body'.
+ *
+ *  - ЛЕЖАЩАЯ КУКЛА на пути у идущего к цели: счётчик упора растёт; на
+ *    PUPPET_NUDGE_TICKS кукла поднята (boss.ts) — она идёт к цели первой и
+ *    освобождает проход. Счётчик суммарный: подталкивания рвутся, когда
+ *    прибывающие союзники расталкивают подпиравшего; без цели (патруль,
+ *    ожидание) и после подъёма счётчик обнуляется.
+ *  - СОЮЗНИК с правом первого хода, стоящий вплотную, которому враг мешает:
+ *    запер ВЗАИМНО (тот тоже упёрся в него — в этом или прошлом тике) либо
+ *    прижат стеной и не может скользнуть вплотную. УСТУПИТЬ — шаг прочь от
+ *    него, глядя на цель, и постоять YIELD_TICKS. Двое в «карманах» по бокам
+ *    проёма иначе кружат друг вокруг друга: каждому нужна одна ось.
+ *  - Прочий СОЮЗНИК на пути: обойти по дуге (stepAroundBody), глядя на цель.
+ *  - ОПЕРАТИВНИК, обхода нет (стены, другие тела): ЖДАТЬ (кадр простоя).
+ *    В очереди за идущим союзником отступать некуда: шаги назад-вперёд были бы
+ *    той же дрожью.
+ *
+ * true — враг сдвинулся (уступил дорогу или обошёл); false — стоит.
+ */
+function onBodyBlock(e: EntityState, ai: AiState, ctx: AiContext, aimX: number, aimY: number): boolean {
+  if (!ai.goalSet) {
+    ai.pushTicks = 0;
+  } else if (blockingDormant !== null) {
+    ai.pushTicks++;
+    if (ai.pushTicks >= PUPPET_NUDGE_TICKS) {
+      ctx.nudgePuppet(blockingDormant, ai.goalX, ai.goalY);
+      ai.pushTicks = 0;
+    }
+  }
+  let around: EntityState | null = null;
+  let aroundDist = Infinity;
+  for (const other of blocking) {
+    const d = distance(e.x, e.y, other.x, other.y);
+    // Лежащая кукла не ходит — уступить ей дорогу нельзя.
+    if (other.puppetState !== 'dormant' && !hasPriority(e, other) && d <= e.radius + other.radius + YIELD_CONTACT_EPS) {
+      const otherAi = other.ai;
+      const mutual = otherAi !== null && otherAi.blockedTick >= ctx.tick - 1 && otherAi.blockedBy.includes(e.id);
+      const pressedToWall = otherAi !== null && otherAi.wallTick >= ctx.tick - 1;
+      if (mutual || pressedToWall) {
+        ai.yieldUntilTick = ctx.tick + YIELD_TICKS;
+        const dx = e.x - other.x;
+        const dy = e.y - other.y;
+        const len = Math.sqrt(dx * dx + dy * dy);
+        if (len === 0) return false;
+        const facing = e.angle;
+        const back = advance(e, ctx, dx / len, dy / len);
+        e.angle = facing;
+        return isWalking(back);
+      }
+    }
+    if (d < aroundDist) {
+      aroundDist = d;
+      around = other;
+    }
+  }
+  // Обходят ближайшего запиравшего, глядя на цель.
+  if (around === null) return false;
+  return arcAround(e, ctx, around, aimX, aimY);
+}
+
+/**
+ * Шаг к цели по прямой заперт телом: идти в ОБХОД занятых клеток — вторым полем
+ * пути (path.ts). Обхода нет: `blocked` говорит, был ли прямой шаг уже
+ * заперт телом в этом тике (запись о блокировке тогда ещё в силе — правило тел
+ * применяется сразу); иначе враг в обходе и `ahead` — союзник впереди: дуга
+ * вокруг него; нет и его — прямой шаг со скольжением вдоль стены.
+ */
+function aroundBody(
+  e: EntityState,
+  ai: AiState,
+  ctx: AiContext,
+  tx: number,
+  ty: number,
+  blocked: boolean,
+  ahead: EntityState | null = null,
+): boolean {
+  const cx = Math.floor(e.x);
+  const cy = Math.floor(e.y);
+  const around = ctx.nextStepAroundAllies(cx, cy, Math.floor(tx), Math.floor(ty));
+  if (around !== STEP_NONE) {
+    const wx = cx + stepDx(around) + 0.5;
+    const wy = cy + stepDy(around) + 0.5;
+    return settle(e, ai, ctx, stepDir(e, ai, ctx, wx - e.x, wy - e.y, true), wx, wy);
+  }
+  if (blocked) return onBodyBlock(e, ai, ctx, tx, ty);
+  // В обходе (ahead — союзник впереди): дуга вокруг него, а не пробный прямой
+  // шаг — иначе шаг с дуги на прямую и обратно дёргал бы врага каждый тик.
+  // Лежащую куклу не обходят наугад: шаг к цели упрётся в неё — и счётчик
+  // упора (подъём толчком) продолжит идти (onBodyBlock).
+  if (ahead !== null && ahead.puppetState !== 'dormant') return arcAround(e, ctx, ahead, tx, ty);
+  return settle(e, ai, ctx, stepDir(e, ai, ctx, tx - e.x, ty - e.y, true), tx, ty);
 }
 
 /**
@@ -544,15 +936,32 @@ function faceTarget(e: EntityState, dx: number, dy: number): void {
 
 /**
  * Идти к цели (tx, ty): напрямую, если прямая проходима для тела, иначе по
- * полю пути — к центру следующей клетки. Пути нет — напрямую (скольжение
- * вдоль стены остаётся последним средством).
+ * полю пути — к центру следующей клетки.
+ *
+ * ТЕЛА СОЮЗНИКОВ (SUMWOLF-47). Шаг по прямой заперт телом — враг идёт в обход
+ * занятых клеток (aroundBody), а когда обхода нет — ждёт либо уступает
+ * (onBodyBlock). Обход двух видов: клетками (поле обхода) и по дуге вокруг
+ * союзника в своей клетке (stepAroundBody). В обходе враг держится, пока
+ * впереди (с запасом радиуса) есть союзник (ai.detour): выйди он из обхода на
+ * первом свободном шаге, следующий шаг тут же упёрлся бы снова, и враг шёл бы
+ * рывками «прямой — дуга», дёргая взгляд.
+ *
+ * По полю пути: следующая клетка (или ещё одна дальше — обход начинается до
+ * упора) занята союзником — шаг берётся из поля обхода; обхода нет — враг
+ * идёт, как вёл путь, и ждёт за союзником. В обходе враг держится, пока обход
+ * не совпадёт с путём: выйди он раньше, путь вёл бы его назад, в ту же
+ * занятую клетку.
+ *
+ * ПУТИ НЕТ: враг идёт напрямую, пока не упрётся в стену, — и стоит.
+ * Скольжение вбок здесь было последним средством, но превращало цель в стене
+ * (поводок Кукловода) в дрожь на углу.
  *
  * Вплотную к цели (ближе GAZE_FREEZE_CELLS) враг стоит: шаг мельче точности
  * позиции только раскачивал бы его вокруг цели, разворачивая взгляд то вперёд,
  * то назад, — а с ним и слепой сектор alertFovDeg. Иначе поиск у последней
  * известной позиции превращался бы в круговое сканирование.
  */
-function approach(e: EntityState, ctx: AiContext, tx: number, ty: number): boolean {
+function approach(e: EntityState, ai: AiState, ctx: AiContext, tx: number, ty: number): boolean {
   const toX = tx - e.x;
   const toY = ty - e.y;
   if (toX * toX + toY * toY < GAZE_FREEZE_CELLS * GAZE_FREEZE_CELLS) return false;
@@ -561,15 +970,42 @@ function approach(e: EntityState, ctx: AiContext, tx: number, ty: number): boole
     lineClear(ctx.map, ctx.blockers, e.x, e.y, tx, ty) &&
     isWalkableLine(ctx.map, e.x, e.y, tx, ty, e.radius, ctx.blockers)
   ) {
-    return stepToward(e, ctx, toX, toY);
+    const len = Math.sqrt(toX * toX + toY * toY);
+    const dirX = toX / len;
+    const dirY = toY / len;
+    // В обходе враг держится, пока впереди (с запасом радиуса) есть союзник.
+    const ahead = ai.detour ? allyAhead(e, ctx, dirX, dirY, stepLength(e, ctx) + e.radius) : null;
+    if (ai.detour && ahead === null) ai.detour = false;
+    if (!ai.detour) {
+      const head = stepDir(e, ai, ctx, toX, toY, true);
+      if (head !== 'body') return head !== 'blocked';
+      ai.detour = true;
+      return aroundBody(e, ai, ctx, tx, ty, true);
+    }
+    return aroundBody(e, ai, ctx, tx, ty, false, ahead);
   }
   const cx = Math.floor(e.x);
   const cy = Math.floor(e.y);
-  const dir = ctx.nextStep(cx, cy, Math.floor(tx), Math.floor(ty));
-  if (dir === STEP_NONE) return stepToward(e, ctx, tx - e.x, ty - e.y);
+  const cellX = Math.floor(tx);
+  const cellY = Math.floor(ty);
+  const dir = ctx.nextStep(cx, cy, cellX, cellY);
+  if (dir === STEP_NONE) return settle(e, ai, ctx, stepDir(e, ai, ctx, toX, toY, false), tx, ty);
   const nx = cx + stepDx(dir);
   const ny = cy + stepDy(dir);
-  return stepToward(e, ctx, nx + 0.5 - e.x, ny + 0.5 - e.y);
+  // Клетка пути занята союзником — эта или следующая (обход начинается до
+  // упора) — либо враг ещё в обходе: шаг берётся из поля обхода. Обход
+  // совпал с путём — союзники на маршруте кончились, обход снят.
+  const after = ctx.nextStep(nx, ny, cellX, cellY);
+  const around =
+    ai.detour ||
+    ctx.cellOccupied(nx, ny) ||
+    (after !== STEP_NONE && ctx.cellOccupied(nx + stepDx(after), ny + stepDy(after)))
+      ? ctx.nextStepAroundAllies(cx, cy, cellX, cellY)
+      : STEP_NONE;
+  if (around !== STEP_NONE) ai.detour = around !== dir;
+  const stepX = around === STEP_NONE ? nx : cx + stepDx(around);
+  const stepY = around === STEP_NONE ? ny : cy + stepDy(around);
+  return settle(e, ai, ctx, stepDir(e, ai, ctx, stepX + 0.5 - e.x, stepY + 0.5 - e.y, true), stepX + 0.5, stepY + 0.5);
 }
 
 /** Патруль-блуждание (заглушка поведения времён SUMWOLF-1, теперь — патруль). */
@@ -588,9 +1024,14 @@ function stepWander(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   }
   w.ticksLeft--;
   if (w.mode !== 'walk') return false;
-  const moved = advance(e, ctx, Math.cos(w.heading), Math.sin(w.heading));
-  if (moved === 'blocked') {
-    // Упёрся: стоит и через паузу передумывает.
+  // Блуждание поворачивает врага только шагом: стоя (в том числе с нулевой
+  // скоростью — так смотрят в спину подходящему), он смотрит, куда смотрел.
+  const facing = e.angle;
+  const moved = stepDir(e, ai, ctx, Math.cos(w.heading), Math.sin(w.heading), true);
+  if (!isWalking(moved)) {
+    e.angle = facing;
+    if (moved === 'body' && onBodyBlock(e, ai, ctx, e.x + Math.cos(w.heading), e.y + Math.sin(w.heading))) return true;
+    // Упёрся (в стену или в союзника): стоит и через паузу передумывает.
     w.mode = 'stand';
     w.ticksLeft = randInt(rng, ENEMY_PATROL.blockedTicksMin, ENEMY_PATROL.blockedTicksMax);
     return false;
@@ -612,7 +1053,7 @@ function stepWander(e: EntityState, ai: AiState, ctx: AiContext): boolean {
 function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, dx: number, dy: number): boolean {
   const strafe = ai.strafe;
   if (strafe !== null) {
-    const moved = stepToward(e, ctx, strafe.dirX, strafe.dirY);
+    const moved = settle(e, ai, ctx, stepDir(e, ai, ctx, strafe.dirX, strafe.dirY, true), ai.knownX, ai.knownY);
     faceTarget(e, dx, dy);
     if (!moved) {
       ai.strafe = null;
@@ -623,14 +1064,14 @@ function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, 
     }
     return moved;
   }
-  if (dist > SOLDIER.keepMaxCells) return approach(e, ctx, ai.knownX, ai.knownY);
+  if (dist > SOLDIER.keepMaxCells) return approach(e, ai, ctx, ai.knownX, ai.knownY);
   if (dist < SOLDIER.keepMinCells) {
     // Слишком близко: отойти прочь от известной позиции, если там проходимо;
     // иначе стоять и стрелять. Вплотную к позиции — некуда отступать и взгляд замирает.
     const len = Math.sqrt(dx * dx + dy * dy);
     if (len < GAZE_FREEZE_CELLS) return false;
     const moved = isWalkableLine(ctx.map, e.x, e.y, e.x - (dx / len) * 0.5, e.y - (dy / len) * 0.5, e.radius, ctx.blockers)
-      ? stepToward(e, ctx, -dx, -dy)
+      ? settle(e, ai, ctx, stepDir(e, ai, ctx, -dx, -dy, true), e.x - dx, e.y - dy)
       : false;
     faceTarget(e, dx, dy);
     return moved;
@@ -662,35 +1103,45 @@ function leashTarget(ai: AiState, ctx: AiContext): { x: number; y: number } {
 
 /**
  * Движение по состоянию; true — враг сдвинулся. Решает, куда идти: патруль,
- * к известной позиции (погоня или поиск) или на дистанцию солдата.
+ * к известной позиции (погоня или поиск) или на дистанцию солдата. Заодно
+ * назначает цель шага (ai.goalX/Y, goalSet) — по ней считается право первого
+ * хода между союзниками (hasPriority).
  */
 function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   if (ai.mode === 'patrol') {
     // Бродят только рейдеры и солдаты; активная кукла без цели и Кукловод в
     // ожидании стоят на месте.
+    ai.goalSet = false;
     if (e.kind !== 'raider' && e.kind !== 'soldier') return false;
     return stepWander(e, ai, ctx);
   }
-  if (!ai.knowsPlayer) return false;
   const balance = e.enemy;
-  if (balance === null) return false;
+  if (!ai.knowsPlayer || balance === null) {
+    ai.goalSet = false;
+    return false;
+  }
   // Цель шага и взгляда — ИЗВЕСТНАЯ позиция, не истинная: враг, который
   // оперативника не видит, не знает, где тот стоит сейчас (спека §6.5, п. 5).
   const dx = ai.knownX - e.x;
   const dy = ai.knownY - e.y;
+  ai.goalSet = true;
+  ai.goalX = ai.knownX;
+  ai.goalY = ai.knownY;
   if (e.kind === 'puppeteer') {
     // Поводок читается и в поиске: потеряв оперативника из виду, Кукловод
     // ищет у последней известной позиции — но не дальше поводка от поста.
     const target = leashTarget(ai, ctx);
-    if (ai.mode === 'search') return approach(e, ctx, target.x, target.y);
+    ai.goalX = target.x;
+    ai.goalY = target.y;
+    if (ai.mode === 'search') return approach(e, ai, ctx, target.x, target.y);
     // В дальности психического удара Кукловод стоит и бьёт; без нужной удару
     // видимости (укрытие при PUPPETEER.psychicNeedsLineOfSight) — надвигается.
     const ranged = balance.ranged;
     const reach = distance(e.x, e.y, ai.knownX, ai.knownY);
     if (ranged !== null && reach <= ranged.rangeCells && rangedSightClear(e, ctx)) return false;
-    return approach(e, ctx, target.x, target.y);
+    return approach(e, ai, ctx, target.x, target.y);
   }
-  if (ai.mode === 'search') return approach(e, ctx, ai.knownX, ai.knownY);
+  if (ai.mode === 'search') return approach(e, ai, ctx, ai.knownX, ai.knownY);
   const dist = distance(e.x, e.y, ai.knownX, ai.knownY);
   if (e.kind === 'soldier') return stepSoldier(e, ai, ctx, dist, dx, dy);
   const melee = balance.melee;
@@ -699,7 +1150,7 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
     faceTarget(e, dx, dy);
     return false;
   }
-  return approach(e, ctx, ai.knownX, ai.knownY);
+  return approach(e, ai, ctx, ai.knownX, ai.knownY);
 }
 
 /** Выстрел врага по оперативнику: луч с разбросом, модель спеки §3.3. */
@@ -895,6 +1346,7 @@ export function stepEnemy(e: EntityState, ctx: AiContext): void {
   tryStartAttack(e, ai, ctx);
   if (ai.attack !== null && ai.attack.phase === 'windup') return;
 
-  const moved = moveByMode(e, ai, ctx);
+  // Уступивший дорогу стоит выдержку: союзнику нужно время пройти.
+  const moved = tick < ai.yieldUntilTick ? false : moveByMode(e, ai, ctx);
   startAnim(e, moved ? 'walk' : 'idle', tick);
 }

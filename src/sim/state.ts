@@ -29,7 +29,7 @@ import { BODY_RADIUS, isFree } from './collision';
 import { makeRng, type Rng } from './rng';
 import { RaidDoors } from './doors';
 import { EventLog } from './events';
-import { PathFields } from './path';
+import { PathFields, type Occupancy } from './path';
 import { lineClear } from './rays';
 import {
   createEvacPoint,
@@ -47,6 +47,7 @@ import { TICK_HZ } from './tick';
 import type { AiContext } from './ai';
 import { raiseAlarm, damagePlayer, type PuppeteerDeathCause } from './combat';
 import {
+  nudgePuppet as puppetNudged,
   onEnemyDamaged as puppetOnDamaged,
   onEnemyKilled as puppetOnKilled,
   slaveShieldPct,
@@ -112,6 +113,18 @@ export interface SimState extends AiContext {
    * стрелков). ИИ список не хранит — новый массив на каждый вопрос.
    */
   readonly enemies: EntityState[];
+  /**
+   * Клетки, занятые телами живых врагов на этом тике (SUMWOLF-47): 1 — в клетке
+   * стоит тело. Индекс — как у MapSnapshot.cells. Собирается раз в тик до шага
+   * врагов (sim.ts, syncSolids): все враги тика видят одну карту занятия,
+   * каким бы id они ни шагали. Читает поле обхода (AiContext.nextStepAroundAllies).
+   */
+  readonly occupied: Occupancy;
+  /**
+   * Такт занятия: растёт на каждом обновлении occupied. По нему живут поля
+   * обхода (path.ts): сменился такт — поле обхода пересчитано.
+   */
+  occupancyPass: number;
   /** ЕДИНСТВЕННЫЙ источник случайности Рейда (ADR-0002). */
   readonly rng: Rng;
   /** Журнал событий sim → ui / audio / render. */
@@ -209,6 +222,8 @@ export function createSimState(seed: number, raid: RaidMapData = createRaidMap()
       for (const e of entities) if (isSolidBody(e)) list.push(e);
       return list;
     },
+    occupied: new Uint8Array(map.width * map.height),
+    occupancyPass: 0,
     rng,
     events: new EventLog(),
     evacPoint,
@@ -229,6 +244,13 @@ export function createSimState(seed: number, raid: RaidMapData = createRaidMap()
     // закрывает взгляд (fields.ts). Клетка под оперативником взгляд не закрывает.
     lineOfSightToPlayer: (x, y) => lineClear(map, doors, x, y, player.x, player.y) && !fieldBetween(state, x, y, player.x, player.y),
     nextStep: (cx, cy, tx, ty) => paths.nextStep(cx, cy, tx, ty),
+    cellOccupied: (cx, cy) =>
+      cx >= 0 && cy >= 0 && cx < map.width && cy < map.height && state.occupied[cy * map.width + cx] === 1,
+    nextStepAroundAllies: (cx, cy, tx, ty) => paths.nextStepAroundAllies(cx, cy, tx, ty, state.occupied, state.occupancyPass),
+    // Лежащую куклу будит союзник, подпёрший её (ai.ts): без приказа волны и вне потолка активных.
+    nudgePuppet: (puppet, knownX, knownY) => {
+      puppetNudged(state, puppet, knownX, knownY);
+    },
     hitPlayer: (damage, ignoresArmor, fromX, fromY, psychic) => {
       damagePlayer(state, damage, ignoresArmor, fromX, fromY, psychic);
     },
@@ -249,6 +271,21 @@ export function createSimState(seed: number, raid: RaidMapData = createRaidMap()
     },
   };
   return state;
+}
+
+/**
+ * Карта занятия клеток телами живых врагов (SUMWOLF-47): в occupied — 1 в клетке
+ * каждого твёрдого тела врага. Вызывается раз в тик вместе с твёрдыми телами
+ * (sim.ts, syncSolids) — до шага врагов, поэтому все враги тика, каким бы id
+ * они ни шагали, обходят одну и ту же карту (ADR-0002).
+ */
+export function syncOccupancy(s: SimState): void {
+  const width = s.map.width;
+  s.occupied.fill(0);
+  for (const e of s.entities) {
+    if (isSolidBody(e)) s.occupied[Math.floor(e.y) * width + Math.floor(e.x)] = 1;
+  }
+  s.occupancyPass++;
 }
 
 /**

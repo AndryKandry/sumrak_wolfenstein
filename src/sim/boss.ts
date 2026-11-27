@@ -37,6 +37,9 @@
  * кукла боеспособна и без приказов (PUPPETEER.riseWithoutOrders, ст. 1700) —
  * поднимается, когда оперативник подходит на PUPPETEER.puppetRiseRadiusCells,
  * и от попадания.
+ *
+ * ТОЛЧОК СОЮЗНИКА (SUMWOLF-47, nudgePuppet): идущий к цели союзник, подпёрший
+ * лежащую куклу, поднимает её одну — без приказа волны и вне потолка активных.
  */
 import type { EntityState } from './entities';
 import { alertByPain, createAiState, seesPlayerHimself } from './ai';
@@ -226,6 +229,28 @@ export function stepPuppets(s: SimState): void {
     if (activePuppetCount(s) >= PUPPETEER.maxActivePuppets) break;
     startPuppetRise(s, e, s.player.x, s.player.y);
   }
+}
+
+/**
+ * Лежащую куклу будит союзник, подпёрший её суммарно PUPPET_NUDGE_TICKS тиков
+ * (ai.ts, onBodyBlock; SUMWOLF-47): кукла в ожидании — тело, и в проходе
+ * шириной в клетку ([К] В-16) запирает его наглухо. Четверо преследователей
+ * стояли за ней 1380 тиков, видя оперативника в 4,5 кл.
+ *
+ * Подъём ОДНОЙ куклы — тот же телеграф, что у подъёма по близости (п. 4
+ * stepPuppets): без приказа волны (соседки лежат дальше — «Волна кукол» не
+ * агрится целиком) и без тревоги Кукловода (удара по кукле не было, В-5c —
+ * о другом). Вне потолка PUPPETEER.maxActivePuppets: потолок и держал куклу
+ * лежащей — все места были заняты теми, кто теперь заперт. Идёт кукла туда,
+ * куда шёл подпиравший (knownX, knownY), — и освобождает проход первой.
+ *
+ * После гибели Кукловода — только пока кукла боеспособна без приказов
+ * (PUPPETEER.riseWithoutOrders, ст. 1700), как подъём по близости и урону.
+ */
+export function nudgePuppet(s: SimState, puppet: EntityState, knownX: number, knownY: number): void {
+  if (!isLivePuppet(puppet) || puppet.puppetState !== 'dormant') return;
+  if (s.bossDead && !PUPPETEER.riseWithoutOrders) return;
+  startPuppetRise(s, puppet, knownX, knownY);
 }
 
 /**

@@ -46,7 +46,7 @@ import { stepPuppets } from './boss';
 import { applySpecial, stepAbilities } from './abilities';
 import { stepPlayer, useDoor } from './player';
 import { applyFire, applyScheme, applySelect, applySwitch, applyTrigger, stepWeapons } from './weapons';
-import { createSimState, snapshotOf, type SimState } from './state';
+import { createSimState, snapshotOf, syncOccupancy, type SimState } from './state';
 
 /** Частота тиков симуляции — из листового модуля tick.ts (A-7); здесь только переэкспорт. */
 export { TICK_HZ } from './tick';
@@ -138,7 +138,11 @@ function applyCommand(s: SimState, cmd: Command): void {
   }
 }
 
-/** Твёрдые тела тика: оперативник и живые враги. Предметы и убитые не мешают. */
+/**
+ * Твёрдые тела тика: оперативник и живые враги. Предметы и убитые не мешают.
+ * Вместе с ними — карта занятия клеток (state.ts, syncOccupancy): по ней враги
+ * обходят союзников полем пути (SUMWOLF-47).
+ */
 function syncSolids(s: SimState): void {
   const solids = s.solids;
   solids.length = 0;
@@ -146,6 +150,7 @@ function syncSolids(s: SimState): void {
   for (const e of s.entities) {
     if (isSolidBody(e)) solids.push(e);
   }
+  syncOccupancy(s);
 }
 
 export class Sim implements CommandSink {
