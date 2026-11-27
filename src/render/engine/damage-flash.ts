@@ -1,5 +1,5 @@
 /**
- * Колормап «Урон» (DESIGN.md §2.8, ADR-0004 п. 19): отклик на попадание по
+ * Кайма «Урона» (DESIGN.md §2.8, ADR-0004 п. 19): отклик на попадание по
  * оперативнику — багровая кайма от краёв 3D-вида, ступенями гаснет за несколько
  * тиков. Сторона, откуда пришёл удар, — не здесь: её показывает индикатор
  * направления урона (§4.9.6, оверлей HUD); кайма общая, по всем краям. Чистая
@@ -9,31 +9,34 @@
  * Что делает: полоса дизера от края вида — сплошная у внешней границы, реже к
  * центру (плотность спадает линейно). Затухание — ступенями: с каждой ступенью
  * доля зажжённых точек падает, после последней кайма гаснет. Без плавного
- * затухания и без альфы (DESIGN.md §2.4, §5).
+ * затухания и без альфы (DESIGN.md §2.4, §5). Кайма — не колормап: она
+ * перезаписывает точки кадра токенами, а не заменяет токены по светлоте.
  *
  * Правила, которые держит движок:
  *  - пишет только внутри вьюпорта 3D-вида (ADR-0005): статусбар — владение
- *    оверлея. Прямоугольники keepOut стиля неприкосновенны (центр вида с
- *    прицелом, §5.3). Кайма начинается на insetPx от края вида: кромку оставляют
- *    индикатору направления урона (§4.9.6) — он читается и под каймой;
- *  - рисуется до оверлея HUD (SUMWOLF-85, §2.8): блоки HUD — «Цель», подпись
- *    «Кукловод» с полосой, плашки сообщений — закрывают кайму собой, и кольцо
- *    остаётся целым. Списка блоков эффект не знает; постоянные прямоугольники
- *    в keepOut вместо этого рвали бы кольцо там, где блока в кадре нет;
+ *    оверлея. Неприкосновенны постоянные прямоугольники keepOut стиля (центр
+ *    вида с прицелом, §5.3) и блоки HUD, нарисованные в этом кадре, — их
+ *    передают в draw() (§2.8: «Цель», подпись «Кукловод» с полосой, плашки
+ *    сообщений; без них кольцо цело — постоянного «окна» под блок нет).
+ *    Кайма начинается на insetPx от края вида: кромку оставляют индикатору
+ *    направления урона (§4.9.6) — он читается и под каймой;
  *  - время — возраст события в тиках (snap.tick − event.tick): под паузой кадр
  *    замирает вместе с эффектом, у всех клиентов lockstep одинаков (ADR-0002);
  *  - материал — только токены стиля, доли — по матрице Байера 4×4 (§2.4 п. 2):
- *    смешения двух токенов «в третий» нет, новых цветов нет.
+ *    смешения двух токенов «в третий» нет, новых цветов нет;
+ *  - при reduced motion кайма не редеет: первой ступени весь срок жизни (§5.5).
  *
  * Без аллокаций в цикле (SUMWOLF-28): точки каймы с их порогом зажигания
  * собираются один раз при создании и сортируются по порогу; на кадре пишутся
- * только зажжённые на текущей ступени — по типизированным таблицам.
+ * только зажжённые на текущей ступени — по типизированным таблицам. Блоки HUD
+ * кадра копируются в тот же типизированный буфер (несколько прямоугольников);
+ * расти он может только вместе с числом блоков.
  */
 import type { FrameBuffer, Viewport } from './frame';
 import { bayer4, toPixel, type Rgb } from './pixel';
 import { checkFrameSize, checkRect } from './rect';
 
-/** Стиль колормапа «Урон»: канонические числа DESIGN.md §2.8 и токены материала. */
+/** Стиль каймы «Урона»: канонические числа DESIGN.md §2.8 и токены материала. */
 export interface DamageFlashStyle {
   /**
    * Материал каймы, 0xRRGGBB. Канон §2.8: семейство «Урон» — `g0`,
@@ -53,7 +56,11 @@ export interface DamageFlashStyle {
   readonly ticks: number;
   /** Число ступеней затухания, 1..ticks: 1 — без затухания, кайма гаснет сразу. */
   readonly steps: number;
-  /** Неприкосновенные прямоугольники кадра: кайма их не пишет (центр вида с прицелом). */
+  /**
+   * Постоянные неприкосновенные прямоугольники кадра: кайма их не пишет.
+   * Канон — центр вида с прицелом (§5.3). Блоки HUD сюда не входят: они есть
+   * лишь в кадре, где нарисованы, и передаются в draw() каждого кадра.
+   */
   readonly keepOut: readonly Viewport[];
 }
 
@@ -81,7 +88,7 @@ const OFFSET_UNIT = 131072;
 const BAYER_CELLS = 16;
 
 /** Имя эффекта в сообщениях об ошибках опций. */
-const EFFECT = 'Колормап «Урон»';
+const EFFECT = 'Кайма «Урона»';
 
 /** Проверенный стиль: числа, которым горячий цикл верит без повторных проверок. */
 interface ResolvedStyle {
@@ -173,8 +180,8 @@ function resolveStyle(style: DamageFlashStyle, width: number, height: number): R
 
 /**
  * Ключи точек каймы — (порог, смещение) одним числом, до сортировки. Точка —
- * пиксель вида вне неприкосновенных прямоугольников, в полосе от insetPx до
- * insetPx + bandPx от края вида, зажигающаяся хотя бы в первый тик.
+ * пиксель вида вне постоянных неприкосновенных прямоугольников, в полосе от
+ * insetPx до insetPx + bandPx от края вида, зажигающаяся хотя бы в первый тик.
  */
 function collectKeys(style: ResolvedStyle, frameWidth: number, viewport: Viewport): Int32Array {
   const left = viewport.x;
@@ -219,8 +226,18 @@ export class DamageFlash {
   private readonly offset: Int32Array;
   /** Пиксели тех же точек в int32-виде: непрозрачный пиксель — Smi (SUMWOLF-28). */
   private readonly pixel: Int32Array;
+  /** Столбец и строка тех же точек, px кадра: так кайма обходит блоки HUD этого кадра. */
+  private readonly column: Int32Array;
+  private readonly row: Int32Array;
   /** Число горящих точек по ступеням затухания: горят первые litAtStep[step]. */
   private readonly litAtStep: Int32Array;
+  /** Reduced motion (DESIGN.md §5.5): кайма первой ступени весь срок жизни, без редения. */
+  private reducedMotion = false;
+  /**
+   * Блоки HUD текущего кадра, четвёрками: левый, верхний, правый, нижний
+   * (включительно) — копия аргумента draw(). Растёт только вместе с числом блоков.
+   */
+  private blocks = new Int32Array(0);
 
   constructor(options: DamageFlashOptions) {
     const { width, height } = options;
@@ -235,11 +252,17 @@ export class DamageFlash {
     const count = keys.length;
     this.offset = new Int32Array(count);
     this.pixel = new Int32Array(count);
+    this.column = new Int32Array(count);
+    this.row = new Int32Array(count);
     const pixelByBayer = this.style?.pixelByBayer;
     for (let i = 0; i < count; i++) {
       const at = keys[i]! % OFFSET_UNIT;
+      const column = at % width;
+      const row = Math.floor(at / width);
       this.offset[i] = at;
-      this.pixel[i] = pixelByBayer?.[bayer4(at % width, Math.floor(at / width)) ?? 0] ?? 0;
+      this.pixel[i] = pixelByBayer?.[bayer4(column, row) ?? 0] ?? 0;
+      this.column[i] = column;
+      this.row[i] = row;
     }
     const steps = this.style?.steps ?? 0;
     this.litAtStep = new Int32Array(steps);
@@ -257,22 +280,73 @@ export class DamageFlash {
   }
 
   /**
-   * Наложить кайму на кадр — после 3D-вида, до оверлея HUD (SUMWOLF-85).
+   * Reduced motion (DESIGN.md §5.5): кайма не редеет — первой ступени весь
+   * срок жизни, затем гаснет целиком. Так она меняется только включением и
+   * выключением, и не мигает точками с темпом вражеской очереди.
+   */
+  setReducedMotion(reduced: boolean): void {
+    this.reducedMotion = reduced;
+  }
+
+  /**
+   * Наложить кайму на кадр — после оверлея, до вывода на canvas.
    *
    * @param frame кадр; меняется только внутри вьюпорта 3D-вида и вне keepOut
    * @param age возраст события playerHit в тиках; вне жизни эффекта — ничего
+   * @param hudBlocks блоки HUD, нарисованные в этом кадре (DESIGN.md §2.8), px
+   *        кадра: кайма их не пишет. Не заданы или пусто — блоков нет, кольцо
+   *        цело. Читаются только в этом вызове
    */
-  draw(frame: FrameBuffer, age: number): void {
+  draw(frame: FrameBuffer, age: number, hudBlocks?: readonly Viewport[]): void {
     if (age < 0 || age >= this.ticks) return;
     if (frame.width !== this.width || frame.height !== this.height) {
-      throw new Error(`Кадр ${frame.width}×${frame.height}, колормап «Урон» собран под ${this.width}×${this.height}`);
+      throw new Error(`Кадр ${frame.width}×${frame.height}, кайма «Урона» собрана под ${this.width}×${this.height}`);
     }
     const steps = this.style?.steps ?? 1;
-    const step = Math.min(steps - 1, Math.floor((age * steps) / this.ticks));
+    const step = this.reducedMotion ? 0 : Math.min(steps - 1, Math.floor((age * steps) / this.ticks));
     const buf = frame.pixels;
     const offsets = this.offset;
     const pixels = this.pixel;
     const end = this.litAtStep[step] ?? 0;
-    for (let i = 0; i < end; i++) buf[offsets[i] ?? 0] = pixels[i] ?? 0;
+    const count = hudBlocks?.length ?? 0;
+    if (count === 0) {
+      // Блоков в кадре нет — кольцо цело, точка за точкой по таблице.
+      for (let i = 0; i < end; i++) buf[offsets[i] ?? 0] = pixels[i] ?? 0;
+      return;
+    }
+    const blocks = this.blocks.length >= count * 4 ? this.blocks : (this.blocks = new Int32Array(count * 4));
+    // Полоса блоков по вертикали: точка выше или ниже неё свободна — одно сравнение вместо всех.
+    let top = 0;
+    let bottom = -1;
+    for (let b = 0; b < count; b++) {
+      const rect = hudBlocks![b]!;
+      const last = rect.y + rect.height - 1;
+      blocks[b * 4] = rect.x;
+      blocks[b * 4 + 1] = rect.y;
+      blocks[b * 4 + 2] = rect.x + rect.width - 1;
+      blocks[b * 4 + 3] = last;
+      if (b === 0 || rect.y < top) top = rect.y;
+      if (last > bottom) bottom = last;
+    }
+    const columns = this.column;
+    const rows = this.row;
+    const size = count * 4;
+    for (let i = 0; i < end; i++) {
+      const y = rows[i] ?? 0;
+      if (y < top || y > bottom) {
+        buf[offsets[i] ?? 0] = pixels[i] ?? 0;
+        continue;
+      }
+      const x = columns[i] ?? 0;
+      let blocked = false;
+      // Строка первой: блоки HUD невысокие, точка чужой строки отбрасывается одним сравнением.
+      for (let b = 0; b < size; b += 4) {
+        if (y >= (blocks[b + 1] ?? 0) && y <= (blocks[b + 3] ?? -1) && x >= (blocks[b] ?? 0) && x <= (blocks[b + 2] ?? -1)) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) buf[offsets[i] ?? 0] = pixels[i] ?? 0;
+    }
   }
 }

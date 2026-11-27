@@ -1,7 +1,17 @@
 /**
  * Оверлеи 3D-вида (SUMWOLF-8, DESIGN v1.3 §4.9.6): прицел, строка «Цель»,
  * полоса Кукловода, сообщения, направление урона. Всё — в пикселях кадра,
- * поверх 3D-вида (VIEW_3D), до колормапов и Деградации кадра.
+ * поверх 3D-вида (VIEW_3D), до эффектов кадра и Деградации.
+ *
+ * Блоки HUD (DESIGN.md §2.8 v1.4, SUMWOLF-85): «Цель», подпись «Кукловод»
+ * с полосой и плашки сообщений лежат в 3D-виде — там же, где кайма «Урона».
+ * Кайма идёт после оверлея и не пишет блоки, НАРИСОВАННЫЕ В ЭТОМ КАДРЕ: под
+ * дизером с темпом вражеской очереди не читаются первые буквы плашек и подпись.
+ * Поэтому каждая из этих функций отмечает нарисованное в приёмнике HudBlockSink
+ * (пул в замыкании оверлея, overlay.ts); оверлей отдаёт список сборщику кадра
+ * (HudBlocksSource, canvas-renderer.ts). Блок — прямоугольник своей полосы, у
+ * подписи без полосы — прямоугольник текста. Постоянного «окна» под блок нет:
+ * без плашек и подписи список короче — кольцо каймы целое.
  *
  * Эффекты — с возрастом в тиках (snap.tick − event.tick): направление урона
  * 120 мс (7 тиков) и двойное мигание цели после гибели Кукловода — по событиям
@@ -21,7 +31,7 @@
  * на кадр попадания — теперь работа пропорциональна полосе 12 px.
  */
 import { VIEW_3D } from '../../render/renderer';
-import type { FrameBuffer } from '../../render/engine/frame';
+import type { FrameBuffer, Viewport } from '../../render/engine/frame';
 import { toPixel, type Rgb } from '../../render/engine/pixel';
 import { P } from '../../render/palette';
 import type { SimEvent, Snapshot } from '../../sim/types';
@@ -33,6 +43,67 @@ import { hudOpts } from './options';
 export const MSG_TICKS = 96;
 /** Строк плашек на экране — не больше трёх (§4.9.6). */
 export const MSG_ROWS = 3;
+
+/**
+ * Приёмник блоков HUD, нарисованных в кадре (DESIGN.md §2.8): кайма «Урона» не
+ * пишет эти прямоугольники. Отмечает каждая функция, которая рисует блок.
+ */
+export interface HudBlockSink {
+  /** Прямоугольник блока, px кадра: левый край, верхний, ширина, высота. */
+  add(x: number, y: number, width: number, height: number): void;
+}
+
+/** Запись блока — изменяемая: пул оверлея перезаписывает её на каждом кадре. */
+interface BlockRecord {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Блоки HUD, нарисованные в текущем кадре: пул записей и список для сборщика
+ * кадра. Без аллокаций на кадр (SUMWOLF-84): записи и массив списка живут в
+ * замыкании оверлея всю игру, длина списка меняется, только когда число блоков
+ * иное, чем в прошлом кадре.
+ */
+export class HudBlocks implements HudBlockSink {
+  /** Записи по индексу блока — пул, не сокращается. */
+  private readonly pool: BlockRecord[] = [];
+  /** Список для сборщика кадра: те же записи, длиной в число блоков кадра. */
+  private readonly list: Viewport[] = [];
+  /** Число блоков текущего кадра. */
+  private size = 0;
+
+  /** Начать кадр: нарисованных блоков нет. */
+  begin(): void {
+    this.size = 0;
+  }
+
+  add(x: number, y: number, width: number, height: number): void {
+    const at = this.size;
+    let record: BlockRecord | undefined = this.pool[at];
+    if (record === undefined) {
+      record = { x: 0, y: 0, width: 0, height: 0 };
+      this.pool[at] = record;
+    }
+    record.x = x;
+    record.y = y;
+    record.width = width;
+    record.height = height;
+    this.list[at] = record;
+    this.size = at + 1;
+  }
+
+  /**
+   * Блоки текущего кадра. Читать сразу, до следующего begin(): оверлей
+   * перезапишет записи, хранить список нельзя.
+   */
+  get drawn(): readonly Viewport[] {
+    if (this.list.length !== this.size) this.list.length = this.size;
+    return this.list;
+  }
+}
 
 /** Готовая строка плашки: очередь их держит в замыкании оверлея (см. overlay.ts). */
 export interface MsgRow {
@@ -92,14 +163,22 @@ export function drawReticle(frame: FrameBuffer): void {
 /**
  * Строка «Цель» по центру сверху (§4.9.6). На этапе 'evacuate' текст signal;
  * сразу после гибели Кукловода мигает два раза (evacTick — тик события).
+ * Блок для keep-out каймы (§2.8) — прямоугольник полосы.
  */
-export function drawTargetLine(frame: FrameBuffer, ft: FrameText, snap: Snapshot, evacTick: number | undefined): void {
+export function drawTargetLine(
+  frame: FrameBuffer,
+  ft: FrameText,
+  snap: Snapshot,
+  evacTick: number | undefined,
+  blocks: HudBlockSink,
+): void {
   const evacuate = snap.stage === 'evacuate';
   const text = evacuate ? 'Цель: Точка эвакуации' : 'Цель: уничтожить Кукловода';
   const width = ft.measure(text);
   const x = VIEW_3D.x + Math.floor((VIEW_3D.width - width) / 2);
   const y = VIEW_3D.y + 4;
   fillRect(frame, P.G1, x - 3, y - 1, width + 6, 10);
+  blocks.add(x - 3, y - 1, width + 6, 10);
   let color: Rgb = P.G7;
   if (evacuate) {
     color = P.SIGNAL;
@@ -111,8 +190,13 @@ export function drawTargetLine(frame: FrameBuffer, ft: FrameText, snap: Snapshot
   ft.draw(frame, text, x, y, hudOpts(color));
 }
 
-/** Полоса Кукловода: под целью, когда он насторожен (§4.9.6). */
-export function drawPuppeteerBar(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
+/**
+ * Полоса Кукловода: под целью, когда он насторожен (§4.9.6). Блок для keep-out
+ * каймы (§2.8) — подпись «Кукловод» вместе с полосой, одним прямоугольником:
+ * у подписи нет подложки, и точки каймы между её глифами — тот же мигающий
+ * текст, что и затёртые первые буквы плашек.
+ */
+export function drawPuppeteerBar(frame: FrameBuffer, ft: FrameText, snap: Snapshot, blocks: HudBlockSink): void {
   let bossHp = -1;
   let bossMaxHp = -1;
   const entities = snap.entities;
@@ -135,11 +219,16 @@ export function drawPuppeteerBar(frame: FrameBuffer, ft: FrameText, snap: Snapsh
   // полоса y 26, сообщения y 36 — без наездов и прыжков.
   const labelY = VIEW_3D.y + 16;
   const barY = VIEW_3D.y + 26;
-  ft.draw(frame, 'Кукловод', x, labelY, hudOpts(P.G5));
-  fillRect(frame, P.G4, x - 1, barY - 1, width + 2, 8); // рамка g4
+  const labelWidth = ft.draw(frame, 'Кукловод', x, labelY, hudOpts(P.G5));
+  const barX = x - 1; // рамка g4 на 1 px шире полосы с каждой стороны
+  const barWidth = width + 2;
+  fillRect(frame, P.G4, barX, barY - 1, barWidth, 8); // рамка g4
   fillRect(frame, P.PELENA2, x, barY, width, 6); // трек pelena2
   const fill = Math.max(0, Math.min(width, Math.round((bossHp / bossMaxHp) * width)));
   if (fill > 0) fillRect(frame, P.PELENA4, x, barY, fill, 6); // заливка pelena4
+  const left = Math.min(x, barX);
+  const right = Math.max(x + labelWidth, barX + barWidth); // правый край, не включая
+  blocks.add(left, labelY, right - left, barY - 1 + 8 - labelY);
 }
 
 /**
@@ -152,11 +241,14 @@ export function drawPuppeteerBar(frame: FrameBuffer, ft: FrameText, snap: Snapsh
  * Очередь строк держит оверлей (overlay.ts): событие живёт в окне снапшота
  * 60 тиков, а плашка — 96, поэтому строки и тики рождения — в замыкании
  * оверлея (параллельные массивы); сюда очередь приходит живым массивом.
+ * Каждая плашка — блок для keep-out каймы (§2.8): прямоугольник своей полосы,
+ * своей длины — без плашек списка короче и кольцо каймы целое.
  */
 export function drawMessages(
   frame: FrameBuffer,
   ft: FrameText,
   rows: readonly MsgRow[],
+  blocks: HudBlockSink,
 ): void {
   // Возраст строк считает оверлей (очередь в его замыкании); здесь — последние
   // MSG_ROWS живых, отрисовка.
@@ -168,6 +260,7 @@ export function drawMessages(
     const width = (marker > 0 ? marker + 2 : 0) + textW + 4;
     const y = VIEW_3D.y + 36 + (i - start) * 10;
     fillRect(frame, P.G1, VIEW_3D.x + 4, y - 1, width, 10);
+    blocks.add(VIEW_3D.x + 4, y - 1, width, 10);
     let penX = VIEW_3D.x + 6;
     if (row.icon !== undefined) {
       const glyph = ft.icons.get(row.icon);

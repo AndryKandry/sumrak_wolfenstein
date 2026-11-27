@@ -20,16 +20,26 @@
  * (snap.tick − event.tick), мигание — фазой номера тика. Date.now() и
  * performance.now() здесь запрещены: под паузой HUD замирает вместе с сим.
  *
+ * БЛОКИ HUD (DESIGN.md §2.8, SUMWOLF-85): оверлей отчитывается сборщику кадра
+ * о блоках, нарисованных в этом кадре («Цель», подпись «Кукловод» с полосой,
+ * плашки сообщений), — их не пишет кайма «Урона», которая идёт после оверлея.
+ * Отчёт — необязательная способность оверлея HudBlocksSource
+ * (canvas-renderer.ts): контракт Renderer (renderer.ts) не меняется. Записи —
+ * пул в замыкании, без аллокаций на кадр; список — та же производная снапшота
+ * и очереди плашек, что и сам HUD.
+ *
  * Состав: статусбар (statusbar.ts: Таймер, Здоровье, ресурс класса, Патроны,
  * Пропуска, Оружие/Схемы, Портрет) + оверлеи 3D-вида (view.ts: прицел, «Цель»,
  * полоса Кукловода, сообщения, направление урона).
  */
 import type { FrameOverlay } from '../../render/renderer';
-import type { FrameText } from '../../render/canvas-renderer';
+import type { FrameText, HudBlocksSource } from '../../render/canvas-renderer';
+import type { Viewport } from '../../render/engine/frame';
 import { drawStatusBar } from './statusbar';
 import {
   EVAC_BLINK_TICKS,
   MSG_TICKS,
+  HudBlocks,
   type MsgRow,
   drawDamageDirection,
   drawMessages,
@@ -46,7 +56,7 @@ export const REGEN_BLINK_TICKS = 12;
  * Создать оверлей HUD. Один экземпляр на Рейд: курсор событий и фронт ресурса
  * живут в замыкании. Для нового Рейда создайте новый оверлей — курсор сбросится.
  */
-export function createHudOverlay(ft: FrameText): FrameOverlay {
+export function createHudOverlay(ft: FrameText): FrameOverlay & HudBlocksSource {
   let primeSeq = -1; // курсор событий; -1 — первый снапшот ещё не виден
   let prevResource = -1; // ресурс класса на прошлом кадре (-1 — нет данных)
   /** Тик последнего роста ресурса: сегмент добора мигает после фронта (§4.9.3). */
@@ -61,8 +71,14 @@ export function createHudOverlay(ft: FrameText): FrameOverlay {
   const messageBorn: number[] = [];
   /** Курсор очереди плашек: seq последнего поставленного в очередь события. */
   let messageCursor = -1;
+  /**
+   * Блоки HUD, нарисованные в текущем кадре (§2.8): пул записей в замыкании.
+   * Сборщик кадра забирает их после отрисовки (getHudBlocks) и передаёт кайме
+   * «Урона» — та обходит только нарисованное, без постоянных «окон».
+   */
+  const blocks = new HudBlocks();
 
-  return (frame, snap) => {
+  const draw: FrameOverlay = (frame, snap) => {
     const p = snap.player;
     const events = snap.events;
     let maxSeq = 0;
@@ -107,12 +123,17 @@ export function createHudOverlay(ft: FrameText): FrameOverlay {
       snap.tick - lastGrowTick <= REGEN_BLINK_TICKS;
     prevResource = p.resource;
 
+    // Блоки — только нарисованные в этом кадре: список начинается заново.
+    blocks.begin();
     drawStatusBar(frame, ft, snap, regen);
     drawReticle(frame);
-    drawTargetLine(frame, ft, snap, evacTick);
-    drawPuppeteerBar(frame, ft, snap);
-    drawMessages(frame, ft, messageRows); // живая очередь, без копии на кадр
+    drawTargetLine(frame, ft, snap, evacTick, blocks);
+    drawPuppeteerBar(frame, ft, snap, blocks);
+    drawMessages(frame, ft, messageRows, blocks); // живая очередь, без копии на кадр
     // Вспышка урона рисуется последней — поверх сообщений у кромки.
     drawDamageDirection(frame, snap.events, snap, primeSeq);
   };
+  return Object.assign(draw, {
+    getHudBlocks: (): readonly Viewport[] => blocks.drawn,
+  });
 }

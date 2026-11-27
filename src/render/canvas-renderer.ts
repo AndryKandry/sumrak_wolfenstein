@@ -8,20 +8,21 @@
  * из снапшота. Никакого доступа к состоянию sim и ничего создающегося в кадре:
  * горячий цикл движка не аллоцирует ни в каком тире V8 (SUMWOLF-28).
  *
- * Порядок кадра (ADR-0001): 3D-вид → кайма «Урона» → оверлей
- * (Renderer.setOverlay — HUD и прочее поверх вида) → вспышка выстрела →
- * Деградация → putImageData. Это слои 3D-вида по DESIGN.md §2.8, снизу вверх.
- * Вспышка попадания по врагу (SUMWOLF-100) — в самом 3D-виде, вместе со
- * спрайтом: она раньше и HUD, и каймы «Урона», и Деградации, как любой враг.
+ * Порядок кадра (ADR-0001): 3D-вид → оверлей (Renderer.setOverlay — HUD и
+ * прочее поверх вида) → эффекты кадра → putImageData. Это слои 3D-вида по
+ * DESIGN.md §2.8, снизу вверх: эффекты идут после оверлея и действуют на кадр
+ * поверх HUD. Вспышка попадания по врагу (SUMWOLF-100) — в самом 3D-виде,
+ * вместе со спрайтом: она раньше и HUD, и каймы «Урона», и Деградации, как
+ * любой враг.
  * Этапы эффекта:
- *  1. кайма «Урона» (SUMWOLF-79, playerHit) — сразу после 3D-вида, до оверлея
- *     (SUMWOLF-85; §2.8: «Допустимо увести кайму и под весь оверлей»): блоки
- *     HUD закрывают её собой, кольцо цело, и списка блоков в keep-out не нужно.
- *     Постоянные прямоугольники отклонены каноном — без блока в кадре они
- *     оставляли в кольце дыры. Цена по §2.8 — оружие от первого лица (§4.9.5)
- *     встанет поверх каймы;
- *  2. вспышка выстрела (playerShot) — после оверлея: у дула она важнее отклика
- *     попадания (§2.8);
+ *  1. кайма «Урона» (SUMWOLF-79, playerHit) — поверх оверлея, но не поверх
+ *     блоков HUD, нарисованных в этом кадре (SUMWOLF-85; §2.8): «Цель»,
+ *     подпись «Кукловод» с полосой, плашки сообщений. С темпом вражеской
+ *     очереди кайма затирала бы первые буквы плашек и подпись — HUD-текст
+ *     мигал бы чаще 2,5 Гц (§6). Как оверлей отчитывается о блоках — контракт
+ *     HudBlocksSource ниже;
+ *  2. вспышка выстрела (playerShot) — поверх каймы и HUD: у дула она важнее
+ *     отклика попадания (§2.8);
  *  3. Деградация (полоса Пелены по остатку Таймера необратимости) — последней:
  *     Пелена ложится и на отклик боя, как на весь HUD (§5.3).
  * Эффекты боя — по событиям из окна журнала снапшота; их время — возраст
@@ -29,11 +30,14 @@
  * у рендера нет (engine/combat-events.ts). Действуют и на кадре исхода, но
  * игрок его не видит: main.ts в том же кадре накрывает его экраном исхода
  * (ADR-0006 п. 6); показ гибели (§4.10, §5.4) — отдельная задача (SUMWOLF-105).
+ * Reduced motion (DESIGN.md §5.5) — один запрос на всё, что движется в кадре:
+ * у Деградации полоса статична; вспышки боя (выстрела, попадания, кайма
+ * «Урона») не остывают — возраст зафиксирован на 1, без ядра.
  * Деградация:
  *  - считается от краёв всего кадра и ложится поверх HUD внутри 3D-вида;
  *  - не пишет вне вьюпорта (статусбар — владение оверлея, ADR-0005) и внутри
  *    неприкосновенного прямоугольника §5.3 — центр вида с прицелом; тот же
- *    прямоугольник неприкосновенен и для колормапа «Урон»;
+ *    прямоугольник неприкосновенен и для каймы «Урона»;
  *  - включается и выключается здесь, в draw(): только пока Рейд идёт — с
  *    исходом (snap.outcome) игра уходит на экран вне Рейда, где Деградации
  *    нет (§5.3 «Выключено»). Отдельного слота в Renderer эффектам не нужно:
@@ -55,11 +59,13 @@
  *  - шрифт «М-8» и иконки HUD — генератор src/assets/font.ts;
  *  - стиль Деградации — токены материала и канонические числа §5.3; пороги
  *    стадий — [К] из данных баланса (TIMER, src/sim/data/stats.ts);
- *  - стили эффектов боя — токены §2.8 (вспышка выстрела, колормап «Урон») и
+ *  - стили эффектов боя — токены §2.8 (вспышка выстрела, кайма «Урона») и
  *    числа среза; вспышка по семейству стволов выбирается по данным Арсенала
  *    (WEAPONS.fireMode: ближнему бою вспышки нет);
- *  - стиль вспышки попадания — токены §2.8 (строка «Попадание по врагу») и
- *    жизнь в тиках.
+ *  - стиль вспышки попадания — токены §2.8 (строка «Попадание по врагу»),
+ *    жизнь в тиках и предел включения 2,5 Гц на врага;
+ *  - блоки HUD для keep-out каймы — не здесь: их знает оверлей и отдаёт сам
+ *    (HudBlocksSource).
  */
 import { VIEW_3D, type FrameOverlay, type Renderer } from './renderer';
 import {
@@ -139,14 +145,20 @@ function createMissingTexture(): Texture {
 /** Шаг шума Деградации, мс: --noise-tick (DESIGN.md §5.1). */
 const NOISE_TICK_MS = 100;
 
-/** Запрос reduced motion (DESIGN.md §5.5): у Деградации полоса становится статичной. */
+/** Запрос reduced motion (DESIGN.md §5.5): один на все эффекты — Деградация статична, вспышки боя не остывают. */
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
+
+/** Эффект, который слушает reduced motion (DESIGN.md §5.5): одна настройка на все. */
+interface ReducedMotionAware {
+  setReducedMotion(reduced: boolean): void;
+}
 
 /**
  * Неприкосновенный прямоугольник §5.3 — центр вида с прицелом: x 48–271,
  * y 24–127 (224×104 px). Общий для эффектов кадра: его не пишут ни Деградация,
- * ни колормап «Урон». Статусбар неприкосновенен отдельно: эффекты пишут только
- * внутри 3D-вида (VIEW_3D).
+ * ни кайма «Урона». Статусбар неприкосновенен отдельно: эффекты пишут только
+ * внутри 3D-вида (VIEW_3D). Блоки HUD сюда не входят — они меняются от кадра
+ * к кадру, см. HudBlocksSource.
  */
 const KEEP_OUT_CENTER: Readonly<Viewport> = Object.freeze({ x: 48, y: 24, width: 224, height: 104 });
 
@@ -227,7 +239,7 @@ function createShotFlashStyles(): ReadonlyMap<string, number> {
 const SHOT_FLASH_STYLES: ReadonlyMap<string, number> = createShotFlashStyles();
 
 /**
- * Стиль колормапа «Урон» (DESIGN.md §2.8) — токены семейства «Урон» и числа
+ * Стиль каймы «Урона» (DESIGN.md §2.8) — токены семейства «Урон» и числа
  * среза. Заморожен: сборщик не аллоцирует на кадр.
  *
  * Кайма — багровый дизер от краёв 3D-вида, общая по всем краям: сторона
@@ -241,10 +253,11 @@ const SHOT_FLASH_STYLES: ReadonlyMap<string, number> = createShotFlashStyles();
  * кадр, 2 кадра»). Ширина 16 px, жизнь 9 тиков (150 мс), три ступени по 3 тика —
  * уровень 100 → 67 → 33 %, затем гаснет.
  *
- * Keep-out — только центр вида (§5.3). Прямоугольники HUD в него не входят:
- * кайма рисуется до оверлея, и блоки HUD закрывают её собой (SUMWOLF-85, §2.8).
- * Постоянное «окно» под плашку или подпись оставляло бы в кольце дыру там, где
- * блока в кадре нет, — канон его отклоняет.
+ * Keep-out стиля — только постоянный: центр вида (§5.3). Блоки HUD («Цель»,
+ * подпись «Кукловод» с полосой, плашки сообщений) в стиль не входят: кайма
+ * обходит лишь нарисованные в этом кадре, а какие они — знает оверлей
+ * (HudBlocksSource). Постоянные прямоугольники отклонены каноном v1.4: без
+ * блока в кадре они оставляли в кольце дыры.
  */
 const DAMAGE_FLASH_STYLE: DamageFlashStyle = Object.freeze({
   material: Object.freeze([P.PELENA3, P.PELENA4]),
@@ -276,6 +289,17 @@ const HIT_FLASH_STYLE: HitFlashStyle = Object.freeze({
   family: Object.freeze([P.G0, P.PELENA1, P.PELENA2, P.PELENA3, P.PELENA4]),
   ticks: 4,
 });
+
+/**
+ * Предел включения вспышки попадания на одном враге (DESIGN.md §2.8, v1.4):
+ * включиться она может не раньше чем через 24 тика после начала предыдущей
+ * — не больше 2,5 раза в секунду, тот же предел, что у мигания HUD (§6).
+ * Дело в площади: в упор силуэт рейдера — 12 239 px, 19 % кадра, и весь он
+ * прыгает в `pelena4`; при темпе автомата это большая вспышка до 12 раз в
+ * секунду — за пределом «три вспышки» (WCAG 2.3.1). Попадание раньше вспышку
+ * не начинает; смертельный удар вспыхивает всегда (combat-events.ts).
+ */
+const HIT_FLASH_REPEAT_TICKS = 24;
 
 /** Текст и глифы кадра — собранный шрифт «М-8», иконки HUD и операции движка. */
 export interface FrameText {
@@ -316,6 +340,42 @@ function assembleFrameText(): FrameText {
  */
 export const frameText: FrameText = assembleFrameText();
 
+/**
+ * Оверлей, который отчитывается о блоках HUD, нарисованных в последнем кадре,
+ * — необязательная способность оверлея кадра (FrameOverlay, renderer.ts).
+ *
+ * Зачем: кайма «Урона» идёт после оверлея и не пишет там, где лежит информация
+ * (DESIGN.md §2.8): «Цель», подпись «Кукловод» с полосой, плашки сообщений.
+ * Блоки — только нарисованные в ЭТОМ кадре: постоянного «окна» под плашку или
+ * подпись в кольце нет, без них кольцо цело. Прямоугольники HUD знает лишь
+ * оверлей (src/ui/hud), а список «что нарисовал оверлей» в контракте Renderer
+ * не объявлен (ADR-0001) и здесь не расширяется: связь внутренняя для этой
+ * точки сборки — оверлей и эффекты оба собираются в CanvasRenderer.
+ *
+ * Контракт:
+ *  - getHudBlocks() вызывается после отрисовки кадра и возвращает блоки именно
+ *    этого кадра, px кадра (та же запись, что вьюпорт); пусто — блоков нет;
+ *  - список и записи в нём действительны до следующего вызова оверлея: оверлей
+ *    их перезаписывает (пул без аллокаций, SUMWOLF-84), читатель использует
+ *    их сразу и не хранит;
+ *  - кадр остаётся функцией снапшота: список — производная снапшота и
+ *    презентационного состояния оверлея (очередь плашек), как сам HUD.
+ * Оверлей без этой способности кайму не корректирует — кольцо без дыр.
+ */
+export interface HudBlocksSource {
+  /** Блоки HUD, нарисованные последним вызовом оверлея, px кадра; пусто — блоков нет. */
+  getHudBlocks(): readonly Viewport[];
+}
+
+/** Блоков нет: оверлей без способности HudBlocksSource. */
+const NO_HUD_BLOCKS: readonly Viewport[] = Object.freeze([]);
+
+/** Блоки HUD, нарисованные оверлеем в последнем кадре; оверлей без способности — пусто. */
+function hudBlocksOf(overlay: FrameOverlay): readonly Viewport[] {
+  const source = overlay as FrameOverlay & Partial<HudBlocksSource>;
+  return typeof source.getHudBlocks === 'function' ? source.getHudBlocks() : NO_HUD_BLOCKS;
+}
+
 export class CanvasRenderer implements Renderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly image: ImageData;
@@ -328,22 +388,28 @@ export class CanvasRenderer implements Renderer {
    * Пишет только внутри 3D-вида: тот же прямоугольник VIEW_3D, что у движка.
    */
   private readonly degradation: Degradation;
-  /** Колормап «Урон» (DESIGN.md §2.8): багровая кайма от краёв 3D-вида — до оверлея: блоки HUD закрывают её собой (SUMWOLF-85). */
+  /** Кайма «Урона» (DESIGN.md §2.8): багровая кайма от краёв 3D-вида — после оверлея, вне блоков HUD этого кадра (SUMWOLF-85). */
   private readonly damageFlash: DamageFlash;
-  /** Вспышка выстрела (DESIGN.md §2.8): засветка у низа 3D-вида — после колормапа, до Деградации. */
+  /** Вспышка выстрела (DESIGN.md §2.8): засветка у низа 3D-вида — после каймы, до Деградации. */
   private readonly muzzleFlash: MuzzleFlash;
   /**
    * События боя текущего кадра — возраст свежих playerShot и playerHit и
-   * попаданий по врагам (enemyHit → вспышка попадания); запись переиспользуется.
+   * включений вспышки попадания по врагам (enemyHit; предел 2,5 Гц —
+   * HIT_FLASH_REPEAT_TICKS); запись переиспользуется.
    */
-  private readonly combat: CombatAges = createCombatAges();
+  private readonly combat: CombatAges = createCombatAges(HIT_FLASH_REPEAT_TICKS);
   /** Оверлей кадра (Renderer.setOverlay): рисуется поверх 3D-вида до putImageData. */
   private overlay: FrameOverlay | null = null;
   /** Reduced motion — подписка на смену настройки; в node и без matchMedia её нет. */
   private readonly motionQuery: MediaQueryList | null;
+  /**
+   * Слушатели reduced motion (DESIGN.md §5.5): Деградация, кайма «Урона»,
+   * вспышка выстрела и вспышка попадания (через Raycaster) — настройка одна.
+   */
+  private readonly motionAware: readonly ReducedMotionAware[];
   /** Обработчик подписки — одно замыкание на рендер: снять его в dispose(). */
   private readonly onMotionChange = (event: MediaQueryListEvent): void => {
-    this.degradation.setReducedMotion(event.matches);
+    for (const effect of this.motionAware) effect.setReducedMotion(event.matches);
   };
 
   constructor(canvas: HTMLCanvasElement) {
@@ -392,7 +458,9 @@ export class CanvasRenderer implements Renderer {
       typeof window !== 'undefined' && typeof window.matchMedia === 'function'
         ? window.matchMedia(REDUCED_MOTION_QUERY)
         : null;
-    this.degradation.setReducedMotion(this.motionQuery?.matches ?? false);
+    this.motionAware = [this.degradation, this.damageFlash, this.muzzleFlash, this.raycaster];
+    const reduced = this.motionQuery?.matches ?? false;
+    for (const effect of this.motionAware) effect.setReducedMotion(reduced);
     this.motionQuery?.addEventListener('change', this.onMotionChange);
   }
 
@@ -406,13 +474,14 @@ export class CanvasRenderer implements Renderer {
     this.world.setDoors(snap.doors);
     this.camera.set(snap.player.x, snap.player.y, snap.player.angle);
     // События боя — по окну журнала снапшота: возраст свежего выстрела, свежего
-    // попадания по оперативнику и свежего попадания по каждому врагу, в тиках.
-    // Без курсора seq: кадр — функция снапшота (engine/combat-events.ts).
+    // попадания по оперативнику и включений вспышки попадания по каждому врагу
+    // (предел 2,5 Гц), в тиках. Без курсора seq: кадр — функция снапшота
+    // (engine/combat-events.ts).
     const combat = this.combat;
     scanCombatAges(snap.events, snap.tick, SHOT_FLASH_STYLES, combat);
     // Сущности и снаряды («Шар» Персея) — один список спрайтов: общие сортировка
     // по глубине и обрезка о стены (Snapshot.projectiles, ADR-0004 п. 18).
-    // Врагу с попаданием моложе жизни вспышки адаптер выставляет flashAge —
+    // Врагу с включённой вспышкой моложе её жизни адаптер выставляет flashAge —
     // спрайт рисуется вспышкой попадания (SUMWOLF-100).
     this.raycaster.render(
       this.frame,
@@ -420,14 +489,19 @@ export class CanvasRenderer implements Renderer {
       this.camera,
       this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits),
     );
-    // Кайма «Урона» — до оверлея (SUMWOLF-85, DESIGN.md §2.8): блоки HUD
-    // закрывают её собой, и кольцо остаётся целым.
-    this.damageFlash.draw(this.frame, combat.hitAge);
-    // Слот читается один раз: смена оверлея изнутри оверлея действует со
-    // следующего кадра.
-    this.overlay?.(this.frame, snap);
-    // Вспышка выстрела — после оверлея, поверх HUD и каймы: у дула она важнее
-    // отклика попадания (§2.8).
+    // Оверлей — до эффектов кадра. Слот читается один раз: смена оверлея
+    // изнутри оверлея действует со следующего кадра. Оверлей, умеющий
+    // отчитаться о блоках HUD (HudBlocksSource), отдаёт блоки этого кадра.
+    const overlay = this.overlay;
+    let hudBlocks = NO_HUD_BLOCKS;
+    if (overlay !== null) {
+      overlay(this.frame, snap);
+      hudBlocks = hudBlocksOf(overlay);
+    }
+    // Сначала кайма «Урона» — поверх HUD, но вне его блоков этого кадра
+    // (§2.8, SUMWOLF-85); поверх — вспышка выстрела: у дула она важнее отклика
+    // попадания.
+    this.damageFlash.draw(this.frame, combat.hitAge, hudBlocks);
     this.muzzleFlash.draw(this.frame, combat.shotStyle, combat.shotAge);
     // Деградация — только пока Рейд идёт: поле исхода появляется в снапшоте
     // последнего тика Рейда, и тот кадр рисуется уже без неё (DESIGN.md §5.3).

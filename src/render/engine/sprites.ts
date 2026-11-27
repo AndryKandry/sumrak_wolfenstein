@@ -20,7 +20,8 @@
  * вспышки — той же маски прозрачности и того же формата, поэтому цикл тот же.
  * Геометрия, сортировка, обрезка о стены и затемнение общие: вспышка остаётся
  * за стеной и под ближним спрайтом, вдали темнеет вместе со спрайтом.
- * Отдельного прохода по спрайту нет.
+ * Отдельного прохода по спрайту нет. При reduced motion (DESIGN.md §5.5)
+ * вспышка не остывает: любой возраст показан кадром возраста 1.
  *
  * Без аллокаций в цикле (SUMWOLF-28). Правило: через границу вызова не проходит
  * ни одно число вне Smi — V8 боксит такое в HeapNumber, если вызов не инлайнен
@@ -51,9 +52,10 @@ export interface EngineSprite {
   /** Вертикальный сдвиг центра, клетки: > 0 — вниз, 0 — центр на уровне глаз. */
   readonly vMove: number;
   /**
-   * Возраст свежего попадания по спрайту, тиков — вспышка попадания
-   * (hit-flash.ts). Не задан, отрицателен или не меньше жизни вспышки — спрайт
-   * рисуется обычно. Выставляет адаптер снапшота по событиям enemyHit.
+   * Возраст вспышки попадания по спрайту, тиков — от попадания, которое её
+   * включило (hit-flash.ts). Не задан, отрицателен или не меньше жизни
+   * вспышки — спрайт рисуется обычно. Выставляет адаптер снапшота по событиям
+   * enemyHit.
    */
   readonly flashAge?: number;
 }
@@ -89,6 +91,8 @@ export class SpriteRenderer {
   private flashStyle: HitFlashStyle | undefined;
   /** Кадры вспышки по id текстуры (hit-flash.ts); null — вспышка выключена. */
   private flash: HitFlash | null = null;
+  /** Reduced motion (DESIGN.md §5.5): вспышка попадания — сразу колормап, без сплошного силуэта. */
+  private reducedMotion = false;
 
   constructor(focal: number, viewport: Viewport, missing: Texture) {
     this.focal = focal;
@@ -113,6 +117,15 @@ export class SpriteRenderer {
     const flash = style === undefined ? null : bakeHitFlash(this.textures, style);
     this.flashStyle = style;
     this.flash = flash;
+  }
+
+  /**
+   * Reduced motion (DESIGN.md §5.5): вспышка попадания не остывает — возраст
+   * зафиксирован на 1 (у вспышки в один тик — 0), весь срок жизни показан одним
+   * кадром (колормап, без сплошного силуэта `solid`), затем спрайт обычный.
+   */
+  setReducedMotion(reduced: boolean): void {
+    this.reducedMotion = reduced;
   }
 
   draw(
@@ -196,13 +209,16 @@ export class SpriteRenderer {
     // текселов текстуры читается кадр вспышки: тот же размер, тот же формат и
     // та же прозрачность, поэтому цикл спрайта один и прежний. Заглушка-ошибка
     // вспышки не получает: собранного кадра у неё нет, и шахматка (§2.8)
-    // переживает эффект.
+    // переживает эффект. Reduced motion (§5.5): любой возраст показан кадром
+    // возраста 1 — без сплошного силуэта, вся жизнь одним кадром.
     const flash = this.flash;
     const flashAge = sprite.flashAge;
-    const flashPixels =
-      flash !== null && knownId && flashAge !== undefined && flashAge >= 0 && flashAge < flash.ticks
-        ? flash.frame(id, flashAge)
-        : null;
+    let flashPixels: Uint32Array | null = null;
+    if (flash !== null && knownId && flashAge !== undefined && flashAge >= 0 && flashAge < flash.ticks) {
+      // Reduced motion (§5.5): возраст зафиксирован на 1 — без сплошного силуэта,
+      // вся жизнь одним кадром (у вспышки в один тик другого кадра нет).
+      flashPixels = flash.frame(id, this.reducedMotion ? Math.min(1, flash.ticks - 1) : flashAge);
+    }
     const texels = flashPixels ?? texture.pixels;
 
     // Обе оси — от одного фокуса (изотропия, ADR-0005 п. 4): спрайт width × height

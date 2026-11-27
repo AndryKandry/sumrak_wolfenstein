@@ -288,11 +288,229 @@ console.log('\n== D. Ошибки опций — исключением при �
   frame.fill(0);
   steps1.draw(frame, 9);
   check(lit > 0 && lit === litLast && frame.pixels.every((v) => v === 0), 'D4 steps = 1: без затухания — вся кайма горит до последнего тика жизни (8), на возрасте 9 пусто', `${lit} px / ${litLast} px`);
+  // Блоки HUD — аргумент draw(), не стиль: пустой список и незаданный — одно и то же целое кольцо.
+  const whole = new FrameBuffer(W, H);
+  on.draw(whole, 0);
+  const empty = new FrameBuffer(W, H);
+  on.draw(empty, 0, []);
+  check(whole.pixels.every((v, i) => v === empty.pixels[i]), 'D5 …блоки не заданы и пустой список — одно целое кольцо (без блоков дыр нет)');
+  const late = new FrameBuffer(W, H);
+  const lateEmpty = new FrameBuffer(W, H);
+  on.draw(late, 7, []);
+  on.draw(lateEmpty, 7);
+  check(
+    late.pixels.some((v) => v !== 0) && late.pixels.every((v, i) => v === lateEmpty.pixels[i]) && tries(() => on.draw(small, 0, [])) instanceof Error,
+    'D5 …ступени затухания блоки не меняют (возраст 7 — та же последняя ступень); кадр другого размера — исключение и с блоками',
+  );
+  // Цена keep-out: кайма полной ступени с пятью блоками HUD против целого кольца — парная разность, мкс на кадр.
+  const five = [
+    { x: 79, y: 3, width: 162, height: 10 },
+    { x: 111, y: 16, width: 98, height: 17 },
+    { x: 4, y: 35, width: 210, height: 10 },
+    { x: 4, y: 45, width: 140, height: 10 },
+    { x: 4, y: 55, width: 90, height: 10 },
+  ];
+  const benchFrame = new FrameBuffer(W, H);
+  const time = (draw) => {
+    for (let i = 0; i < 2000; i++) draw();
+    const samples = [];
+    for (let r = 0; r < 7; r++) {
+      const t0 = performance.now();
+      for (let i = 0; i < 2000; i++) draw();
+      samples.push(((performance.now() - t0) / 2000) * 1000);
+    }
+    return samples.sort((a, b) => a - b)[3];
+  };
+  const plainUs = time(() => on.draw(benchFrame, 0));
+  const blocksUs = time(() => on.draw(benchFrame, 0, five));
+  console.log(`  кайма полной ступени: целое кольцо ${plainUs.toFixed(1)} мкс, с пятью блоками HUD ${blocksUs.toFixed(1)} мкс (+${(blocksUs - plainUs).toFixed(1)})`);
+  check(blocksUs < 120, 'D6 …обход пяти блоков HUD — доли процента бюджета кадра (16.7 мс)', `${blocksUs.toFixed(1)} мкс с блоками против ${plainUs.toFixed(1)} без`);
 }
 
-console.log('\n== E. Дампы для арт-директора ==');
+console.log('\n== E. Keep-out каймы «Урона»: блоки HUD, нарисованные в этом кадре (SUMWOLF-85, §2.8 v1.4) ==');
+let keepout = null;
+{
+  // Кольцо целиком: эффект сборщика на пустом кадре, без блоков, — его точки с материалом.
+  const ring = new FrameBuffer(W, H);
+  game.damageFlash.draw(ring, 0);
+  const ringAt = ring.pixels;
+  let ringTotal = 0;
+  for (let i = 0; i < ringAt.length; i++) if (ringAt[i] !== 0) ringTotal++;
+
+  // Сцена: Рейд из настоящего Sim; Кукловод насторожен (подпись + полоса), три плашки,
+  // удар сзади в тик кадра — кайма возраста 0, полной ступени.
+  const sim0 = raid('assault');
+  step(sim0, 200);
+  const base0 = sim0.getSnapshot();
+  const T0 = base0.tick;
+  const p0 = base0.player;
+  const behind = { x: p0.x - Math.cos(p0.angle) * 3, y: p0.y - Math.sin(p0.angle) * 3 };
+  const withBoss = (snap, on) => ({
+    ...snap,
+    entities: snap.entities.map((e) => (e.kind === 'puppeteer' && !e.dead ? { ...e, alerted: on, hp: 60, maxHp: 100 } : e)),
+  });
+  const hit0 = { kind: 'playerHit', tick: T0 + 1, seq: 9, playerId: 0, damage: 7, fromX: behind.x, fromY: behind.y };
+  const MESSAGES = [
+    { kind: 'puppeteerKilled', tick: T0, seq: 1, cause: 'allPuppetsDead' }, // «Куклы уничтожены — Кукловод погиб»
+    { kind: 'doorLocked', tick: T0, seq: 2, playerId: 0, x: 1, y: 1, tier: 3 }, // «Заперто — нужен пропуск»
+    { kind: 'medkitPicked', tick: T0, seq: 3, playerId: 0, heal: 25 }, // «Аптечка +25»
+  ];
+  /**
+   * Кадр сцены через настоящую цепочку: HUD с историей (курсор seq, плашки в очереди),
+   * затем кадр с ударом. overlay — чем рисовать поверх вида: HUD сборщика или его же
+   * без способности отчитаться о блоках (как оверлей, не знающий HudBlocksSource).
+   */
+  const scene = ({ boss = false, messages = false, age = 0, capable = true }) => {
+    const g = newGame();
+    const hud = g.game.overlay;
+    if (!capable) g.game.setOverlay((frame, snap) => hud(frame, snap));
+    g.game.draw({ ...withBoss(base0, boss), tick: T0, events: [] }); // первый снапшот: курсор событий HUD
+    g.game.draw({ ...withBoss(base0, boss), tick: T0, events: messages ? MESSAGES : [] }); // плашки — в очередь
+    const snap = { ...withBoss(base0, boss), tick: T0 + 1 + age, events: [...(messages ? MESSAGES : []), { ...hit0, tick: T0 + 1 + age }] };
+    const f = pair(snap, g.game, g.state);
+    const blocks = capable ? g.game.overlay.getHudBlocks().map((r) => ({ ...r })) : []; // копия: записи перезапишет следующий кадр
+    // Кадр без оверлея и эффектов — им выделяем пиксели HUD внутри 3D-вида.
+    g.game.setOverlay(null);
+    g.game.damageFlash = NOOP;
+    g.game.muzzleFlash = NOOP;
+    g.game.draw(snap);
+    const bare = copy(shown(g.state));
+    return { ...f, snap, blocks, bare, game: g, hud };
+  };
+  const inBlocks = (x, y, list) => list.some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+  /** Точка кольца вне блоков написана материалом, внутри блока — кадр без каймы; возвращаются нарушения и счёт. */
+  const ringVs = (f, blocks) => {
+    let bad = 0;
+    let written = 0;
+    let holes = 0;
+    for (let i = 0; i < ringAt.length; i++) {
+      if (ringAt[i] === 0) continue;
+      if (inBlocks(i % W, (i / W) | 0, blocks)) {
+        holes++;
+        if (f.withFx[i] !== f.without[i]) bad++;
+      } else if (f.withFx[i] !== ringAt[i]) bad++;
+      else written++;
+    }
+    return { bad, written, holes };
+  };
+  const sameRects = (a, b) => a.length === b.length && a.every((r, i) => ['x', 'y', 'width', 'height'].every((k) => r[k] === b[i][k]));
+  const tw = (s) => frameText.measure(s);
+  const fmt = (list) => list.map((r) => `${r.width}×${r.height}@${r.x},${r.y}`).join(' ');
+  const target = { x: 160 - Math.floor(tw('Цель: уничтожить Кукловода') / 2) - 3, y: 3, width: tw('Цель: уничтожить Кукловода') + 6, height: 10 };
+  const label = { x: 111, y: 16, width: 98, height: 17 }; // подпись (48×8) и полоса с рамкой (98×8) — одним блоком
+  const plates = [
+    { x: 4, y: 35, width: 6 + 2 + tw('Куклы уничтожены — Кукловод погиб') + 4, height: 10 },
+    { x: 4, y: 45, width: 8 + 2 + tw('Заперто — нужен пропуск') + 4, height: 10 },
+    { x: 4, y: 55, width: 8 + 2 + tw('Аптечка +25') + 4, height: 10 },
+  ];
+
+  const calm = scene({}); // обычный Рейд: только «Цель» — ни плашек, ни подписи
+  const full = scene({ boss: true, messages: true }); // «Цель», подпись с полосой, три плашки
+  const gone = scene({ boss: true, messages: true, age: 100 }); // плашки прожили 96 тиков и ушли
+  const quiet = scene({ boss: true, messages: true, age: 100, capable: false }); // оверлей без способности — как до keep-out
+
+  console.log(`  кольцо целиком: ${ringTotal} точек`);
+  console.log(`  блоки, только «Цель»:        ${fmt(calm.blocks)}; точек кольца под блоками ${ringVs(calm, calm.blocks).holes}`);
+  console.log(`  блоки, «Цель» + подпись + 3 плашки: ${fmt(full.blocks)}; под блоками ${ringVs(full, full.blocks).holes}`);
+  console.log(`  блоки, плашки ушли:          ${fmt(gone.blocks)}; под блоками ${ringVs(gone, gone.blocks).holes}`);
+  check(ringTotal === 6802, 'E0 контроль кольца: стиль сборщика на пустом кадре — 6802 точки', `${ringTotal}`);
+  check(game.damageFlash.style.keepOut.length === 4, 'E1 в стиле сборщика один постоянный прямоугольник — центр вида §5.3; прямоугольников HUD в стиле нет');
+  check(sameRects(calm.blocks, [target]), 'E2 обычный Рейд (ни плашек, ни подписи): один блок — полоса «Цель»', fmt(calm.blocks));
+  check(sameRects(full.blocks, [target, label, ...plates]), 'E3 «Цель», настороженный Кукловод, три плашки: пять блоков — полоса «Цель», подпись с полосой одним прямоугольником, плашки своей длины', fmt(full.blocks));
+  check(sameRects(gone.blocks, [target, label]), 'E4 плашки прожили 96 тиков и ушли: их блоков нет — список следует кадру, а не «окну» под плашку', fmt(gone.blocks));
+  for (const [name, f] of [['только «Цель»', calm], ['с подписью и плашками', full], ['плашки ушли', gone]]) {
+    const r = ringVs(f, f.blocks);
+    check(r.bad === 0 && r.written === ringTotal - r.holes, `E5 кайма (${name}): вне блоков кольцо цело — каждая точка материалом; внутри блоков — ни пикселя`, `${r.written} точек, под блоками ${r.holes}`);
+  }
+  let lostHud = 0;
+  for (let i = 0; i < W * H; i++) {
+    if (i >= VB * W || full.without[i] === full.bare[i] || full.withFx[i] === full.without[i]) continue;
+    lostHud++;
+  }
+  check(lostHud === 0, 'E6 кайма не затёрла ни пикселя HUD внутри 3D-вида: «Цель», подпись «Кукловод», полоса и плашки целы', `${lostHud} px`);
+  // Левая полоса кольца на высоте плашек (x 12–27, y 35–64): без плашек здесь каждая точка на месте.
+  let leftBand = 0;
+  let leftWritten = 0;
+  for (let i = 0; i < VB * W; i++) {
+    const x = i % W;
+    const y = (i / W) | 0;
+    if (ringAt[i] === 0 || x < 12 || x > 27 || y < 35 || y > 64) continue;
+    leftBand++;
+    if (calm.withFx[i] === ringAt[i]) leftWritten++;
+  }
+  check(ringVs(calm, calm.blocks).holes === 162 && leftBand > 0 && leftWritten === leftBand, 'E7 без плашек и подписи кольцо теряет только ряд под полосой «Цель» (162 точки из 6802); левая полоса на высоте плашек цела', `${leftWritten} из ${leftBand}`);
+  // Оверлей без способности HudBlocksSource: кайма идёт поверх всего HUD — как до v1.4.
+  const over = ringVs(quiet, []);
+  check(over.bad === 0 && over.written === ringTotal, 'E8 оверлей, не отчитывающийся о блоках: кольцо целое, 6802 точек — кайма поверх HUD (прежнее поведение)');
+  let overwritten = 0;
+  for (let i = 0; i < VB * W; i++) if (quiet.without[i] !== quiet.bare[i] && quiet.withFx[i] !== quiet.without[i]) overwritten++;
+  check(overwritten > 0, 'E8 …и затирает HUD (контроль: без keep-out подпись и плашки под каймой)', `${overwritten} px HUD`);
+  // Ступени затухания с блоками и «под оверлеем» (второй вариант §2.8, коммит 05cb59e) — кадры для сравнения.
+  const stages = [0, 3, 6, 9].map((age) => scene({ boss: true, messages: true, age }).withFx);
+  /** Кайма до HUD: 3D-вид с каймой без оверлея, затем тот же HUD поверх — порядок «под оверлеем». */
+  const under = (sc) => {
+    const g = newGame();
+    g.game.setOverlay(null);
+    g.game.draw(sc.snap);
+    const frame = new FrameBuffer(W, H, new Uint32Array(shown(g.state)));
+    sc.hud(frame, sc.snap);
+    return frame.pixels;
+  };
+  keepout = { ringAt, target, label, plates, calm, full, gone, quiet, stages, under };
+}
+
+console.log('\n== F. Reduced motion (DESIGN.md §5.5): вспышки боя не остывают — без ядра, одним кадром ==');
+let reduced = null;
+{
+  /** Кадр эффекта совпадает с эталоном: те же точки, те же пиксели в них. */
+  const sameAs = (f, ref) =>
+    f.info.lit.length === ref.info.lit.length &&
+    f.info.lit.every((v, k) => v === ref.info.lit[k]) &&
+    f.info.lit.every((i, k) => f.withFx[i] === ref.withFx[ref.info.lit[k]]);
+  game.onMotionChange({ matches: true }); // настройка пришла событием — тот же путь, что в браузере
+  // Вспышка выстрела (порох): возрасты 0–2 — один кадр, равный обычному возрасту 1; с возраста 3 — ничего.
+  const muzzleRm = [0, 1, 2, 3].map((age) => pair({ ...powder.snap, tick: powder.snap.tick + age }));
+  console.log(`  вспышка выстрела: ${muzzleRm.map((f) => `${f.info.count} px ${f.info.colorNames}`).join(' | ')}`);
+  check(
+    muzzleRm.slice(0, 3).every((f) => sameAs(f, powder.frames[1])) && muzzleRm[3].info.count === 0,
+    'F1 вспышка выстрела: возрасты 0–2 — один и тот же кадр, равный обычному возрасту 1; с возраста 3 — ничего',
+    muzzleRm.map((f) => f.info.count).join(' / '),
+  );
+  check(
+    !muzzleRm[0].info.colors.has(P.G8) && muzzleRm[0].info.colors.has(P.AMBER_HI) && powder.frames[0].info.colors.has(P.G8),
+    'F2 …без ядра: g8 не зажигается (обычный возраст 0 его зажигал) — тело amber-hi и кромка amber',
+    muzzleRm[0].info.colorNames,
+  );
+  // Кайма «Урона»: весь срок жизни (возрасты 0–8) — первая ступень; с возраста 9 — ничего.
+  const ringRm = [0, 4, 8, 9].map((age) => pair({ ...hitFrames.snap, tick: hitFrames.snap.tick + age }));
+  console.log(`  кайма: ${ringRm.map((f) => f.info.count).join(' / ')} px; обычные ступени (0/3/6/9): ${[0, 3, 6, 9].map((a) => hitFrames.frames[a].info.count).join(' / ')}`);
+  check(
+    ringRm.slice(0, 3).every((f) => sameAs(f, hitFrames.frames[0])) && ringRm[3].info.count === 0,
+    'F3 кайма «Урона»: возрасты 0, 4 и 8 — первая ступень без редения (тот же кадр, что возраст 0); с возраста 9 — ничего',
+    ringRm.map((f) => f.info.count).join(' / '),
+  );
+  reduced = { muzzleRm, ringRm };
+  game.onMotionChange({ matches: false });
+  check(sameAs(pair({ ...powder.snap, tick: powder.snap.tick }), powder.frames[0]), 'F4 настройка снята — вспышка остывает как прежде: возраст 0 снова с ядром g8');
+}
+
+console.log('\n== G. Дампы для арт-директора ==');
 const rgb = (pixels) => rgbFrame(pixels, pixelToRgb);
 function Muzzle(options) { return new m.MuzzleFlash(options); }
+if (keepout) {
+  const { calm, full, quiet, stages, under } = keepout;
+  const underFull = under(full);
+  const top = (px) => crop(rgb(px), { x0: 0, x1: 320, y0: 0, y1: 72 }, 4);
+  const label = (px) => crop(rgb(px), { x0: 72, x1: 248, y0: 8, y1: 40 }, 8);
+  console.log(writeSheet(ROOT, 'fx-keepout-full', [rgb(quiet.withFx), rgb(full.withFx), rgb(underFull), rgb(calm.withFx)], 3), '— кайма поверх HUD (без keep-out) | блоки этого кадра | под оверлеем (§2.8, «допустимо») | обычный Рейд: только «Цель»');
+  console.log(writeSheet(ROOT, 'fx-keepout-top', [top(quiet.withFx), top(full.withFx), top(underFull), top(calm.withFx)], 1), '— верх, тот же порядок: без keep-out | с блоками | под оверлеем | обычный Рейд');
+  console.log(writeSheet(ROOT, 'fx-keepout-label', [label(quiet.withFx), label(full.withFx), label(underFull)], 1), '— подпись «Кукловод» с полосой: без keep-out | блок этого кадра | под оверлеем');
+  console.log(writeSheet(ROOT, 'fx-keepout-stages', stages.map((px) => crop(rgb(px), { x0: 0, x1: 260, y0: 0, y1: 70 }, 3)), 1), '— блоки этого кадра, ступени: возрасты 0 / 3 / 6 / 9');
+}
+if (reduced) {
+  const { muzzleRm, ringRm } = reduced;
+  console.log(writeSheet(ROOT, 'fx-reduced-motion', [...muzzleRm.map((x) => crop(rgb(x.withFx), { x0: 112, x1: 208, y0: 112, y1: 160 }, 4)), ...ringRm.slice(0, 3).map((x) => crop(rgb(x.withFx), { x0: 0, x1: 64, y0: 0, y1: 48 }, 4))], 1), '— reduced motion: вспышка выстрела, возрасты 0/1/2/3; кайма, возрасты 0/4/8');
+}
 if (powder) {
   const f = powder.frames;
   console.log(writeSheet(ROOT, 'fx-muzzle-powder', [rgb(f[0].withFx), rgb(f[1].withFx), rgb(f[2].withFx), rgb(f[3].withFx)], 2));

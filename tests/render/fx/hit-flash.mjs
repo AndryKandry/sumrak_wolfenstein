@@ -12,7 +12,7 @@ import { W, H, makeCanvas, shown, copy, diffBounds, crop, writeSheet, rgbFrame, 
 const m = await loadBundle('hit-flash');
 const {
   CanvasRenderer, frameText, createHudOverlay, Sim, createRaidMap, P, VIEW_3D, pixelToRgb, toPixel,
-  EnemyHitIndex, NO_EVENT_AGE, createCombatAges, scanCombatAges,
+  EnemyHitIndex, NO_EVENT_AGE, NO_FLASH_STYLE, createCombatAges, scanCombatAges,
   createSimState, snapshotOf, stepSim,
 } = m;
 const hex = (c) => `0x${c.toString(16).padStart(6, '0')}`;
@@ -111,18 +111,21 @@ console.log('\n== A. Адаптер журнала: enemyHit → возраст 
     threw = e;
   }
   check(threw === null, 'A4 негодный id врага (NaN, дробное, строка, за пределами int32, undefined) — не роняет и не индексируется', threw ? String(threw) : '');
+  // Рост таблицы — на свежей записи: индекс помнит цепочку включений между кадрами (F), здесь важно лишь размещение id.
+  const growth = createCombatAges();
   const dense = Array.from({ length: 64 }, (_, i) => hit(i + 1, 100 - (i % 7), i + 1));
-  scanCombatAges(dense, 100, undefined, out);
+  scanCombatAges(dense, 100, undefined, growth);
   let denseOk = 0;
-  for (let i = 0; i < 64; i++) if (out.enemyHits.ageOf(i + 1) === i % 7) denseOk++;
+  for (let i = 0; i < 64; i++) if (growth.enemyHits.ageOf(i + 1) === i % 7) denseOk++;
   check(denseOk === 64, 'A5 id подряд (1..64): каждый находится со своим возрастом', `${denseOk}/64`);
   const many = Array.from({ length: 500 }, (_, i) => hit(1000 + i, 100 - (i % 50), i + 1));
-  scanCombatAges(many, 100, undefined, out);
+  scanCombatAges(many, 100, undefined, growth);
   let found = 0;
-  for (let i = 0; i < 500; i++) if (out.enemyHits.ageOf(1000 + i) === i % 50) found++;
+  for (let i = 0; i < 500; i++) if (growth.enemyHits.ageOf(1000 + i) === i % 50) found++;
   check(found === 500, 'A6 500 разных врагов за окно: индекс вырос, каждый находится со своим возрастом', `${found}/500`);
-  scanCombatAges([hit(1000, 90, 1)], 100, undefined, out);
-  check(ages(1000, 1001) === `10/${NO_EVENT_AGE}`, 'A6 …после роста — обычный кадр: прошлое окно не протекло', ages(1000, 1001));
+  scanCombatAges([hit(1000, 90, 1)], 100, undefined, growth);
+  const afterGrowth = `${growth.enemyHits.ageOf(1000)}/${growth.enemyHits.ageOf(1001)}`;
+  check(afterGrowth === `0/${NO_EVENT_AGE}`, 'A6 …после роста: то же окно с одним более старым попаданием (тик 90) при том же тике снапшота — включение тика 100 стоит, врагу без событий в окне возраст не выдаётся', afterGrowth);
   const standalone = new EnemyHitIndex();
   standalone.set(-5, 3);
   standalone.set(0, 4);
@@ -411,7 +414,185 @@ console.log('\n== D. Бюджет кадра ==');
 }
 
 // ============================================================================
-console.log('\n== E. Дампы для арт-директора ==');
+console.log('\n== F. Предел 2,5 Гц на врага (§2.8 v1.4): под автоматическим огнём вспышка не стробирует ==');
+let rate = null;
+{
+  const REPEAT = 24; // предел сборщика (HIT_FLASH_REPEAT_TICKS): тиков между включениями на одном враге
+  const LIFE = 4; // жизнь вспышки сборщика (HIT_FLASH_STYLE.ticks)
+  const limited = createCombatAges(REPEAT);
+  const free = createCombatAges(); // предел не задан — вспышку перезапускает каждое попадание
+  const ev = (kind, tick, seq, extra = {}) => ({ kind, tick, seq, playerId: 0, ...extra });
+  const hit = (entityId, tick, seq) => ev('enemyHit', tick, seq, { entityId, damage: 5 });
+  const ageAt = (out, events, tick, lethal = false) => {
+    scanCombatAges(events, tick, undefined, out);
+    return out.enemyHits.ageOf(3, lethal);
+  };
+  // Автомат: попадание каждые 5 тиков (10 в секунду). Окно журнала — последние 60 тиков.
+  const HITS = [];
+  for (let t = 0; t < 180; t += 5) HITS.push(t);
+  const windowAt = (tick) => HITS.filter((t) => t > tick - 60 && t <= tick).map((t, i) => hit(3, t, i + 1));
+  /** Тики включения вспышки: тик снапшота, где вспышка видна, минус её возраст. */
+  const startsOf = (out) => {
+    const starts = [];
+    for (let tick = 0; tick < 180; tick++) {
+      const age = ageAt(out, windowAt(tick), tick);
+      if (age >= LIFE) continue;
+      const start = tick - age;
+      if (starts[starts.length - 1] !== start) starts.push(start);
+    }
+    return starts;
+  };
+  /** Максимум включений в любых 60 тиках подряд. */
+  const maxInSecond = (starts) => Math.max(0, ...starts.map((s) => starts.filter((t) => t >= s && t < s + 60).length));
+  const limitedStarts = startsOf(limited);
+  const freeStarts = startsOf(free);
+  console.log(`  попадания каждые 5 тиков, 180 тиков (${HITS.length} попаданий): включений без предела ${freeStarts.length}, с пределом ${limitedStarts.length}`);
+  console.log(`  включения с пределом, тики: ${limitedStarts.join(', ')}`);
+  check(
+    limitedStarts.length > 1 &&
+      limitedStarts.slice(1).every((s, i) => s - limitedStarts[i] >= REPEAT) &&
+      freeStarts.length > limitedStarts.length * 3,
+    'F1 индекс с пределом: вспышка включается не раньше чем через 24 тика после предыдущей — при 10 попаданиях/с включений более чем втрое меньше, чем без предела',
+    `${limitedStarts.join(' ')}; без предела ${freeStarts.length}`,
+  );
+  check(maxInSecond(limitedStarts) <= 3, 'F2 …ни в одной секунде (60 тиков) больше трёх включений — предел «три вспышки» (WCAG 2.3.1)', `максимум ${maxInSecond(limitedStarts)} в 60 тиках`);
+  const edge24 = ageAt(limited, [hit(3, 0, 1), hit(3, 24, 2)], 24);
+  const edge23 = ageAt(limited, [hit(3, 0, 1), hit(3, 23, 2)], 23);
+  check(edge24 === 0 && edge23 === 23, 'F3 граница: попадание ровно через 24 тика включает вспышку, через 23 — нет (стоит прежняя)', `${edge24} / ${edge23}`);
+  const held = ageAt(limited, [hit(3, 0, 1), hit(3, 10, 2)], 12);
+  const fresh = ageAt(limited, [hit(3, 0, 1), hit(3, 10, 2)], 12, true);
+  check(held === 12 && fresh === 2, 'F4 попадание раньше предела вспышку не начинает: возраст — от включившего попадания (12), свежего — 2', `${held} / ${fresh}`);
+  // Смертельный удар вспыхивает всегда: убитому адаптер спрашивает возраст свежего попадания.
+  scanCombatAges([hit(raider0.id, 0, 1), hit(raider0.id, 10, 2)], 12, undefined, limited);
+  const corpse = game.world.sprites([{ ...raider0, dead: true }], undefined, limited.enemyHits)[0].flashAge;
+  const alive = game.world.sprites([raider0], undefined, limited.enemyHits)[0].flashAge;
+  check(alive === 12 && corpse === 2, 'F5 смертельный удар вспыхивает всегда: убитому — возраст свежего попадания (2), живому — включившего (12, вспышки нет)', `${corpse} / ${alive}`);
+  scanCombatAges([hit(raider0.id, 0, 1), hit(raider0.id, 10, 2)], 30, undefined, limited);
+  const oldCorpse = game.world.sprites([{ ...raider0, dead: true }], undefined, limited.enemyHits)[0].flashAge;
+  check(oldCorpse === 20, 'F5 …труп без свежего попадания не вспыхивает: возраст 20 — за жизнью вспышки', `${oldCorpse}`);
+  const pellet = [1, 2, 3, 4, 5].map((seq) => hit(3, 0, seq));
+  check(ageAt(limited, pellet, 0) === 0 && ageAt(limited, [...pellet, hit(3, 23, 6)], 23) === 23, 'F6 дробь: пять событий одного тика — одно включение; предел считают от тика включения, не от числа событий');
+  // Рост индекса с пределом: 500 врагов, по два попадания с интервалом 10 тиков — включило первое.
+  const many = new EnemyHitIndex(REPEAT);
+  const manyOut = { shotAge: NO_EVENT_AGE, shotStyle: NO_FLASH_STYLE, hitAge: NO_EVENT_AGE, enemyHits: many };
+  const manyEvents = [];
+  for (let i = 0; i < 500; i++) {
+    manyEvents.push(hit(1000 + i, 100 - (i % 50), i * 2 + 1));
+    manyEvents.push(hit(1000 + i, 110 - (i % 50), i * 2 + 2));
+  }
+  scanCombatAges(manyEvents, 120, undefined, manyOut);
+  let manyOk = 0;
+  for (let i = 0; i < 500; i++) {
+    if (many.ageOf(1000 + i) === 20 + (i % 50) && many.ageOf(1000 + i, true) === 10 + (i % 50)) manyOk++;
+  }
+  check(manyOk === 500, 'F7 500 врагов за окно: индекс вырос, предел и свежее попадание пережили перенос', `${manyOk}/500`);
+  check(ageAt(free, [hit(3, 0, 1), hit(3, 10, 2)], 12) === 2, 'F8 предел не задан (createCombatAges() без аргумента): вспышку перезапускает каждое попадание — как прежде');
+  // Новый Рейд: тик снапшота пошёл назад — цепочка включений забыта, иначе тики прошлого Рейда глушли бы вспышки нового.
+  const raidAge = ageAt(limited, [hit(3, 40000, 1), hit(3, 40010, 2)], 40012);
+  const newRaid = ageAt(limited, [hit(3, 5, 1)], 5);
+  check(raidAge === 12 && newRaid === 0, 'F11 новый Рейд (тик снапшота пошёл назад): цепочка включений забыта — первое попадание вспыхивает', `${raidAge} / ${newRaid}`);
+  const paused = ageAt(limited, [hit(3, 5, 1), hit(3, 15, 2)], 17);
+  const pausedAgain = ageAt(limited, [hit(3, 5, 1), hit(3, 15, 2)], 17);
+  check(paused === 12 && pausedAgain === 12, 'F12 повторный кадр с тем же тиком (пауза): то же окно даёт тот же возраст — цепочка идемпотентна', `${paused} / ${pausedAgain}`);
+
+  // Настоящий огонь: «Шквал» Разведчика (автомат, 10 выстрелов/с) по рейдеру в 3 клетках; hp цели поднят.
+  const d = createSimState(20261126, createRaidMap(), 'scout');
+  const target = d.entities.find((e) => e.kind === 'raider');
+  d.player.x = LINE_POSE.x;
+  d.player.y = LINE_POSE.y;
+  d.player.angle = LINE_POSE.angle;
+  const at = onLine(3);
+  target.x = at.x;
+  target.y = at.y;
+  target.angle = LINE_POSE.angle + Math.PI;
+  target.speed = 0;
+  target.ai.wander.ticksLeft = 10 ** 6;
+  target.hp = 10 ** 6;
+  stepSim(d, [{ kind: 'select', slot: 3 }]);
+  for (let i = 0; i < 30; i++) stepSim(d, []); // ствол поднят после смены
+  const firing = newGame();
+  const srFiring = firing.game.raycaster.sprites;
+  const frames = [];
+  const ticks = [];
+  for (let n = 0; n < 180; n++) {
+    stepSim(d, [{ kind: 'trigger', held: true }]);
+    const snap = snapshotOf(d);
+    firing.game.draw(snap);
+    const age = firing.game.combat.enemyHits.ageOf(target.id);
+    const hitNow = snap.events.some((e) => e.kind === 'enemyHit' && e.entityId === target.id && e.tick === snap.tick);
+    ticks.push({ snap, hit: hitNow, age, visible: age < LIFE });
+    if (n < 72) frames.push(copy(shown(firing.state)));
+  }
+  const realStarts = [];
+  ticks.forEach((t, n) => {
+    if (!t.visible || n === 0 || ticks[n - 1].visible) return;
+    realStarts.push(t.snap.tick - t.age);
+  });
+  const hitTicks = ticks.filter((t) => t.hit).length;
+  const suppressed = ticks.filter((t) => t.hit && !t.visible).length;
+  const line = (pick) => ticks.map((t) => (pick(t) ? '#' : '.')).join('');
+  const gaps = realStarts.slice(1).map((s, i) => s - realStarts[i]);
+  console.log(`  «Шквал» из настоящего Sim, 180 тиков: попаданий ${hitTicks}, из них без вспышки ${suppressed}; включений ${realStarts.length}, интервалы ${gaps.join(', ')}`);
+  console.log(`  попадание  ${line((t) => t.hit)}`);
+  console.log(`  вспышка    ${line((t) => t.visible)}`);
+  check(hitTicks >= 20 && suppressed > hitTicks / 2, 'F9 настоящий автоматический огонь: попаданий не меньше 20, больше половины прошло без вспышки', `${hitTicks} попаданий, ${suppressed} без вспышки`);
+  check(
+    realStarts.length >= 4 && gaps.every((g) => g >= REPEAT) && maxInSecond(realStarts) <= 3,
+    'F9 …включения не чаще 2,5 Гц: интервалы не меньше 24 тиков, в любой секунде не больше трёх',
+    gaps.join(' '),
+  );
+  // Кадр в тик попадания без включения равен кадру с выключенной вспышкой; в тик включения — нет.
+  const plainNow = (t) => {
+    const baked = srFiring.flash;
+    srFiring.flash = null;
+    firing.game.draw(t.snap);
+    const px = copy(shown(firing.state));
+    srFiring.flash = baked;
+    firing.game.draw(t.snap); // кадр и состояние рендера — как показано
+    return px;
+  };
+  const first72 = ticks.slice(0, 72);
+  const silentAt = first72.findIndex((t) => t.hit && !t.visible);
+  const litAt = first72.findIndex((t) => t.hit && t.visible);
+  let silentSame = false;
+  let litDiffers = false;
+  if (silentAt >= 0 && litAt >= 0) {
+    const silentPlain = plainNow(first72[silentAt]);
+    const litPlain = plainNow(first72[litAt]);
+    silentSame = frames[silentAt].every((v, i) => v === silentPlain[i]);
+    litDiffers = frames[litAt].some((v, i) => v !== litPlain[i]);
+  }
+  check(silentSame && litDiffers, 'F10 …в тик попадания без включения кадр равен кадру с выключенной вспышкой; в тик включения вспышка в кадре есть', `тики ${first72[silentAt]?.snap.tick} / ${first72[litAt]?.snap.tick}`);
+  rate = { frames, ticks: first72 };
+}
+
+// ============================================================================
+console.log('\n== G. Reduced motion (DESIGN.md §5.5): вспышка попадания не остывает — сразу колормап, без сплошного силуэта ==');
+let reducedFrames = null;
+{
+  game.onMotionChange({ matches: true }); // настройка пришла событием — тот же путь, что в браузере
+  const rm = [0, 1, 2, 3, 4].map((age) => pair({ ...shot.snap, tick: shot.snap.tick + age }));
+  const age1 = frames[1]; // обычный возраст 1: колормап на весь силуэт
+  const sameAsAge1 = (f) => f.lit.length === age1.lit.length && f.lit.every((v, k) => v === age1.lit[k]) && f.lit.every((i, k) => f.withFx[i] === age1.withFx[age1.lit[k]]);
+  console.log(`  возрасты 0–4: ${rm.map((f) => `${f.lit.length} px ${colorsOf(f.withFx, f.lit)}`).join(' | ')}`);
+  check(rm.slice(0, 4).every(sameAsAge1) && rm[4].lit.length === 0, 'G1 возрасты 0–3 — один и тот же кадр, равный обычному возрасту 1 (колормап на весь силуэт); возраст 4 — вспышки нет', rm.map((f) => f.lit.length).join(' / '));
+  const solidNow = rm[0].lit.filter((i) => rm[0].withFx[i] === solid).length;
+  check(solidNow < rm[0].lit.length && solidNow > 0 && frames[0].lit.every((i) => frames[0].withFx[i] === solid), 'G2 возраст 0 без сплошного силуэта: сразу колормап — светлые текселы уходят в pelena4, прочие в свои токены семейства (обычный возраст 0 — весь силуэт одним токеном)', `${solidNow} px в pelena4 из ${rm[0].lit.length}`);
+  const rmKill = [0, 3, 4].map((age) => pair({ ...kill.snap, tick: kill.snap.tick + age }));
+  const killAge1 = killFrames[1];
+  check(
+    rmKill.slice(0, 2).every((f) => f.lit.length === killAge1.lit.length && f.lit.every((v, k) => v === killAge1.lit[k])) && rmKill[2].lit.length === 0,
+    'G3 смертельный удар — то же правило: без силуэта, вся жизнь одним кадром',
+    rmKill.map((f) => f.lit.length).join(' / '),
+  );
+  reducedFrames = { rm, rmKill };
+  game.onMotionChange({ matches: false });
+  const back = pair(shot.snap);
+  check(back.lit.length === frames[0].lit.length && back.lit.every((i) => back.withFx[i] === solid), 'G4 настройка снята — вспышка остывает как прежде: возраст 0 — сплошной силуэт');
+}
+
+// ============================================================================
+console.log('\n== H. Дампы для арт-директора ==');
 const rgb = (pixels) => rgbFrame(pixels, pixelToRgb);
 const rectAround = (bounds, pad) => ({
   x0: Math.max(0, bounds.minX - pad),
@@ -527,6 +708,28 @@ const unionRect = (bounds, pad) =>
   const b = killFrames[0].without;
   const r = rectAround(diffBounds(killFrames[0].withFx, killFrames[0].without) ?? { minX: 120, maxX: 200, minY: 40, maxY: 130 }, 40);
   console.log(writeSheet(ROOT, 'fx-hitflash-kill', [crop(rgb(a), r, 3), ...killFrames.map((x) => crop(rgb(x.withFx), r, 3))], 3), '— живой до удара; труп в тик смертельного удара: возрасты 0..4');
+if (rate) {
+  // Плотный огонь: 72 тика по кадру (12 × 6), вырезка вокруг рейдера в 3 клетках по центру взгляда.
+  const around = { x0: 116, x1: 204, y0: 44, y1: 132 };
+  console.log(writeSheet(ROOT, 'fx-hitflash-rate', [grid(rate.frames.map((px) => crop(rgb(px), around, 2)), 12)], 1), '— «Шквал» по рейдеру: 72 тика подряд (12 × 6), слева направо, сверху вниз');
+  // Легенда-таймлайн тех же тиков: pelena4 — вспышка видна, amber — попадание без вспышки, g1 — прочее.
+  const strip = { width: 72 * 8, height: 8, pixels: new Uint32Array(72 * 8 * 8) };
+  rate.ticks.forEach((t, n) => {
+    const token = t.visible ? P.PELENA4 : t.hit ? P.AMBER : P.G1;
+    for (let y = 0; y < 8; y++) strip.pixels.fill(token, y * strip.width + n * 8, y * strip.width + n * 8 + 8);
+  });
+  console.log(writeSheet(ROOT, 'fx-hitflash-rate-timeline', [strip], 3), '— таймлайн тех же 72 тиков: pelena4 — вспышка видна, amber — попадание без вспышки, g1 — прочее');
+}
+if (reducedFrames) {
+  const r = rectAround(diffBounds(reducedFrames.rm[1].withFx, reducedFrames.rm[1].without), 16);
+  const cells = [
+    crop(rgb(frames[4].withFx), r, 3),
+    ...frames.slice(0, 4).map((x) => crop(rgb(x.withFx), r, 3)),
+    crop(rgb(reducedFrames.rm[4].withFx), r, 3),
+    ...reducedFrames.rm.slice(0, 4).map((x) => crop(rgb(x.withFx), r, 3)),
+  ];
+  console.log(writeSheet(ROOT, 'fx-hitflash-reduced', [grid(cells, 5)], 1), '— верхний ряд: обычно (без вспышки, затем возрасты 0..3); нижний: reduced motion (то же)');
+}
   check(a.every((v, i) => v === b[i]), 'E0 контроль находки: без вспышки кадр в тик смертельного удара побайтно равен кадру живого рейдера — после 4 тиков вспышки гибель снова не видна (кадров смерти нет, SUMWOLF-10)');
 }
 finish();

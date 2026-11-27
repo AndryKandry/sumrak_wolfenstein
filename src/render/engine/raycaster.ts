@@ -174,6 +174,16 @@ export class Raycaster {
     this.sprites.setHitFlash(style);
   }
 
+  /**
+   * Reduced motion (DESIGN.md §5.5) для того, что рисует движок: вспышка
+   * попадания не остывает — возраст зафиксирован на 1, без сплошного силуэта. Эффекты кадра
+   * поверх оверлея (кайма «Урона», вспышка выстрела, Деградация) переключает
+   * сборщик — у каждого свой setReducedMotion.
+   */
+  setReducedMotion(reduced: boolean): void {
+    this.sprites.setReducedMotion(reduced);
+  }
+
   /** z-буфер последнего кадра: перпендикулярная дистанция до стены по столбцам. */
   get zBuffer(): Float32Array {
     return this.walls.zBuffer;

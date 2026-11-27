@@ -24,6 +24,11 @@
  * кадра ADR-0001): оружие от первого лица рисует оверлей, вспышка — этап
  * эффектов.
  *
+ * Reduced motion (DESIGN.md §5.5): вспышка не остывает — возраст зафиксирован
+ * на 1, без ядра (`g8` / `plasma3`); стоит одним кадром весь срок жизни и
+ * гаснет целиком. Так она меняется только включением и выключением, и самый
+ * яркий токен в ней не мигает с темпом автомата.
+ *
  * Без аллокаций в цикле (SUMWOLF-28): для каждого стиля и каждого возраста
  * геометрия собирается один раз при создании — таблицы «смещение пикселя →
  * пиксель»; на кадре остаются только записи в буфер.
@@ -158,6 +163,8 @@ export class MuzzleFlash {
   private readonly height: number;
   /** Стили по индексу; пусто — эффект выключен. */
   private readonly baked: readonly BakedFlash[];
+  /** Reduced motion (DESIGN.md §5.5): вспышка без ядра, весь срок жизни одним кадром. */
+  private reducedMotion = false;
 
   constructor(options: MuzzleFlashOptions) {
     const { width, height } = options;
@@ -169,6 +176,15 @@ export class MuzzleFlash {
       checkStyle(style);
       return bakeStyle(style, width, options.viewport);
     });
+  }
+
+  /**
+   * Reduced motion (DESIGN.md §5.5): вспышка не остывает — возраст зафиксирован
+   * на 1: ядро (`g8` у пороха, `plasma3` у «Персея») не зажигается, остаются
+   * тело и кромка; этот кадр стоит весь срок жизни, затем вспышка гаснет целиком.
+   */
+  setReducedMotion(reduced: boolean): void {
+    this.reducedMotion = reduced;
   }
 
   /**
@@ -186,10 +202,12 @@ export class MuzzleFlash {
     if (frame.width !== this.width || frame.height !== this.height) {
       throw new Error(`Кадр ${frame.width}×${frame.height}, вспышка выстрела собрана под ${this.width}×${this.height}`);
     }
+    // Reduced motion (§5.5): возраст зафиксирован на 1 — без ядра, весь срок жизни один кадр.
+    const shown = this.reducedMotion ? Math.min(1, baked.ticks - 1) : age;
     const buf = frame.pixels;
     const offsets = baked.offset;
     const pixels = baked.pixel;
-    const end = baked.start[age + 1] ?? 0;
-    for (let i = baked.start[age] ?? 0; i < end; i++) buf[offsets[i] ?? 0] = pixels[i] ?? 0;
+    const end = baked.start[shown + 1] ?? 0;
+    for (let i = baked.start[shown] ?? 0; i < end; i++) buf[offsets[i] ?? 0] = pixels[i] ?? 0;
   }
 }
