@@ -27,6 +27,14 @@
  * кадра в режиме считает CSS (index.html, целый k), плоскость вёрстки экранов
  * ui пересчитывает по факту размера кадра. Сим не знает о режиме.
  *
+ * В режиме браузер забирает Esc себе — выходит из режима, не показывая
+ * нажатие странице, и пауза ставится лишь вторым Esc, уже в окне. Chromium
+ * даёт странице оставить Esc за собой (Keyboard Lock, SUMWOLF-65): вход в
+ * режим запрашивает замок, и первый Esc ставит паузу, не выводя из режима.
+ * API есть только в Chromium — Firefox остаётся на прежнем порядке. Сим и
+ * экранная машина (ui) о замке не знают: Esc в 'game' и на паузе по-прежнему
+ * ведёт ui, разница лишь в том, что событие до страницы доходит.
+ *
  * Захват курсора (SUMWOLF-65): пока Рейд идёт, курсор отдан кадру — край окна
  * не предел для mouse-look. Захват просится только из жеста пользователя
  * («Вход в пузырь», «Продолжить»), отпускается на первом же кадре вне 'game'.
@@ -77,17 +85,74 @@ function onFullscreenKey(event: KeyboardEvent): void {
 }
 
 /**
+ * Keyboard Lock (SUMWOLF-65) — расширение Fullscreen API в Chromium; в
+ * стандартной библиотеке типов его нет, поэтому здесь описано только то, что
+ * зовём. lock() без списка клавиш запирает все клавиши, Esc включительно:
+ * пока документ в полноэкранном режиме, браузер не забирает Esc себе и
+ * отдаёт нажатие странице. Выход из режима остаётся за игроком: удержание
+ * Esc (подсказку показывает браузер), V и кнопки экранов — как прежде.
+ */
+interface KeyboardLock {
+  lock(): Promise<void>;
+  unlock(): void;
+}
+
+/**
+ * Замок в этой среде или null: API нет (Firefox, мини-DOM смоуков) либо у
+ * объекта нет ожидаемых методов. Отсутствие — состояние среды, не ошибка.
+ */
+function keyboardLockOf(nav: Navigator): KeyboardLock | null {
+  const source = (nav as Navigator & { keyboard?: Partial<KeyboardLock> }).keyboard;
+  if (source === undefined) return null;
+  const lock = source.lock;
+  const unlock = source.unlock;
+  if (typeof lock !== 'function' || typeof unlock !== 'function') return null;
+  return { lock: lock.bind(source), unlock: unlock.bind(source) };
+}
+
+/**
+ * Запросить замок и вернуть промис, который никогда не отклоняется: замок —
+ * не условие режима. Отказ — страница открыта не по https или localhost
+ * (Chromium требует защищённый контекст) — оставляет Esc браузеру, как без
+ * замка.
+ */
+function lockKeyboard(keyboardLock: KeyboardLock | null): Promise<void> {
+  if (keyboardLock === null) return Promise.resolve();
+  try {
+    // Отклонение промиса — отказ замка; результат значения не имеет.
+    return keyboardLock.lock().catch(() => undefined);
+  } catch {
+    // Синхронный отказ (фрейм отсоединён) — та же ветка, что отклонение.
+    return Promise.resolve();
+  }
+}
+
+/**
  * Ввести страницу в полноэкранный режим (on) или вывести из него. Отказ
  * браузера — состояние среды, а не ошибка игры: жеста пользователя не было
  * или режим запрещён встроившей страницей — игра остаётся в окне, как шла.
+ *
+ * Замок просится только под режим и снимается вместе с ним. Порядок задан
+ * спецификацией Keyboard Lock (§4.1) — иначе браузер показывает две подсказки
+ * выхода подряд. Вход — оба запроса в одном жесте игрока (V, кнопка): замок,
+ * затем режим; Chromium помнит запрос замка, пришедший до режима, и применяет
+ * его, как только документ в режиме. Выход — в обратном порядке: режим, затем
+ * unlock() — отменить запрос, чтобы он не ожил при следующем входе в режим
+ * без ведома игры (выход из режима и так снимает замок).
  */
 async function setFullscreen(on: boolean): Promise<void> {
+  const keyboardLock = keyboardLockOf(navigator);
+  const locked = on ? lockKeyboard(keyboardLock) : null; // запрос замка — синхронно, пока жест игрока в силе
   try {
     if (on) await document.documentElement.requestFullscreen();
-    else await document.exitFullscreen();
+    else {
+      await document.exitFullscreen();
+      keyboardLock?.unlock();
+    }
   } catch {
-    // Только отказ браузера: других ошибок у этих двух вызовов нет.
+    // Только отказ браузера: других ошибок у этих вызовов нет.
   }
+  await locked; // не отклоняется: отказ замка режиму не мешает
 }
 
 /**
