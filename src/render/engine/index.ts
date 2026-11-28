@@ -6,7 +6,9 @@
  * src/render/palette.ts. Ни один модуль engine его не импортирует.
  *
  * Данные:      EngineWorld / GridMap / Door (world.ts), Texture (texture.ts),
- *              EngineSprite (sprites.ts), SpriteTable (sprite-table.ts),
+ *              EngineSprite (sprites.ts), SpriteTable (sprite-table.ts; кадры
+ *              состояний врага — стадии урона и смерти — в поле frames записи
+ *              вида, SUMWOLF-139),
  *              RenderStyle (style.ts), Glyph / GlyphAtlas (text.ts); пары
  *              плоскостей по зонам заражения — ZonePlaneStyle (style.ts) и
  *              индекс пары клетки — EngineWorld.zoneAt (ADR-0004 п. 22).
@@ -40,7 +42,8 @@
  *              оружия от первого лица. Хеш событий — hash.ts.
  * Текст:       drawText / drawGlyph / measureText (text.ts).
  * Снапшот:     SnapshotWorld (snapshot-world.ts) — адаптер снапшота sim:
- *              карта, двери, спрайты сущностей и снарядов по SpriteTable.
+ *              карта, двери, спрайты сущностей и снарядов по SpriteTable; кадр
+ *              врага — по состоянию записи снапшота (dead, animPhase, hp/maxHp).
  */
 export { FOV_DEG, CAMERA_PLANE, projectionFocal, Camera } from './camera';
 export { VIEW_W, VIEW_H, FrameBuffer } from './frame';
@@ -88,6 +91,6 @@ export type { NodeDischargeNode, NodeDischargeOptions, NodeDischargeStyle } from
 export { NO_FRAME_TICK, WallPulse } from './wall-pulse';
 export type { WallPulseRule } from './wall-pulse';
 export { SnapshotWorld } from './snapshot-world';
-export type { SpriteAsset, SpriteTable } from './sprite-table';
+export type { SpriteAsset, SpriteFrameAsset, SpriteFrames, SpriteTable } from './sprite-table';
 export { drawGlyph, drawText, measureText } from './text';
 export type { DrawTextOptions, Glyph, GlyphAtlas, TextScaleOptions } from './text';

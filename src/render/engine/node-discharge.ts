@@ -37,9 +37,14 @@
  *  - пиксель за стеной не пишется: столбец закрыт — его держит z-буфер стен
  *    (Raycaster.zBuffer), как у спрайтов;
  *  - пиксель не пишется поверх ближнего спрайта: список спрайтов кадра даёт
- *    «кроющие» прямоугольники — спрайты ближе узла по глубине. Холст спрайта
- *    считается непрозрачным (оценка с запасом: пара пикселей за вуалью
- *    фантома лучше, чем разряд сквозь рейдера);
+ *    «кроющие» спрайты — ближе узла по глубине. Кроет непрозрачный ТЕКСЕЛ
+ *    кадра спрайта — тот же, что рисует SpriteRenderer в этом пикселе (таблица
+ *    текстур спрайтов по id — её передаёт сборщик); прозрачный тексел не кроет:
+ *    вуаль фантома и прозрачный холст над трупом разряд пропускают. Таблицы
+ *    нет — кроет прямоугольник холста целиком (оценка с запасом). Кроет
+ *    тексел, а не холст, — из-за кадров смерти (SUMWOLF-139): труп лежит в
+ *    нижней трети холста живого, и холст прятал бы разряд за трупом в
+ *    невидимом коробе;
  *  - ядро не трогается: квадрат светящихся текселов текстуры узла — тоже
  *    кроющий прямоугольник, разряд выходит из-под ядра, а не поверх него;
  *  - пишет только внутри вьюпорта 3D-вида (ADR-0005).
@@ -157,6 +162,13 @@ export interface NodeDischargeOptions {
   readonly node?: NodeDischargeNode;
   /** Стиль разряда. Не задан — эффект выключен (кадр не меняется). */
   readonly style?: NodeDischargeStyle;
+  /**
+   * Текстуры спрайтов по id (индекс = id) — та же таблица, что у рейкастера
+   * (RaycasterOptions.spriteTextures). По ней ближний спрайт закрывает разряд
+   * только непрозрачным текселом своего кадра. Не задана — спрайт закрывает
+   * прямоугольник холста целиком (оценка с запасом).
+   */
+  readonly spriteTextures?: readonly Texture[];
 }
 
 /** Ядро в холсте узла, доли холста 0..1 от левого верхнего угла (та же система, что у спрайта). */
@@ -494,6 +506,8 @@ export class NodeDischarge {
   private readonly variants: readonly (readonly BakedStep[])[];
   /** Reduced motion (DESIGN.md §5.5): разрядов нет. */
   private reducedMotion = false;
+  /** Текстуры спрайтов по id; null — не заданы, спрайт кроет холстом целиком. */
+  private readonly spriteTextures: readonly Texture[] | null;
   /** Запись дистанции узла — для затемнения (shading.factorAt). */
   private readonly sample: DistanceSample = { dist: Number.NaN };
 
@@ -519,11 +533,34 @@ export class NodeDischarge {
   private coverTop = 0;
   private coverRight = 0;
   private coverBottom = 0;
+  /**
+   * Кроющий спрайт — его текстура и проекция, px кадра: поля-аргументы pushCover
+   * (double, на границе вызова боксится). Текстуры нет (квадрат ядра, спрайт
+   * без текстуры в таблице) — кроет прямоугольник целиком.
+   */
+  private coverTexture: Texture | null = null;
+  private coverTexLeft = 0;
+  private coverTexTop = 0;
+  private coverTexStepX = 0;
+  private coverTexStepY = 0;
   /** Кроющие прямоугольники — спрайты ближе узла и квадрат ядра: столбцы [x0, x1), строки [y0, y1). */
   private coverX0 = new Int16Array(0);
   private coverY0 = new Int16Array(0);
   private coverX1 = new Int16Array(0);
   private coverY1 = new Int16Array(0);
+  /**
+   * Текселы кроющего спрайта по тому же номеру: null — кроет прямоугольник
+   * целиком. Спрайт с текстурой кроет только непрозрачным текселом (пиксель 0 —
+   * прозрачный), тем же, что рисует SpriteRenderer в этом пикселе; проекция —
+   * левый и верхний край холста спрайта и размер тексела на экране.
+   */
+  private coverPixels: (Uint32Array | null)[] = [];
+  private coverTexW = new Int16Array(0);
+  private coverTexH = new Int16Array(0);
+  private coverTexLeftAt = new Float64Array(0);
+  private coverTexTopAt = new Float64Array(0);
+  private coverTexStepXAt = new Float64Array(0);
+  private coverTexStepYAt = new Float64Array(0);
   private coverCount = 0;
 
   constructor(options: NodeDischargeOptions) {
@@ -538,6 +575,7 @@ export class NodeDischarge {
       throw new Error(`${EFFECT}: фокус проекции — положительное число, получено ${options.focal}`);
     }
     this.focal = options.focal;
+    this.spriteTextures = options.spriteTextures ?? null;
     const node = options.node;
     const style = options.style;
     if (node === undefined || style === undefined) {
@@ -688,6 +726,7 @@ export class NodeDischarge {
     this.coverTop = top + core.v0 * size - 0.5;
     this.coverRight = left + core.u1 * sizeX - 0.5;
     this.coverBottom = top + core.v1 * size - 0.5;
+    this.coverTexture = null; // ядро — квадрат, текселов не имеет
     this.pushCover();
     this.collectCovers(camera, sprites);
 
@@ -734,26 +773,52 @@ export class NodeDischarge {
         to.set(from);
         return to;
       };
+      const wide = (from: Float64Array) => {
+        const to = new Float64Array(capacity);
+        to.set(from);
+        return to;
+      };
       this.coverX0 = grow(this.coverX0);
       this.coverY0 = grow(this.coverY0);
       this.coverX1 = grow(this.coverX1);
       this.coverY1 = grow(this.coverY1);
+      this.coverTexW = grow(this.coverTexW);
+      this.coverTexH = grow(this.coverTexH);
+      this.coverTexLeftAt = wide(this.coverTexLeftAt);
+      this.coverTexTopAt = wide(this.coverTexTopAt);
+      this.coverTexStepXAt = wide(this.coverTexStepXAt);
+      this.coverTexStepYAt = wide(this.coverTexStepYAt);
     }
     this.coverX0[count] = left;
     this.coverY0[count] = top;
     this.coverX1[count] = right;
     this.coverY1[count] = bottom;
+    const texture = this.coverTexture;
+    if (texture === null) {
+      this.coverPixels[count] = null;
+    } else {
+      this.coverPixels[count] = texture.pixels;
+      this.coverTexW[count] = texture.width;
+      this.coverTexH[count] = texture.height;
+      this.coverTexLeftAt[count] = this.coverTexLeft;
+      this.coverTexTopAt[count] = this.coverTexTop;
+      this.coverTexStepXAt[count] = this.coverTexStepX;
+      this.coverTexStepYAt[count] = this.coverTexStepY;
+    }
     this.coverCount = count + 1;
   }
 
   /**
-   * Кроющие прямоугольники спрайтов ближе узла (по глубине): холст спрайта
-   * считается непрозрачным. Проекция — та же, что в SpriteRenderer.
+   * Кроющие спрайты ближе узла (по глубине): с текстурой в таблице спрайт кроет
+   * только непрозрачным текселом, без неё (таблицы не задано, id не целое или
+   * слота нет — рисуется заглушкой) — прямоугольником холста. Проекция и выбор
+   * тексела — те же, что в SpriteRenderer.
    */
   private collectCovers(camera: Camera, sprites: readonly EngineSprite[]): void {
     const invDet = this.inverseDet;
     const focal = this.focal;
     const width = this.width;
+    const textures = this.spriteTextures;
     for (let i = 0; i < sprites.length; i++) {
       const sprite = sprites[i]!;
       const sx = sprite.x - camera.x;
@@ -769,6 +834,15 @@ export class NodeDischarge {
       this.coverTop = top;
       this.coverRight = left + wpx;
       this.coverBottom = top + hpx;
+      const id = sprite.texture;
+      const texture = textures === null ? null : (Number.isInteger(id) ? (textures[id] ?? null) : null);
+      this.coverTexture = texture;
+      if (texture !== null) {
+        this.coverTexLeft = left;
+        this.coverTexTop = top;
+        this.coverTexStepX = texture.width / wpx;
+        this.coverTexStepY = texture.height / hpx;
+      }
       this.pushCover();
     }
   }
@@ -803,14 +877,24 @@ export class NodeDischarge {
     }
   }
 
-  /** Пиксель разряда: внутри вида, не за стеной (z-буфер столбца) и не поверх ближнего спрайта. */
+  /** Пиксель разряда: внутри вида, не за стеной (z-буфер столбца) и не поверх непрозрачного тексела ближнего спрайта. */
   private plot(x: number, y: number, pixel: number): void {
     if (x < this.minX || x >= this.maxX || y < this.minY || y >= this.maxY) return;
     const zBuffer = this.zBuffer;
     if (zBuffer === null || this.depth >= (zBuffer[x] ?? 0)) return;
     const count = this.coverCount;
     for (let c = 0; c < count; c++) {
-      if (x >= (this.coverX0[c] ?? 0) && x < (this.coverX1[c] ?? 0) && y >= (this.coverY0[c] ?? 0) && y < (this.coverY1[c] ?? 0)) return;
+      if (x < (this.coverX0[c] ?? 0) || x >= (this.coverX1[c] ?? 0) || y < (this.coverY0[c] ?? 0) || y >= (this.coverY1[c] ?? 0)) continue;
+      const texels = this.coverPixels[c];
+      // Прямоугольник без текстуры (ядро узла, спрайт без текстуры) кроет целиком.
+      if (texels === null || texels === undefined) return;
+      // Тексел — тот же, что рисует спрайт в этом пикселе (sprites.ts): столбец
+      // и строка показывают тексел по своему центру (x + 0.5, y + 0.5).
+      const texW = this.coverTexW[c] ?? 0;
+      const texX = Math.min(texW - 1, ((x + 0.5 - (this.coverTexLeftAt[c] ?? 0)) * (this.coverTexStepXAt[c] ?? 0)) | 0);
+      const texY = Math.min((this.coverTexH[c] ?? 0) - 1, ((y + 0.5 - (this.coverTexTopAt[c] ?? 0)) * (this.coverTexStepYAt[c] ?? 0)) | 0);
+      // Тексел — как int32 (| 0): остаётся Smi и не боксится (правило sprites.ts).
+      if (((texels[texY * texW + texX] ?? 0) | 0) !== 0) return;
     }
     const buf = this.buf;
     if (buf !== null) buf[x + y * this.frameWidth] = pixel;

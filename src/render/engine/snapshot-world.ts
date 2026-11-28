@@ -19,7 +19,10 @@
  *  - сущности: идентичность — id, а не индекс в списке (подобранное пропадает,
  *    индексы сдвигаются). Адаптер не хранит по сущности ничего между кадрами:
  *    каждая запись EngineSprite перезаписывается целиком из записи снапшота,
- *    поэтому сдвиг индексов ничего не ломает. Сами записи и список переиспользуются;
+ *    поэтому сдвиг индексов ничего не ломает. Кадр состояния врага (SUMWOLF-139)
+ *    — не исключение: выводится из полей записи снапшота (dead, animPhase,
+ *    hp/maxHp) на каждом кадре заново, а не помнится от прошлого. Сами записи и
+ *    список переиспользуются;
  *  - снаряды (ADR-0004 п. 18): то же правило — адаптер ничего не хранит по
  *    снаряду между кадрами, запись перезаписывается целиком. Снаряд живёт
  *    секунды и покидает список взрывом, поэтому число спрайтов в кадре меняется
@@ -55,7 +58,7 @@ import { NO_EVENT_AGE, type EnemyHitAges } from './combat-events';
 import type { ZonePlaneStyle } from './style';
 import type { Door, EngineWorld } from './world';
 import type { EngineSprite } from './sprites';
-import type { SpriteAsset, SpriteTable } from './sprite-table';
+import type { SpriteAsset, SpriteFrameAsset, SpriteTable } from './sprite-table';
 
 /** Незаданный id текстуры: слота с таким номером в таблице спрайтов нет → заглушка-ошибка. */
 const MISSING_TEXTURE_ID = -1;
@@ -127,7 +130,7 @@ export class SnapshotWorld implements EngineWorld {
   /** Ключ зоны карты (буква ZoneId) → номер записи в таблице сборщика (с единицы); первая по порядку запись выигрывает. */
   private readonly zoneIndex: ReadonlyMap<string, number>;
 
-  /** Canonical-ключ → вид сущности; таблицу объявляет src/assets, передаёт точка сборки. */
+  /** Canonical-ключ → запись вида (с кадрами состояний у врагов); таблицу объявляет src/assets, передаёт точка сборки. */
   private readonly table: SpriteTable;
   /** Все созданные записи спрайтов. Не сокращается: рост списка спрайтов не аллоцирует заново. */
   private readonly spritePool: SpriteRecord[] = [];
@@ -135,7 +138,8 @@ export class SnapshotWorld implements EngineWorld {
   private readonly spriteList: EngineSprite[] = [];
 
   /**
-   * @param spriteTable canonical-ключ → вид сущности; таблицу объявляет src/assets
+   * @param spriteTable canonical-ключ → запись вида сущности (у врага — с кадрами
+   *        состояний, sprite-table.ts); таблицу объявляет src/assets
    * @param zoneStyles таблица пар «пол / потолок» по зонам заражения — та же,
    *        что у Raycaster (zoneStyles): по ней буква зоны карты получает
    *        номер записи. Не задана — зон нет: zoneAt любой клетке отвечает 0
@@ -257,12 +261,20 @@ export class SnapshotWorld implements EngineWorld {
    * вспышкой попадания (hit-flash.ts). Вспышка включается не чаще 2,5 Гц на
    * врага (§2.8): попадание раньше предела вспышку не начинает. Смертельный
    * удар — исключение и вспыхивает всегда: убитому (dead) адаптер спрашивает
-   * возраст у свежего попадания. sim выдаёт смерть тройкой dead + anim 'death' +
-   * animPhase 1 в том же тике, что и попадание, и без вспышки
+   * возраст у свежего попадания. sim выдаёт смерть в том же тике, что и
+   * попадание (dead + anim 'death', падение от animPhase 0), и без вспышки
    * одновыстрельное оружие не давало бы отклика вовсе. Труп без свежего
    * попадания не вспыхивает. Снаряды попаданий не имеют.
    * Не задан — вспышек нет (смоуки собирают снапшоты вручную). Возраст
    * переписывается каждой записью на каждом кадре: прошлого кадра не протекает.
+   *
+   * КАДР СОСТОЯНИЯ ВРАГА (SUMWOLF-139) — по полям записи снапшота, из кадров
+   * записи вида (sprite-table.ts, SpriteFrames): убитый падает и остаётся
+   * трупом, живой показывает стадии повреждений. Подробности — у frameOf.
+   * Вспышка попадания и кадр состояния независимы: вспышка — способ рисовать
+   * спрайт с выбранным кадром (кадры вспышки собраны на каждую текстуру
+   * таблицы, hit-flash.ts), поэтому смертельный удар вспыхивает уже кадром
+   * смерти.
    */
   sprites(
     entities?: readonly EntitySnapshot[],
@@ -273,7 +285,7 @@ export class SnapshotWorld implements EngineWorld {
     const shots = projectiles ?? NO_PROJECTILES;
     let count = 0;
     for (let i = 0; i < source.length; i++) count = this.placeEntity(source[i]!, count, hits);
-    for (let i = 0; i < shots.length; i++) count = this.place(shots[i]!, count, NO_EVENT_AGE);
+    for (let i = 0; i < shots.length; i++) count = this.placeShot(shots[i]!, count);
     const list = this.spriteList;
     // Длину меняем только при реальном изменении числа спрайтов: запись length
     // заставляет V8 выбросить backing store, и следующая запись в массив его
@@ -282,23 +294,90 @@ export class SnapshotWorld implements EngineWorld {
     return list;
   }
 
-  /** Записать сущность: спрайт и вспышка попадания по её id — смертельному удару предел не помеха. */
+  /**
+   * Записать сущность: кадр состояния, спрайт и вспышка попадания по её id —
+   * смертельному удару предел не помеха. Пустой ключ список не сдвигает.
+   */
   private placeEntity(item: EntitySnapshot, slot: number, hits: EnemyHitAges | undefined): number {
-    return this.place(item, slot, hits !== undefined ? hits.ageOf(item.id, item.dead) : NO_EVENT_AGE);
+    const asset = this.frameOf(item);
+    if (asset === null) return slot;
+    return this.place(item, slot, hits !== undefined ? hits.ageOf(item.id, item.dead) : NO_EVENT_AGE, asset);
+  }
+
+  /** Записать снаряд: вида по ключу, без кадров состояний и без вспышки попадания. */
+  private placeShot(item: PositionedSprite, slot: number): number {
+    const asset = this.assetOf(item.spriteKey);
+    return asset === null ? slot : this.place(item, slot, NO_EVENT_AGE, asset);
+  }
+
+  /**
+   * Запись вида по ключу: у незнакомого ключа — заглушка-ошибка; null — ключ
+   * пуст, «не задано» (контракт снапшота): рисовать нечего. Пустой ключ в
+   * таблице считался бы объявленным видом и рисовался бы. Снаряду этой записи
+   * довольно (кадров состояний у него нет), сущность выбирает из неё кадр —
+   * frameOf.
+   */
+  private assetOf(key: string): SpriteFrameAsset | null {
+    const known = this.table.get(key);
+    if (known !== undefined) return known;
+    return key === '' ? null : MISSING_ASSET;
+  }
+
+  /**
+   * Кадр сущности по её состоянию (SUMWOLF-139; правила — у SpriteFrames в
+   * sprite-table.ts, эталон для смоуков — enemyFrameKey в src/assets). null —
+   * рисовать нечего (пустой ключ).
+   *
+   *  - Убитому (dead — сильнее anim и пары hp/maxHp: смерть не перебивается
+   *    ничем) — только кадры смерти: стадия по animPhase, прогрессу падения
+   *    0..1 от тика гибели. Прогресс p < 1 — кадр падения [i], пока
+   *    p < (i + 1) / (n − 1); прогресс 1 и фаза вне [0, 1) (NaN, отрицательная,
+   *    не задана) — последний кадр, труп: убитый не может остаться стоять.
+   *    Кадров смерти в записи нет — заглушка-ошибка, но не кадр живого.
+   *  - Живому — стадия повреждений по паре hp/maxHp: стадия i, когда
+   *    hp · (n + 1) < maxHp · (n + 1 − i), рисуется кадр [i − 1]. Пары нет
+   *    (не враг, снапшот без поля) и потеря меньше первой стадии — базовый кадр.
+   *  - Поля frames у записи вида нет (предмет, Силовое поле, вид без кадров) —
+   *    базовый кадр.
+   *
+   * Без строк и аллокаций: имена кадров (`raider:corpse`) в кадре не собираются
+   * — только чтение готовых массивов записи.
+   */
+  private frameOf(item: EntitySnapshot): SpriteAsset | null {
+    const asset = this.assetOf(item.spriteKey);
+    const frames = asset?.frames;
+    // null (пустой ключ), заглушка-ошибка (у неё кадров нет) и вид без frames.
+    if (asset === null || frames === undefined) return asset;
+    if (item.dead) {
+      const death = frames.death;
+      // n − 1: номер трупа и число ступеней падения. Массив пуст (ошибка
+      // таблицы) — номера нет, ниже это даёт заглушку-ошибку.
+      const last = death.length - 1;
+      const progress = item.animPhase;
+      const stage =
+        last >= 1 && Number.isFinite(progress) && progress >= 0 && progress < 1
+          ? Math.min(last - 1, Math.floor(progress * last))
+          : last;
+      return death[stage] ?? MISSING_ASSET;
+    }
+    const hp = item.hp;
+    const maxHp = item.maxHp;
+    // Пара hp/maxHp — только вместе и с положительным максимумом.
+    if (hp === undefined || maxHp === undefined || !(maxHp > 0)) return asset;
+    const damage = frames.damage;
+    const n = damage.length;
+    let stage = 0;
+    for (let i = 1; i <= n; i++) {
+      if (hp * (n + 1) < maxHp * (n + 1 - i)) stage = i;
+    }
+    return stage === 0 ? asset : (damage[stage - 1] ?? MISSING_ASSET);
   }
 
   /**
    * Записать спрайт записи снапшота в позицию `slot` списка с возрастом
-   * попадания `flashAge`; возвращает позицию следующего. Пустой ключ список
-   * не сдвигает.
+   * попадания `flashAge` и видом `asset`; возвращает позицию следующего.
    */
-  private place(item: PositionedSprite, slot: number, flashAge: number): number {
-    const key = item.spriteKey;
-    const known = this.table.get(key);
-    // Пустой ключ — «не задано» (контракт снапшота): рисовать нечего. Пустой ключ
-    // в таблице считался бы объявленным видом и рисовался бы.
-    if (known === undefined && key === '') return slot;
-    const asset: SpriteAsset = known ?? MISSING_ASSET;
+  private place(item: PositionedSprite, slot: number, flashAge: number, asset: SpriteAsset): number {
     const pool = this.spritePool;
     let record = pool[slot];
     if (record === undefined) {

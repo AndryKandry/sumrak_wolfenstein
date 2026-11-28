@@ -243,7 +243,13 @@ check(
 const mapped = new Set(FAMILY.map((t) => shaded(t, shade(DEPTH))));
 const unmapped = flashFrames.slice(1).map((f) => f.lit.filter((i) => !mapped.has(f.withFx[i])).length);
 check(unmapped.every((n) => n === 0), 'B5 возрасты 1–3: каждый пиксель различий — токен семейства «Урон» (колормап-вспышка) с затемнением дистанции', unmapped.join(' '));
-check(frames[1].lit.length === frames[0].lit.length, 'B5 …возраст 1: колормап на весь силуэт (столько же пикселей, что и сплошной)', `${frames[1].lit.length} из ${frames[0].lit.length}`);
+// Раны раненого (кадр dmg1, SUMWOLF-139) — сами токены семейства «Урон» (кровь: pelena2/pelena3): колормап оставляет их собой, различий нет. Весь прочий силуэт — колормап.
+const ownFamily = frames[0].lit.filter((i) => mapped.has(frames[1].without[i])).length;
+check(
+  ownFamily > 0 && frames[1].lit.length + ownFamily === frames[0].lit.length,
+  'B5 …возраст 1: колормап на весь силуэт, кроме текселов, уже лежащих в семействе «Урон» (кровь раненого — сами себе ближайший токен)',
+  `${frames[1].lit.length} + ${ownFamily} из ${frames[0].lit.length}`,
+);
 check(frames[1].lit.length > frames[2].lit.length && frames[2].lit.length > frames[3].lit.length && frames[3].lit.length > 0, 'B5 …возрасты 2 и 3: доля колормапа падает (2/3 → 1/3), между текселами — свой токен', frames.slice(1, 4).map((f) => f.lit.length).join(' > '));
 const mid = new Set(frames[2].lit);
 check(frames[3].lit.every((i) => mid.has(i)) && frames[2].lit.every((i) => frames[1].lit.includes(i)), 'B5 …различия позднего возраста — подмножество раннего: спад, а не переливание');
@@ -267,11 +273,20 @@ check(frames[1].withFx[frames[1].lit[0]] !== frames[0].withFx[frames[1].lit[0]] 
 const kill = shoot(3, 1);
 const killFrames = [];
 {
-  const dead = pair({ ...shot.snap, entities: shot.snap.entities.map((e) => (e.id === shot.raider.id ? { ...e, dead: true, anim: 'death', animPhase: 1 } : e)) });
+  // Убитый (dead, animPhase 1) рисуется трупом (SUMWOLF-139): вспышка возраста 0 — сплошной силуэт уже трупа.
+  const deadSnap = { ...shot.snap, entities: shot.snap.entities.map((e) => (e.id === shot.raider.id ? { ...e, dead: true, anim: 'death', animPhase: 1 } : e)) };
+  const dead = pair(deadSnap);
+  const corpseBody = diffIndices(dead.without, plain({ ...deadSnap, entities: deadSnap.entities.filter((e) => e.id !== shot.raider.id) }));
+  const corpseSet = new Set(corpseBody);
+  // Труп лежит: силуэт шире и ниже стоящего — пикселей в нём даже больше, чем в живом.
+  const offLiving = corpseBody.filter((i) => !bodySet.has(i)).length;
   check(
-    dead.lit.length === frames[0].lit.length && dead.lit.every((i, n) => i === frames[0].lit[n]),
-    'B7 убитый (dead = true) с попаданием возраста 0 вспыхивает теми же пикселями, что живой',
-    `${dead.lit.length} px`,
+    dead.lit.length > 0 &&
+      dead.lit.every((i) => corpseSet.has(i)) &&
+      dead.lit.length >= corpseBody.length * 0.9 &&
+      offLiving > corpseBody.length * 0.25,
+    'B7 убитый (dead = true, animPhase 1) с попаданием возраста 0 вспыхивает сплошным силуэтом — уже силуэтом трупа (кадры смерти, SUMWOLF-139), а не стоящего живого',
+    `труп ${dead.lit.length} px из ${corpseBody.length}, вне силуэта живого ${offLiving}; живой ${frames[0].lit.length} px`,
   );
   const corpse = kill.snap.entities.find((e) => e.id === kill.raider.id);
   check(kill.hit !== null && corpse?.dead === true && corpse.anim === 'death', 'B7 настоящий смертельный удар: enemyHit и death в одном тике', kill.hit ? `тик ${kill.snap.tick}, урон ${kill.hit.damage}` : 'не попал');
@@ -746,8 +761,9 @@ const unionRect = (bounds, pad) =>
   }
 }
 {
-  // Смертельный удар («Судья», hp 1): вспышка на трупе — возрасты 0..3, затем кадр
-  // без вспышки. Без неё вид трупа — тот же, что у живого (кадров смерти нет).
+  // Смертельный удар («Судья», hp 1): вспышка на кадре смерти — возрасты 0..3, затем
+  // кадр без вспышки. Без неё видно падение: убитый рисуется кадром смерти, не живого
+  // (SUMWOLF-139).
   const alive = { ...kill.snap, entities: kill.snap.entities.map((e) => (e.id === kill.raider.id ? { ...e, dead: false, anim: 'idle', animPhase: 0 } : e)) };
   const a = plain(alive);
   const b = killFrames[0].without;
@@ -775,6 +791,12 @@ if (reducedFrames) {
   ];
   console.log(writeSheet(ROOT, 'fx-hitflash-reduced', [grid(cells, 5)], 1), '— верхний ряд: обычно (без вспышки, затем возрасты 0..3); нижний: reduced motion (то же)');
 }
-  check(a.every((v, i) => v === b[i]), 'E0 контроль находки: без вспышки кадр в тик смертельного удара побайтно равен кадру живого рейдера — после 4 тиков вспышки гибель снова не видна (кадров смерти нет, SUMWOLF-10)');
+  // Находка SUMWOLF-10 закрыта: тик гибели (animPhase 0 — откинулся) и труп (animPhase 1) — свои силуэты.
+  const fallen = plain({ ...kill.snap, entities: kill.snap.entities.map((e) => (e.id === kill.raider.id ? { ...e, animPhase: 1 } : e)) });
+  check(
+    !a.every((v, i) => v === b[i]) && !a.every((v, i) => v === fallen[i]) && !b.every((v, i) => v === fallen[i]),
+    'E0 контроль находки SUMWOLF-10 закрыт (SUMWOLF-139): без вспышки кадр в тик смертельного удара — кадр смерти, не кадр живого; после 4 тиков вспышки гибель видна; труп — третий силуэт',
+    `${diffIndices(a, b).length} px живой/откинулся, ${diffIndices(a, fallen).length} px живой/труп, ${diffIndices(b, fallen).length} px откинулся/труп`,
+  );
 }
 finish();
