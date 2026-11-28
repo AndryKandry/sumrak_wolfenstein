@@ -125,6 +125,7 @@ const mapFromAscii = (rows) => ({
   width: rows[0].length,
   height: rows.length,
   cells: rows.flatMap((row) => [...row].map((ch) => (ch === '#' ? 1 : 0))),
+  zones: [],
 });
 
 // ---------- заглушка canvas ----------
@@ -142,7 +143,7 @@ function makeCanvas() {
 /** Кадр последнего putImageData как Uint32 — тот же буфер, без копии. */
 const shown = (state) => new Uint32Array(state.image.data.buffer, state.image.byteOffset, W * H);
 
-const playerAt = (x, y, angle) => ({ x, y, angle, weaponSlot: 1 });
+const playerAt = (x, y, angle) => ({ x, y, angle, weaponSlot: 1, weaponId: '' });
 const entity = (id, x, y, key) => ({ id, kind: 'item', x, y, angle: 0, spriteKey: key, anim: 'idle', animPhase: 0, dead: false });
 const snap = (map, player, doors, entities) => ({ tick: 0, map, doors, entities, player });
 let MISSING; // текстура заглушки — из движка, ниже (шахматка §2.8)
@@ -250,7 +251,7 @@ const room = (() => {
   const h = 8;
   const cells = [];
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) cells.push(x === 0 || y === 0 || x === w - 1 || y === h - 1 ? 1 : 0);
-  return { width: w, height: h, cells };
+  return { width: w, height: h, cells, zones: [] };
 })();
 const UNKNOWN_ID = 99;
 const unknownWall = { ...room, cells: room.cells.map((v, i) => (i === 4 * room.width + 6 ? UNKNOWN_ID : v)) };
@@ -1323,7 +1324,7 @@ async function noGC(label, run, n) {
   };
   console.log(`     СПРАВОЧНО, вне итога (SUMWOLF-${KNOWN_ALLOC_TASK}): GC за ${K} вызовов`);
   console.log(`     ${'CanvasRenderer.draw'.padEnd(26)} ${String(full).padStart(4)} GC`);
-  await part('Raycaster.planes.draw', () => rc.planes.draw(game.frame));
+  await part('Raycaster.planes.draw', () => rc.planes.draw(game.frame, world, game.camera));
   await part('Raycaster.walls.draw', () => rc.walls.draw(game.frame, world, game.camera, rc.shading));
   await part('Raycaster.sprites.draw', () => rc.sprites.draw(game.frame, game.camera, spritesList, rc.zBuffer, rc.shading));
   await part('engine.castRay × 320', () => {
