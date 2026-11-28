@@ -51,14 +51,38 @@
  *
  * Спрайт — ASCII-шаблон: художник видит пиксели прямо в коде (git diff
  * читаем), разбор — raster.ts. Детерминировано по построению: ни шума, ни
- * состояния; вуаль — чистая функция координат (матрица Байера). Заготовка
- * одного кадра на ключ; кадры шага, атаки и смерти — SUMWOLF-3.
+ * состояния; вуаль — чистая функция координат (матрица Байера). Один кадр
+ * на ключ; кадры шага, атаки и боли — SUMWOLF-3.
+ *
+ * КАДРЫ СОСТОЯНИЙ ВРАГОВ (SUMWOLF-139: стадии урона и смерть; рисунок и
+ * доводы — enemy-frames.ts). sim по-прежнему называет сущность именем вида
+ * (spriteKey 'raider') — кадры лежат в записи таблицы этого имени, в
+ * необязательном поле frames (SpriteFrames), и выбор кадра — чтение из
+ * готовых массивов, без строк и аллокаций в кадре:
+ *  - frames.damage — стадии повреждений ЖИВОГО, по возрастанию: кадр [i − 1],
+ *    когда потеря HP больше i / (n + 1), n = frames.damage.length. Целыми,
+ *    без дробей: hp · (n + 1) < maxHp · (n + 1 − i). Потеря меньше — базовый
+ *    кадр. Пара hp/maxHp есть только у живого врага (EntitySnapshot);
+ *  - frames.death — стадии смерти УБИТОГО (dead сильнее anim), по договору
+ *    sim (entities.ts, toEntitySnapshot): animPhase — прогресс падения 0..1
+ *    от тика гибели за COMBAT.deathTicks; прогресс меньше 1 — падение, кадр
+ *    [i], пока прогресс < (i + 1) / (n − 1), n = frames.death.length; прогресс
+ *    1 — труп, последний кадр, навсегда. Фаза вне падения (NaN, отрицательная,
+ *    не задана) — тоже труп: убитый не может остаться стоять.
+ * Поля frames нет (предмет, Силовое поле, вид без кадров) — базовый кадр.
+ * Все кадры вида держат холст, размер в клетках и vMove базового кадра:
+ * меняется только texture, поэтому падение не прыгает геометрией.
+ * Эталон выбора для смоуков адаптера — enemyFrameKey: canonical-ключ кадра
+ * по состоянию сущности. Каждое имя кадра — самостоятельная запись таблицы
+ * со своим id текстуры (`raider:death0`, `raider:corpse`, `raider:dmg1`).
+ * sim эти ключи не выдаёт: для него вид так и называется `raider`.
  */
 import { bayer4, type Rgb } from '../render/engine/pixel';
 import { onFloor } from '../render/engine/sprites';
-import type { SpriteAsset, SpriteTable } from '../render/engine/sprite-table';
+import type { SpriteAsset } from '../render/engine/sprite-table';
 import { createTexture, type Texture } from '../render/engine/texture';
 import { P } from '../render/palette';
+import { ENEMY_FRAMES, wounded } from './enemy-frames';
 import { parseTemplate, SIGN_TOKENS } from './raster';
 
 /**
@@ -843,8 +867,12 @@ const PHANTOM_HOVER = 0.04;
  * аномальный узел — текстура 16×16 на 0,35×0,35, на полу.
  * Компенсации пропорции кадра (ширина ≈ 0,8 высоты) больше нет: обе оси
  * спрайта движок считает от одного фокуса.
+ *
+ * Это базовые кадры по ключу вида. Кадры состояний врагов (SPECS ниже)
+ * пристраиваются за ними: id текстуры — номер в словаре, поэтому существующие
+ * id не сдвигаются.
  */
-const SPECS: readonly SpriteSpec[] = [
+const BASE_SPECS: readonly SpriteSpec[] = [
   { key: 'raider', size: 32, width: 0.75, height: 0.75, art: RAIDER },
   { key: 'soldier', size: 32, width: 0.75, height: 0.75, art: SOLDIER },
   { key: 'puppet', size: 32, width: 0.75, height: 0.75, glow: EYES, art: PUPPET },
@@ -873,6 +901,60 @@ const SPECS: readonly SpriteSpec[] = [
   },
   { key: 'item:anomaly-node', size: 16, width: 0.35, height: 0.35, glow: CORE, art: ANOMALY_NODE },
 ];
+
+/** Имена кадров повреждений живого врага, по стадиям: 1 — потеря HP больше 1/3, 2 — больше 2/3. */
+export const DAMAGE_FRAMES = ['dmg1', 'dmg2'] as const;
+/** Имена кадров смерти по стадиям: откинулся, падает, труп. */
+export const DEATH_FRAMES = ['death0', 'death1', 'corpse'] as const;
+type DamageFrame = (typeof DAMAGE_FRAMES)[number];
+type DeathFrame = (typeof DEATH_FRAMES)[number];
+
+/** Элемент массива по индексу; вне массива — ошибка автора (число стадий расходится с числом имён). */
+function nth<T>(items: readonly T[], index: number): T {
+  const item = items[index];
+  if (item === undefined) throw new Error(`кадр состояния №${index} есть в правилах, но нет в наборе из ${items.length}`);
+  return item;
+}
+
+/** Canonical-ключ кадра состояния: имя вида, двоеточие, имя кадра (`raider:corpse`). */
+export function spriteFrameKey(spriteKey: string, frame: DamageFrame | DeathFrame): string {
+  return `${spriteKey}:${frame}`;
+}
+
+/**
+ * Кадры состояний врагов — по одному набору на вид с рисунком в ENEMY_FRAMES.
+ * Холст и размер в клетках — базового кадра вида (меняется только рисунок).
+ * Раненый: стадия 1 — слои ран на базовой позе, стадия 2 — на позе «ранен»;
+ * слой каждой следующей стадии ложится поверх предыдущих (стадия 2 включает
+ * стадию 1). Глаза раненого горят как у здорового — предел свечения тот же.
+ * Мёртвый не светится: у кадров смерти предела нет, светящийся знак в них —
+ * ошибка шаблона (checkGlow).
+ */
+function enemyFrameSpecs(base: readonly SpriteSpec[]): SpriteSpec[] {
+  const frames: SpriteSpec[] = [];
+  for (const spec of base) {
+    const art = ENEMY_FRAMES[spec.key];
+    if (art === undefined) continue;
+    const { size, width, height, glow } = spec;
+    DAMAGE_FRAMES.forEach((frame, stage) => {
+      frames.push({
+        key: spriteFrameKey(spec.key, frame),
+        size,
+        width,
+        height,
+        ...(glow === undefined ? {} : { glow }),
+        art: wounded(stage === 0 ? spec.art : art.hurt, art.wounds.slice(0, stage + 1), isGlow),
+      });
+    });
+    DEATH_FRAMES.forEach((frame, stage) => {
+      frames.push({ key: spriteFrameKey(spec.key, frame), size, width, height, art: nth(art.death, stage) });
+    });
+  }
+  return frames;
+}
+
+/** Словарь спрайтов. Порядок задаёт id текстур (id = номер в списке + 1), поэтому новые ключи добавляются только в конец. */
+const SPECS: readonly SpriteSpec[] = [...BASE_SPECS, ...enemyFrameSpecs(BASE_SPECS)];
 
 /** id текстуры спрайта по ключу; ключа нет в словаре — 0 (слот не используется). */
 function textureId(key: string): number {
@@ -972,17 +1054,114 @@ export function createSpriteTextures(): Texture[] {
 }
 
 /**
- * Таблица: canonical-ключ → вид сущности. Все спрайты стоят на полу, кроме тех,
- * у кого в записи задан vMove (снаряд — высота полёта).
+ * Кадры состояний врага (SUMWOLF-139): те же поля, что у записи вида, —
+ * запись вида и любой её кадр движок копирует в спрайт одним кодом.
  */
-export function createSpriteTable(): SpriteTable {
-  const table = new Map<string, SpriteAsset>();
-  for (const spec of SPECS) {
-    table.set(spec.key, {
-      texture: textureId(spec.key),
-      width: spec.width,
-      height: spec.height,
-      vMove: spec.vMove ?? onFloor(spec.height),
+export interface SpriteFrames {
+  /** Стадии повреждений живого, по возрастанию; выбор — damageStage. */
+  readonly damage: readonly SpriteAsset[];
+  /** Стадии смерти убитого, по прогрессу; выбор — deathStage. Последняя — труп. */
+  readonly death: readonly SpriteAsset[];
+}
+
+/** Запись вида; поле frames есть только у врагов с кадрами состояний. */
+export interface SpriteFrameAsset extends SpriteAsset {
+  readonly frames?: SpriteFrames;
+}
+
+/** Canonical-ключ → запись вида (с кадрами состояний у врагов). */
+export type SpriteFrameTable = ReadonlyMap<string, SpriteFrameAsset>;
+
+/** Запись таблицы по спецификации: те же поля, что EngineSprite, без позиции. */
+function viewOf(spec: SpriteSpec): SpriteAsset {
+  return {
+    texture: textureId(spec.key),
+    width: spec.width,
+    height: spec.height,
+    vMove: spec.vMove ?? onFloor(spec.height),
+  };
+}
+
+/**
+ * Стадия смерти по прогрессу падения убитого 0..1 (EntitySnapshot.animPhase;
+ * sim считает его от тика гибели за COMBAT.deathTicks). Договор sim: прогресс
+ * меньше 1 — падение, кадр i, пока прогресс < (i + 1) / (stages − 1); прогресс
+ * 1 — труп, последний кадр. Фаза вне падения (1 и больше, NaN, отрицательная)
+ * — труп: убитый без фазы лежит трупом, а не стоит.
+ */
+export function deathStage(progress: number, stages: number): number {
+  const last = stages - 1;
+  const fall = stages - 1;
+  if (!(Number.isFinite(progress) && progress >= 0 && progress < 1) || fall < 1) return last;
+  return Math.min(fall - 1, Math.max(0, Math.floor(progress * fall)));
+}
+
+/**
+ * Стадия повреждений живого (с нуля) по паре hp/maxHp: стадия i — потеря HP
+ * больше i / (stages + 1), то есть hp · (stages + 1) < maxHp · (stages + 1 − i)
+ * — целыми, без дробей. Пары нет (не враг или убитый) — 0.
+ */
+export function damageStage(hp: number | undefined, maxHp: number | undefined, stages: number): number {
+  if (hp === undefined || maxHp === undefined || !(maxHp > 0)) return 0;
+  let stage = 0;
+  for (let i = 1; i <= stages; i++) {
+    if (hp * (stages + 1) < maxHp * (stages + 1 - i)) stage = i;
+  }
+  return stage;
+}
+
+/** Состояние сущности, по которому выбирается кадр, — поля EntitySnapshot. */
+export interface EntityFrameState {
+  /** Убит: стадии смерти, а не повреждений. */
+  readonly dead: boolean;
+  /** Прогресс анимации 0..1; у убитого — прогресс смерти. */
+  readonly animPhase: number;
+  /** Здоровье и максимум — только у живого врага. */
+  readonly hp?: number;
+  readonly maxHp?: number;
+}
+
+/**
+ * Эталон выбора кадра (для смоуков и дампов): canonical-ключ кадра по
+ * состоянию сущности. Вида без кадров — само имя вида. Аллоцирует строку,
+ * поэтому в кадре движок выбор делает по frames записи таблицы (те же
+ * правила — deathStage и damageStage), а этой функцией его сверяют.
+ */
+export function enemyFrameKey(spriteKey: string, state: EntityFrameState): string {
+  const art = ENEMY_FRAMES[spriteKey];
+  if (art === undefined) return spriteKey;
+  if (state.dead) {
+    const stage = deathStage(state.animPhase, DEATH_FRAMES.length);
+    return spriteFrameKey(spriteKey, nth(DEATH_FRAMES, stage));
+  }
+  const stage = damageStage(state.hp, state.maxHp, DAMAGE_FRAMES.length);
+  return stage === 0 ? spriteKey : spriteFrameKey(spriteKey, nth(DAMAGE_FRAMES, stage - 1));
+}
+
+/**
+ * Таблица: canonical-ключ → вид сущности. Все спрайты стоят на полу, кроме тех,
+ * у кого в записи задан vMove (снаряд — высота полёта). У врага запись вида
+ * дополнительно держит кадры состояний (frames); каждое имя кадра — тоже
+ * запись таблицы, с тем же видом, что в frames.
+ */
+export function createSpriteTable(): SpriteFrameTable {
+  const views = new Map<string, SpriteAsset>();
+  for (const spec of SPECS) views.set(spec.key, viewOf(spec));
+  const at = (key: string): SpriteAsset => {
+    const view = views.get(key);
+    if (view === undefined) throw new Error(`словарь спрайтов: нет записи «${key}»`);
+    return view;
+  };
+  const table = new Map<string, SpriteFrameAsset>();
+  for (const spec of SPECS) table.set(spec.key, at(spec.key));
+  for (const base of BASE_SPECS) {
+    if (ENEMY_FRAMES[base.key] === undefined) continue;
+    table.set(base.key, {
+      ...at(base.key),
+      frames: {
+        damage: DAMAGE_FRAMES.map((frame) => at(spriteFrameKey(base.key, frame))),
+        death: DEATH_FRAMES.map((frame) => at(spriteFrameKey(base.key, frame))),
+      },
     });
   }
   return table;
