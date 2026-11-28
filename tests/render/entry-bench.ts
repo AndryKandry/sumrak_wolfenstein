@@ -30,4 +30,7 @@ export { createRaidMap } from '../../src/sim/data/raid-map';
 export { P } from '../../src/render/palette';
 export { COMBAT, PERSEUS, PERSEUS_SCHEMES, TIMER, WEAPONS, CLASSES } from '../../src/sim/data/stats';
 export { createSpriteTable, createSpriteTextures } from '../../src/assets/sprites';
+// Живой мир (SUMWOLF-116 → SUMWOLF-137): стеновые текстуры и id пульсирующих
+// «Пелена»-стен для WallPulse.bake (living-world.mjs).
+export { createWallTextures, WALL_PELENA_SPARK, WALL_PELENA_SPARK2 } from '../../src/assets/textures';
 export { createWeaponViews, MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS } from '../../src/assets/weapon-view';
