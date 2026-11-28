@@ -163,7 +163,13 @@ export interface EntityState extends Body, AnimState {
   readonly hitRadius: number;
   /** Живой враг — твёрдое тело и блокирует движение; предмет и убитый — нет. */
   readonly solid: boolean;
-  /** Убит (контракт EntitySnapshot.dead): тройка dead + anim 'death' + animPhase 1. */
+  /**
+   * Убит (контракт EntitySnapshot.dead). С тика гибели сущность — труп: стоит
+   * в entities до конца Рейда (кадр рисует её из снимка), но для sim её нет —
+   * не тело (isSolidBody), не цель, не слышит и не идёт. Анимация — 'death' от
+   * тика гибели (combat.ts, killEnemy); в снимок уходит её прогресс 0..1,
+   * ровно 1 — труп (toEntitySnapshot).
+   */
   dead: boolean;
   /** Убрано с карты (подобрано): в снапшот не попадает, порядок остальных не меняется. */
   removed: boolean;
@@ -476,8 +482,18 @@ export function createFieldEntity(id: number, cx: number, cy: number, tick: numb
 /**
  * Снимок сущности для кадра: новый объект, только данные.
  *
- * Убитый рисуется последним кадром смерти и не анимируется (контракт
- * EntitySnapshot.dead), поэтому для него фаза — ровно 1.
+ * Убитый остаётся в снимке до конца Рейда и проходит анимацию смерти
+ * (SUMWOLF-139): anim = 'death', animPhase — прогресс падения 0..1 от тика
+ * гибели, тем же счётом, что боль и атака (anim.ts): +1/COMBAT.deathTicks
+ * за тик, ровно 1 с тика «гибель + deathTicks» и до конца Рейда. Отсчёт
+ * идёт от гибели, а не от глобального тика: иначе кадр не отличит падение
+ * от трупа. Позиция и угол с тика гибели не меняются.
+ *
+ * Правило кадра (render): dead = true — только кадры смерти: animPhase < 1 —
+ * падение (номер кадра по фазе), animPhase = 1 — труп; кадры живого ключа
+ * убитому не показываются. С исходом Рейда мир замирает: враг, погибший
+ * позже чем за deathTicks до исхода, остаётся в фазе < 1 — это тоже кадр
+ * смерти, а не живой.
  *
  * Видовые поля — по контракту (types.ts): hp/maxHp и alerted — только живому
  * врагу и парой; puppetState — только живой кукле. У Силового поля (kind
@@ -495,8 +511,11 @@ export function toEntitySnapshot(e: EntityState, tick: number, spriteKey: string
     y: e.y,
     angle: e.angle,
     spriteKey,
+    // Убитый — в анимации смерти от тика гибели (killEnemy → startAnim), и фаза
+    // считается ей же (anim.ts): подменять её готовой единицей нельзя — кадр
+    // не увидел бы падения.
     anim: e.dead ? 'death' : e.anim,
-    animPhase: e.dead ? 1 : animPhaseAtInternal(e, tick),
+    animPhase: animPhaseAtInternal(e, tick),
     dead: e.dead,
   };
   if (e.enemy !== null && !e.dead) {

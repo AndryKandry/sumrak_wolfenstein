@@ -190,9 +190,12 @@ function painAlert(s: SimState, target: EntityState): void {
 }
 
 /**
- * Убить врага. Смерть — сразу, на этом тике: тройка по контракту (dead,
- * anim 'death'), тело перестаёт быть твёрдым, «Убито» растёт. Последствия
- * по виду (куклы, Кукловод) — хук boss.ts.
+ * Убить врага. Смерть — сразу, на этом тике: dead + anim 'death' по
+ * контракту, тело перестаёт быть твёрдым, «Убито» растёт. Сущность остаётся
+ * в entities трупом до конца Рейда (кадр рисует её из снимка), а анимация
+ * смерти идёт от этого тика: снимок отдаёт её прогресс 0..1 за
+ * COMBAT.deathTicks (SUMWOLF-139). Последствия по виду (куклы, Кукловод) —
+ * хук boss.ts.
  */
 export function killEnemy(s: SimState, target: EntityState, cause: PuppeteerDeathCause): void {
   if (target.enemy === null || target.dead || target.removed) return;

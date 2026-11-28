@@ -334,6 +334,10 @@ export async function runEnemyAi(R, m, T) {
     const alive = isSolidBody(e);
     T.kill(s, e);
     const sn = T.snap(s).entities.find((q) => q.id === e.id);
-    R.ok('смерть: dead + anim death + animPhase 1, тело перестаёт быть твёрдым, «Убито» +1', alive && e.dead && !isSolidBody(e) && sn.anim === 'death' && sn.animPhase === 1 && sn.hp === undefined && s.player.kills === k + 1);
+    R.ok('смерть: dead + anim death + фаза 0 в тик гибели, тело перестаёт быть твёрдым, «Убито» +1', alive && e.dead && !isSolidBody(e) && sn.anim === 'death' && sn.animPhase === 0 && sn.hp === undefined && s.player.kills === k + 1);
+    step(s, 1);
+    R.near('смерть: через тик фаза 1/deathTicks — отсчёт от гибели', T.snap(s).entities.find((q) => q.id === e.id).animPhase, 1 / COMBAT.deathTicks);
+    step(s, COMBAT.deathTicks - 1);
+    R.ok(`смерть: через ${COMBAT.deathTicks} тиков фаза ровно 1 — труп, и труп остаётся в снапшоте`, (() => { const c = T.snap(s).entities.find((q) => q.id === e.id); return c !== undefined && c.dead && c.anim === 'death' && c.animPhase === 1; })());
   }
 }
