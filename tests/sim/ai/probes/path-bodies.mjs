@@ -9,6 +9,8 @@ const POCKET = { x: 17.5, y: 23.5 }; // карман прохода логова
 const DOOR_CORRIDOR = { x: 15.5, y: 22.5 }; // коридор у двери логова: к оперативнику ведёт дверь (16,22)
 /** Рамка, в которой 4 преследователя стояли 1380 тиков (ревью вехи). */
 const WEDGE = { x0: 19.8, x1: 20.3, y0: 23.1, y1: 23.8 };
+/** Неподвижность за тик, кл (как в детекторе простоя game-designer). */
+const STILL = 0.0005;
 
 const hyp = (dx, dy) => Math.sqrt(dx * dx + dy * dy);
 const bbox = (pts) => hyp(Math.max(...pts.map((q) => q.x)) - Math.min(...pts.map((q) => q.x)), Math.max(...pts.map((q) => q.y)) - Math.min(...pts.map((q) => q.y)));
@@ -116,26 +118,37 @@ export function runPathBodiesProbe(R, L, m) {
       if (firstMelee === null && active(s).some((e) => inReach(s, e))) firstMelee = t;
       for (const e of active(s)) {
         if (!log.has(e.id)) log.set(e.id, []);
-        log.get(e.id).push({ x: e.x, y: e.y, walk: e.anim === 'walk' ? 1 : 0, far: inReach(s, e) ? 0 : 1 });
+        log.get(e.id).push({ x: e.x, y: e.y, walk: e.anim === 'walk' ? 1 : 0, far: inReach(s, e) ? 0 : 1, goal: e.ai.mode !== 'patrol' ? 1 : 0 });
       }
       if (s.outcome !== undefined) break;
     }
     // Кукла вне радиуса удара — в очереди за бьющей: её кадр обязан быть простоем.
+    // Отрезок ожидания — ХВОСТ лога куклы, где она вне радиуса удара и не сдвигается
+    // (менее 0,0005 кл за тик). Подход к очереди в отрезок не входит: кукла, чей
+    // поиск истёк, идёт по приказу Кукловода (В-18, SUMWOLF-141) и подходит к
+    // очереди на ходу — окно «последние 1200 тиков» целиком захватывало её подход
+    // (ходьба 137 из 1200, рамка 6,1 кл), хотя в очереди она ждёт кадром простоя.
+    // Ждёт она С ЦЕЛЬЮ: до правила это окно закрывала кукла, оставшаяся без цели
+    // стоять в 8,5 кл от оперативника (patrol, walk 0 из 1200) — не очередь вовсе.
     let waiting = 0;
     let waitingWalk = 0;
     let waitingBox = NaN;
+    let waitingGoalless = 0;
     let waitingId = null;
     for (const [id, pts] of log) {
-      const w = pts.slice(-1200).filter((p) => p.far === 1);
+      let start = pts.length;
+      while (start > 0 && pts[start - 1].far === 1 && (start < 2 || hyp(pts[start - 1].x - pts[start - 2].x, pts[start - 1].y - pts[start - 2].y) < STILL)) start--;
+      const w = pts.slice(start);
       if (w.length < 300 || w.length <= waiting) continue;
       waiting = w.length;
       waitingWalk = w.reduce((a, p) => a + p.walk, 0);
       waitingBox = bbox(w);
+      waitingGoalless = w.filter((p) => p.goal === 0).length;
       waitingId = id;
     }
     R.ok(`очередь у двери логова: первый удар в ближнем на тике ${firstMelee} (на HEAD до правки — 224)`, firstMelee !== null && firstMelee <= 300, `${firstMelee}`);
-    R.ok(`кукла вне радиуса удара (#${waitingId}) ждёт кадром простоя: ходьба ${waitingWalk} из ${waiting} тиков, рамка ${waitingBox.toFixed(3)} кл (до правки — walk 1200 из 1200 в рамке 0,06)`,
-      waitingId !== null && waiting >= 300 && waitingWalk <= waiting * 0.02 && waitingBox <= 0.12, '');
+    R.ok(`кукла вне радиуса удара (#${waitingId}) с целью ждёт кадром простоя: последний неподвижный отрезок — ходьба ${waitingWalk} из ${waiting} тиков, рамка ${waitingBox.toFixed(3)} кл, без цели в нём ${waitingGoalless} тиков (до правки — walk 1200 из 1200 в рамке 0,06)`,
+      waitingId !== null && waiting >= 300 && waitingWalk <= waiting * 0.02 && waitingBox <= 0.12 && waitingGoalless === 0, '');
   }
 
   // ── 2. (б) Проход (19,23): клин за лежащей куклой разрешается ──

@@ -28,6 +28,18 @@
  * Любая волна получает приказ и уроном её куклы — ранением или гибелью (О-13,
  * В-5c; onEnemyDamaged / onEnemyKilled).
  *
+ * ПРИКАЗ КУКЛЕ БЕЗ ЦЕЛИ (В-18, PUPPETEER.orderWithoutGoal). Приказ кукла
+ * получала один раз — при подъёме (activatePuppet). Потеряв оперативника, она
+ * ищет COMBAT.enemySearchTicks у устаревшей позиции и оставалась без цели
+ * стоять кадром простоя, сколько бы Кукловод ни знал, где оперативник: свежий
+ * приказ до неё не доходил (SUMWOLF-106 — в кармане логова до 63 с). Канон —
+ * ст. 1699: Кукловод «отдавать любые приказы юнитам, которые мгновенно и четко
+ * их выполняли»; ст. 1700: видит глазами каждой куклы. Пока Кукловод жив и
+ * знает позицию оперативника, активная кукла без цели — любой волны и
+ * «страхующая» — в радиусе связи получает её и шагает тем же тиком (stepPuppets
+ * идёт до шага врагов). Кукловод не знает позиции или погиб — как прежде:
+ * кукла ждёт на месте.
+ *
  * «Страхующие» куклы (insurance) в Щит рабов не входят — они далеко от Кукловода,
  * но держат его живым: альт-килл требует истребить и их. Волн у них нет: их
  * урон будит только Кукловода (В-5b).
@@ -79,6 +91,17 @@ export function slaveShieldPct(s: SimState): number {
   let alive = 0;
   for (const e of s.entities) if (isLairPuppet(e)) alive++;
   return Math.min(PUPPETEER.shieldMaxPct, PUPPETEER.shieldPerPuppetPct * alive);
+}
+
+/**
+ * Кукла в радиусе связи PUPPETEER.linkRadiusCells от Кукловода: та же связь,
+ * что у глаз (ст. 1700), — и у приказа кукле без цели (В-18).
+ */
+function inLinkRadius(puppet: EntityState, boss: EntityState): boolean {
+  const dx = puppet.x - boss.x;
+  const dy = puppet.y - boss.y;
+  const link = PUPPETEER.linkRadiusCells;
+  return dx * dx + dy * dy <= link * link;
 }
 
 /** Кукла этой волны видит оперативника — «оперативник вошёл в зону волны». */
@@ -159,7 +182,8 @@ function returnToDormant(s: SimState, e: EntityState): void {
 
 /**
  * Тик логова. Вызывается до шага врагов: куклы, поднявшиеся на этом тике,
- * действуют сразу, а их «глаза» передают Кукловоду позицию оперативника.
+ * действуют сразу, их «глаза» передают Кукловоду позицию оперативника, а приказ
+ * кукле без цели приходит до её шага — кукла шагает тем же тиком.
  */
 export function stepPuppets(s: SimState): void {
   const boss = s.boss;
@@ -170,12 +194,8 @@ export function stepPuppets(s: SimState): void {
   //    свой взгляд в своём шаге ИИ (ai.ts, linkedSight).
   if (bossAi !== null && boss !== null && boss.enemy !== null) {
     bossAi.linkedSight = false;
-    const link = PUPPETEER.linkRadiusCells;
     for (const e of s.entities) {
-      if (!isLivePuppet(e)) continue;
-      const dx = e.x - boss.x;
-      const dy = e.y - boss.y;
-      if (dx * dx + dy * dy > link * link) continue;
+      if (!isLivePuppet(e) || !inLinkRadius(e, boss)) continue;
       if (!seesPlayerHimself(e, s)) continue;
       // Увидел — значит, знает, где оперативник: приказ волны пойдёт уже с
       // этой позицией, не дожидаясь собственного шага ИИ Кукловода.
@@ -187,14 +207,38 @@ export function stepPuppets(s: SimState): void {
     }
   }
 
-  // 2. Подъём завершился — кукла активна.
+  // 2. Приказ кукле без цели (В-18, PUPPETEER.orderWithoutGoal). Пока Кукловод
+  //    жив и знает позицию оперативника (узнал в п. 1 — и приказывает в том же
+  //    тике), активная кукла без цели (patrol: собственный поиск истёк или цели
+  //    не было с подъёма) получает её и шагает тем же тиком: логово идёт до
+  //    шага врагов. Приказ получает любая — волны и «страхующая», — но лишь в
+  //    радиусе связи: та же связь, что у глаз. Кукловод не знает позиции или
+  //    погиб — ничего: кукла ждёт на месте (О-23). Реакцию не перезапускает
+  //    (alertTick: кукла уже в бою), поиск, атаку и боль не трогает; в поиск
+  //    кукла вернётся сама, когда потеряет оперативника (ai.ts).
+  //    «Насторожена» — тем же тиком: в боли шаг ИИ куклы стоит, и флаг она сама
+  //    не выставит (контракт снапшота: насторожен = chase или search).
+  if (PUPPETEER.orderWithoutGoal && !s.bossDead && boss !== null && bossAi !== null && bossAi.knowsPlayer) {
+    for (const e of s.entities) {
+      if (!isLivePuppet(e) || e.puppetState !== 'active' || !inLinkRadius(e, boss)) continue;
+      const ai = e.ai;
+      if (ai === null || ai.mode !== 'patrol') continue;
+      ai.knowsPlayer = true;
+      ai.knownX = bossAi.knownX;
+      ai.knownY = bossAi.knownY;
+      ai.mode = 'chase';
+      e.alerted = true;
+    }
+  }
+
+  // 3. Подъём завершился — кукла активна.
   for (const e of s.entities) {
     if (!isLivePuppet(e) || e.puppetState !== 'rising') continue;
     if (s.tick - e.animTick < PUPPETEER.puppetRiseTicks) continue;
     activatePuppet(s, e);
   }
 
-  // 3. Волны — только пока Кукловод жив: после гибели приказов нет
+  // 4. Волны — только пока Кукловод жив: после гибели приказов нет
   //    (PUPPETEER.wavesAfterDeath = 0, ст. 1702).
   if (!s.bossDead && boss !== null && !boss.dead) {
     for (const wave of PUPPET_WAVES) {
@@ -216,7 +260,7 @@ export function stepPuppets(s: SimState): void {
     }
   }
 
-  // 4. Оперативник подошёл близко (DESIGN §8.4): встаёт любая кукла, и
+  // 5. Оперативник подошёл близко (DESIGN §8.4): встаёт любая кукла, и
   //    «страхующая», и после гибели Кукловода — кукла опасна и без приказов
   //    (PUPPETEER.riseWithoutOrders, ст. 1700).
   const near = PUPPETEER.puppetRiseRadiusCells;
@@ -237,7 +281,7 @@ export function stepPuppets(s: SimState): void {
  * шириной в клетку ([К] В-16) запирает его наглухо. Четверо преследователей
  * стояли за ней 1380 тиков, видя оперативника в 4,5 кл.
  *
- * Подъём ОДНОЙ куклы — тот же телеграф, что у подъёма по близости (п. 4
+ * Подъём ОДНОЙ куклы — тот же телеграф, что у подъёма по близости (п. 5
  * stepPuppets): без приказа волны (соседки лежат дальше — «Волна кукол» не
  * агрится целиком) и без тревоги Кукловода (удара по кукле не было, В-5c —
  * о другом). Вне потолка PUPPETEER.maxActivePuppets: потолок и держал куклу

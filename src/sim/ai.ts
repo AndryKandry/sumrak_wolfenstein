@@ -1222,7 +1222,9 @@ function leashTarget(ai: AiState, ctx: AiContext): { x: number; y: number } {
 function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   if (ai.mode === 'patrol') {
     // Бродят только рейдеры и солдаты; активная кукла без цели и Кукловод в
-    // ожидании стоят на месте.
+    // ожидании стоят на месте. Кукле без цели цель приносит Кукловод (boss.ts,
+    // stepPuppets, В-18): пока он жив и знает позицию оперативника, приказ
+    // приходит до шага врагов — и кукла шагает тем же тиком.
     ai.goalSet = false;
     if (e.kind !== 'raider' && e.kind !== 'soldier') return false;
     return stepWander(e, ai, ctx);
