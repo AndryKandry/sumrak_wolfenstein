@@ -380,9 +380,10 @@ const CSS = `
 .sw-menu-item:focus-visible { color: var(--accent); }
 .sw-menu-item:focus-visible .sw-cursor::before { background: var(--accent); }
 /* Заблокированный пункт (нет поддержки полноэкранного режима, §4.7): «призрак»
-   — текст g4, глифа нет; hover/focus недоступны вместе с кликом. */
+   — текст g4, глифа нет; hover/focus недоступны вместе с кликом. Слот глифа
+   остаётся (visibility, не display): без него подпись уезжает влево на 28 px. */
 .sw-menu-item:disabled { color: var(--ink-faint); }
-.sw-menu-item:disabled .sw-cursor { display: none; }
+.sw-menu-item:disabled .sw-cursor { visibility: hidden; }
 .sw-menu-version {
   margin-top: auto;
   padding: 24px 16px;
@@ -842,14 +843,19 @@ const CSS = `
    SUMWOLF-120) должна умещаться в кадр 600 px целиком, без скролла. */
 .sw-pause-body { padding: 8px 0 8px; }
 .sw-pause-items { display: flex; flex-direction: column; }
-.sw-pause-items .sw-menu-item { padding-left: 24px; }
+/* Пункты паузы 48 (§4.7 «большая», не 56 из §4.4): пять пунктов —
+   «Продолжить», «Управление», «Звук: вкл/выкл», «Во весь экран», «В главное
+   меню» (SUMWOLF-120) — с открытым списком управления дают панель 601 px;
+   48 px возвращает её в кадр 600 (ревью v0.1.1, фикс переполнения). */
+.sw-pause-items .sw-menu-item { height: 48px; padding-left: 24px; }
 /* Список управления в паузе — тот же, что в брифинге (controls.ts), в одну
-   колонку (панель 440 px, двух колонок не хватает по ширине). Шаг строк 4 px:
-   10 строк с шагом 8 px не влезают в кадр — список уезжает за низ (§4.1). */
+   колонку (панель 440 px, двух колонок не хватает по ширине). Шаг строк 3 px
+   (было 4): 10 строк с шагом 8 не влезают в кадр вовсе, с шагом 4 панель
+   601 px — 3 px доводит её до 592 (SUMWOLF-120, ревью v0.1.1). */
 .sw-pause-controls {
   margin-top: 8px;
   padding: 8px 24px 8px;
-  gap: 4px;
+  gap: 3px;
   border-top: 1px solid var(--line);
   box-shadow: inset 0 1px 0 var(--line-hi);
 }
@@ -1124,7 +1130,9 @@ const CSS = `
 .sumwolf-ui--compact .sw-route-eye::after { left: 5px; top: 7px; width: 8px; height: 4px; }
 .sumwolf-ui--compact .sw-route-exit::before { left: 4px; top: 4px; width: 10px; height: 10px; }
 
-/* Пауза: панель 608, управление — 5×2 (9 строк в колонку не влезают в 400). */
+/* Пауза: панель 608, управление — 5×2 (9 строк в колонку не влезают в 400).
+   Шаг строк 4 (было 8): пять пунктов SUMWOLF-120 при шаге 8 дают панель
+   407 px — кадр 400 обрезан; 4 px держат 391 (ревью v0.1.1). */
 .sumwolf-ui--compact .sw-pause-panel { width: 608px; }
 .sumwolf-ui--compact .sw-pause-body { padding: 8px 0; }
 .sumwolf-ui--compact .sw-pause-items .sw-menu-item { padding-left: 16px; }
@@ -1133,7 +1141,7 @@ const CSS = `
   grid-template-columns: 1fr 1fr;
   grid-template-rows: repeat(5, auto);
   grid-auto-flow: column;
-  row-gap: 8px; /* компакт держит свой шаг: 9-я строка здесь не помещалась и раньше */
+  row-gap: 4px;
   column-gap: 8px;
   align-content: start;
   margin-top: 8px;
