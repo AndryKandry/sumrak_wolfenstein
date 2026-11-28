@@ -731,6 +731,27 @@ const poseFrames = [];
   equal('S7 событие из «будущего» не показывается', String(list[0].flashAge), String(NO_AGE));
 }
 
+{
+  // Фикстуры смерти и стадий урона (SUMWOLF-139) — что движок прочтёт у сущности
+  // при выборе кадра. Живой враг несёт пару hp/maxHp (стадия урона по убыванию
+  // hp), убитый — тройку dead + anim 'death' + animPhase (кадры падения, затем
+  // труп; sim выдаёт её — tests/sim/death-smoke.mjs). Здесь — только то, что
+  // фикстуры render-смоуков этой форме соответствуют и труп не выбрасывается
+  // адаптером: убитый остаётся в кадре до конца Рейда.
+  const foes = real.entities.filter((e) => ['raider', 'soldier', 'puppet', 'puppeteer'].includes(e.spriteKey));
+  isTrue(
+    'S8 фикстуры врагов из снапшота живы: dead = false и пара hp/maxHp — целые, 0 < hp <= maxHp (источник стадий урона)',
+    foes.length > 0 && foes.every((e) => e.dead === false && Number.isInteger(e.hp) && Number.isInteger(e.maxHp) && e.hp > 0 && e.hp <= e.maxHp),
+    foes.map((e) => `${e.spriteKey}:${e.hp}/${e.maxHp}`).join(' '),
+  );
+  const base = foes[0];
+  const corpse = { ...base, id: base.id + 900, dead: true, anim: 'death', animPhase: 1, x: base.x + 2 };
+  const listed = world.sprites([corpse, base]);
+  const inCell = listed.filter((s) => s.x === corpse.x && s.y === corpse.y);
+  equal('S8 труп-фикстура (dead + anim death + animPhase 1) доходит до кадра: ровно один спрайт в его клетке', inCell.length, 1);
+  isTrue('S8 …спрайт трупа с настоящим кадром: положительные ширина и высота (кадр выбирает движок)', inCell.length === 1 && inCell[0].width > 0 && inCell[0].height > 0, `${inCell[0]?.width}x${inCell[0]?.height}`);
+}
+
 // ============================================================================
 console.log('\n== T. Текст кадра «М-8» ==');
 const atlas = frameText.atlas;
