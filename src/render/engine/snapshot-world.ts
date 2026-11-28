@@ -175,6 +175,15 @@ export class SnapshotWorld implements EngineWorld {
     return slot >= 0 ? (source[slot] ?? null) : null;
   }
 
+  /**
+   * ЗАГЛУШКА контракта зон (SUMWOLF-116, ADR-0004 п. 22): сигнатура объявлена,
+   * индекс «клетка → зона» по map.zones ещё не строится — любая клетка вне
+   * зон, кадр прежний. Реализация — engine-dev.
+   */
+  zoneAt(): number {
+    return 0;
+  }
+
   /** Число построений индекса дверей за жизнь адаптера — диагностика и тесты. */
   get doorIndexBuilds(): number {
     return this.doorIndexBuildCount;

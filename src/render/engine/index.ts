@@ -7,7 +7,9 @@
  *
  * Данные:      EngineWorld / GridMap / Door (world.ts), Texture (texture.ts),
  *              EngineSprite (sprites.ts), SpriteTable (sprite-table.ts),
- *              RenderStyle (style.ts), Glyph / GlyphAtlas (text.ts).
+ *              RenderStyle (style.ts), Glyph / GlyphAtlas (text.ts); пары
+ *              плоскостей по зонам заражения — ZonePlaneStyle (style.ts) и
+ *              индекс пары клетки — EngineWorld.zoneAt (ADR-0004 п. 22).
  * Геометрия:   Camera (camera.ts), castRay / traceRay (raycast.ts).
  * Кадр:        FrameBuffer (frame.ts), Viewport — прямоугольник 3D-вида в кадре
  *              (frame.ts, ADR-0005), Raycaster (raycaster.ts).
@@ -41,7 +43,7 @@ export type { Ray, RayHit } from './raycast';
 export { onFloor, SpriteRenderer } from './sprites';
 export type { EngineSprite } from './sprites';
 export { NEUTRAL_STYLE, sameStyle } from './style';
-export type { RenderStyle } from './style';
+export type { RenderStyle, ZonePlaneStyle } from './style';
 export { TEX_SIZE, createTexture } from './texture';
 export type { FullbrightMask, Texture, TexturePainter } from './texture';
 export { WALL_HEIGHT, GridMap } from './world';

@@ -18,7 +18,7 @@ import { PlaneRenderer } from './planes';
 import { createTexture, TEX_SIZE, type Texture } from './texture';
 import { SpriteRenderer, type EngineSprite } from './sprites';
 import { DistanceShading } from './shading';
-import { NEUTRAL_STYLE, sameStyle, type RenderStyle } from './style';
+import { NEUTRAL_STYLE, sameStyle, type RenderStyle, type ZonePlaneStyle } from './style';
 import { WallRenderer } from './walls';
 import type { EngineWorld } from './world';
 
@@ -33,6 +33,14 @@ export interface RaycasterOptions {
    * сборщик игры обязан передать стиль из палитры дизайн-системы.
    */
   readonly style?: RenderStyle;
+  /**
+   * Таблица пар плоскостей (пол и потолок) по зонам заражения (ADR-0004 п. 22):
+   * запись n − 1 отвечает индексу n, который мир возвращает из
+   * EngineWorld.zoneAt(x, y); индекс 0 — базовая пара style. Не передана — зон
+   * нет: каждая клетка рисуется базовой парой. Задаётся при создании и не
+   * меняется: вид зоны — токены дизайн-системы, а не состояние Рейда.
+   */
+  readonly zoneStyles?: readonly ZonePlaneStyle[];
   /**
    * Заглушка-ошибка: подсвечивает ячейку/спрайт с незаданным id. Не передана —
    * нейтральная чёрная. Цвет заглушки — токен палитры, выбирает сборщик.
@@ -190,8 +198,9 @@ export class Raycaster {
   }
 
   /**
-   * Нарисовать кадр. Стиль можно передать на кадр (зона Рейда, класс
-   * оперативника): при отличии от прошлого кадра производные пересчитываются.
+   * Нарисовать кадр. Стиль можно передать на кадр (класс оперативника): при
+   * отличии от прошлого кадра производные пересчитываются. Пара плоскостей
+   * клетки не в стиле — её называет мир: EngineWorld.zoneAt и zoneStyles.
    */
   render(
     frame: FrameBuffer,
