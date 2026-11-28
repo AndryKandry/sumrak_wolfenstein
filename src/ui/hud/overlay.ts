@@ -57,27 +57,40 @@ export const REGEN_BLINK_TICKS = 12;
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
 /**
- * Создать оверлей HUD. Один экземпляр на Рейд: курсор событий и фронт ресурса
- * живут в замыкании. Для нового Рейда создайте новый оверлей — курсор сбросится.
+ * Reduced motion (§5.5) — состояние УРОВНЯ МОДУЛЯ, а не оверлея. Раньше и MQL,
+ * и подписка 'change' заводились в createHudOverlay: каждый Рейд создаёт новый
+ * оверлей — новый слушатель с замыканием, и ни один не снимался (утечка,
+ * SUMWOLF-119). Теперь matchMedia берётся и подписывается ОДИН раз на процесс —
+ * лениво, при первом createHudOverlay, без побочных эффектов на импорте.
+ * Оверлеи читают переменную модуля на каждом кадре (drawStatusBar), поэтому
+ * смена настройки доходит «на лету», без перезапуска Рейда. В средах без
+ * matchMedia (node-прогоны) настройка выключена: эффекты работают как обычно.
  */
-export function createHudOverlay(ft: FrameText): FrameOverlay & HudBlocksSource {
-  let primeSeq = -1; // курсор событий; -1 — первый снапшот ещё не виден
-  /**
-   * Reduced motion (§5.5, презентационное состояние в замыкании): фаза шума
-   * порчи портрета зафиксирована, стадия статична. Подписка живёт с оверлеем —
-   * смена настройки доходит «на лету», без перезапуска Рейда. В средах без
-   * matchMedia (node-прогоны) настройка выключена: эффекты работают как обычно.
-   */
-  let reducedMotion = false;
+let reducedMotion = false;
+/** Сторож повторной подписки: MQL и слушатель заводятся один раз. */
+let reducedMotionBound = false;
+
+function bindReducedMotion(): void {
+  if (reducedMotionBound) return;
+  reducedMotionBound = true;
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     const query = window.matchMedia(REDUCED_MOTION_QUERY);
     reducedMotion = query.matches;
     if (typeof query.addEventListener === 'function') {
-      query.addEventListener('change', (event) => {
+      query.addEventListener('change', (event: MediaQueryListEvent) => {
         reducedMotion = event.matches;
       });
     }
   }
+}
+
+/**
+ * Создать оверлей HUD. Один экземпляр на Рейд: курсор событий и фронт ресурса
+ * живут в замыкании. Для нового Рейда создайте новый оверлей — курсор сбросится.
+ */
+export function createHudOverlay(ft: FrameText): FrameOverlay & HudBlocksSource {
+  bindReducedMotion(); // reduced motion — состояние модуля (§5.5), см. выше
+  let primeSeq = -1; // курсор событий; -1 — первый снапшот ещё не виден
   let prevResource = -1; // ресурс класса на прошлом кадре (-1 — нет данных)
   /** Тик последнего роста ресурса: сегмент добора мигает после фронта (§4.9.3). */
   let lastGrowTick = -1;
