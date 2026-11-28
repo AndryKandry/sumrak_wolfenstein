@@ -90,7 +90,7 @@ console.log('\n== A. Адаптер журнала: enemyHit → возраст 
   scanCombatAges(undefined, 100, new Map(), out);
   check(ages(3) === String(NO_EVENT_AGE), 'A0 журнала нет (снапшот без events) → попаданий нет');
   scanCombatAges(
-    [hit(3, 98, 1), ev('playerShot', 99, 2, { weaponId: 'judge' }), hit(3, 99, 3), hit(5, 100, 4), ev('medkitPicked', 100, 5, { heal: 25 }), ev('playerHit', 96, 6, { damage: 4, fromX: 1, fromY: 1 })],
+    [hit(3, 98, 1), ev('playerShot', 99, 2, { weaponId: 'judge' }), hit(3, 99, 3), hit(5, 100, 4), ev('medkitPicked', 100, 5, { heal: 25 }), ev('playerHit', 96, 6, { damage: 4, hpLost: 4, fromX: 1, fromY: 1 })],
     100,
     new Map([['judge', 0]]),
     out,

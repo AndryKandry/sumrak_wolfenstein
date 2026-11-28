@@ -86,7 +86,8 @@ console.log('\n== S. Адаптер журнала: scanCombatAges ==');
   const ev = (kind, tick, seq, extra = {}) => ({ kind, tick, seq, playerId: 0, ...extra });
   scanCombatAges(undefined, 100, new Map(), out);
   check(out.shotAge === NO_EVENT_AGE && out.hitAge === NO_EVENT_AGE && out.shotStyle === NO_FLASH_STYLE, 'S0 журнала нет (снапшот без events) → событий нет', `${out.shotAge}/${out.shotStyle}/${out.hitAge}`);
-  scanCombatAges([ev('playerShot', 97, 1, { weaponId: 'judge' }), ev('enemyHit', 98, 2, { entityId: 3, damage: 5 }), ev('playerShot', 99, 3, { weaponId: 'judge' }), ev('playerHit', 95, 4, { damage: 7, fromX: 1, fromY: 1 })], 100, new Map([['judge', 0]]), out);
+  // playerHit — с hpLost: поле контракта обязательно (SUMWOLF-87), сим эмитит его всегда.
+  scanCombatAges([ev('playerShot', 97, 1, { weaponId: 'judge' }), ev('enemyHit', 98, 2, { entityId: 3, damage: 5 }), ev('playerShot', 99, 3, { weaponId: 'judge' }), ev('playerHit', 95, 4, { damage: 7, hpLost: 7, fromX: 1, fromY: 1 })], 100, new Map([['judge', 0]]), out);
   check(out.shotAge === 1 && out.shotStyle === 0 && out.hitAge === 5, 'S1 два выстрела и попадание: возраст свежего выстрела 1, стиль по weaponId, возраст попадания 5', `${out.shotAge}/${out.shotStyle}/${out.hitAge}`);
   scanCombatAges([ev('playerShot', 100, 9, { weaponId: 'knife' })], 100, new Map([['judge', 0]]), out);
   check(out.shotAge === 0 && out.shotStyle === NO_FLASH_STYLE && out.hitAge === NO_EVENT_AGE, 'S2 ствол без стиля (нож, незнакомый ствол): событие есть, стиль −1 → вспышки нет; прошлые события не протекают');
