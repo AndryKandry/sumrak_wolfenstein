@@ -17,6 +17,13 @@
  * прицел, подсказка над баром — читается поверх него. Вспышка попадания по
  * врагу (SUMWOLF-100) — в самом 3D-виде, вместе со спрайтом: она раньше и
  * оружия, и HUD, и кайм попадания по оперативнику, и Деградации, как любой враг.
+ * ЖИВОЙ МИР (SUMWOLF-116; ревью 111 §6.2, §6.4) — события самого 3D-вида, не
+ * слои поверх кадра; их время — тик снапшота, под паузой они замирают:
+ *  - пульсация обрастания стен со следом разряда: кадр материала (покой, рост,
+ *    спад) выбирается по клетке и тику — тик уходит шестым аргументом
+ *    Raycaster.render, раньше каждого слоя;
+ *  - разряды аномальных узлов: редкая молния из ядра узла — после стен и
+ *    спрайтов (z-буфер готов), до оружия от первого лица.
  * Этапы эффекта:
  *  1. кайма попадания по оперативнику (SUMWOLF-79/87, playerHit) — какая,
  *     решает потеря HP удара (hpLost): «Урон» (здоровье пострадало) или
@@ -41,7 +48,8 @@
  * у Деградации полоса статична; вспышки боя (выстрела, попадания, обе каймы
  * попадания) не остывают — возраст зафиксирован на 1, без ядра. Оружию от
  * первого лица (weapon-view.ts) та же настройка: взмах одним кадром весь срок,
- * окно катушки «Персея» без ядра выстрела.
+ * окно катушки «Персея» без ядра выстрела. Живому миру — тоже: стены показывают
+ * кадр покоя, разрядов узлов нет (неподвижное ядро, ревью 111 §6.2).
  * Деградация:
  *  - считается от краёв всего кадра и ложится поверх HUD внутри 3D-вида;
  *  - не пишет вне вьюпорта (статусбар — владение оверлея, ADR-0005) и внутри
@@ -81,6 +89,13 @@
  *    (weapon-view.ts: createWeaponViews, кадры по PlayerSnapshot.weaponId) и
  *    числа показа из его контракта: отдача и взмах (RECOIL_*, MELEE_TIMING),
  *    покачивание и вентиляция тепла «Персея» (§4.9.5, §4.9.4);
+ *  - пульсация обрастания (SUMWOLF-116) — правило из токенов §2.5 (пара
+ *    pelena1 / pelena2 и ядро pelena3) и шаг цикла ревью 111 §6.4; кадры
+ *    движок собирает из таблицы стен по id материалов (texture-ids.ts);
+ *  - разряды узлов (SUMWOLF-116) — вид узла из словаря спрайтов (ключ
+ *    item:anomaly-node, размер, ядро по маске светящихся текселов), токены
+ *    ступеней и числа ревью 111 §6.2 (пауза 3–7 с, три ступени, один разряд
+ *    в поле зрения);
  *  - блоки HUD для keep-out каймы — не здесь: их знает оверлей и отдаёт сам
  *    (HudBlocksSource).
  */
@@ -91,6 +106,7 @@ import {
   Degradation,
   FrameBuffer,
   MuzzleFlash,
+  NodeDischarge,
   Raycaster,
   SnapshotWorld,
   TEX_SIZE,
@@ -98,6 +114,7 @@ import {
   VIEW_W,
   NO_EVENT_AGE,
   NO_FLASH_STYLE,
+  WallPulse,
   WeaponViewRenderer,
   createCombatAges,
   createTexture,
@@ -108,6 +125,8 @@ import {
   type CombatAges,
   type DamageFlashStyle,
   type DegradationStyle,
+  type NodeDischargeNode,
+  type NodeDischargeStyle,
   type DrawTextOptions,
   type Glyph,
   type GlyphAtlas,
@@ -116,13 +135,16 @@ import {
   type MuzzleFlashStyle,
   type RenderStyle,
   type Rgb,
+  type SpriteTable,
   type TextScaleOptions,
   type Texture,
   type Viewport,
+  type WallPulseRule,
   type WeaponViewStyle,
   type ZonePlaneStyle,
 } from './engine';
 import { createSpriteTextures, createWallTextures } from '../assets/textures';
+import { WALL_PELENA_SPARK, WALL_PELENA_SPARK2 } from '../assets/texture-ids';
 import { createSpriteTable } from '../assets/sprites';
 import { createFontM8, createHudIcons } from '../assets/font';
 import { MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS, createWeaponViews } from '../assets/weapon-view';
@@ -202,6 +224,11 @@ function createMissingTexture(): Texture {
 /** Шаг шума Деградации, мс: --noise-tick (DESIGN.md §5.1). */
 const NOISE_TICK_MS = 100;
 
+/** Миллисекунды канона — в тики симуляции (60 за секунду, DESIGN.md §5.1): тот же пересчёт, что у шума Деградации. */
+function msToTicks(ms: number): number {
+  return Math.round((ms * TICKS_PER_SEC) / 1000);
+}
+
 /** Запрос reduced motion (DESIGN.md §5.5): один на все эффекты — Деградация статична, вспышки боя не остывают. */
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
@@ -256,6 +283,67 @@ const DEGRADATION_STYLE: DegradationStyle = Object.freeze({
 
 /** «Персей» в руках — то же значение weaponId, что в контракте снапшота (ADR-0004 п. 17). */
 const PERSEUS_WEAPON_ID = 'perseus';
+
+/**
+ * Ключ аномального узла — canonical-ключ словаря спрайтов (объявляет
+ * src/assets/sprites.ts): им запись узла стоит в данных карты, им же рендер
+ * узнаёт узел в списке сущностей снапшота (NodeDischarge). Не предмет и не
+ * враг: лор-декор Пелены на полу.
+ */
+const ANOMALY_NODE_KEY = 'item:anomaly-node';
+
+/**
+ * Разряды аномальных узлов (SUMWOLF-116; ревью 111 §6.2) — токены и числа
+ * канона ревью. Заморожен: сборщик не аллоцирует на кадр.
+ *
+ * Расписание — событие раз в 3–7 с на узел, свой сдвиг у каждого: в кадре
+ * одновременно виден один разряд (бюджет поля зрения). Три жёсткие ступени по
+ * 3 тика: молния выходит целиком и умирает от кончиков к ядру; токены канала —
+ * `pelena3` → `pelena3` → `pelena2`, ветви и второй пиксель ствола — `pelena2`.
+ * На стенах и вокруг узла — только `pelena1`–`pelena3` (§2.5): `pelena4`
+ * остаётся у живого ядра узла, разряд его не перекрашывает и не светится сам
+ * (§2.7) — затемняется по дистанции со всем кадром.
+ *
+ * Дальность — 1,6 высоты узла на экране, в пределах 6–60 px: вблизи разряд не
+ * заливает вид, вдали линии не рвутся.
+ */
+const NODE_DISCHARGE_STYLE: NodeDischargeStyle = Object.freeze({
+  steps: Object.freeze([P.PELENA3, P.PELENA3, P.PELENA2]),
+  branch: P.PELENA2,
+  stepTicks: 3,
+  gapTicks: Object.freeze([msToTicks(3000), msToTicks(7000)] as const),
+  reach: 1.6,
+  reachPx: Object.freeze([6, 60] as const),
+});
+
+/**
+ * Пульсация обрастания стен со следом разряда (SUMWOLF-116; ревью 111 §6.4) —
+ * правило из токенов §2.5. Заморожено: сборщик не аллоцирует на кадр.
+ *
+ * Меняется только распределение пары обрастания: в кадре «рост» 45 % тёмных
+ * текселей (`pelena1`) становятся светлыми (`pelena2`), в кадре «спад» 70 %
+ * светлых — тёмными. Ядро застывшего разряда (`pelena3`) — редко и локально:
+ * в кадре «рост» десятая часть светлых текселей ВПЛОТНУЮ к ядру становится
+ * ядром — один-два участка края канала, не весь; в кадре «спад» ядро не
+ * трогается. `pelena4` в правиле нет — на стенах его не бывает (§2.5, §6).
+ * Цикл — четыре шага туда-обратно по 750 мс (3 с; канон ревью 2–4 с), фаза у
+ * каждой клетки своя.
+ */
+const WALL_PULSE_RULE: WallPulseRule = Object.freeze({
+  dark: P.PELENA1,
+  light: P.PELENA2,
+  core: P.PELENA3,
+  riseShare: 0.45,
+  ebbShare: 0.7,
+  coreShare: 0.1,
+  stepTicks: msToTicks(750),
+});
+
+/**
+ * Материалы с пульсацией — стены со следом разряда Пелены, зона C «Логово»:
+ * id из словаря src/assets (texture-ids.ts), кадры собираются из таблицы стен.
+ */
+const WALL_PULSE_TEXTURES: readonly number[] = Object.freeze([WALL_PELENA_SPARK, WALL_PELENA_SPARK2]);
 
 /** Покачивание оружия при ходьбе — предел сдвига по горизонтали, px (DESIGN.md §4.9.5). */
 const WEAPON_BOB_MAX_X = 2;
@@ -546,13 +634,35 @@ function hudBlocksOf(overlay: FrameOverlay): readonly Viewport[] {
   return typeof source.getHudBlocks === 'function' ? source.getHudBlocks() : NO_HUD_BLOCKS;
 }
 
+/**
+ * Вид аномального узла для разрядов — из словаря спрайтов и таблицы текстур
+ * (src/assets): ключ, размер и сдвиг спрайта, ядро — по маске его текстуры.
+ * Ключа нет в словаре — undefined, разрядов нет: сам узел в кадре уже показан
+ * заглушкой-ошибкой (незнакомый ключ), и запуск игры от декора не зависит.
+ * А вот текстура узла без светящегося ядра — ошибка художника: эффект
+ * собирается с ней и бросает при создании (node-discharge.ts), а не молчит.
+ */
+function anomalyNodeSource(table: SpriteTable, textures: readonly Texture[]): NodeDischargeNode | undefined {
+  const asset = table.get(ANOMALY_NODE_KEY);
+  const texture = asset === undefined ? undefined : textures[asset.texture];
+  if (asset === undefined || texture === undefined) return undefined;
+  return { key: ANOMALY_NODE_KEY, width: asset.width, height: asset.height, vMove: asset.vMove, texture };
+}
+
 export class CanvasRenderer implements Renderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly image: ImageData;
   private readonly frame: FrameBuffer;
   private readonly camera = new Camera();
-  private readonly world = new SnapshotWorld(createSpriteTable(), ZONE_PLANE_STYLES);
+  /** Адаптер снапшота: карта с индексом зон и таблица спрайтов — те же, что у рейкастера и разрядов узлов. */
+  private readonly world: SnapshotWorld;
   private readonly raycaster: Raycaster;
+  /**
+   * Разряды аномальных узлов (SUMWOLF-116; ревью 111 §6.2): редкая молния из
+   * ядра узла — событие мира по расписанию hash(тик, id узла), один разряд в
+   * поле зрения. Этап — сразу за 3D-видом, до оружия от первого лица.
+   */
+  private readonly nodeDischarge: NodeDischarge;
   /**
    * Деградация (DESIGN.md §5.3): полоса Пелены от краёв кадра — после оверлея.
    * Пишет только внутри 3D-вида: тот же прямоугольник VIEW_3D, что у движка.
@@ -591,8 +701,8 @@ export class CanvasRenderer implements Renderer {
   private readonly motionQuery: MediaQueryList | null;
   /**
    * Слушатели reduced motion (DESIGN.md §5.5): Деградация, обе каймы попадания,
-   * вспышка выстрела, оружие от первого лица и вспышка попадания (через
-   * Raycaster) — настройка одна.
+   * вспышка выстрела, оружие от первого лица, вспышка попадания и пульсация
+   * обрастания (обе — через Raycaster), разряды узлов — настройка одна.
    */
   private readonly motionAware: readonly ReducedMotionAware[];
   /** Обработчик подписки — одно замыкание на рендер: снять его в dispose(). */
@@ -608,6 +718,12 @@ export class CanvasRenderer implements Renderer {
     this.ctx = ctx;
     this.image = ctx.createImageData(VIEW_W, VIEW_H);
     this.frame = FrameBuffer.fromImageData(this.image);
+    // Ассеты — по одному экземпляру на рендер: словарь спрайтов уходит и
+    // адаптеру, и разрядам узлов; таблицы текстур — рейкастеру.
+    const spriteTable = createSpriteTable();
+    const wallTextures = createWallTextures();
+    const spriteTextures = createSpriteTextures();
+    this.world = new SnapshotWorld(spriteTable, ZONE_PLANE_STYLES);
     this.raycaster = new Raycaster({
       width: VIEW_W,
       height: VIEW_H,
@@ -618,9 +734,20 @@ export class CanvasRenderer implements Renderer {
       // Зоны заражения: пары по клетке (ADR-0004 п. 22) — та же таблица, что у адаптера.
       zoneStyles: ZONE_PLANE_STYLES,
       missingTexture: createMissingTexture(),
-      textures: createWallTextures(),
-      spriteTextures: createSpriteTextures(),
+      textures: wallTextures,
+      spriteTextures,
       hitFlash: HIT_FLASH_STYLE,
+    });
+    // Пульсация обрастания: кадры — из той же таблицы стен, что у рейкастера.
+    this.raycaster.setWallPulse(WallPulse.bake(wallTextures, WALL_PULSE_TEXTURES, WALL_PULSE_RULE));
+    // Разряды узлов: та же проекция, что у спрайтов (фокус и вид рейкастера).
+    this.nodeDischarge = new NodeDischarge({
+      width: VIEW_W,
+      height: VIEW_H,
+      viewport: VIEW_3D,
+      focal: this.raycaster.focal,
+      node: anomalyNodeSource(spriteTable, spriteTextures),
+      style: NODE_DISCHARGE_STYLE,
     });
     this.degradation = new Degradation({
       width: VIEW_W,
@@ -671,6 +798,7 @@ export class CanvasRenderer implements Renderer {
       this.muzzleFlash,
       this.weaponView,
       this.raycaster,
+      this.nodeDischarge,
     ];
     const reduced = this.motionQuery?.matches ?? false;
     for (const effect of this.motionAware) effect.setReducedMotion(reduced);
@@ -696,11 +824,21 @@ export class CanvasRenderer implements Renderer {
     // по глубине и обрезка о стены (Snapshot.projectiles, ADR-0004 п. 18).
     // Врагу с включённой вспышкой моложе её жизни адаптер выставляет flashAge —
     // спрайт рисуется вспышкой попадания (SUMWOLF-100).
-    this.raycaster.render(
+    const sprites = this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits);
+    // Время кадра — тик снапшота: пульсация обрастания стен выбирает кадр
+    // материала по клетке и тику. Стиль — тот, что применён (в v1 один на Рейд).
+    this.raycaster.render(this.frame, this.world, this.camera, sprites, this.raycaster.style, snap.tick);
+    // Разряд аномального узла — событие мира в самом 3D-виде: после стен и
+    // спрайтов (z-буфер готов), до оружия и HUD; не больше одного в поле
+    // зрения. Спрайты кадра — кроющие: разряд не рисуется поверх ближнего врага.
+    this.nodeDischarge.draw(
       this.frame,
-      this.world,
+      snap.entities,
       this.camera,
-      this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits),
+      this.raycaster.zBuffer,
+      this.raycaster.shading,
+      sprites,
+      snap.tick,
     );
     // Оружие от первого лица — сразу за 3D-видом, до оверлея (§2.8): оно не
     // блок HUD, каймы попадания и Деградация ложатся и на него, а HUD читается

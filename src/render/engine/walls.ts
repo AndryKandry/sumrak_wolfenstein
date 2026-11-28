@@ -18,6 +18,12 @@
  * что размечает лучи столбцов): клетка на экране квадратная. Столбцы вне вида
  * лучей не получают: в z-буфере там +Infinity, как у луча без попадания.
  *
+ * ПУЛЬСАЦИЯ ОБРАСТАНИЯ (SUMWOLF-116, wall-pulse.ts): материал клетки может
+ * показывать не свою текстуру, а один из заранее собранных кадров — покой,
+ * рост, спад, — по клетке и тику кадра. Время приходит с кадром (tick): не
+ * задано — стены статичны, как прежде. В горячем цикле это один вопрос к
+ * WallPulse.frame на столбец; материал вне пульсации рисуется своей текстурой.
+ *
  * Без аллокаций в цикле (SUMWOLF-28). Правило: через границу вызова не проходит
  * ни одно число вне Smi — V8 боксит такое в HeapNumber, если вызов не инлайнен
  * (Maglev не инлайнит большие функции; Uint32 пикселя и double этому правилу
@@ -34,6 +40,7 @@ import { TEX_SIZE, type Texture } from './texture';
 import type { FrameBuffer, Viewport } from './frame';
 import type { Camera } from './camera';
 import type { DistanceShading } from './shading';
+import { NO_FRAME_TICK, type WallPulse } from './wall-pulse';
 import { WALL_HEIGHT, type EngineWorld } from './world';
 
 /** Нижний предел дистанции в проекции: камера ровно на границе ячеек даёт dist = 0. */
@@ -74,6 +81,10 @@ export class WallRenderer {
   private textures: WallTexture[] = [];
   /** Заглушка-ошибка — тоже текстура: без маски, если сборщик её не задал. */
   private readonly missing: WallTexture;
+  /** Пульсация обрастания (wall-pulse.ts): кадр материала по клетке и тику; null — стены статичны. */
+  private pulse: WallPulse | null = null;
+  /** Reduced motion (DESIGN.md §5.5): запоминается, чтобы достаться и пульсации, заданной позже. */
+  private reducedMotion = false;
 
   constructor(width: number, focal: number, viewport: Viewport, missing: Texture) {
     this.width = width;
@@ -108,13 +119,38 @@ export class WallRenderer {
     this.textures = list;
   }
 
+  /**
+   * Пульсация обрастания стен (wall-pulse.ts): кадры материалов по клетке и
+   * тику кадра. Не задана — стены статичны. Кадры собираются из таблицы
+   * текстур тем, кто её передал (WallPulse.bake).
+   */
+  setPulse(pulse: WallPulse | undefined): void {
+    this.pulse = pulse ?? null;
+    this.pulse?.setReducedMotion(this.reducedMotion);
+  }
+
+  /**
+   * Reduced motion (DESIGN.md §5.5) для того, что рисуют стены: пульсация
+   * обрастания останавливается — каждая клетка показывает кадр покоя.
+   */
+  setReducedMotion(reduced: boolean): void {
+    this.reducedMotion = reduced;
+    this.pulse?.setReducedMotion(reduced);
+  }
+
   /** z-буфер последнего кадра: дистанция до стены по столбцам. */
   get zBuffer(): Float32Array {
     return this.depth;
   }
 
-  draw(frame: FrameBuffer, world: EngineWorld, camera: Camera, shading: DistanceShading): void {
+  /**
+   * @param tick номер тика снапшота — время показа пульсации обрастания; не
+   *        задан (NO_FRAME_TICK) — стены статичны: кадр покоя, как без пульсации
+   */
+  draw(frame: FrameBuffer, world: EngineWorld, camera: Camera, shading: DistanceShading, tick: number = NO_FRAME_TICK): void {
     const buf = frame.pixels;
+    // Времени нет — стены статичны: вопрос о кадре не задаётся даже для пульсирующих материалов.
+    const pulse = tick >= 0 ? this.pulse : null;
     const width = this.width;
     const depth = this.depth;
     const cameraX = this.cameraX;
@@ -165,7 +201,11 @@ export class WallRenderer {
       // заглушка-ошибка: ячейка остаётся стеной, но рисуется «сбоем», не игрой.
       const id = hit.texture;
       const tex = Number.isInteger(id) ? (this.textures[id] ?? this.missing) : this.missing;
-      const texels = tex.pixels;
+      // Кадр материала — по клетке и тику (пульсация обрастания); материал вне
+      // пульсации и дверь остаются при своей текстуре.
+      const pulseFrame = pulse !== null ? pulse.frame(id, hit.cellX, hit.cellY, tick) : undefined;
+      const texels = pulseFrame !== undefined ? pulseFrame.pixels : tex.pixels;
+      const brightMask = pulseFrame !== undefined ? (pulseFrame.fullbright ?? null) : tex.bright;
       // Тексель вдоль грани — в пределах текстуры с обеих сторон: along ∈ [0, 1],
       // но чтение вне массива недопустимо ни при каких данных (см. texY ниже).
       const texX = Math.min(lastTexel, Math.max(0, (hit.along * TEX_SIZE) | 0));
@@ -173,7 +213,7 @@ export class WallRenderer {
       const factor = shading.wallFactorAt(hit, hit.side);
       // Шаг по текстуре на пиксель экрана.
       const step = TEX_SIZE / lineHeight;
-      if (tex.bright === null) {
+      if (brightMask === null) {
         // Текстура без светящихся текселов: прежний цикл — выборка и затемнение,
         // без проверки флага (ADR-0004 п. 10: «маски нет» решено на текстуру).
         let texPos = (y0 - top) * step;
@@ -194,7 +234,7 @@ export class WallRenderer {
         }
       } else {
         // Текстура с маской: помеченный тексел — своим токеном, без фактора затемнения.
-        const bright = tex.bright;
+        const bright = brightMask;
         let texPos = (y0 - top) * step;
         let offset = y0 * width + col;
         for (let y = y0; y < y1; y++) {

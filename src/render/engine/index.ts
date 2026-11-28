@@ -31,6 +31,13 @@
  *              2,5 Гц на врага, §2.8) адаптер снапшота читает из окна журнала
  *              (events enemyHit) и выставляет EngineSprite.flashAge. В 3D-виде —
  *              раньше HUD и эффектов кадра.
+ *              Живой мир (SUMWOLF-116): NodeDischarge (node-discharge.ts) —
+ *              редкие разряды аномальных узлов, событие мира в 3D-виде по
+ *              расписанию hash(тик, id узла); WallPulse (wall-pulse.ts) —
+ *              пульсация обрастания: кадры стен по клетке и тику, время кадру
+ *              задаёт шестой аргумент Raycaster.render. Кадры пульсации —
+ *              внутри 3D-вида, в цикле стен; разряд — слой после 3D-вида, до
+ *              оружия от первого лица. Хеш событий — hash.ts.
  * Текст:       drawText / drawGlyph / measureText (text.ts).
  * Снапшот:     SnapshotWorld (snapshot-world.ts) — адаптер снапшота sim:
  *              карта, двери, спрайты сущностей и снарядов по SpriteTable.
@@ -76,6 +83,10 @@ export { NO_EVENT_AGE, NO_FLASH_STYLE, EnemyHitIndex, createCombatAges, scanComb
 export type { CombatAges, EnemyHitAges, HitRimStyles } from './combat-events';
 export { bakeHitFlash } from './hit-flash';
 export type { HitFlash, HitFlashFrames, HitFlashStyle } from './hit-flash';
+export { NodeDischarge } from './node-discharge';
+export type { NodeDischargeNode, NodeDischargeOptions, NodeDischargeStyle } from './node-discharge';
+export { NO_FRAME_TICK, WallPulse } from './wall-pulse';
+export type { WallPulseRule } from './wall-pulse';
 export { SnapshotWorld } from './snapshot-world';
 export type { SpriteAsset, SpriteTable } from './sprite-table';
 export { drawGlyph, drawText, measureText } from './text';

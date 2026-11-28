@@ -13,6 +13,12 @@
  * потолок рисуются по клетке, а не по положению оперативника; мир и камера
  * уходят в PlaneRenderer.draw вместе со стенами и спрайтами.
  *
+ * ВРЕМЯ КАДРА (SUMWOLF-116): шестой аргумент render() — номер тика снапшота.
+ * Он нужен стенам с пульсацией обрастания (setWallPulse, wall-pulse.ts): кадр
+ * материала — функция клетки и тика. Не задан — кадр статичен, как без
+ * времени. Мир и камера по-прежнему приходят на каждом кадре: время — такое
+ * же данное кадра, как позиция оперативника, состояния движок не копит.
+ *
  * Стиль и заглушка-ошибка приходят извне (style.ts, ADR-0004): движок не знает
  * палитры. Недостающее заменяется нейтральными значениями — без цвета.
  */
@@ -24,6 +30,7 @@ import { createTexture, TEX_SIZE, type Texture } from './texture';
 import { SpriteRenderer, type EngineSprite } from './sprites';
 import { DistanceShading } from './shading';
 import { NEUTRAL_STYLE, sameStyle, type RenderStyle, type ZonePlaneStyle } from './style';
+import { NO_FRAME_TICK, type WallPulse } from './wall-pulse';
 import { WallRenderer } from './walls';
 import type { EngineWorld } from './world';
 
@@ -176,9 +183,24 @@ export class Raycaster {
     this.planes = new PlaneRenderer(this.width, this.height, this.focal, this.viewport, this.styleValue, shading, this.zoneStyles);
   }
 
-  /** Текстуры стен и дверей по id (индекс = id). */
+  /**
+   * Текстуры стен и дверей по id (индекс = id). Пульсация обрастания при этом
+   * снимается: её кадры собраны из прежней таблицы. Другая таблица — сборщик
+   * собирает пульсацию заново и передаёт снова (setWallPulse).
+   */
   setTextures(textures: readonly Texture[]): void {
     this.walls.setTextures(textures);
+    this.walls.setPulse(undefined);
+  }
+
+  /**
+   * Пульсация обрастания стен (SUMWOLF-116, wall-pulse.ts): кадры материалов по
+   * клетке и тику. Собирается из таблицы текстур (WallPulse.bake) и показывается,
+   * только когда кадру задано время (render, шестой аргумент). Не задана —
+   * стены статичны.
+   */
+  setWallPulse(pulse: WallPulse | undefined): void {
+    this.walls.setPulse(pulse);
   }
 
   /** Текстуры спрайтов по id (индекс = id). */
@@ -197,12 +219,14 @@ export class Raycaster {
 
   /**
    * Reduced motion (DESIGN.md §5.5) для того, что рисует движок: вспышка
-   * попадания не остывает — возраст зафиксирован на 1, без сплошного силуэта. Эффекты кадра
-   * поверх оверлея (кайма «Урона», вспышка выстрела, Деградация) переключает
-   * сборщик — у каждого свой setReducedMotion.
+   * попадания не остывает — возраст зафиксирован на 1, без сплошного силуэта;
+   * пульсация обрастания стен останавливается — кадр покоя. Эффекты кадра
+   * поверх оверлея (кайма «Урона», вспышка выстрела, Деградация) и разряды
+   * аномальных узлов переключает сборщик — у каждого свой setReducedMotion.
    */
   setReducedMotion(reduced: boolean): void {
     this.sprites.setReducedMotion(reduced);
+    this.walls.setReducedMotion(reduced);
   }
 
   /** z-буфер последнего кадра: перпендикулярная дистанция до стены по столбцам. */
@@ -214,6 +238,10 @@ export class Raycaster {
    * Нарисовать кадр. Стиль можно передать на кадр (класс оперативника): при
    * отличии от прошлого кадра производные пересчитываются. Пара плоскостей
    * клетки не в стиле — её называет мир: EngineWorld.zoneAt и zoneStyles.
+   *
+   * @param tick номер тика снапшота — время показа: пульсация обрастания стен
+   *        (setWallPulse) выбирает кадр материала по клетке и тику. Не задан —
+   *        кадр статичен; снапшот с тем же тиком даёт тот же кадр
    */
   render(
     frame: FrameBuffer,
@@ -221,13 +249,14 @@ export class Raycaster {
     camera: Camera,
     sprites: readonly EngineSprite[] = NO_SPRITES,
     style: RenderStyle = this.styleValue,
+    tick: number = NO_FRAME_TICK,
   ): void {
     if (frame.width !== this.width || frame.height !== this.height) {
       throw new Error(`Кадр ${frame.width}×${frame.height}, движок ${this.width}×${this.height}`);
     }
     if (!sameStyle(style, this.styleValue)) this.applyStyle(style);
     this.planes.draw(frame, world, camera);
-    this.walls.draw(frame, world, camera, this.shadingValue);
+    this.walls.draw(frame, world, camera, this.shadingValue, tick);
     this.sprites.draw(frame, camera, sprites, this.walls.zBuffer, this.shadingValue);
   }
 }
