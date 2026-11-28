@@ -39,7 +39,12 @@
  *              пульсация обрастания: кадры стен по клетке и тику, время кадру
  *              задаёт шестой аргумент Raycaster.render. Кадры пульсации —
  *              внутри 3D-вида, в цикле стен; разряд — слой после 3D-вида, до
- *              оружия от первого лица. Хеш событий — hash.ts.
+ *              оружия от первого лица. Хеш событий — hash.ts. Фантом-пугало
+ *              (phantom-startle.ts) — короткое появление фантом-тени на
+ *              периферии поля зрения: расписание hash(тик, клетка точки),
+ *              одна тень в поле зрения; рисуется списком спрайтов через
+ *              подмену вида (SpriteOverride, четвёртый аргумент
+ *              SnapshotWorld.sprites).
  * Текст:       drawText / drawGlyph / measureText (text.ts).
  * Снапшот:     SnapshotWorld (snapshot-world.ts) — адаптер снапшота sim:
  *              карта, двери, спрайты сущностей и снарядов по SpriteTable; кадр
@@ -90,7 +95,10 @@ export { NodeDischarge } from './node-discharge';
 export type { NodeDischargeNode, NodeDischargeOptions, NodeDischargeStyle } from './node-discharge';
 export { NO_FRAME_TICK, WallPulse } from './wall-pulse';
 export type { WallPulseRule } from './wall-pulse';
+export { NO_STARTLE_ENTITY, PhantomStartle } from './phantom-startle';
+export type { PhantomStartleStyle } from './phantom-startle';
 export { SnapshotWorld } from './snapshot-world';
+export type { SpriteOverride } from './snapshot-world';
 export type { SpriteAsset, SpriteFrameAsset, SpriteFrames, SpriteTable } from './sprite-table';
 export { drawGlyph, drawText, measureText } from './text';
 export type { DrawTextOptions, Glyph, GlyphAtlas, TextScaleOptions } from './text';

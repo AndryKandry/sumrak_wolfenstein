@@ -26,7 +26,11 @@
  *  - снаряды (ADR-0004 п. 18): то же правило — адаптер ничего не хранит по
  *    снаряду между кадрами, запись перезаписывается целиком. Снаряд живёт
  *    секунды и покидает список взрывом, поэтому число спрайтов в кадре меняется
- *    чаще, чем от сущностей: пока оно не меняется, аллокаций нет.
+ *    чаще, чем от сущностей: пока оно не меняется, аллокаций нет;
+ *  - подмена вида по ключу (SpriteOverride, фантом-пугало SUMWOLF-116) —
+ *    четвёртый аргумент sprites(): записи одного ключа скрыты, кроме одной, и
+ *    та рисуется названным кадром. Запись заводит эффект (phantom-startle.ts),
+ *    адаптер её читает и не хранит.
  *
  * Аллокаций в стационаре нет (смоук считает GC за большой прогон). Для этого
  * индекс дверей живёт в типизированных массивах, а length JS-массива спрайтов
@@ -89,6 +93,22 @@ interface PositionedSprite {
   readonly x: number;
   readonly y: number;
   readonly spriteKey: string;
+}
+
+/**
+ * Подмена вида по ключу (SUMWOLF-116, фантом-пугало): событие мира указывает
+ * адаптеру, что записи с ключом `key` в этом кадре не рисуются, кроме одной —
+ * `entityId`, и та рисуется текстурой `texture`. Запись — аргумент
+ * SnapshotWorld.sprites(): заводит и заполняет эффект (phantom-startle.ts) на
+ * каждый кадр, адаптер её только читает и не хранит.
+ */
+export interface SpriteOverride {
+  /** Canonical-ключ спрайта скрытых записей (объявляет src/assets). */
+  readonly key: string;
+  /** id сущности, которая рисуется кадром подмены; −1 — скрыты все записи ключа. */
+  entityId: number;
+  /** id текстуры в таблице спрайтов — кадр, которым рисуется показанная запись. */
+  texture: number;
 }
 
 /** Запись спрайта: те же поля, что EngineSprite, но изменяемые адаптером между кадрами. */
@@ -275,16 +295,24 @@ export class SnapshotWorld implements EngineWorld {
    * спрайт с выбранным кадром (кадры вспышки собраны на каждую текстуру
    * таблицы, hit-flash.ts), поэтому смертельный удар вспыхивает уже кадром
    * смерти.
+   *
+   * ПОДМЕНА ВИДА ПО КЛЮЧУ (SUMWOLF-116, фантом-пугало) — `override`, четвёртый
+   * аргумент: событие мира решает, что записи с одним ключом в этом кадре не
+   * рисуются, кроме одной — та рисуется названным кадром (SpriteOverride).
+   * Что за событие и какой кадр — решает эффект (phantom-startle.ts), адаптер
+   * только исполняет: ключ сравнивается с spriteKey записи, показанная —
+   * по id сущности. Не задан — каждая сущность рисуется своим кадром.
    */
   sprites(
     entities?: readonly EntitySnapshot[],
     projectiles?: readonly ProjectileSnapshot[],
     hits?: EnemyHitAges,
+    override?: SpriteOverride,
   ): readonly EngineSprite[] {
     const source = entities ?? NO_ENTITIES;
     const shots = projectiles ?? NO_PROJECTILES;
     let count = 0;
-    for (let i = 0; i < source.length; i++) count = this.placeEntity(source[i]!, count, hits);
+    for (let i = 0; i < source.length; i++) count = this.placeEntity(source[i]!, count, hits, override);
     for (let i = 0; i < shots.length; i++) count = this.placeShot(shots[i]!, count);
     const list = this.spriteList;
     // Длину меняем только при реальном изменении числа спрайтов: запись length
@@ -297,8 +325,21 @@ export class SnapshotWorld implements EngineWorld {
   /**
    * Записать сущность: кадр состояния, спрайт и вспышка попадания по её id —
    * смертельному удару предел не помеха. Пустой ключ список не сдвигает.
+   * Запись под ключом подмены (`override`) скрыта, кроме показанной: та
+   * рисуется кадром подмены — базовым видом своего ключа (геометрия и
+   * постановка на пол те же), вспышки попадания не имеет.
    */
-  private placeEntity(item: EntitySnapshot, slot: number, hits: EnemyHitAges | undefined): number {
+  private placeEntity(
+    item: EntitySnapshot,
+    slot: number,
+    hits: EnemyHitAges | undefined,
+    override: SpriteOverride | undefined,
+  ): number {
+    if (override !== undefined && item.spriteKey === override.key) {
+      if (item.id !== override.entityId) return slot; // декор скрыт
+      const asset = this.assetOf(override.key);
+      return asset === null ? slot : this.place(item, slot, NO_EVENT_AGE, asset, override.texture);
+    }
     const asset = this.frameOf(item);
     if (asset === null) return slot;
     return this.place(item, slot, hits !== undefined ? hits.ageOf(item.id, item.dead) : NO_EVENT_AGE, asset);
@@ -375,9 +416,10 @@ export class SnapshotWorld implements EngineWorld {
 
   /**
    * Записать спрайт записи снапшота в позицию `slot` списка с возрастом
-   * попадания `flashAge` и видом `asset`; возвращает позицию следующего.
+   * попадания `flashAge` и видом `asset`; `texture` — id текстуры вместо
+   * базового кадра вида (кадр подмены). Возвращает позицию следующего.
    */
-  private place(item: PositionedSprite, slot: number, flashAge: number, asset: SpriteAsset): number {
+  private place(item: PositionedSprite, slot: number, flashAge: number, asset: SpriteAsset, texture: number = asset.texture): number {
     const pool = this.spritePool;
     let record = pool[slot];
     if (record === undefined) {
@@ -386,7 +428,7 @@ export class SnapshotWorld implements EngineWorld {
     }
     record.x = item.x;
     record.y = item.y;
-    record.texture = asset.texture;
+    record.texture = texture;
     record.width = asset.width;
     record.height = asset.height;
     record.vMove = asset.vMove;

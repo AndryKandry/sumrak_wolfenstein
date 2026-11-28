@@ -23,7 +23,11 @@
  *    спад) выбирается по клетке и тику — тик уходит шестым аргументом
  *    Raycaster.render, раньше каждого слоя;
  *  - разряды аномальных узлов: редкая молния из ядра узла — после стен и
- *    спрайтов (z-буфер готов), до оружия от первого лица.
+ *    спрайтов (z-буфер готов), до оружия от первого лица;
+ *  - фантом-пугало (остаток §6.3): фантом-тени в Рейде — не декорация, а точки
+ *    появления: декор скрыт, на его месте редко и ненадолго проявляется тень —
+ *    на периферии поля зрения. Рисуется списком спрайтов (подмена вида,
+ *    SnapshotWorld.sprites), поэтому это часть самого 3D-вида.
  * Этапы эффекта:
  *  1. кайма попадания по оперативнику (SUMWOLF-79/87, playerHit) — какая,
  *     решает потеря HP удара (hpLost): «Урон» (здоровье пострадало) или
@@ -49,7 +53,8 @@
  * попадания) не остывают — возраст зафиксирован на 1, без ядра. Оружию от
  * первого лица (weapon-view.ts) та же настройка: взмах одним кадром весь срок,
  * окно катушки «Персея» без ядра выстрела. Живому миру — тоже: стены показывают
- * кадр покоя, разрядов узлов нет (неподвижное ядро, ревью 111 §6.2).
+ * кадр покоя, разрядов узлов нет (неподвижное ядро, ревью 111 §6.2), фантом-
+ * пугало не появляется (ревью 111 §6.3).
  * Деградация:
  *  - считается от краёв всего кадра и ложится поверх HUD внутри 3D-вида;
  *  - не пишет вне вьюпорта (статусбар — владение оверлея, ADR-0005) и внутри
@@ -100,6 +105,11 @@
  *    ступеней и числа ревью 111 §6.2 (пауза 3–7 с, три ступени, один разряд
  *    в поле зрения); кроют разряд ближние спрайты — своими непрозрачными
  *    текселами из таблицы текстур спрайтов;
+ *  - фантом-пугало (SUMWOLF-116, остаток) — вид фантом-тени из словаря
+ *    спрайтов (ключ item:phantom-shadow: он же называет точки появления в
+ *    сущностях снапшота), числа события — пауза, жизнь 6–12 тиков и периферия
+ *    поля зрения по ревью 111 §6.3; кадры растворения движок собирает из
+ *    текстуры фантом-тени и дописывает в таблицу текстур спрайтов;
  *  - блоки HUD для keep-out каймы — не здесь: их знает оверлей и отдаёт сам
  *    (HudBlocksSource).
  */
@@ -111,6 +121,7 @@ import {
   FrameBuffer,
   MuzzleFlash,
   NodeDischarge,
+  PhantomStartle,
   Raycaster,
   SnapshotWorld,
   TEX_SIZE,
@@ -137,6 +148,7 @@ import {
   type HitFlashStyle,
   type HitRimStyles,
   type MuzzleFlashStyle,
+  type PhantomStartleStyle,
   type RenderStyle,
   type Rgb,
   type SpriteTable,
@@ -348,6 +360,45 @@ const WALL_PULSE_RULE: WallPulseRule = Object.freeze({
  * id из словаря src/assets (texture-ids.ts), кадры собираются из таблицы стен.
  */
 const WALL_PULSE_TEXTURES: readonly number[] = Object.freeze([WALL_PELENA_SPARK, WALL_PELENA_SPARK2]);
+
+/**
+ * Ключ фантом-тени — canonical-ключ словаря спрайтов (объявляет
+ * src/assets/sprites.ts): им запись декора стоит в данных карты (content) и им
+ * же рендер узнаёт ТОЧКИ ПОЯВЛЕНИЯ фантома-пугала в сущностях снапшота
+ * (PhantomStartle). Ключа нет в словаре — эффекта нет, записи рисуются как
+ * прежде (заглушкой-ошибкой).
+ */
+const PHANTOM_SHADOW_KEY = 'item:phantom-shadow';
+
+/**
+ * Фантом-пугало (SUMWOLF-116, остаток; ревью 111 §6.3) — числа события.
+ * Заморожен: сборщик не аллоцирует на кадр.
+ *
+ *  - ЖИЗНЬ 6–12 тиков (100–200 мс) — канон ревью («6–12 тиков видимости»),
+ *    своя у каждого появления: проявление двумя ступенями, стойка целым
+ *    силуэтом (1–7 тиков), растворение тремя — «исчезновение тексельным
+ *    дизером». Доли — пороги Байера 1/4 и 1/2 (проявление), 1/2, 1/4 и 1/16
+ *    (растворение): в кадре это около 36 и 73 % пикселей тени, затем 73,
+ *    36 и 9 %. Не трети: вуаль фантом-тени занимает нижние восемь уровней той
+ *    же решётки (§2.4 п. 5), и порог 5/16 держал бы 45 % текселей, а 11/16 —
+ *    85 % (замер: tmp/engine-116-tail/dissolve-curve.mjs). Порядок тот, каким
+ *    тает тень: рвётся чёрный контур, остаётся багровая вуаль, редкая решётка;
+ *  - ПАУЗА 12–22 с на точку появления, свои у каждой: событие редкое, с
+ *    долгой тишиной — постоянный фантом не пугает (ревью §6.3);
+ *  - ПЕРИФЕРИЯ — от 15° до края обзора 33°: тень видна краем глаза, в центре
+ *    взгляда не появляется; ближе 2 клеток — тоже (вплотную это не периферия).
+ * Числа, кроме жизни, — решение среза на приёмку арт-директору: канон §2.9
+ * задаёт событие («хеш от тика, бюджет поля зрения, reduced-motion»), но не
+ * его числа.
+ */
+const PHANTOM_STARTLE_STYLE: PhantomStartleStyle = Object.freeze({
+  appear: Object.freeze([4 / 16, 8 / 16]),
+  dissolve: Object.freeze([8 / 16, 4 / 16, 1 / 16]),
+  gapTicks: Object.freeze([msToTicks(12000), msToTicks(22000)] as const),
+  lifeTicks: Object.freeze([6, 12] as const),
+  peripheryDeg: 15,
+  minDist: 2,
+});
 
 /** Покачивание оружия при ходьбе — предел сдвига по горизонтали, px (DESIGN.md §4.9.5). */
 const WEAPON_BOB_MAX_X = 2;
@@ -653,6 +704,25 @@ function anomalyNodeSource(table: SpriteTable, textures: readonly Texture[]): No
   return { key: ANOMALY_NODE_KEY, width: asset.width, height: asset.height, vMove: asset.vMove, texture };
 }
 
+/**
+ * Фантом-пугало — из словаря спрайтов и таблицы текстур спрайтов (src/assets):
+ * эффект для текстуры фантом-тени; его кадры растворения дописаны за таблицей
+ * и названы id (тот же экземпляр таблицы обязан уйти и рейкастеру, и разрядам
+ * узлов — возвращается вместе с эффектом). Ключа нет в словаре — undefined,
+ * появления нет: такой ключ в сущностях и так рисуется заглушкой-ошибкой.
+ */
+function phantomStartleOf(
+  table: SpriteTable,
+  baseTextures: readonly Texture[],
+): { readonly startle: PhantomStartle; readonly textures: readonly Texture[] } | undefined {
+  const asset = table.get(PHANTOM_SHADOW_KEY);
+  const texture = asset === undefined ? undefined : baseTextures[asset.texture];
+  if (asset === undefined || texture === undefined) return undefined;
+  const startle = PhantomStartle.bake(texture, PHANTOM_STARTLE_STYLE, PHANTOM_SHADOW_KEY);
+  startle.attach(asset.texture, baseTextures.length);
+  return { startle, textures: [...baseTextures, ...startle.frames] };
+}
+
 export class CanvasRenderer implements Renderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly image: ImageData;
@@ -667,6 +737,14 @@ export class CanvasRenderer implements Renderer {
    * поле зрения. Этап — сразу за 3D-видом, до оружия от первого лица.
    */
   private readonly nodeDischarge: NodeDischarge;
+  /**
+   * Фантом-пугало (SUMWOLF-116, остаток; ревью 111 §6.3): фантом-тени в Рейде
+   * — точки появления, не декорация: декор скрыт, на его месте редко и на
+   * 6–12 тиков проявляется тень на периферии поля зрения. Решает показ до
+   * сборки спрайтов кадра (подмена вида) — рисует её обычный цикл спрайтов.
+   * null — ключа фантом-тени нет в словаре, появления нет.
+   */
+  private readonly phantom: PhantomStartle | null;
   /**
    * Деградация (DESIGN.md §5.3): полоса Пелены от краёв кадра — после оверлея.
    * Пишет только внутри 3D-вида: тот же прямоугольник VIEW_3D, что у движка.
@@ -706,7 +784,8 @@ export class CanvasRenderer implements Renderer {
   /**
    * Слушатели reduced motion (DESIGN.md §5.5): Деградация, обе каймы попадания,
    * вспышка выстрела, оружие от первого лица, вспышка попадания и пульсация
-   * обрастания (обе — через Raycaster), разряды узлов — настройка одна.
+   * обрастания (обе — через Raycaster), разряды узлов и фантом-пугало —
+   * настройка одна.
    */
   private readonly motionAware: readonly ReducedMotionAware[];
   /** Обработчик подписки — одно замыкание на рендер: снять его в dispose(). */
@@ -726,7 +805,12 @@ export class CanvasRenderer implements Renderer {
     // адаптеру, и разрядам узлов; таблицы текстур — рейкастеру.
     const spriteTable = createSpriteTable();
     const wallTextures = createWallTextures();
-    const spriteTextures = createSpriteTextures();
+    const baseSpriteTextures = createSpriteTextures();
+    // Таблица спрайтов — одна на рендер: за ней дописаны кадры растворения
+    // фантом-пугала (та же таблица уходит и адаптеру, и рейкастеру, и разрядам).
+    const phantom = phantomStartleOf(spriteTable, baseSpriteTextures);
+    const spriteTextures = phantom?.textures ?? baseSpriteTextures;
+    this.phantom = phantom?.startle ?? null;
     this.world = new SnapshotWorld(spriteTable, ZONE_PLANE_STYLES);
     this.raycaster = new Raycaster({
       width: VIEW_W,
@@ -806,6 +890,7 @@ export class CanvasRenderer implements Renderer {
       this.weaponView,
       this.raycaster,
       this.nodeDischarge,
+      ...(this.phantom === null ? [] : [this.phantom]),
     ];
     const reduced = this.motionQuery?.matches ?? false;
     for (const effect of this.motionAware) effect.setReducedMotion(reduced);
@@ -827,13 +912,19 @@ export class CanvasRenderer implements Renderer {
     // снапшота (engine/combat-events.ts).
     const combat = this.combat;
     scanCombatAges(snap.events, snap.tick, SHOT_FLASH_STYLES, combat, HIT_RIM_STYLES);
+    // Фантом-пугало (SUMWOLF-116, остаток): событие мира решает показ до
+    // сборки спрайтов — в периферии поля зрения и не за стеной (карта и двери
+    // уже подставлены), не больше одной тени. Решение — подмена вида: декор
+    // скрыт, показанная запись рисуется кадром растворения по возрасту.
+    const phantom = this.phantom;
+    if (phantom !== null) phantom.select(snap.entities, this.camera, this.world, snap.tick);
     // Сущности и снаряды («Шар» Персея) — один список спрайтов: общие сортировка
     // по глубине и обрезка о стены (Snapshot.projectiles, ADR-0004 п. 18).
     // Кадр врага — по состоянию записи снапшота: стадии урона живого, падение и
     // труп убитого (SUMWOLF-139); врагу с включённой вспышкой моложе её жизни
     // адаптер выставляет flashAge — спрайт рисуется вспышкой попадания
     // (SUMWOLF-100), в том числе кадром смерти в тик смертельного удара.
-    const sprites = this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits);
+    const sprites = this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits, phantom?.override);
     // Время кадра — тик снапшота: пульсация обрастания стен выбирает кадр
     // материала по клетке и тику. Стиль — тот, что применён (в v1 один на Рейд).
     this.raycaster.render(this.frame, this.world, this.camera, sprites, this.raycaster.style, snap.tick);
