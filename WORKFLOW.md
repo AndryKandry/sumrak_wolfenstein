@@ -32,8 +32,8 @@
 - Shared-файлы (`src/sim/types.ts`, `src/sim/commands.ts`,
   `src/net/sink.ts`, `src/render/renderer.ts`, сигнатуры
   `src/render/engine/raycaster.ts`/`index.ts`/`text.ts`/`sprite-table.ts`/
-  `style.ts`, `main.ts`, `index.html`, конфиги, `CLAUDE.md`) — только
-  `architect`; реализация engine-файлов — `engine-dev`.
+  `style.ts`/`world.ts`, `main.ts`, `index.html`, конфиги, `CLAUDE.md`) —
+  только `architect`; реализация engine-файлов — `engine-dev`.
 - Агент возвращает: что изменено (файлы), чем проверено, открытые вопросы.
 - Поведение и его пересчитанные ожидания тестов уходят ОДНИМ коммитом
   (либо фича сидит на `feature/*` до зелёных тестов): красные коммиты на
