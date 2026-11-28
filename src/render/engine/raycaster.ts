@@ -8,6 +8,11 @@
  * Движок пишет только внутри вьюпорта 3D-вида (viewport, ADR-0005) — окна в
  * кадре; остальная площадь кадра — владение оверлея (статусбар).
  *
+ * Зоны заражения (SUMWOLF-116, ADR-0004 п. 22): пару «пол / потолок» клетки
+ * называет мир (EngineWorld.zoneAt) по таблице сборщика (zoneStyles) — пол и
+ * потолок рисуются по клетке, а не по положению оперативника; мир и камера
+ * уходят в PlaneRenderer.draw вместе со стенами и спрайтами.
+ *
  * Стиль и заглушка-ошибка приходят извне (style.ts, ADR-0004): движок не знает
  * палитры. Недостающее заменяется нейтральными значениями — без цвета.
  */
@@ -23,6 +28,9 @@ import { WallRenderer } from './walls';
 import type { EngineWorld } from './world';
 
 const NO_SPRITES: readonly EngineSprite[] = [];
+
+/** Таблицу зон не передали: зон нет, каждая клетка рисуется базовой парой стиля. */
+const NO_ZONE_STYLES: readonly ZonePlaneStyle[] = Object.freeze([]);
 
 export interface RaycasterOptions {
   /** Размер кадра в пикселях. */
@@ -113,8 +121,10 @@ export class Raycaster {
   private styleValue!: Readonly<RenderStyle>;
   /** Затемнение для styleValue. */
   private shadingValue!: DistanceShading;
-  /** Цвета строк для styleValue; пересоздаётся только при смене стиля. */
+  /** Цвета строк для styleValue — по парам плоскостей (базовая и зоны); пересоздаётся только при смене стиля. */
   private planes!: PlaneRenderer;
+  /** Таблица пар плоскостей по зонам (ADR-0004 п. 22): задаётся при создании и не меняется. */
+  private readonly zoneStyles: readonly ZonePlaneStyle[];
   private readonly walls: WallRenderer;
   private readonly sprites: SpriteRenderer;
 
@@ -124,6 +134,8 @@ export class Raycaster {
     this.viewport = resolveViewport(options.viewport, this.width, this.height);
     this.focal = projectionFocal(this.width);
     const missing = options.missingTexture ?? createNeutralMissingTexture();
+    // Таблица зон — та же для любого стиля: задана при создании, раньше applyStyle.
+    this.zoneStyles = options.zoneStyles ?? NO_ZONE_STYLES;
     // styleValue, shadingValue и planes назначает applyStyle.
     this.applyStyle(options.style ?? NEUTRAL_STYLE);
     this.walls = new WallRenderer(this.width, this.focal, this.viewport, missing);
@@ -144,9 +156,10 @@ export class Raycaster {
   }
 
   /**
-   * Применить стиль: пересчитать производные (таблицу ступеней, цвета строк).
-   * Аллокации — только при смене стиля; пока стиль тот же, кадр их не создаёт.
-   * Недопустимые параметры отбрасывает конструктор DistanceShading.
+   * Применить стиль: пересчитать производные (таблицу ступеней, цвета строк —
+   * базовой пары и всех зон). Аллокации — только при смене стиля; пока стиль
+   * тот же, кадр их не создаёт. Недопустимые параметры отбрасывает конструктор
+   * DistanceShading; негодная запись таблицы зон — конструктор PlaneRenderer.
    */
   private applyStyle(style: RenderStyle): void {
     const shading = new DistanceShading(
@@ -160,7 +173,7 @@ export class Raycaster {
     // только при смене стиля через render().
     this.styleValue = Object.freeze({ ...style });
     this.shadingValue = shading;
-    this.planes = new PlaneRenderer(this.height, this.focal, this.viewport, this.styleValue, shading);
+    this.planes = new PlaneRenderer(this.width, this.height, this.focal, this.viewport, this.styleValue, shading, this.zoneStyles);
   }
 
   /** Текстуры стен и дверей по id (индекс = id). */
@@ -213,7 +226,7 @@ export class Raycaster {
       throw new Error(`Кадр ${frame.width}×${frame.height}, движок ${this.width}×${this.height}`);
     }
     if (!sameStyle(style, this.styleValue)) this.applyStyle(style);
-    this.planes.draw(frame);
+    this.planes.draw(frame, world, camera);
     this.walls.draw(frame, world, camera, this.shadingValue);
     this.sprites.draw(frame, camera, sprites, this.walls.zBuffer, this.shadingValue);
   }

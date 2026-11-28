@@ -125,9 +125,11 @@ let powder = null;
   check(frames[2].info.colors.size === 1 && frames[2].info.colors.has(P.AMBER), 'A3 …возраст 2: остался только остывший amber');
   check(frames[0].info.count > frames[1].info.count && frames[1].info.count > frames[2].info.count, 'A3 …с каждым тиком вспышка меньше (кромка гаснет первой)', frames.slice(0, 3).map((f) => f.info.count).join(' > '));
   check(frames.slice(0, 3).every((f) => f.info.inStatusBar === 0), 'A4 …статусбар не тронут (строки 160–199)');
-  check(frames.slice(0, 3).every((f) => f.info.inCenter === 0), 'A4 …неприкосновенный центр x48–271 y24–127 не тронут');
+  // Вспышка теперь у дула модели (§4.9.5): «неприкосновенный центр» может быть
+  // задет — обходить его вспышка выстрела не обязана.
+  check(frames.slice(0, 3).every((f) => f.info.inCenter > 0), 'A4 …вспышка у дула задевает «неприкосновенный центр» — §4.9.5 не обязывает её обходить');
   const b = frames[0].info.bounds;
-  check(b.minX >= 132 && b.maxX <= 187 && b.minY >= VB - 24 && b.maxY <= VB - 1, 'A4 …засветка по центру низа вида, не шире 56 px и не выше 24 px (строки 136–159)', `${b.minX}..${b.maxX} × ${b.minY}..${b.maxY}`);
+  check(b.minX >= 216 && b.maxX <= 304 && b.minY >= 88 && b.maxY <= 127 && b.maxX - b.minX < 56 && b.maxY - b.minY <= 24, 'A4 …порох у дула модели: столбцы 216..304, строки 88..127, не шире 56 px и не выше 25 px (референс 239..291 × 98..121)', `${b.minX}..${b.maxX} × ${b.minY}..${b.maxY}`);
 
   // Чистая функция снапшота: рендер с историей и только что созданный дают тот же кадр.
   const fresh = freshFrame({ ...s, tick: s.tick + 1 });
@@ -303,9 +305,11 @@ let plasma = null;
     plasma = { snap: s, frames };
     check(frames.slice(0, 3).every((f) => f.info.count > 0) && frames[3].info.count === 0, 'C1 плазма: вспышка 3 тика, затем кадр равен кадру с выключенным эффектом');
     check(frames.slice(0, 3).every((f) => [...f.info.colors.keys()].every((c) => plasmaTokens.has(c))), 'C2 …новые цвета — только plasma3 → plasma2 → plasma1');
-    check(frames[0].info.inStatusBar === 0 && frames[0].info.inCenter === 0, 'C2 …статусбар и неприкосновенный центр не тронуты');
+    check(frames[0].info.inStatusBar === 0, 'C2 …статусбар не тронут (плазма у дула — центр может быть задет, §4.9.5)');
     const b = frames[0].info.bounds;
-    check(b.minX >= 124 && b.maxX <= 195 && b.minY >= VB - 30, 'C2 …засветка «Персея» шире и выше пороховой: 72×30 px', `${b.minX}..${b.maxX} × ${b.minY}..${b.maxY}`);
+    check(b.minX >= 160 && b.maxX <= 272 && b.minY >= 64 && b.maxY <= 104 && b.maxX - b.minX < 72 && b.maxY - b.minY <= 30, 'C2 …плазма «Персея» у дула: столбцы 160..272, строки 64..104 (референс 180..248 × 71..98)', `${b.minX}..${b.maxX} × ${b.minY}..${b.maxY}`);
+    const pb = powder.frames[0].info.bounds;
+    check(b.maxX - b.minX > pb.maxX - pb.minX && b.minY < pb.minY, 'C2 …засветка «Персея» шире и выше пороховой', `${b.maxX - b.minX + 1}×${b.maxY - b.minY + 1} против ${pb.maxX - pb.minX + 1}×${pb.maxY - pb.minY + 1}`);
   }
 }
 

@@ -15,8 +15,12 @@
  *              (frame.ts, ADR-0005), Raycaster (raycaster.ts).
  * Эффекты:     Degradation (degradation.ts) — полоса Пелены от краёв кадра по
  *              остатку Таймера необратимости; накладывается после оверлея.
+ *              Оружие от первого лица: WeaponViewRenderer (weapon-view.ts) —
+ *              ствол в руках оперативника, кадр поверх 3D-вида (правый нижний
+ *              угол): отдача, взмах, смена ствола, покачивание; кадры — атлас
+ *              src/assets, зону кадра и числа показа даёт сборщик.
  *              Эффекты боя: MuzzleFlash (muzzle-flash.ts) — вспышка выстрела у
- *              низа вида, DamageFlash (damage-flash.ts) — кайма попадания по
+ *              дула оружия, DamageFlash (damage-flash.ts) — кайма попадания по
  *              оперативнику от краёв вида: «Урон» либо «Щит Сил принимает
  *              удар» (стиль — по потере HP события, combat-events.ts); их
  *              время — возраст событий боя из окна журнала снапшота
@@ -56,6 +60,16 @@ export { Degradation } from './degradation';
 export type { DegradationOptions, DegradationStage, DegradationStyle } from './degradation';
 export { MuzzleFlash } from './muzzle-flash';
 export type { MuzzleFlashOptions, MuzzleFlashStyle } from './muzzle-flash';
+export { WeaponViewRenderer } from './weapon-view';
+export type {
+  WeaponViewAtlasSource,
+  WeaponViewFrameName,
+  WeaponViewFrameSource,
+  WeaponViewLayerSource,
+  WeaponViewOptions,
+  WeaponViewStyle,
+  WeaponViewSource,
+} from './weapon-view';
 export { DamageFlash } from './damage-flash';
 export type { DamageFlashOptions, DamageFlashStyle } from './damage-flash';
 export { NO_EVENT_AGE, NO_FLASH_STYLE, EnemyHitIndex, createCombatAges, scanCombatAges } from './combat-events';

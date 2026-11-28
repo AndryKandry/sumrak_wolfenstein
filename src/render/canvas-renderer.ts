@@ -8,12 +8,15 @@
  * из снапшота. Никакого доступа к состоянию sim и ничего создающегося в кадре:
  * горячий цикл движка не аллоцирует ни в каком тире V8 (SUMWOLF-28).
  *
- * Порядок кадра (ADR-0001): 3D-вид → оверлей (Renderer.setOverlay — HUD и
- * прочее поверх вида) → эффекты кадра → putImageData. Это слои 3D-вида по
- * DESIGN.md §2.8, снизу вверх: эффекты идут после оверлея и действуют на кадр
- * поверх HUD. Вспышка попадания по врагу (SUMWOLF-100) — в самом 3D-виде,
- * вместе со спрайтом: она раньше и HUD, и кайм попадания по оперативнику, и
- * Деградации, как любой враг.
+ * Порядок кадра (ADR-0001; DESIGN.md §2.8 «Слои в 3D-виде»): 3D-вид →
+ * оружие от первого лица → оверлей (Renderer.setOverlay — HUD и прочее поверх
+ * вида) → эффекты кадра → putImageData. Это слои 3D-вида снизу вверх: эффекты
+ * идут после оверлея и действуют на кадр поверх HUD. Оружие от первого лица
+ * (SUMWOLF-66) — сразу за 3D-видом, до оверлея: оно не блок HUD, каймы
+ * попадания и Деградация ложатся и на него («как Деградация», §2.8), а HUD —
+ * прицел, подсказка над баром — читается поверх него. Вспышка попадания по
+ * врагу (SUMWOLF-100) — в самом 3D-виде, вместе со спрайтом: она раньше и
+ * оружия, и HUD, и кайм попадания по оперативнику, и Деградации, как любой враг.
  * Этапы эффекта:
  *  1. кайма попадания по оперативнику (SUMWOLF-79/87, playerHit) — какая,
  *     решает потеря HP удара (hpLost): «Урон» (здоровье пострадало) или
@@ -23,8 +26,10 @@
  *     сообщений. С темпом вражеской очереди кайма затирала бы первые буквы
  *     плашек и подпись — HUD-текст мигал бы чаще 2,5 Гц (§6). Как оверлей
  *     отчитывается о блоках — контракт HudBlocksSource ниже;
- *  2. вспышка выстрела (playerShot) — поверх каймы и HUD: у дула она важнее
- *     отклика попадания (§2.8);
+ *  2. вспышка выстрела (playerShot) — у дула оружия от первого лица (точку
+ *     называет показанный кадр оружия), поверх каймы, HUD и оружия: у дула она
+ *     важнее отклика попадания (§2.8, §4.9.5). Оружия в кадре нет или кадр без
+ *     дула — низ по центру вида (§4.9.5: запасная точка, размеры и токены те же);
  *  3. Деградация (полоса Пелены по остатку Таймера необратимости) — последней:
  *     Пелена ложится и на отклик боя, как на весь HUD (§5.3).
  * Эффекты боя — по событиям из окна журнала снапшота; их время — возраст
@@ -34,7 +39,9 @@
  * (ADR-0006 п. 6); показ гибели (§4.10, §5.4) — отдельная задача (SUMWOLF-105).
  * Reduced motion (DESIGN.md §5.5) — один запрос на всё, что движется в кадре:
  * у Деградации полоса статична; вспышки боя (выстрела, попадания, обе каймы
- * попадания) не остывают — возраст зафиксирован на 1, без ядра.
+ * попадания) не остывают — возраст зафиксирован на 1, без ядра. Оружию от
+ * первого лица (weapon-view.ts) та же настройка: взмах одним кадром весь срок,
+ * окно катушки «Персея» без ядра выстрела.
  * Деградация:
  *  - считается от краёв всего кадра и ложится поверх HUD внутри 3D-вида;
  *  - не пишет вне вьюпорта (статусбар — владение оверлея, ADR-0005) и внутри
@@ -55,7 +62,9 @@
  * всё это собирается здесь, в единственном модуле, что соединяет движок с
  * src/assets и src/render/palette.ts (а пороги Деградации — справочные [К]
  * из src/sim/data/stats.ts: читать их сборщику разрешено, ADR-0004 п. 13):
- *  - стиль кадра — из токенов «П-32» (DESIGN.md §2.5, §2.7);
+ *  - стиль кадра — из токенов «П-32» (DESIGN.md §2.5, §2.7): базовая пара
+ *    «вне зон» и таблица пар по зонам заражения A/B/C (ZONE_PLANE_STYLES,
+ *    SUMWOLF-116) — исчерпывающая по ZoneId, из токенов §2.5;
  *  - заглушка-ошибка — для ячеек и спрайтов с незаданным id текстуры;
  *  - текстуры стен и дверей, текстуры и таблица спрайтов — генераторы src/assets;
  *  - шрифт «М-8» и иконки HUD — генератор src/assets/font.ts;
@@ -68,6 +77,10 @@
  *    (playerHit.hpLost: 0 — «Щит Сил принимает удар»);
  *  - стиль вспышки попадания — токены §2.8 (строка «Попадание по врагу»),
  *    жизнь в тиках и предел включения 2,5 Гц на врага;
+ *  - оружие от первого лица (SUMWOLF-66) — атлас view-моделей src/assets
+ *    (weapon-view.ts: createWeaponViews, кадры по PlayerSnapshot.weaponId) и
+ *    числа показа из его контракта: отдача и взмах (RECOIL_*, MELEE_TIMING),
+ *    покачивание и вентиляция тепла «Персея» (§4.9.5, §4.9.4);
  *  - блоки HUD для keep-out каймы — не здесь: их знает оверлей и отдаёт сам
  *    (HudBlocksSource).
  */
@@ -83,6 +96,9 @@ import {
   TEX_SIZE,
   VIEW_H,
   VIEW_W,
+  NO_EVENT_AGE,
+  NO_FLASH_STYLE,
+  WeaponViewRenderer,
   createCombatAges,
   createTexture,
   drawGlyph,
@@ -99,25 +115,36 @@ import {
   type HitRimStyles,
   type MuzzleFlashStyle,
   type RenderStyle,
+  type Rgb,
   type TextScaleOptions,
   type Texture,
   type Viewport,
+  type WeaponViewStyle,
+  type ZonePlaneStyle,
 } from './engine';
 import { createSpriteTextures, createWallTextures } from '../assets/textures';
 import { createSpriteTable } from '../assets/sprites';
 import { createFontM8, createHudIcons } from '../assets/font';
+import { MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS, createWeaponViews } from '../assets/weapon-view';
 import { P } from './palette';
 import { TICKS_PER_SEC, TIMER, WEAPONS, type WeaponId } from '../sim/data/stats';
-import type { Snapshot } from '../sim/types';
+import type { Snapshot, ZoneId } from '../sim/types';
 
 /**
- * Стиль кадра — зона A «Рубеж» (DESIGN.md §2.5, §2.7): пол `g2`, потолок `g1`;
- * dark-near 1.0 клетки, dark-far 18, dark-levels 16, side-shade 0.72.
+ * Базовый стиль кадра (DESIGN.md §2.5, §2.7) — как у зоны A «Рубеж»: пол `g2`,
+ * потолок `g1`; dark-near 1.0 клетки, dark-far 18, dark-levels 16,
+ * side-shade 0.72.
+ *
+ * БАЗОВАЯ ПАРА — клетки ВНЕ ЗОН (ADR-0004 п. 22): которым зону не назначили
+ * (на карте среза — четыре стыковые двери). Это не ошибка, и рисуются они
+ * той же парой, что зона A. Зоны A/B/C меняют только пару «пол / потолок» —
+ * таблица ZONE_PLANE_STYLES ниже; затемнение (dark-near, dark-far, dark-levels,
+ * side-shade) у всех зон одно — из этого стиля.
  *
  * Объект стабильный и замороженный: движок сравнивает стиль с прошлым кадром
  * по значениям и пересчитывает производные только при реальном изменении, а
- * сборщик не аллоцирует на кадр (ADR-0004). Другая зона Рейда или класс
- * оперативника — ещё один такой же объект, передаваемый пятым аргументом
+ * сборщик не аллоцирует на кадр (ADR-0004). Класс оперативника (Разведчик —
+ * dark-far 24) — ещё один такой же объект, передаваемый пятым аргументом
  * Raycaster.render(); в v1 стиль один на Рейд.
  */
 const ZONE_RUBEZH_STYLE: RenderStyle = Object.freeze({
@@ -128,6 +155,31 @@ const ZONE_RUBEZH_STYLE: RenderStyle = Object.freeze({
   darkLevels: 16,
   darkSideFactor: 0.72,
 });
+
+/**
+ * Пары «пол / потолок» по зонам заражения (DESIGN.md §2.5; ADR-0004 п. 22) —
+ * канонические токены таблицы §2.5: A «Рубеж» — порядок МИСП (`g2` / `g1`),
+ * B «Рейдеры» — казармы и склад (`earth1` / `g1`), C «Логово» — Кукловод
+ * (`pelena1` / `g0`). Запись — Record по ZoneId: стиль без зоны не
+ * компилируется (то же правило, что у реестра видов событий); четвёртая зона —
+ * ревизия дизайн-системы.
+ *
+ * Движок зон не знает: он получает таблицу записей (порядок — как в Record) и
+ * индекс пары клетки от мира (SnapshotWorld.zoneAt; буква зоны карты — ключ
+ * записи). Таблица уходит и рейкастеру, и адаптеру — одна и та же, заморожена.
+ */
+const ZONE_FLOOR: Readonly<Record<ZoneId, Readonly<{ floor: Rgb; ceiling: Rgb }>>> = Object.freeze({
+  A: Object.freeze({ floor: P.G2, ceiling: P.G1 }),
+  B: Object.freeze({ floor: P.EARTH1, ceiling: P.G1 }),
+  C: Object.freeze({ floor: P.PELENA1, ceiling: P.G0 }),
+});
+
+const ZONE_PLANE_STYLES: readonly ZonePlaneStyle[] = Object.freeze(
+  (Object.keys(ZONE_FLOOR) as ZoneId[]).map((zone) => {
+    const pair = ZONE_FLOOR[zone];
+    return Object.freeze({ zone, floor: pair.floor, ceiling: pair.ceiling });
+  }),
+);
 
 /**
  * Заглушка-ошибка (DESIGN.md §2.8, ADR-0004 п. 11): шахматка `pelena4` / `g8`,
@@ -205,6 +257,35 @@ const DEGRADATION_STYLE: DegradationStyle = Object.freeze({
 /** «Персей» в руках — то же значение weaponId, что в контракте снапшота (ADR-0004 п. 17). */
 const PERSEUS_WEAPON_ID = 'perseus';
 
+/** Покачивание оружия при ходьбе — предел сдвига по горизонтали, px (DESIGN.md §4.9.5). */
+const WEAPON_BOB_MAX_X = 2;
+/** Покачивание оружия при ходьбе — предел сдвига по вертикали, px (DESIGN.md §4.9.5). */
+const WEAPON_BOB_MAX_Y = 3;
+/** Вентиляция тепла «Персея»: решётка греется (amber) от этой доли Перегрева (DESIGN.md §4.9.4). */
+const PERSEUS_VENT_WARM = 0.5;
+/** Вентиляция тепла «Персея»: решётка показывает риск Отказа (pelena3) от этой доли Перегрева (DESIGN.md §4.9.4). */
+const PERSEUS_VENT_HOT = 0.8;
+
+/**
+ * Числа показа оружия от первого лица (SUMWOLF-66) — движок их не придумывает
+ * (ADR-0004 п. 1). Заморожены: сборщик не аллоцирует на кадр.
+ *
+ * Отдача и взмах — из контракта src/assets/weapon-view.ts: 80 мс двумя
+ * ступенями (RECOIL_TICKS, RECOIL_STEP), удар и возврат клинка по возрасту
+ * playerShot (MELEE_TIMING). Покачивание — пределы §4.9.5 (≤ 3 px по вертикали,
+ * ≤ 2 px по горизонтали). Вентиляция тепла — пороги Перегрева §4.9.4 (< 50 %,
+ * 50–80 %, ≥ 80 %): Перегрев Оператора — ресурс класса (resource / resourceMax).
+ */
+const WEAPON_VIEW_STYLE: WeaponViewStyle = Object.freeze({
+  recoilTicks: RECOIL_TICKS,
+  recoilStep: RECOIL_STEP,
+  swing: MELEE_TIMING,
+  bobMaxX: WEAPON_BOB_MAX_X,
+  bobMaxY: WEAPON_BOB_MAX_Y,
+  ventWarmAt: PERSEUS_VENT_WARM,
+  ventHotAt: PERSEUS_VENT_HOT,
+});
+
 /** Индекс стиля вспышки: порох — стволы Арсенала. */
 const FLASH_POWDER = 0;
 /** Индекс стиля вспышки: «Персей» — плазма. */
@@ -216,11 +297,13 @@ const FLASH_PLASMA = 1;
  * `plasma2` → `plasma1`. Три токена — три тика жизни (2–3 тика по решению
  * среза): каждый тик вспышка остывает на токен, кромка гаснет первой.
  *
- * Размер — ПРЕДЛОЖЕНИЕ среза (DESIGN размер засветки не задаёт): оружие от
- * первого лица ещё не рисуется (§4.9.5), поэтому вспышка стоит по центру низа
- * вида, где будет дуло, и «лёгкая» — не шире ручного ствола (25 % вида).
- * «Персей» громоздче (§4.9.4) — засветка шире и выше. Форма по Схеме
- * («схема задаёт форму, не цвет») — вместе с оружием от первого лица.
+ * Размер — ПРЕДЛОЖЕНИЕ среза (DESIGN размер засветки не задаёт): вспышка
+ * стоит у дула оружия от первого лица (SUMWOLF-66; точку называет кадр
+ * оружия, weapon-view.ts) и «лёгкая» — 56 px из 320, 17 % вида, уже ручного
+ * ствола (25 % вида). «Персей» громоздче (§4.9.4) — засветка шире и выше.
+ * Оружия в кадре нет — та же звезда у низа по центру вида (§4.9.5: запасная
+ * точка, пока оружие не рисуется). Форма по Схеме («схема задаёт форму, не
+ * цвет») — после среза.
  */
 const MUZZLE_STYLES: readonly MuzzleFlashStyle[] = Object.freeze([
   Object.freeze({ tokens: Object.freeze([P.G8, P.AMBER_HI, P.AMBER]), width: 56, height: 24 }),
@@ -468,7 +551,7 @@ export class CanvasRenderer implements Renderer {
   private readonly image: ImageData;
   private readonly frame: FrameBuffer;
   private readonly camera = new Camera();
-  private readonly world = new SnapshotWorld(createSpriteTable());
+  private readonly world = new SnapshotWorld(createSpriteTable(), ZONE_PLANE_STYLES);
   private readonly raycaster: Raycaster;
   /**
    * Деградация (DESIGN.md §5.3): полоса Пелены от краёв кадра — после оверлея.
@@ -488,8 +571,14 @@ export class CanvasRenderer implements Renderer {
    * двух.
    */
   private readonly shieldFlash: DamageFlash;
-  /** Вспышка выстрела (DESIGN.md §2.8): засветка у низа 3D-вида — после каймы, до Деградации. */
+  /** Вспышка выстрела (DESIGN.md §2.8): засветка у дула оружия — после кайм и HUD, до Деградации. */
   private readonly muzzleFlash: MuzzleFlash;
+  /**
+   * Оружие от первого лица (DESIGN.md §4.9.5, SUMWOLF-66): ствол в руках —
+   * этап сразу за 3D-видом, до оверлея HUD. Кадры — атлас src/assets по id
+   * ствола из снапшота; выбор кадра, отдача, покачивание — движок.
+   */
+  private readonly weaponView: WeaponViewRenderer;
   /**
    * События боя текущего кадра — возраст и стиль свежих playerShot и playerHit
    * и включений вспышки попадания по врагам (enemyHit; предел 2,5 Гц —
@@ -502,7 +591,8 @@ export class CanvasRenderer implements Renderer {
   private readonly motionQuery: MediaQueryList | null;
   /**
    * Слушатели reduced motion (DESIGN.md §5.5): Деградация, обе каймы попадания,
-   * вспышка выстрела и вспышка попадания (через Raycaster) — настройка одна.
+   * вспышка выстрела, оружие от первого лица и вспышка попадания (через
+   * Raycaster) — настройка одна.
    */
   private readonly motionAware: readonly ReducedMotionAware[];
   /** Обработчик подписки — одно замыкание на рендер: снять его в dispose(). */
@@ -525,6 +615,8 @@ export class CanvasRenderer implements Renderer {
       // середина вида; полосу статусбара под видом заливает оверлей.
       viewport: VIEW_3D,
       style: ZONE_RUBEZH_STYLE,
+      // Зоны заражения: пары по клетке (ADR-0004 п. 22) — та же таблица, что у адаптера.
+      zoneStyles: ZONE_PLANE_STYLES,
       missingTexture: createMissingTexture(),
       textures: createWallTextures(),
       spriteTextures: createSpriteTextures(),
@@ -563,7 +655,23 @@ export class CanvasRenderer implements Renderer {
       typeof window !== 'undefined' && typeof window.matchMedia === 'function'
         ? window.matchMedia(REDUCED_MOTION_QUERY)
         : null;
-    this.motionAware = [this.degradation, this.damageFlash, this.shieldFlash, this.muzzleFlash, this.raycaster];
+    // Оружие от первого лица: атлас view-моделей собирается здесь, один раз на рендер.
+    this.weaponView = new WeaponViewRenderer({
+      width: VIEW_W,
+      height: VIEW_H,
+      viewport: VIEW_3D,
+      perseusId: PERSEUS_WEAPON_ID,
+      atlas: createWeaponViews(),
+      style: WEAPON_VIEW_STYLE,
+    });
+    this.motionAware = [
+      this.degradation,
+      this.damageFlash,
+      this.shieldFlash,
+      this.muzzleFlash,
+      this.weaponView,
+      this.raycaster,
+    ];
     const reduced = this.motionQuery?.matches ?? false;
     for (const effect of this.motionAware) effect.setReducedMotion(reduced);
     this.motionQuery?.addEventListener('change', this.onMotionChange);
@@ -594,6 +702,17 @@ export class CanvasRenderer implements Renderer {
       this.camera,
       this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits),
     );
+    // Оружие от первого лица — сразу за 3D-видом, до оверлея (§2.8): оно не
+    // блок HUD, каймы попадания и Деградация ложатся и на него, а HUD читается
+    // поверх. Анимируется только выстрел СТВОЛА В РУКАХ: после смены выстрел
+    // прежнего ствола (ещё в окне журнала) нового оружия не касается.
+    const player = snap.player;
+    this.weaponView.draw(
+      this.frame,
+      player,
+      snap.tick,
+      combat.shotWeapon === player.weaponId ? combat.shotAge : NO_EVENT_AGE,
+    );
     // Оверлей — до эффектов кадра. Слот читается один раз: смена оверлея
     // изнутри оверлея действует со следующего кадра. Оверлей, умеющий
     // отчитаться о блоках HUD (HudBlocksSource), отдаёт блоки этого кадра.
@@ -610,7 +729,14 @@ export class CanvasRenderer implements Renderer {
     // поверх — вспышка выстрела: у дула она важнее отклика попадания.
     if (combat.hitStyle === HIT_RIM_SHIELD) this.shieldFlash.draw(this.frame, combat.hitAge, hudBlocks);
     else if (combat.hitStyle === HIT_RIM_DAMAGE) this.damageFlash.draw(this.frame, combat.hitAge, hudBlocks);
-    this.muzzleFlash.draw(this.frame, combat.shotStyle, combat.shotAge);
+    // Вспышка выстрела — у дула показанного кадра оружия (§4.9.5); кадр без
+    // дула — дуло кадра покоя стрелявшего ствола; нет и его (оружия в кадре
+    // нет) — низ по центру вида. Незнакомый ствол и ближний бой — вспышки нет.
+    if (combat.shotStyle !== NO_FLASH_STYLE && this.weaponView.flashAnchor(combat.shotWeapon)) {
+      this.muzzleFlash.draw(this.frame, combat.shotStyle, combat.shotAge, this.weaponView.flashX, this.weaponView.flashY);
+    } else {
+      this.muzzleFlash.draw(this.frame, combat.shotStyle, combat.shotAge);
+    }
     // Деградация — только пока Рейд идёт: поле исхода появляется в снапшоте
     // последнего тика Рейда, и тот кадр рисуется уже без неё (DESIGN.md §5.3).
     // Эффекты боя на кадре исхода остаются, но кадр игроку не виден: main.ts

@@ -4,9 +4,10 @@
  *
  * Эффекты боя — вспышка выстрела (muzzle-flash.ts), кайма попадания по
  * оперативнику (damage-flash.ts: «Урон» либо «Щит Сил принимает удар») и
- * вспышка попадания (hit-flash.ts) — живут 3, 9 и 4 тика: короче окна журнала
- * (60 тиков). Поэтому они читают окно напрямую, как отдача и направление урона
- * HUD, и НЕ держат курсора seq: кадр остаётся чистой функцией снапшота — тот же
+ * вспышка попадания (hit-flash.ts) — живут 3, 9 и 4 тика, анимация оружия от
+ * первого лица (weapon-view.ts: отдача 5 тиков, взмах 16): короче окна журнала
+ * (60 тиков). Поэтому они читают окно напрямую, как направление урона HUD, и НЕ
+ * держат курсора seq: кадр остаётся чистой функцией снапшота — тот же
  * снапшот даёт тот же кадр у любого экземпляра рендера, без истории за кадром.
  * Курсор здесь был бы и ошибкой: seq начинается заново в каждом Рейде, а
  * экземпляр рендера живёт всю игру, и контрактом Renderer (draw / setOverlay /
@@ -307,6 +308,14 @@ export interface CombatAges {
   shotAge: number;
   /** Стиль вспышки по стволу свежего выстрела — индекс в списке стилей сборщика; NO_FLASH_STYLE — вспышки нет. */
   shotStyle: number;
+  /**
+   * Чем выстреляно — weaponId свежего выстрела: тот же ключ, что
+   * PlayerSnapshot.weaponId (ключ WEAPONS либо 'perseus'). Оружию от первого
+   * лица (weapon-view.ts) он сверяется со стволом в руках: анимируется только
+   * выстрел того, что в руках, — после смены чужой выстрел его не касается.
+   * '' — выстрела в окне нет или событие без weaponId (ошибка данных снапшота).
+   */
+  shotWeapon: string;
   /** Возраст самого свежего попадания по оперативнику (playerHit), тиков; NO_EVENT_AGE — попадания нет. */
   hitAge: number;
   /**
@@ -335,6 +344,7 @@ export function createCombatAges(hitRepeatTicks = 0): CombatAges {
   return {
     shotAge: NO_EVENT_AGE,
     shotStyle: NO_FLASH_STYLE,
+    shotWeapon: '',
     hitAge: NO_EVENT_AGE,
     hitStyle: NO_FLASH_STYLE,
     enemyHits: new EnemyHitIndex(hitRepeatTicks),
@@ -367,6 +377,7 @@ export function scanCombatAges(
 ): void {
   let shotAge = NO_EVENT_AGE;
   let shotStyle = NO_FLASH_STYLE;
+  let shotWeapon = '';
   let hitAge = NO_EVENT_AGE;
   let hitStyle = NO_FLASH_STYLE;
   const hitRim = hitRimStyles ?? NO_HIT_RIM_STYLES;
@@ -383,6 +394,7 @@ export function scanCombatAges(
         if (age >= shotAge) continue;
         shotAge = age;
         shotStyle = shotStyles?.get(event.weaponId) ?? NO_FLASH_STYLE;
+        shotWeapon = typeof event.weaponId === 'string' ? event.weaponId : '';
       } else if (kind === 'playerHit') {
         // Стиль каймы — по потере HP этого удара (ADR-0004 п. 19): 0 — удар
         // целиком принял Щит Сил, здоровье не пострадало. Поле обязательное,
@@ -402,6 +414,7 @@ export function scanCombatAges(
   }
   out.shotAge = shotAge;
   out.shotStyle = shotStyle;
+  out.shotWeapon = shotWeapon;
   out.hitAge = hitAge;
   out.hitStyle = hitStyle;
 }

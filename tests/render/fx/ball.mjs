@@ -73,7 +73,7 @@ check(differing === framesWithBall.length || differing > 0, 'A1 …кадры с
 
 // ---------- 2. Сортировка по глубине: «Шар» против сущности на одной линии взгляда ----------
 console.log('\n== B. Общая сортировка по глубине с сущностями ==');
-const corridor = { width: 7, height: 3, cells: [...'#######', '#.....#', '#######'].map((c) => (c === '#' ? 1 : 0)) };
+const corridor = { width: 7, height: 3, cells: [...'#######', '#.....#', '#######'].map((c) => (c === '#' ? 1 : 0)), zones: [] };
 const base = { ...flying[0], map: corridor, doors: [], player: { ...flying[0].player, x: 1.5, y: 1.5, angle: 0 } };
 const at = (x) => ({ id: 777, kind: 'item', x, y: 1.5, angle: 0, spriteKey: 'raider', anim: 'idle', animPhase: 0, dead: false });
 const ball = (x) => ({ id: 5000, x, y: 1.5, spriteKey: 'projectile:ball' });
@@ -104,7 +104,7 @@ check(raiderVisibleOutsideBall > 0, 'B3 …рейдер за «Шаром» ви
 {
   const bare = new CanvasRenderer(makeCanvas().canvas);
   const ascii = ['#'.repeat(32), `#${'.'.repeat(30)}#`, '#'.repeat(32)];
-  const farBase = { ...base, map: { width: 32, height: 3, cells: ascii.flatMap((row) => [...row].map((c) => (c === '#' ? 1 : 0))) }, player: { ...base.player, x: 1.5, y: 1.5, angle: 0 } };
+  const farBase = { ...base, map: { width: 32, height: 3, cells: ascii.flatMap((row) => [...row].map((c) => (c === '#' ? 1 : 0))), zones: [] }, player: { ...base.player, x: 1.5, y: 1.5, angle: 0 } };
   bare.draw({ ...farBase, entities: [], projectiles: [] });
   const e = copy(bare.frame.pixels);
   bare.draw({ ...farBase, entities: [], projectiles: [{ id: 1, x: 21.5, y: 1.5, spriteKey: 'projectile:ball' }] }); // 20 клеток: за dark-far

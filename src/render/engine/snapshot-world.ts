@@ -8,7 +8,9 @@
  *
  * Стабильность ссылок — по частям (src/sim/types.ts, шапка файла):
  *  - карта: ссылка стабильна весь Рейд, кэш по ней разрешён. setMap с той же
- *    ссылкой не делает ничего;
+ *    ссылкой не делает ничего. По карте один раз строится индекс «клетка →
+ *    зона заражения» (map.zones, SUMWOLF-116): регионам карты даётся номер
+ *    записи таблицы пар сборщика, прямоугольники разворачиваются в клетки;
  *  - двери: у записей нет идентичности по ссылке — это новые объекты на каждый
  *    снапшот, дверь узнают по ячейке. Поэтому индекс «ячейка → дверь» строится
  *    заново на каждый setDoors, за O(числа дверей). Записи не копируются:
@@ -29,11 +31,28 @@
  * заставляет V8 выбросить или подрезать backing store, и следующая запись в
  * массив выделяет его заново — по разу на кадр.
  *
+ * ЗОНЫ ЗАРАЖЕНИЯ (SUMWOLF-116; ADR-0004 п. 22). MapSnapshot.zones — регионы
+ * «зона + прямоугольники в клетках»; адаптер разворачивает их в индекс
+ * «клетка → номер пары плоскостей» один раз на карту и отвечает EngineWorld.zoneAt
+ * без аллокаций: 0 — клетка вне зон (базовая пара стиля), n ≥ 1 — запись
+ * n − 1 таблицы ZonePlaneStyle, переданной сборщиком. Буква зоны карты
+ * (ZoneId) — ключ записи таблицы: у повторившегося ключа действует первая по
+ * порядку запись; зоне карты без записи номера нет — её клетки вне зон.
+ * Правила разметки — у поля в src/sim/types.ts: клетка принадлежит ПЕРВОЙ по
+ * порядку записи, чей прямоугольник её накрывает (пересечение зон разных букв
+ * — ошибка данных, сборку карты обязана отвергнуть validateRaidData); клетка
+ * вне прямоугольников — вне зон, это не ошибка. Край карты обрезает
+ * прямоугольник; прямоугольник с негодными числами — ошибка данных снапшота,
+ * не разворачивается, как дверь вне карты. Стены в прямоугольнике получают ту
+ * же зону: для кадра это безразлично — стену рисует стена, а полу под ней
+ * неоткуда взяться.
+ *
  * sim двери пока не выдаёт (USE и карта с дверями — SUMWOLF-9): пустой список
  * означает «дверей нет».
  */
-import type { DoorSnapshot, EntitySnapshot, MapSnapshot, ProjectileSnapshot } from '../../sim/types';
+import type { DoorSnapshot, EntitySnapshot, MapSnapshot, ProjectileSnapshot, ZoneRegion } from '../../sim/types';
 import { NO_EVENT_AGE, type EnemyHitAges } from './combat-events';
+import type { ZonePlaneStyle } from './style';
 import type { Door, EngineWorld } from './world';
 import type { EngineSprite } from './sprites';
 import type { SpriteAsset, SpriteTable } from './sprite-table';
@@ -54,6 +73,8 @@ const MISSING_ASSET: SpriteAsset = Object.freeze({
 
 /** Таблица без ключей: сборщик не передал таблицу — любая сущность попадает в кадр заглушкой. */
 const NO_TABLE: SpriteTable = new Map<string, SpriteAsset>();
+/** Таблицы пар нет: у зон карты номера нет — все клетки вне зон (базовая пара). */
+const NO_ZONE_STYLES: readonly ZonePlaneStyle[] = Object.freeze([]);
 const NO_ENTITIES: readonly EntitySnapshot[] = Object.freeze([]);
 const NO_PROJECTILES: readonly ProjectileSnapshot[] = Object.freeze([]);
 
@@ -96,6 +117,15 @@ export class SnapshotWorld implements EngineWorld {
   private doorCellCount = 0;
   /** Счётчик построений индекса — диагностика и тесты. */
   private doorIndexBuildCount = 0;
+  /**
+   * Индекс «клетка → номер пары плоскостей» (SUMWOLF-116), построчно; 0 —
+   * клетка вне зон. Строится один раз на карту, в setMap по стабильной ссылке.
+   */
+  private zoneSlot = new Int32Array(0);
+  /** Счётчик построений индекса зон — диагностика и тесты. */
+  private zoneIndexBuildCount = 0;
+  /** Ключ зоны карты (буква ZoneId) → номер записи в таблице сборщика (с единицы); первая по порядку запись выигрывает. */
+  private readonly zoneIndex: ReadonlyMap<string, number>;
 
   /** Canonical-ключ → вид сущности; таблицу объявляет src/assets, передаёт точка сборки. */
   private readonly table: SpriteTable;
@@ -104,18 +134,33 @@ export class SnapshotWorld implements EngineWorld {
   /** Список для Raycaster.render(): та же ссылка на каждом кадре, длина = число нарисованных спрайтов. */
   private readonly spriteList: EngineSprite[] = [];
 
-  constructor(spriteTable: SpriteTable = NO_TABLE) {
+  /**
+   * @param spriteTable canonical-ключ → вид сущности; таблицу объявляет src/assets
+   * @param zoneStyles таблица пар «пол / потолок» по зонам заражения — та же,
+   *        что у Raycaster (zoneStyles): по ней буква зоны карты получает
+   *        номер записи. Не задана — зон нет: zoneAt любой клетке отвечает 0
+   */
+  constructor(spriteTable: SpriteTable = NO_TABLE, zoneStyles: readonly ZonePlaneStyle[] = NO_ZONE_STYLES) {
     this.table = spriteTable;
+    const index = new Map<string, number>();
+    for (let i = 0; i < zoneStyles.length; i++) {
+      const zone = zoneStyles[i]!.zone;
+      // Повторившийся ключ не перезаписывает: действует первая по порядку запись.
+      if (!index.has(zone)) index.set(zone, i + 1);
+    }
+    this.zoneIndex = index;
   }
 
   /**
    * Подставить карту из снапшота. Карта неизменяема весь Рейд, и адаптер
    * опознаёт её по ссылке — единственной, на которую контракт даёт право
    * опираться. Другая карта сбрасывает индекс дверей: он посчитан в ячейках
-   * прежней.
+   * прежней, — и строит заново индекс зон. Карта без поля zones — ошибка
+   * данных: адаптер остаётся при прежней карте.
    */
   setMap(map: MapSnapshot): void {
     if (map === this.map) return;
+    this.buildZoneIndex(map);
     this.map = map;
     this.clearDoorIndex();
   }
@@ -175,18 +220,21 @@ export class SnapshotWorld implements EngineWorld {
     return slot >= 0 ? (source[slot] ?? null) : null;
   }
 
-  /**
-   * ЗАГЛУШКА контракта зон (SUMWOLF-116, ADR-0004 п. 22): сигнатура объявлена,
-   * индекс «клетка → зона» по map.zones ещё не строится — любая клетка вне
-   * зон, кадр прежний. Реализация — engine-dev.
-   */
-  zoneAt(): number {
-    return 0;
+  /** Номер пары плоскостей клетки: 0 — вне зон; вне карты — 0 (ADR-0004 п. 22). */
+  zoneAt(x: number, y: number): number {
+    const map = this.map;
+    if (!map || x < 0 || y < 0 || x >= map.width || y >= map.height) return 0;
+    return this.zoneSlot[y * map.width + x] ?? 0;
   }
 
   /** Число построений индекса дверей за жизнь адаптера — диагностика и тесты. */
   get doorIndexBuilds(): number {
     return this.doorIndexBuildCount;
+  }
+
+  /** Число построений индекса зон за жизнь адаптера — диагностика и тесты. */
+  get zoneIndexBuilds(): number {
+    return this.zoneIndexBuildCount;
   }
 
   /**
@@ -266,6 +314,53 @@ export class SnapshotWorld implements EngineWorld {
     record.flashAge = flashAge;
     this.spriteList[slot] = record;
     return slot + 1;
+  }
+
+  /**
+   * Построить индекс зон по map.zones: регионы по порядку, прямоугольники —
+   * в клетки; занятую клетку не перезаписывать — побеждает первая по записи.
+   * Поле zones — обязательное (ADR-0004 п. 22): читается напрямую, отсутствия
+   * потребитель не переносит — карта без поля отвергается.
+   */
+  private buildZoneIndex(map: MapSnapshot): void {
+    const width = map.width;
+    const height = map.height;
+    // Другой размер карты — новая сетка (обнулена); тот же размер — обнулить.
+    if (this.zoneSlot.length !== width * height) this.zoneSlot = new Int32Array(width * height);
+    else this.zoneSlot.fill(0);
+    const slots = this.zoneSlot;
+    const index = this.zoneIndex;
+    // Карта без поля — ошибка того, кто собрал её руками (фикстура смоука):
+    // падает здесь, с именем поля, а не «undefined.length» где-то в кадре.
+    const zones = map.zones as readonly ZoneRegion[] | undefined;
+    if (zones === undefined) {
+      throw new Error('SnapshotWorld.setMap: у карты нет поля zones — оно обязательное (ADR-0004 п. 22); карта без зон — zones: []');
+    }
+    for (let i = 0; i < zones.length; i++) {
+      const region = zones[i];
+      if (!region) continue;
+      const slot = index.get(region.zone) ?? 0;
+      // Зоне карты нет записи в таблице сборщика: её клетки вне зон.
+      if (slot === 0) continue;
+      const rects = region.rects;
+      for (let r = 0; r < rects.length; r++) {
+        const rect = rects[r];
+        if (!rect) continue;
+        const { x, y, w, h } = rect;
+        // Целые числа, размер не меньше 1 (контракт CellRect); иначе — ошибка
+        // данных снапшота, прямоугольник не разворачивается. Край карты обрезает.
+        if (!(Number.isInteger(x) && Number.isInteger(y) && Number.isInteger(w) && Number.isInteger(h) && w >= 1 && h >= 1)) continue;
+        const x0 = Math.max(0, x);
+        const y0 = Math.max(0, y);
+        const x1 = Math.min(width, x + w);
+        const y1 = Math.min(height, y + h);
+        for (let cy = y0; cy < y1; cy++) {
+          let at = cy * width + x0;
+          for (let cx = x0; cx < x1; cx++, at++) if (slots[at] === 0) slots[at] = slot;
+        }
+      }
+    }
+    this.zoneIndexBuildCount++;
   }
 
   /** Очистить индекс дверей: занятые слоты → -1, список дверей текущего кадра сброшен. */

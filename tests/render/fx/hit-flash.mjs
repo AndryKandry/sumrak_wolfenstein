@@ -287,7 +287,7 @@ const killFrames = [];
   check(unknown.lit.length === 0 && stub.length > 0, 'B8 сущность с незнакомым ключом и попаданием: заглушка-ошибка на месте и без вспышки — шахматка переживает эффект (§2.8)', `${stub.length} px заглушки`);
 }
 {
-  const asciiMap = (rows) => ({ width: rows[0].length, height: rows.length, cells: rows.flatMap((row) => [...row].map((c) => (c === '#' ? 1 : 0))) });
+  const asciiMap = (rows) => ({ width: rows[0].length, height: rows.length, cells: rows.flatMap((row) => [...row].map((c) => (c === '#' ? 1 : 0))), zones: [] });
   const walled = asciiMap(['#######', '#..#..#', '#######']);
   const open = asciiMap(['#######', '#.....#', '#######']);
   const enemy = { ...raider0, x: 5.5, y: 1.5 };
