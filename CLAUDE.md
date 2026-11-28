@@ -62,8 +62,16 @@
 ### Models
 
 Alias в frontmatter агента резолвится через env сессии. Текущий маппинг
-этой машины: `opus` → `glm-5.4` (арт-директор, «мозговые» роли),
+этой машины: `opus` → `glm-5.4` («мозговые» роли),
 `sonnet` → `glm-5.3-flash` (исполнение, рутина).
+
+**Арт-директор — Kimi K3.1 Pro** (слепой bake-off 2026-11-27: Kimi 39/50 vs
+DeepSeek 28.5/50 vs GLM-5.4 21/50, SUMROG-112). Этап `art-director` выполняется
+командой `claude-kimi-code` (обёртка `~/bin/claude-kimi-code` → `settings-kimi-sub.json`,
+подписка Kimi Code Pro, там `opus` → `k3.1-pro`; fallback при исчерпании 5h-квоты —
+`claude-kimi`, токены; рецепт — скилл `/art-director`).
+В сессиях с дефолтным env (z.ai) `opus` остаётся GLM-5.4 — арт-директорские
+задачи в них не запускать; GLM-5.4 — исполнитель UI и скрин-петля.
 
 | Агент | Alias |
 |---|---|
