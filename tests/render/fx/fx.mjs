@@ -161,9 +161,9 @@ let shieldFrames = null;
       if (e.kind === 'raider' && raider === null) raider = e;
       else killEnemy(st, e, 'damage');
     }
-    raider.x = st.player.x;
-    raider.y = st.player.y + 1; // к югу, по взгляду: удар «спереди»
-    raider.angle = -Math.PI / 2;
+    raider.x = st.player.x + Math.cos(st.player.angle);
+    raider.y = st.player.y + Math.sin(st.player.angle); // перед взглядом: удар «спереди» при любом ракурсе Точки входа (SUMWOLF-91)
+    raider.angle = st.player.angle + Math.PI;
     raider.speed = 0;
     raider.ai.wander.ticksLeft = 10 ** 6;
     return st;
