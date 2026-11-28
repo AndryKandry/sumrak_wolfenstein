@@ -140,15 +140,21 @@ function applyCommand(s: SimState, cmd: Command): void {
 
 /**
  * Твёрдые тела тика: оперативник и живые враги. Предметы и убитые не мешают.
+ * Тем же проходом по entities — список живых врагов для ИИ (SimState.enemies):
+ * оба массива переиспользуются, нового на каждый вопрос ИИ не появляется.
  * Вместе с ними — карта занятия клеток (state.ts, syncOccupancy): по ней враги
  * обходят союзников полем пути (SUMWOLF-47).
  */
 function syncSolids(s: SimState): void {
   const solids = s.solids;
+  const enemies = s.enemies;
   solids.length = 0;
+  enemies.length = 0;
   solids.push(s.player);
   for (const e of s.entities) {
-    if (isSolidBody(e)) solids.push(e);
+    if (!isSolidBody(e)) continue;
+    solids.push(e);
+    enemies.push(e);
   }
   syncOccupancy(s);
 }

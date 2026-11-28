@@ -151,7 +151,7 @@ export function damageEnemy(s: SimState, target: EntityState, damage: number, hi
   if (target.hp <= 0) {
     // Смертельный удар хук «получил урон и выжил» не вызывает: последствия
     // гибели — хук onEnemyKilled (boss.ts; для куклы — приказ волне и тревога
-    // хозяина, В-5c), лежащую куклу перед смертью не поднимают.
+    // Кукловода, В-5c), лежащую куклу перед смертью не поднимают.
     killEnemy(s, target, 'damage');
     return applied;
   }
@@ -198,6 +198,11 @@ export function killEnemy(s: SimState, target: EntityState, cause: PuppeteerDeat
   if (target.enemy === null || target.dead || target.removed) return;
   target.hp = 0;
   target.dead = true;
+  // Список живых врагов для ИИ (SimState.enemies) пересобирается раз в тик, а не
+  // на каждый вопрос: погибший выходит из него здесь же — состав всегда тот же,
+  // что у живой выборки entities.
+  const at = s.enemies.indexOf(target);
+  if (at >= 0) s.enemies.splice(at, 1);
   target.alerted = false;
   if (target.ai !== null) target.ai.attack = null;
   startAnim(target, 'death', s.tick, COMBAT.deathTicks);

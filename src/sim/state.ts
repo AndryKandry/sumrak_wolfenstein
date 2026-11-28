@@ -108,9 +108,19 @@ export interface SimState extends AiContext {
   /** Твёрдые тела текущего тика: оперативник и живые враги. Массив переиспользуется. */
   readonly solids: Body[];
   /**
-   * Живые враги текущего тика — те же тела, что в solids, без оперативника.
-   * Читают правила огневой дисциплины ИИ (ai.ts: союзник на линии огня, очередь
-   * стрелков). ИИ список не хранит — новый массив на каждый вопрос.
+   * Живые враги — те же тела, что в solids, без оперативника, по возрастанию
+   * id. Читает ИИ (ai.ts: союзник на линии огня, очередь стрелков, тела
+   * союзников).
+   *
+   * Массив переиспользуется — без аллокации на каждый вопрос ИИ: собирается раз
+   * в тик вместе с твёрдыми телами (sim.ts, syncSolids). Но, в отличие от solids
+   * (тела тика), список всегда равен живой выборке entities (isSolidBody):
+   * погибший покидает его сразу (combat.ts, killEnemy), а не со следующим
+   * тиком. Иначе враг, убитый оружием оперативника на этом тике, ещё тик
+   * закрывал бы союзникам линию огня и держал место в очереди стрелков.
+   *
+   * Читать только синхронно: хранить ссылку и менять список нельзя — сборка и
+   * гибель врага его меняют.
    */
   readonly enemies: EntityState[];
   /**
@@ -217,11 +227,8 @@ export function createSimState(seed: number, raid: RaidMapData = createRaidMap()
     projectiles: [],
     nextProjectileId: 1,
     solids,
-    get enemies(): EntityState[] {
-      const list: EntityState[] = [];
-      for (const e of entities) if (isSolidBody(e)) list.push(e);
-      return list;
-    },
+    // Живые враги на момент сборки — тот же список, что соберёт syncSolids.
+    enemies: entities.filter(isSolidBody),
     occupied: new Uint8Array(map.width * map.height),
     occupancyPass: 0,
     rng,
