@@ -1087,6 +1087,10 @@ HP того, кто стоит под ударами. Четыре выброс�
 Правила словами — §6.5, п. 9–10. Числа ИИ по-прежнему живут в `stats.ts`
 (§6.4); решает ai.ts, список живых врагов тика ему даёт контекст (`enemies`).
 
+Следствие В-16: живой враг целиком блокирует проход шириной 1 кл — радиусы
+оперативника и врага 0,2 + 0,3 = 0,5 кл больше полосы свободных центров врага
+0,4 кл. Убитые враги не твёрдые и проход не блокируют.
+
 Проверено прогоном (`tmp/gd-sumwolf90/`, снимки `c510185` → правка; дверь
 казарм в постановке `tmp/diag-choke.mjs`: Штурмовик открывает дверь из Тамбура,
 стоит у проёма (9,5; 4,45), стреляет; 60 сидов; HP — через 20 с, медиана /
@@ -1349,18 +1353,19 @@ test-devops (§10.4).
 
 ## 9. Было → стало: заглушки sim (для sim-dev)
 
-**Сводка на `develop` `79773d9`: перенесены все 23 строки таблицы; открыта
-одна новая — подъём толчком (В-17).** Заглушек-литералов из таблицы в `src/sim`
-нет — сверка по коду: `MOVE_SPEED`, `TURN_SPEED`, `TIMER_TOTAL_TICKS`,
-`PLAYER_START`, `SOLDIER_KEEP/STRAFE_*`, `WALK/STAND/BLOCKED_TICKS_*`,
-`alertRadiusCells`, `isAutomatic`, `perseusNoiseCells`,
-`ADRENALINE_MIN_COOLDOWN_TICKS` не встречаются (последние три ушли в a6f8663,
-SUMWOLF-71: `perseus.ts` читает `PERSEUS.noiseRadiusCells`, `weapons.ts` —
-`ADRENALINE.minCooldownTicks`); `DOOR_OPEN_TICKS` — псевдоним `DOORS.openTicks`
-(то же 60 тиков, Д-1). Ждёт sim-dev одна строка — `PUPPET_NUDGE_TICKS` (В-17,
-значение то же). Не заглушка, но числит в данных с пометкой «снят»:
-`WEAPONS.*.automatic` (О-8b) — удалить вместе с правкой пробы `trigger-hold`
-(§4.2, §10.4); файл `stats.ts` — за game-designer, проба — за test-devops.
+**Сводка на `develop`: перенесены все 23 строки таблицы, открытых строк переноса
+нет.** Заглушек-литералов из таблицы в `src/sim` нет — сверка по коду:
+`MOVE_SPEED`, `TURN_SPEED`, `TIMER_TOTAL_TICKS`, `PLAYER_START`,
+`SOLDIER_KEEP/STRAFE_*`, `WALK/STAND/BLOCKED_TICKS_*`, `alertRadiusCells`,
+`isAutomatic`, `perseusNoiseCells`, `ADRENALINE_MIN_COOLDOWN_TICKS` и
+`PUPPET_NUDGE_TICKS` не встречаются. Шум «Персея» 14 и низ Адреналина
+импортированы в a6f8663 (SUMWOLF-71): `perseus.ts` читает
+`PERSEUS.noiseRadiusCells`, `weapons.ts` — `ADRENALINE.minCooldownTicks`.
+`PUPPET_NUDGE_TICKS` перенесён в `PUPPETEER.wakeByNudgeTicks` (0bbc5f8,
+SUMWOLF-108), проба читает поле (634e224). `WEAPONS.*.automatic` удалён целиком
+(ae9f8e3, SUMWOLF-107/93), probe `trigger-hold` обновлён статикой отсутствия
+поля. `DOOR_OPEN_TICKS` — псевдоним `DOORS.openTicks` (то же 60 тиков, Д-1).
+Допуск пробы поводка ужат до +0,05 (79773d9, SUMWOLF-96).
 
 | Где | Было | Стало |
 |---|---|---|
@@ -1383,7 +1388,7 @@ SUMWOLF-71: `perseus.ts` читает `PERSEUS.noiseRadiusCells`, `weapons.ts` �
 | `ai.ts` `seesPlayerHimself`: поле зрения читается только при `!alerted` | настороженный видит на 360° | патруль — `ENEMIES[kind].fovDeg`, погоня и поиск — `alertFovDeg` |
 | `ai.ts` `moveByMode`, `stepSoldier`: взгляд по истинной позиции оперативника (`ctx.playerX/Y`); у цели — направление на почти нулевой вектор | услышавший разворачивается к невидимому; у цели взгляд дёргается | взгляд по известной позиции (`ai.knownX/Y`); в 0,1 кл от неё не меняется; солдат на смещении и отходе смотрит на цель (§6.5, п. 5–7) |
 | `ai.ts` `moveByMode` (Кукловод): идёт к известной позиции без ограничения, только в погоне | уходил в карман прохода и дверной проём; в поиске поводка не было бы | `PUPPETEER.leashRadiusCells` (3) от поста — точки спавна Кукловода; и в погоне, и в поиске (§6.5, п. 8) |
-| `arsenal.ts` `isAutomatic`: `fireMode !== 'melee' && slot >= 3` | автоматика выводится из слота | `WEAPONS[ствол].automatic` (О-8b) — **сделано** (a6f8663, SUMWOLF-71). Затем SUMWOLF-93 (9f8307a): под зажатым курком стреляет любой ствол — логика режима из sim ушла, флаг снят (§4.2) |
+| `arsenal.ts` `isAutomatic`: `fireMode !== 'melee' && slot >= 3` | автоматика выводится из слота | `WEAPONS[ствол].automatic` (О-8b) — **сделано** (a6f8663, SUMWOLF-71). Затем SUMWOLF-93 (9f8307a): под зажатым курком стреляет любой ствол — логика режима из sim ушла. `isAutomatic` и `WEAPONS.*.automatic` удалены целиком (ae9f8e3, SUMWOLF-107/93); probe `trigger-hold` проверяет отсутствие поля |
 | `perseus.ts` `perseusNoiseCells` → `WEAPONS.persival.noiseRadiusCells` | шум «Персея» — как у винтовки, [К] нет | `PERSEUS.noiseRadiusCells` (14, П-8) — **сделано** (a6f8663, SUMWOLF-71): выстрел с (12,5; 3,5) будит трёх солдат в 12,0–13,9 кл; поведение меняется только у Оператора |
 | `arsenal.ts` `pickWeapon`, `player.ts` `collectWeapon` | подбор не меняет активный ствол; занятый слот — предмет остаётся на полу | `WEAPON_PICKUP.autoSwitch` — вошедший ствол активен (Э-10b); `swapOnOccupiedSlot` — обмен (Э-10c, SUMWOLF-56); обойма находки — `freeMagazine` (Э-10, как сейчас) — **сделано** (5adf9e0) |
 | `boss.ts` `onEnemyDamaged` / `onEnemyKilled` | тревога хозяина и приказ волны — только от ранения куклы логова с волной; гибель и «страхующие» — нет | `PUPPETEER.alertOnAnyPuppetHit` (В-5b), `orderWaveOnPuppetDeath` (В-5c) — **сделано** (6691c72) |
@@ -1391,7 +1396,7 @@ SUMWOLF-71: `perseus.ts` читает `PERSEUS.noiseRadiusCells`, `weapons.ts` �
 | `ai.ts` дальняя атака: `rangedSightClear` (стены и двери), без лимита | 7 рейдеров у двери стреляли сквозь друг друга залпом | `ENEMY_FIRE.allyBlocksLineOfFire` и `ENEMIES[kind].maxShooters` — `rangedLaneClear`, `fireTurn`; живые враги тика — `ctx.enemies` (state.ts) — **сделано** (SUMWOLF-90, §6.5.1) |
 | `entities.ts` `radius: BODY_RADIUS` (0,2) у всех тел | в проём шириной в клетку проходили двое | `ENEMY_BODY_RADIUS` 0,3 у врагов, у оперативника — `BODY_RADIUS` 0,2 — **сделано** (SUMWOLF-90, В-16) |
 | `weapons.ts` `stepWeapons`: один выстрел (взмах) на нажатие у «Судьи» и клинков | темп 2,5/с требовал ≥ 2,5 нажатий в секунду | фронт курка или удержание — стреляет любой ствол темпом `WEAPONS[ствол].cooldownTicks` (О-8b) — **сделано** (9f8307a, SUMWOLF-93); числа не менялись |
-| `ai.ts` `PUPPET_NUDGE_TICKS = 90` (SUMWOLF-47) | заглушка в коде: число из ревью вехи, [К] не было | `PUPPETEER.wakeByNudgeTicks` (90, В-17; §6.2–6.3) — поле внесено, значение подтверждено прогоном. **Ждёт sim-dev:** импорт вместо литерала; проба `tests/sim/ai/probes/path-bodies.mjs` читает литерал ai.ts — после переноса читает поле (test-devops) |
+| `ai.ts` `PUPPET_NUDGE_TICKS = 90` (SUMWOLF-47) | заглушка в коде: число из ревью вехи, [К] не было | `PUPPETEER.wakeByNudgeTicks` (90, В-17; §6.2–6.3) — **перенесено** (0bbc5f8, SUMWOLF-108): ai.ts читает поле вместо литерала; проба `tests/sim/ai/probes/path-bodies.mjs` читает поле (634e224) |
 
 ---
 
@@ -1544,25 +1549,15 @@ recoveryTicks` = 132 тика, а не 120 (сейчас 120: ожидание �
   integration-смоука, 40 px → 0,068 рад, — пересчитаны тем же коммитом, что и
   константа SUMWOLF-102). Статики О-8b больше нет: критерий поведенческий, его
   исполняет проба `trigger-hold.mjs`.
-- **Удалить снятый флаг `WEAPONS.*.automatic` — одним коммитом с правкой
-  пробы** (решение [К] — §4.2; исполнитель test-devops, правка `stats.ts` — за
-  game-designer по этой спецификации). В
-  `tests/sim/ai/probes/trigger-hold.mjs`, раздел 6, две проверки читают поле
-  («`WEAPONS.judge.automatic = false`», «значения флага не менялись») —
-  заменить статикой решения: у всех восьми стволов поля `automatic` нет
-  (`'automatic' in WEAPONS[id] === false`). В `src/sim/data/stats.ts`: убрать
-  поле `automatic` с его комментарием из `WeaponBalance`, удалить
-  `automatic: false` / `automatic: true` из восьми стволов, в docblockе
-  `WEAPONS` последнее предложение абзаца «КУРОК» («Поле automatic ниже снято
-  с баланса: sim его не читает») заменить на «Отдельного поля режима в данных
-  нет: под курком стреляет каждый ствол». Двумя коммитами — сначала проба, потом
-  поле: наоборот — красный `test:ai`. Подпись «автомат, [К] automatic = true»
-  в разделе 5 пробы — переименовать (поле она не читает).
+- **Снятый флаг `WEAPONS.*.automatic` удалён — сделано** (ae9f8e3,
+  SUMWOLF-107/93). В `tests/sim/ai/probes/trigger-hold.mjs` раздел 6 обновлён:
+  статика проверяет, что ни у одного из восьми стволов поля `automatic` нет.
 - Статик В-17 в `balance-smoke`: `PUPPETEER.wakeByNudgeTicks` = 90; до
   переноса sim-dev — равен литералу `ai.ts` `PUPPET_NUDGE_TICKS` (сверял прогон
   `tmp/gd-k-4793/check-nudge-static.mjs` через бандл: 90 = 90), после — в
-  границах 60…150 (колено кривой ложных подъёмов, §6.3). После переноса проба
-  `path-bodies.mjs` читает поле, а не литерал `m.ai.PUPPET_NUDGE_TICKS`.
+  границах 60…150 (колено кривой ложных подъёмов, §6.3). Перенос выполнен
+  (0bbc5f8): проба `path-bodies.mjs` читает поле, а не литерал
+  `m.ai.PUPPET_NUDGE_TICKS` (634e224).
 - Давление стаи, время до смерти от стаи и пар-время логова (В-2, §6.3)
   исполнимой проверки в tests не имеют. Кандидаты в регрессионный блок — по
   усмотрению test-devops: `tmp/gd-k-4793/probe-lair-ttd.mjs`,
@@ -1616,13 +1611,10 @@ recoveryTicks` = 132 тика, а не 120 (сейчас 120: ожидание �
 Перезарядка на срез — только автоматическая (О-19): `ReloadCmd` не заводится.
 
 По SUMWOLF-47/93 — **сделано** (016ded5, 9f8307a); [К]-подтверждения — §4.2,
-§6.3. **Осталось:**
-
-1. Перенос `PUPPET_NUDGE_TICKS` (ai.ts) → `PUPPETEER.wakeByNudgeTicks`
-   (`data/stats.ts`, 90): импорт вместо литерала, литерал убрать. Вместе с
-   test-devops — проба `path-bodies.mjs` читает литерал (§10.4).
-2. **Находка (не [К]): активная кукла стоит неподвижно, не доходя до
-   оперативника.** 4 боя из 252 длиннее 79 с в прогоне бота по логову
+§6.3. Перенос `PUPPET_NUDGE_TICKS` → `PUPPETEER.wakeByNudgeTicks` выполнен
+(0bbc5f8), проба `path-bodies.mjs` читает поле (634e224). **Осталась одна
+находка (не [К]): активная кукла стоит неподвижно, не доходя до оперативника.**
+4 боя из 252 длиннее 79 с в прогоне бота по логову
    (обычные — 40–73 с; `9f8307a`, `tmp/gd-k-4793/probe-lair-fight.mjs`); на
    `05cb59e` те же сиды — обычный бой. Бою +14…33 с (Кукловод дольше держит
    Щит рабов), HP не угрожает.
