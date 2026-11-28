@@ -7,6 +7,12 @@
  * реализации — то, что из одного снапшота не восстановить (цепочка включений
  * вспышки попадания, SUMWOLF-79). Время — тики снапшота. Условия — ADR-0001,
  * «Последствия».
+ *
+ * Время кадра — Snapshot.tick: реализация передаёт его движку данным кадра
+ * (шестой аргумент Raycaster.render, SUMWOLF-116), часы (Date.now()/
+ * performance.now()) не читает. Под паузой замирает и HUD, и мир; в коопе
+ * кадр тика одинаков у всех клиентов. Этот контракт не меняется: draw(snap)
+ * уже несёт тик.
  */
 import type { Snapshot } from '../sim/types';
 import { VIEW_H, VIEW_W, type FrameBuffer, type Viewport } from './engine/frame';
