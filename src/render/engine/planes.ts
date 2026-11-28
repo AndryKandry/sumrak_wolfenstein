@@ -6,32 +6,109 @@
  * прямоугольник кадра (ADR-0005): горизонт — середина вида, высота глаз — от
  * фокуса проекции (половина высоты стены); вне вида движок не пишет.
  *
+ * ЗОНЫ ЗАРАЖЕНИЯ (SUMWOLF-116; ADR-0004 п. 22, DESIGN.md §2.5). Пару «пол /
+ * потолок» называет КЛЕТКА, на которую пришёлся пиксель, — не положение
+ * оперативника: соседняя зона видна в проёме, граница зон лежит на ребре
+ * клетки. Стиль по позиции перекрашивал бы весь кадр на шаге через границу —
+ * другой приём, не принят.
+ *
+ * Как считается. Дистанция строки — выше; точка мира пикселя — позиция плюс
+ * дистанция × луч столбца (тот же dir + plane · cameraX, что у стен: низ
+ * стены и пол под ним сходятся на одной дистанции). Строка в мире — прямая,
+ * поэтому она идёт ОТРЕЗКАМИ ПО КЛЕТКАМ: пока точка не пересекла грань сетки,
+ * клетка (и её зона) та же, и весь отрезок заливается одним цветом. Вопросов
+ * к миру (zoneAt) — по числу клеток строки, а не по числу пикселей. Строки,
+ * где все пары одного цвета (чёрные у горизонта, за dark-far), заливаются
+ * целиком — без вопроса к миру.
+ *
+ * Откуда что (движок зон не знает, ADR-0004 п. 22): таблицу пар ему передаёт
+ * сборщик (ZonePlaneStyle[]), индекс пары клетки — мир (EngineWorld.zoneAt:
+ * 0 — базовая пара стиля, n ≥ 1 — запись n − 1). Индекс мимо таблицы — базовая
+ * пара: кадр из-за него не бросает. Таблицы нет — зон нет, каждая строка
+ * заливается базовой парой и мир не спрашивается. Затемнение по дистанции —
+ * общее для зон (стиль кадра); Деградация и эффекты боя лежат поверх кадра и
+ * от зоны не зависят.
+ *
  * Без аллокаций в цикле (SUMWOLF-28): цвета строк хранятся в int32-виде.
  * Непрозрачный пиксель как Uint32 (0xFFxxxxxx) не влезает в Smi, и на вызове
  * fill V8 боксит его в HeapNumber — по аллокации на каждый отрезок строк. Тот
  * же пиксель как int32 — Smi; Uint32Array.fill принимает его теми же битами.
+ * В обходе строки дробные величины (точка мира, шаг, дистанция до грани) не
+ * покидают функцию, а zoneAt уходит с целыми координатами клетки.
  */
-import { toPixel, shadeInt32 } from './pixel';
+import type { Camera } from './camera';
 import type { FrameBuffer, Viewport } from './frame';
+import { toPixel, shadeInt32 } from './pixel';
 import type { DistanceShading } from './shading';
-import type { RenderStyle } from './style';
-import { WALL_HEIGHT } from './world';
+import type { RenderStyle, ZonePlaneStyle } from './style';
+import { WALL_HEIGHT, type EngineWorld } from './world';
 
+/** Таблицу пар не передали: зон нет. */
+const NO_ZONE_STYLES: readonly ZonePlaneStyle[] = Object.freeze([]);
+
+/** Имя этапа в сообщениях об ошибках опций. */
+const EFFECT = 'Пол и потолок';
+
+/** Запись таблицы зон: ключ — непустая строка (буква ZoneId карты), пол и потолок — цвета. Ошибка в опции — исключение. */
+function checkZoneStyle(zone: ZonePlaneStyle, index: number): void {
+  if (typeof zone.zone !== 'string' || zone.zone === '') {
+    throw new Error(`${EFFECT}: запись зон №${index} — ключ зоны (буква ZoneId карты) обязателен`);
+  }
+  if (!Number.isFinite(zone.floor) || !Number.isFinite(zone.ceiling)) {
+    throw new Error(`${EFFECT}: запись зон №${index} (${zone.zone}) — пол и потолок обязаны быть цветом 0xRRGGBB`);
+  }
+}
 
 export class PlaneRenderer {
-  /**
-   * Готовый пиксель каждой строки в int32-виде (те же биты, что у пикселя кадра):
-   * верхняя половина — потолок, нижняя — пол.
-   */
-  private readonly rowColor: Int32Array;
+  /** Высота кадра, px: шаг таблицы цветов между парами. */
+  private readonly height: number;
   /** Прямоугольник кадра, в котором рисуются пол и потолок (ADR-0005). */
   private readonly viewport: Viewport;
+  /**
+   * Готовый пиксель каждой строки по парам плоскостей, в int32-виде (те же
+   * биты, что у пикселя кадра): пара × height + y. Пара 0 — базовая (стиль
+   * кадра), n ≥ 1 — запись zoneStyles[n − 1]; верхняя половина строк —
+   * потолок, нижняя — пол.
+   */
+  private readonly rowColor: Int32Array;
+  /** Дистанция строки, клетки: одинакова по всей строке; Infinity на самом горизонте. */
+  private readonly rowDist: Float64Array;
+  /** 1 — строка всех пар одного цвета (чёрная у горизонта): заливается целиком, мир не спрашивается. */
+  private readonly uniformRow: Uint8Array;
+  /** cameraX столбца кадра: −1 — левый край, +1 — правый (тот же, что у стен). */
+  private readonly cameraX: Float64Array;
+  /** Приращение cameraX на столбец: луч соседних столбцов отличается на plane · columnStep. */
+  private readonly columnStep: number;
+  /** Число пар плоскостей с базовой: 1 — зон нет. */
+  private readonly pairs: number;
 
-  constructor(height: number, focal: number, viewport: Viewport, style: RenderStyle, shading: DistanceShading) {
+  constructor(
+    width: number,
+    height: number,
+    focal: number,
+    viewport: Viewport,
+    style: RenderStyle,
+    shading: DistanceShading,
+    zoneStyles: readonly ZonePlaneStyle[] = NO_ZONE_STYLES,
+  ) {
+    this.height = height;
     this.viewport = viewport;
-    this.rowColor = new Int32Array(height);
-    const floor = toPixel(style.floor);
-    const ceiling = toPixel(style.ceiling);
+    this.columnStep = 2 / width;
+    this.pairs = zoneStyles.length + 1;
+    this.rowDist = new Float64Array(height);
+    this.rowColor = new Int32Array(this.pairs * height);
+    this.uniformRow = new Uint8Array(height);
+    // Пиксели пар: базовая — из стиля кадра, остальные — из таблицы сборщика.
+    const floors = new Int32Array(this.pairs);
+    const ceilings = new Int32Array(this.pairs);
+    floors[0] = toPixel(style.floor);
+    ceilings[0] = toPixel(style.ceiling);
+    for (let i = 0; i < zoneStyles.length; i++) {
+      const zone = zoneStyles[i]!;
+      checkZoneStyle(zone, i);
+      floors[i + 1] = toPixel(zone.floor);
+      ceilings[i + 1] = toPixel(zone.ceiling);
+    }
     // Горизонт — середина ВИДА (ADR-0005).
     const horizon = viewport.y + viewport.height / 2;
     // Пиксельный сдвиг строки от горизонта ↔ дистанция: d = (высота глаз в пикселях) / сдвиг.
@@ -42,31 +119,110 @@ export class PlaneRenderer {
       const isCeiling = y + 0.5 < horizon;
       const shift = isCeiling ? horizon - (y + 0.5) : y + 0.5 - horizon;
       const dist = eye / shift;
-      this.rowColor[y] = shadeInt32(isCeiling ? ceiling : floor, shading.factor(dist));
+      this.rowDist[y] = dist;
+      const factor = shading.factor(dist);
+      this.uniformRow[y] = 1;
+      for (let pair = 0; pair < this.pairs; pair++) {
+        const color = shadeInt32(isCeiling ? (ceilings[pair] ?? 0) : (floors[pair] ?? 0), factor);
+        this.rowColor[pair * height + y] = color;
+        // Не совпал с базовой парой — по строке нужна клетка каждого пикселя.
+        if (color !== this.rowColor[y]) this.uniformRow[y] = 0;
+      }
     }
+    this.cameraX = new Float64Array(width);
+    // Центр пикселя: столбцы симметричны относительно направления взгляда.
+    for (let col = 0; col < width; col++) this.cameraX[col] = (2 * (col + 0.5)) / width - 1;
   }
 
-  /** Залить 3D-вид полом и потолком (фон для стен и спрайтов); вне вида — не писать. */
-  draw(frame: FrameBuffer): void {
+  /**
+   * Залить 3D-вид полом и потолком (фон для стен и спрайтов); вне вида —
+   * не писать.
+   *
+   * @param frame кадр
+   * @param world мир: индекс пары клетки (zoneAt). Обязателен, когда таблица
+   *              зон не пуста, — без него зону клетки не узнать; таблицы нет
+   *              — не нужен
+   * @param camera позиция и луч столбцов — те же, что у стен; обязательна
+   *               вместе с миром
+   */
+  draw(frame: FrameBuffer, world?: EngineWorld, camera?: Camera): void {
     const buf = frame.pixels;
     const width = frame.width;
     const colors = this.rowColor;
+    const uniform = this.uniformRow;
     const x = this.viewport.x;
+    const vw = this.viewport.width;
     const yEnd = this.viewport.y + this.viewport.height;
     // Вид во всю ширину кадра — одинаковые соседние строки (у горизонта — чёрные)
     // заливаем одной операцией.
-    const full = x === 0 && this.viewport.width === width;
+    const full = x === 0 && vw === width;
     let y = this.viewport.y;
     while (y < yEnd) {
+      if (uniform[y] === 0) {
+        // Такие строки бывают только при непустой таблице зон.
+        if (world === undefined || camera === undefined) {
+          throw new Error(`${EFFECT}: таблица зон задана — для рисования нужны мир (zoneAt) и камера`);
+        }
+        this.castRow(buf, width, y, world, camera);
+        y++;
+        continue;
+      }
       const color = colors[y] ?? 0;
       let end = y + 1;
-      while (end < yEnd && colors[end] === color) end++;
+      while (end < yEnd && uniform[end] !== 0 && colors[end] === color) end++;
       if (full) {
         buf.fill(color, y * width, end * width);
       } else {
-        for (let row = y; row < end; row++) buf.fill(color, row * width + x, row * width + x + this.viewport.width);
+        for (let row = y; row < end; row++) buf.fill(color, row * width + x, row * width + x + vw);
       }
       y = end;
+    }
+  }
+
+  /**
+   * Строка по клеткам: точка мира столбца — позиция + дистанция × луч столбца,
+   * вдоль строки она меняется линейно. Отрезок до ближайшей грани сетки лежит
+   * в одной клетке — заливается одним цветом её пары.
+   */
+  private castRow(buf: Uint32Array, frameWidth: number, y: number, world: EngineWorld, camera: Camera): void {
+    const dist = this.rowDist[y] ?? Number.POSITIVE_INFINITY;
+    const vx = this.viewport.x;
+    const columns = this.viewport.width;
+    const planeX = camera.planeX;
+    const planeY = camera.planeY;
+    // Точка мира на левом столбце вида и шаг на столбец.
+    const cx0 = this.cameraX[vx] ?? 0;
+    const rowX = camera.x + dist * (camera.dirX + planeX * cx0);
+    const rowY = camera.y + dist * (camera.dirY + planeY * cx0);
+    const stepX = dist * planeX * this.columnStep;
+    const stepY = dist * planeY * this.columnStep;
+    const colors = this.rowColor;
+    const height = this.height;
+    const pairs = this.pairs;
+    const base = y * frameWidth + vx;
+    let col = 0;
+    while (col < columns) {
+      const wx = rowX + stepX * col;
+      const wy = rowY + stepY * col;
+      const cellX = Math.floor(wx);
+      const cellY = Math.floor(wy);
+      // Столбцов до ближайшей грани сетки: где wx или wy впервые достигает
+      // целого. Точка на грани (дробная часть 0) меняет клетку через целый шаг.
+      const fracX = wx - cellX;
+      const fracY = wy - cellY;
+      const toX = stepX > 0 ? (1 - fracX) / stepX : stepX < 0 ? fracX / -stepX : Number.POSITIVE_INFINITY;
+      const toY = stepY > 0 ? (1 - fracY) / stepY : stepY < 0 ? fracY / -stepY : Number.POSITIVE_INFINITY;
+      const to = toX < toY ? toX : toY;
+      // Столбцы отрезка — все до грани: их ceil(to), но не меньше текущего.
+      let run = to >= columns ? columns : Math.ceil(to);
+      if (run < 1) run = 1;
+      let end = col + run;
+      if (end > columns) end = columns;
+      // Индекс мимо таблицы (отрицательный, дробный, больше её длины) — базовая пара.
+      const zone = world.zoneAt(cellX | 0, cellY | 0);
+      const pair = zone >= 0 && zone < pairs ? zone | 0 : 0;
+      buf.fill(colors[pair * height + y] ?? 0, base + col, base + end);
+      col = end;
     }
   }
 }

@@ -62,7 +62,9 @@
  * всё это собирается здесь, в единственном модуле, что соединяет движок с
  * src/assets и src/render/palette.ts (а пороги Деградации — справочные [К]
  * из src/sim/data/stats.ts: читать их сборщику разрешено, ADR-0004 п. 13):
- *  - стиль кадра — из токенов «П-32» (DESIGN.md §2.5, §2.7);
+ *  - стиль кадра — из токенов «П-32» (DESIGN.md §2.5, §2.7): базовая пара
+ *    «вне зон» и таблица пар по зонам заражения A/B/C (ZONE_PLANE_STYLES,
+ *    SUMWOLF-116) — исчерпывающая по ZoneId, из токенов §2.5;
  *  - заглушка-ошибка — для ячеек и спрайтов с незаданным id текстуры;
  *  - текстуры стен и дверей, текстуры и таблица спрайтов — генераторы src/assets;
  *  - шрифт «М-8» и иконки HUD — генератор src/assets/font.ts;
@@ -113,10 +115,12 @@ import {
   type HitRimStyles,
   type MuzzleFlashStyle,
   type RenderStyle,
+  type Rgb,
   type TextScaleOptions,
   type Texture,
   type Viewport,
   type WeaponViewStyle,
+  type ZonePlaneStyle,
 } from './engine';
 import { createSpriteTextures, createWallTextures } from '../assets/textures';
 import { createSpriteTable } from '../assets/sprites';
@@ -124,16 +128,23 @@ import { createFontM8, createHudIcons } from '../assets/font';
 import { MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS, createWeaponViews } from '../assets/weapon-view';
 import { P } from './palette';
 import { TICKS_PER_SEC, TIMER, WEAPONS, type WeaponId } from '../sim/data/stats';
-import type { Snapshot } from '../sim/types';
+import type { Snapshot, ZoneId } from '../sim/types';
 
 /**
- * Стиль кадра — зона A «Рубеж» (DESIGN.md §2.5, §2.7): пол `g2`, потолок `g1`;
- * dark-near 1.0 клетки, dark-far 18, dark-levels 16, side-shade 0.72.
+ * Базовый стиль кадра (DESIGN.md §2.5, §2.7) — как у зоны A «Рубеж»: пол `g2`,
+ * потолок `g1`; dark-near 1.0 клетки, dark-far 18, dark-levels 16,
+ * side-shade 0.72.
+ *
+ * БАЗОВАЯ ПАРА — клетки ВНЕ ЗОН (ADR-0004 п. 22): которым зону не назначили
+ * (на карте среза — четыре стыковые двери). Это не ошибка, и рисуются они
+ * той же парой, что зона A. Зоны A/B/C меняют только пару «пол / потолок» —
+ * таблица ZONE_PLANE_STYLES ниже; затемнение (dark-near, dark-far, dark-levels,
+ * side-shade) у всех зон одно — из этого стиля.
  *
  * Объект стабильный и замороженный: движок сравнивает стиль с прошлым кадром
  * по значениям и пересчитывает производные только при реальном изменении, а
- * сборщик не аллоцирует на кадр (ADR-0004). Другая зона Рейда или класс
- * оперативника — ещё один такой же объект, передаваемый пятым аргументом
+ * сборщик не аллоцирует на кадр (ADR-0004). Класс оперативника (Разведчик —
+ * dark-far 24) — ещё один такой же объект, передаваемый пятым аргументом
  * Raycaster.render(); в v1 стиль один на Рейд.
  */
 const ZONE_RUBEZH_STYLE: RenderStyle = Object.freeze({
@@ -144,6 +155,31 @@ const ZONE_RUBEZH_STYLE: RenderStyle = Object.freeze({
   darkLevels: 16,
   darkSideFactor: 0.72,
 });
+
+/**
+ * Пары «пол / потолок» по зонам заражения (DESIGN.md §2.5; ADR-0004 п. 22) —
+ * канонические токены таблицы §2.5: A «Рубеж» — порядок МИСП (`g2` / `g1`),
+ * B «Рейдеры» — казармы и склад (`earth1` / `g1`), C «Логово» — Кукловод
+ * (`pelena1` / `g0`). Запись — Record по ZoneId: стиль без зоны не
+ * компилируется (то же правило, что у реестра видов событий); четвёртая зона —
+ * ревизия дизайн-системы.
+ *
+ * Движок зон не знает: он получает таблицу записей (порядок — как в Record) и
+ * индекс пары клетки от мира (SnapshotWorld.zoneAt; буква зоны карты — ключ
+ * записи). Таблица уходит и рейкастеру, и адаптеру — одна и та же, заморожена.
+ */
+const ZONE_FLOOR: Readonly<Record<ZoneId, Readonly<{ floor: Rgb; ceiling: Rgb }>>> = Object.freeze({
+  A: Object.freeze({ floor: P.G2, ceiling: P.G1 }),
+  B: Object.freeze({ floor: P.EARTH1, ceiling: P.G1 }),
+  C: Object.freeze({ floor: P.PELENA1, ceiling: P.G0 }),
+});
+
+const ZONE_PLANE_STYLES: readonly ZonePlaneStyle[] = Object.freeze(
+  (Object.keys(ZONE_FLOOR) as ZoneId[]).map((zone) => {
+    const pair = ZONE_FLOOR[zone];
+    return Object.freeze({ zone, floor: pair.floor, ceiling: pair.ceiling });
+  }),
+);
 
 /**
  * Заглушка-ошибка (DESIGN.md §2.8, ADR-0004 п. 11): шахматка `pelena4` / `g8`,
@@ -515,7 +551,7 @@ export class CanvasRenderer implements Renderer {
   private readonly image: ImageData;
   private readonly frame: FrameBuffer;
   private readonly camera = new Camera();
-  private readonly world = new SnapshotWorld(createSpriteTable());
+  private readonly world = new SnapshotWorld(createSpriteTable(), ZONE_PLANE_STYLES);
   private readonly raycaster: Raycaster;
   /**
    * Деградация (DESIGN.md §5.3): полоса Пелены от краёв кадра — после оверлея.
@@ -579,6 +615,8 @@ export class CanvasRenderer implements Renderer {
       // середина вида; полосу статусбара под видом заливает оверлей.
       viewport: VIEW_3D,
       style: ZONE_RUBEZH_STYLE,
+      // Зоны заражения: пары по клетке (ADR-0004 п. 22) — та же таблица, что у адаптера.
+      zoneStyles: ZONE_PLANE_STYLES,
       missingTexture: createMissingTexture(),
       textures: createWallTextures(),
       spriteTextures: createSpriteTextures(),
