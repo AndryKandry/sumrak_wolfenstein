@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "npm run test:engine && npm run test:sim && npm run test:ai && npm run test:abilities && npm run test:integration && npm run test:wiring && npm run test:fx && npm run test:balance",
+    "lint:sim": "eslint src/sim",
+    "test": "npm run lint:sim && npm run test:engine && npm run test:sim && npm run test:ai && npm run test:abilities && npm run test:integration && npm run test:wiring && npm run test:fx && npm run test:balance",
     "test:engine": "node tests/render/engine-smoke.mjs",
     "test:sim": "node tests/sim/determinism-smoke.mjs",
     "test:ai": "node tests/sim/ai-smoke.mjs",
@@ -19,6 +20,10 @@
     "test:fx": "node tests/render/fx/fx.mjs && node tests/render/fx/ball.mjs && node tests/render/fx/hit-flash.mjs"
   },
   "devDependencies": {
+    "@babel/core": "^8.1.4",
+    "@babel/eslint-parser": "^8.1.2",
+    "@babel/plugin-transform-typescript": "^8.1.4",
+    "eslint": "^10.16.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
   }
