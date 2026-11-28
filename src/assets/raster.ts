@@ -1,7 +1,7 @@
 /**
- * Растровые примитивы генераторов src/assets: детерминированный шум, зерно по
- * Байеру, seeded-генератор, легенда знаков шаблонов и разбор шаблонов
- * (ASCII-арт → маска).
+ * Растровые примитивы генераторов src/assets: детерминированный шум (белый и
+ * гладкий), зерно по Байеру, seeded-генератор, легенда знаков шаблонов и разбор
+ * шаблонов (ASCII-арт → маска).
  *
  * Правила (ADR-0003, DESIGN.md §2.4):
  *  - детерминированность: шум — чистая функция координат, без Math.random и
@@ -64,6 +64,41 @@ export function noise(x: number, y: number, salt: number): number {
   h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
   h ^= h >>> 15;
   return (h >>> 0) / 4294967296;
+}
+
+/**
+ * Гладкое поле: те же (x, y, salt) — то же число [0, 1), но соседние точки
+ * близки — в отличие от белого шума noise. Решётка узлов с шагом `cells`
+ * текселей, между узлами — интерполяция с плавным шагом; `period` — период поля
+ * в текселях (узлов на сторону period / cells, целое).
+ *
+ * Период задают равным стороне текстуры: поле периодично, и на стыке соседних
+ * клеток стены (каждая клетка — та же текстура) шва нет. Так получаются пятна
+ * и потёки больше одного узора шума — сырость и сколы штукатурки, масса
+ * обрастания (textures.ts, pelena.ts). Аргументы — не обязательно целые: поле
+ * берут и в сдвинутой точке (доменная деформация).
+ */
+export function smoothNoise(x: number, y: number, salt: number, cells: number, period: number): number {
+  const nodes = period / cells;
+  if (!Number.isInteger(nodes) || nodes < 1) {
+    throw new Error(`smoothNoise: период ${period} не кратен шагу решётки ${cells}`);
+  }
+  const fx = (x + 0.5) / cells;
+  const fy = (y + 0.5) / cells;
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+  const wrap = (index: number): number => ((index % nodes) + nodes) % nodes;
+  const left = wrap(x0);
+  const right = wrap(x0 + 1);
+  const top = wrap(y0);
+  const bottom = wrap(y0 + 1);
+  const upper = noise(left, top, salt) + (noise(right, top, salt) - noise(left, top, salt)) * sx;
+  const lower = noise(left, bottom, salt) + (noise(right, bottom, salt) - noise(left, bottom, salt)) * sx;
+  return upper + (lower - upper) * sy;
 }
 
 /**

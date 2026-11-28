@@ -1,31 +1,62 @@
 /**
- * Текстуры стен и двери — генераторы по палитре «П-32» (SUMWOLF-18).
+ * Текстуры стен и двери — генераторы по палитре «П-32» (SUMWOLF-18, SUMWOLF-3).
  *
- * Заглушки уровня «читаемая фактура»: ровно то, что нужно рейкастеру, чтобы
- * кадр отвечал дизайн-системе. Полный набор по зонам Рейда, лампы и декор —
- * SUMWOLF-3; движку достаточно интерфейса Texture (ADR-0003).
+ * Набор по зонам Рейда: смена семейства стен должна ощущаться до появления
+ * врага — «порядок → люди → логово» (DESIGN §2.5). Пол и потолок зон — таблица
+ * сборщика, здесь — стены:
+ *  - A «Рубеж» — порядок МИСП: бетонная кладка, стальные панели, дверь;
+ *  - B «Рейдеры» — казармы (шлакоблок под штукатуркой, бытовой декор) и
+ *    техническая зона (сталь, ржавчина, полоса «внимание»); складу хватает
+ *    панелей WALL_METAL;
+ *  - C «Логово» — обрастание Пелены на той же кладке: масса (GROWTH) и следы
+ *    разряда (SPARK).
+ * Лампы и прочий декор — после среза; движку достаточно интерфейса Texture
+ * (ADR-0003).
  *
  * Правила цвета (docs/design/DESIGN.md):
  *  - только токены palette.ts (P) и РАЗРЕШЁННЫЕ преобразования §2.4 — здесь
  *    только дизеринг двух соседних токенов по Байеру; никакого смешения
- *    «в третий цвет»;
+ *    «в третий цвет». Дизер разных семейств — только на границе двух
+ *    материалов (край обрастания, сносенная краска), одним-двумя текселями;
  *  - свет тёплый сверху (§2.7): светлые грани — верхние и левые, тени —
  *    нижние и правые;
  *  - зоны (§2.5): бетон и сталь — словарь зоны A «Рубеж», поэтому в них нет
  *    ни ржавчины, ни багрового; единственное цветное — янтарь разметки и знак
- *    МИСП на двери. Багровое появляется только со следом разряда Пелены
- *    (WALL_PELENA_SPARK, WALL_PELENA_SPARK2): это материал зоны C «Логово» —
- *    «багровое на стене = игрок глубоко». Токены — pelena1–pelena3 и не выше:
- *    `pelena4` на стенах запрещён (§2.5, §6 — он есть только у заглушки-ошибки),
+ *    МИСП на двери. Ржавчина и земля появляются в зоне B. Багровое — материал
+ *    зоны C «Логово»: след разряда (WALL_PELENA_SPARK, WALL_PELENA_SPARK2) и
+ *    сплошное обрастание (WALL_PELENA_GROWTH, WALL_PELENA_GROWTH2) — «багровое
+ *    на стене = игрок глубоко». Токены — pelena1–pelena3 и не выше: `pelena4`
+ *    на стенах запрещён (§2.5, §6 — он есть только у заглушки-ошибки),
  *    светящихся текселов нет (§2.7: разряд застывший, не лампа и не маяк);
+ *  - подписи врагов (§2.6) стены их зоны не отбирают: в казармах нет earth3
+ *    (светлое тряпьё рейдера), на стенах нет оливы и signal (форма и знак
+ *    солдата), в логове нет кости g7 — Кукловода держит она. Подпись
+ *    считается против стен зоны, где стоит враг;
  *  - затемнение по дистанции кадр НЕ запекает: его накладывает движок (§2.7).
+ * Эти правила стен держит проверка при сборке таблицы (checkWall): словарь
+ * зоны, подписи врагов, свет и прозрачность — ошибка падает при сборке.
  * Генерация детерминирована: шум — чистая функция координат (raster.ts),
  * рисунок разряда — чистая функция seed (pelena.ts).
  */
+import { TRANSPARENT_PIXEL, pixelToRgb } from '../render/engine/pixel';
 import { createTexture, TEX_SIZE, type Texture, type TexturePainter } from '../render/engine/texture';
 import { P } from '../render/palette';
-import { coreField, discharge, growthField } from './pelena';
-import { grain, noise, speck } from './raster';
+import { coreField, discharge, growthField, overgrowthField } from './pelena';
+import { grain, noise, smoothNoise, speck } from './raster';
+import { createFontM8 } from './font';
+import {
+  DOOR_TEXTURE,
+  WALL_BARRACKS,
+  WALL_BARRACKS_ROOM,
+  WALL_METAL,
+  WALL_PELENA_GROWTH,
+  WALL_PELENA_GROWTH2,
+  WALL_PELENA_SPARK,
+  WALL_PELENA_SPARK2,
+  WALL_STONE,
+  WALL_TECH,
+} from './texture-ids';
+import * as WALL_IDS from './texture-ids';
 
 /*
  * Спрайты (враги, предметы) живут в sprites.ts — там же их словарь по
@@ -35,16 +66,22 @@ import { grain, noise, speck } from './raster';
 export { createSpriteTextures, SPRITE_ENEMY, SPRITE_ITEM, SPRITE_MARKER } from './sprites';
 
 /**
- * id текстур стен и двери (значение ячейки карты = id). Словарь зоны A «Рубеж»
- * (1–3) и материал зоны C «Логово» (4–5). Числа — те же, что в texture-ids.ts.
+ * Id стен и двери — словарь один, листовой модуль texture-ids.ts (его же читают
+ * данные карты). Отсюда константы берут движок и смоуки; переэкспорт держит
+ * их одним числом на оба модуля.
  */
-export const WALL_STONE = 1;
-export const WALL_METAL = 2;
-export const DOOR_TEXTURE = 3;
-/** Бетон кладки МИСП со следом разряда Пелены: обрастание и застывшая молния. */
-export const WALL_PELENA_SPARK = 4;
-/** Второй след разряда — иной рисунок молнии; чередуется с первым против повторов. */
-export const WALL_PELENA_SPARK2 = 5;
+export {
+  DOOR_TEXTURE,
+  WALL_BARRACKS,
+  WALL_BARRACKS_ROOM,
+  WALL_METAL,
+  WALL_PELENA_GROWTH,
+  WALL_PELENA_GROWTH2,
+  WALL_PELENA_SPARK,
+  WALL_PELENA_SPARK2,
+  WALL_STONE,
+  WALL_TECH,
+} from './texture-ids';
 
 /**
  * Seed рисунков разряда (pelena.ts): по одному на текстуру, подобраны по дампу
@@ -126,9 +163,25 @@ const paintMetal: TexturePainter = (x, y) => {
   return color;
 };
 
-/** Лента-разметка «внимание» (приём DESIGN §4.4): диагональ amber / g0 шагом 12 px. */
-function hazard(x: number, y: number): number {
-  return (((x + y) / 6) | 0) & 1 ? P.AMBER : P.G0;
+/**
+ * Полоса пояса двери, px: шаг ленты 12. Дверь — одна клетка шириной, стыков
+ * с соседней лентой у неё нет, поэтому шаг — как в приёме §4.4.
+ */
+const DOOR_HAZARD_BAND = 6;
+/**
+ * Полоса ленты на стене техзоны, px. Период ленты — две полосы, и он обязан
+ * делить сторону клетки (64): стена идёт клетками встык, каждая — вся текстура,
+ * и при шаге 12 (период 12 не делит 64) диагональ рвётся на каждой границе
+ * клеток. Шаг 8 — период 16: лента соседних клеток одна, без шва.
+ */
+const TECH_HAZARD_BAND = 8;
+
+/**
+ * Лента-разметка «внимание» (приём DESIGN §4.4): диагональ amber / g0, полоса
+ * шириной `band` px.
+ */
+function hazard(x: number, y: number, band: number): number {
+  return (((x + y) / band) | 0) & 1 ? P.AMBER : P.G0;
 }
 
 /**
@@ -137,7 +190,7 @@ function hazard(x: number, y: number): number {
  */
 const paintDoor: TexturePainter = (x, y) => {
   if (x < 3 || x > 60 || y < 3 || y > 60) return P.G1; // рама
-  if (y >= 28 && y < 36) return hazard(x, y); // полоса «внимание»
+  if (y >= 28 && y < 36) return hazard(x, y, DOOR_HAZARD_BAND); // полоса «внимание»
   // Знак МИСП: полоса misp1 с линией misp2 — разорванной, как трафарет.
   if (y >= 9 && y <= 11 && x >= 12 && x <= 51) {
     return y !== 10 ? P.MISP1 : ((x >> 3) & 1) ? P.MISP2 : P.MISP1;
@@ -257,18 +310,555 @@ function paintPelenaSpark(seed: number): Texture {
   });
 }
 
+// ────────────────────────── Зона B «Рейдеры»: казармы ──────────────────────────
+
 /**
- * Текстуры стен и двери по id (индекс = id). Слот 0 не используется:
- * ячейка со значением 0 — пусто.
+ * Голый шлакоблок: тёмно-серый с порами и светлыми зёрнами заполнителя. Виден
+ * там, где штукатурка сбита.
+ */
+function cinder(x: number, y: number, tone: number): number {
+  let color = grain(P.G3, P.G4, x, y, 521, 0.3 + tone * 0.3, 0.5);
+  if (speck(x, y, 523, 0.07)) color = P.G2; // пора
+  if (speck(x, y, 541, 0.03)) color = P.G5; // светлое зерно
+  return color;
+}
+
+/** Тень по краю скола, тексели: край уходит в глубину, к блоку. */
+const PEEL_RING = 1.3;
+/** Деформация края скола, тексели. */
+const PEEL_WARP = 7;
+
+/**
+ * Сколы штукатурки — центры и радиусы, тексели. Три на стену, не по швам и не
+ * в один ряд: соседние клетки показывают ту же текстуру, и сколы, собранные в
+ * линию, читались бы фризом.
+ */
+const PEELS: readonly (readonly [number, number, number])[] = [
+  [18, 30, 7.5],
+  [50, 53, 5],
+  [45, 9, 3.5],
+];
+
+/** Ржавые потёки из-под потолка: [столбец, длина], тексели — сырой верх стены. */
+const RUST_DRIPS: readonly (readonly [number, number])[] = [
+  [30, 19],
+  [57, 13],
+];
+
+/** Ржавый потёк по штукатурке: колонна в два текселя, конец дизерится в стену. */
+function rustDrip(x: number, y: number, base: number): number {
+  for (const [column, length] of RUST_DRIPS) {
+    if (y >= length) continue;
+    const offset = x - (column + Math.round((noise(column, y >> 2, 547) - 0.5) * 3));
+    if (offset < 0 || offset > 1) continue;
+    const rust = grain(P.RUST1, P.RUST2, x, y, 557, 0.25);
+    return grain(base, rust, x, y, 563, (length - y) / 4); // граница двух материалов
+  }
+  return base;
+}
+
+/**
+ * Штукатурка казарм (SUMWOLF-3): шлакоблок 16×8 в перевязке под тонким земляным
+ * слоем — дешевле и мельче кладки МИСП, «люди, а не порядок». Блок меньше
+ * блока МИСП вдвое, поэтому с дистанции стена читается более частой сеткой.
+ *
+ * Земля — в двух ступенях: earth2 — штукатурка (свет сверху-слева), earth1 —
+ * швы, сырость и грязь у пола. earth3 здесь НЕТ, и это правило, а не вкус:
+ * светлое тряпьё рейдера — earth3, с кожей это его подпись (§2.6), не меньше
+ * трети силуэта. На стене с earth3 она бы пропала — врага держит разница с
+ * землёй стены по светлоте. Олива и signal — форма и знак солдата — сюда не
+ * входят так же.
+ */
+function barracks(x: number, y: number): number {
+  const course = y >> 3; // ряд кладки
+  const shifted = x + (course & 1) * 8; // перевязка швов
+  const lx = shifted & 15;
+  const ly = y & 7;
+  const tone = noise((shifted >> 4) & 3, course, 443); // тон блока — сквозь штукатурку
+  let color = grain(P.EARTH1, P.EARTH2, x, y, 449, 0.8 + tone * 0.18, 0.3);
+  if (lx === 0 || ly === 0) color = P.EARTH2; // свет сверху-слева
+  // Сырость: тёмные потёки сверху, к полу слабеют.
+  const damp = smoothNoise(x, 0, 467, 8, TEX_SIZE);
+  if (damp > 0.62) color = grain(P.EARTH1, color, x, y, 479, ((damp - 0.62) / 0.38) * (1 - y / TEX_SIZE) * 1.1);
+  color = rustDrip(x, y, color);
+  // Сбита штукатурка: голый блок, край скола уходит в тень.
+  const wx = x + (smoothNoise(x, y, 487, 8, TEX_SIZE) - 0.5) * PEEL_WARP;
+  const wy = y + (smoothNoise(x, y, 491, 8, TEX_SIZE) - 0.5) * PEEL_WARP;
+  for (const [cx, cy, radius] of PEELS) {
+    const dx = Math.abs(wx - cx);
+    // Стык клеток: скол у края текстуры не рвётся — расстояние через край.
+    const distance = Math.hypot(Math.min(dx, TEX_SIZE - dx), wy - cy);
+    if (distance < radius) color = distance < radius - PEEL_RING ? cinder(x, y, tone) : P.G2;
+  }
+  if (smoothNoise(x, y, 499, 8, TEX_SIZE) > 0.86) color = P.G3; // мелкие сколы
+  if (y > 52) color = grain(P.EARTH1, color, x, y, 503, ((y - 52) / 12) * 0.7); // грязь у пола
+  if (ly === 7 || lx === 15) color = P.EARTH1; // шов глубже штукатурки
+  if (speck(x, y, 509, 0.012)) color = P.EARTH1;
+  return color;
+}
+
+const paintBarracks: TexturePainter = barracks;
+
+/** Прямоугольник в текселях стены: декор казарм задан такими, а не полем. */
+interface WallRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+const inRect = (rect: WallRect, x: number, y: number): boolean =>
+  x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+
+/** Номерная табличка: эмалированная, четыре винта, тёмные цифры. */
+const PLATE: WallRect = Object.freeze({ x: 5, y: 14, width: 22, height: 12 });
+/** Номер на табличке — «07»: цифра Узла МИСП 7-Б, где идёт Рейд. */
+const PLATE_NUMBER = '07';
+/** Отступ цифр от левого верхнего угла таблички, тексели. */
+const PLATE_TEXT_AT: readonly [number, number] = [5, 3];
+/** Столбец ржавого потёка из-под таблички: отступ от её левого края. */
+const PLATE_DRIP_AT = 3;
+
+/** Полка: стальная доска на двух кронштейнах; ряд под доской — её тень на стене. */
+const SHELF: WallRect = Object.freeze({ x: 33, y: 39, width: 29, height: 3 });
+const SHELF_BRACKET_HEIGHT = 5;
+/** Груз на полке — стоит на доске: нижний ряд каждой вещи — ряд над доской. */
+const CRATE: WallRect = Object.freeze({ x: 34, y: 27, width: 10, height: 12 });
+/** Стыки досок ящика — через столько рядов от его верха. */
+const CRATE_PLANK = 4;
+const CAN: WallRect = Object.freeze({ x: 46, y: 31, width: 5, height: 8 });
+const RUSTY_CAN: WallRect = Object.freeze({ x: 52, y: 29, width: 5, height: 10 });
+/** Бутыль: 3×10 текселей — около 9×31 см при клетке 2 м. */
+const BOTTLE: WallRect = Object.freeze({ x: 59, y: 29, width: 3, height: 10 });
+/** Ряды горлышка бутыли от её верха; следующий ряд — плечики. */
+const BOTTLE_NECK = 3;
+
+/**
+ * Трафарет «М-8»: маска строки знаков (клетка 6×7, шаг 6). Цифры таблички
+ * набираются шрифтом кадра (§3.1): нарисованные от руки цифры на стене разошлись
+ * бы с ним. Знак вне набора — ошибка данных, падает при сборке текстуры.
+ */
+function stencil(text: string): { width: number; height: number; at: (x: number, y: number) => boolean } {
+  const atlas = createFontM8();
+  const width = text.length * atlas.advance;
+  const height = atlas.glyphH;
+  const ink = new Uint8Array(width * height);
+  [...text].forEach((sign, index) => {
+    const glyph = atlas.glyphs.get(sign);
+    if (glyph === undefined) throw new Error(`Трафарет стены: знак «${sign}» вне набора «М-8»`);
+    for (let row = 0; row < glyph.height; row++) {
+      const bits = glyph.rows[row]!;
+      for (let column = 0; column < glyph.width; column++) {
+        if (((bits >> column) & 1) !== 0) ink[row * width + index * atlas.advance + column] = 1;
+      }
+    }
+  });
+  return { width, height, at: (x, y) => x >= 0 && y >= 0 && x < width && y < height && ink[y * width + x] === 1 };
+}
+
+/**
+ * Трафарет номера — один на модуль, считается при загрузке. Внутри сборки
+ * таблицы ему делать нечего: таблица собирается на каждом рендере, а исполняемый
+ * там трафарет ронял оптимизированный код движка — drawGlyph уходил в цикл
+ * деоптимизаций, и текст HUD начинал аллоцировать (wiring-smoke, A4–A8).
+ * Данные трафарета статичны: атлас «М-8» — чистые шаблоны, seed нет.
+ */
+const ROOM_NUMBER = stencil(PLATE_NUMBER);
+
+/**
+ * Стена казармы с номерной табличкой и полкой (SUMWOLF-3) — бытовой декор:
+ * здесь живут люди. Табличка слева сверху, на уровне глаз; полка справа снизу,
+ * с ящиком, двумя банками и бутылью. Всё поверх штукатурки (barracks);
+ * свет и тени общие: сверху и слева свет, снизу и справа тень. Стена непрозрачна
+ * — там, где декора нет, художник возвращает штукатурку, а не прозрачный тексель.
+ */
+function barracksRoomPainter(): TexturePainter {
+  const number = ROOM_NUMBER;
+  const plateBottom = PLATE.y + PLATE.height; // ряд под табличкой
+  const shelfBottom = SHELF.y + SHELF.height; // ряд под доской
+  return (x, y) => {
+    const wall = barracks(x, y);
+    if (inRect(PLATE, x, y)) {
+      const px = x - PLATE.x;
+      const py = y - PLATE.y;
+      if (py === 0 || px === 0) return P.G6; // светлая грань эмали
+      if (py === PLATE.height - 1 || px === PLATE.width - 1) return P.G3; // тёмная грань
+      const screwX = px === 2 || px === PLATE.width - 3;
+      const screwY = py === 2 || py === PLATE.height - 3;
+      if (screwX && screwY) return P.G2;
+      if (number.at(px - PLATE_TEXT_AT[0], py - PLATE_TEXT_AT[1])) return P.G1;
+      return grain(P.G5, P.G6, x, y, 601, 0.12);
+    }
+    if (y === plateBottom && x > PLATE.x && x < PLATE.x + PLATE.width) return P.EARTH1; // тень на стене
+    const below = y - plateBottom;
+    if (below > 1 && below <= 5 && x === PLATE.x + PLATE_DRIP_AT) {
+      // Ржавый потёк из-под нижнего края; конец дизерится в штукатурку.
+      return grain(wall, grain(P.RUST1, P.RUST2, x, y, 607, 0.3), x, y, 611, 1 - (below - 2) / 3);
+    }
+    if (inRect(SHELF, x, y)) {
+      const row = y - SHELF.y;
+      return row === 0 ? P.G5 : row === 1 ? P.G3 : P.G1; // доска: свет сверху, тень снизу
+    }
+    const sx = x - SHELF.x;
+    if (y === shelfBottom && sx >= 0 && sx < SHELF.width) return P.EARTH1; // тень доски
+    const under = y - shelfBottom;
+    if (under >= 1 && under <= SHELF_BRACKET_HEIGHT) {
+      if (sx === 2 || sx === SHELF.width - 4) return P.G4; // кронштейн: светлая стойка
+      if (sx === 3 || sx === SHELF.width - 3) return P.G2; // и её тень
+    }
+    if (y < SHELF.y) {
+      if (inRect(CRATE, x, y)) {
+        // Ящик — тёмное дерево: земляной штукатурки в нём нет, силуэт на ней
+        // держит светлота (earth1 против earth2), а не зерно стены.
+        if (y === CRATE.y || x === CRATE.x) return P.EARTH2; // светлые грани: свет сверху-слева
+        if (x === CRATE.x + 3 || x === CRATE.x + 7) return P.RUST2; // стальные обручи
+        if (x === CRATE.x + 4 || x === CRATE.x + 8) return P.RUST1; // тень обруча справа
+        if ((y - CRATE.y) % CRATE_PLANK === CRATE_PLANK - 1) return P.RUST1; // стык досок
+        return P.EARTH1;
+      }
+      if (inRect(CAN, x, y)) return can(x, y, CAN, 3, P.RUST2);
+      if (inRect(RUSTY_CAN, x, y)) return can(x, y, RUSTY_CAN, 4, P.RUST3);
+      if (inRect(BOTTLE, x, y)) {
+        const bx = x - BOTTLE.x;
+        const by = y - BOTTLE.y;
+        if (by < BOTTLE_NECK) return bx === 1 ? P.G4 : wall; // горлышко
+        if (by === BOTTLE_NECK) return P.G5; // плечики
+        if (bx === 0) return P.G5; // блик
+        if (bx === 2) return P.G1;
+        return P.G2;
+      }
+    }
+    return wall;
+  };
+}
+
+/** Банка на полке: корпус, светлая крышка, этикетка в `labelAt` рядов от крышки. */
+function can(x: number, y: number, rect: WallRect, labelAt: number, label: number): number {
+  const row = y - rect.y;
+  if (row === 0) return P.G5;
+  if (row === rect.height - 1) return P.G2;
+  if (row === labelAt || row === labelAt + 1) return label;
+  return rect === CAN ? P.G4 : grain(P.RUST1, P.RUST2, x, y, 617, 0.5);
+}
+
+// ─────────────────────── Зона B «Рейдеры»: техническая зона ───────────────────────
+
+/** Труба у потолка: ряды 1..6; ряд 7 — её тень на стене. */
+const TECH_PIPE_BOTTOM = 7;
+/** Стык пластин: тень на этом ряду, светлая грань нижней пластины — на следующем. */
+const TECH_PLATE_SEAM = 28;
+/** Верх пластин (ряд после тени трубы): ряд 8..27 и 29..48 — верхняя и нижняя пластины. */
+const TECH_PLATE_TOP = 8;
+const TECH_PLATE_BOTTOM = 49;
+/** Полоса «внимание»: ряды 51..56. Стоит у цоколя — ниже пояса двери, с ним не спорит. */
+const TECH_HAZARD_TOP = 50;
+const TECH_HAZARD_BOTTOM = 57;
+/**
+ * Износ ленты — порог поля: выше краска снесена до металла с ржавчиной (около
+ * 40 % её площади). Целая лента на каждой стене была бы сплошной янтарной
+ * нитью вдоль всего коридора — ярче врага (§1.1: янтарь — «смотри сюда»).
+ */
+const TECH_HAZARD_WEAR = 0.55;
+/** Ширина дизера между краской и снесенным местом. */
+const TECH_HAZARD_WEAR_EDGE = 0.04;
+/** Болты 2×2: колонки 2–3 в каждой половине пластины (32 текселя), ряды 3–4 и 15–16 от её верха. */
+const TECH_BOLT_COLUMN = 2;
+const TECH_BOLT_ROWS: readonly number[] = [3, 15];
+/** Длина ржавого потёка из-под болта, рядов. */
+const TECH_RUST_LENGTH = 8;
+
+/**
+ * Болт с ржавым кольцом и потёком. `column` — от левого края половины пластины,
+ * `row` — от её верха; null — тексель не болта. Болт: блик слева-сверху, тень
+ * справа-снизу (как заклёпки WALL_METAL); вокруг кольцо ржавчины; из-под левой
+ * колонки вниз идёт потёк — сплошной вверху, внизу рвётся.
+ */
+function techBolt(x: number, y: number, column: number, row: number): number | null {
+  const c = column - TECH_BOLT_COLUMN;
+  for (const top of TECH_BOLT_ROWS) {
+    const r = row - top;
+    if (c >= 0 && c <= 1 && r >= 0 && r <= 1) return c === 1 || r === 1 ? P.G1 : P.G6;
+    if (c >= -1 && c <= 2 && r >= -1 && r <= 2) return speck(x, y, 691, 0.3) ? P.RUST2 : P.RUST1;
+    if (c !== 0 || r < 3 || r >= 3 + TECH_RUST_LENGTH) continue;
+    const fade = 1 - (r - 3) / TECH_RUST_LENGTH;
+    if (r <= 5 || noise(x, r, 701) < 0.35 + fade * 0.6) {
+      return speck(x, y, 709, 0.25) ? P.RUST2 : P.RUST1;
+    }
+  }
+  return null;
+}
+
+/** Цоколь: тёмная сталь с ржавчиной — ею же забирает снесенная краска ленты. */
+function plinth(x: number, y: number): number {
+  let color: number = grain(P.G1, P.G2, x, y, 647, 0.5);
+  if (speck(x, y, 653, 0.1)) color = P.RUST1;
+  if (speck(x, y, 659, 0.05)) color = P.RUST2;
+  return color;
+}
+
+/**
+ * Стена технической зоны (SUMWOLF-3): стальные пластины с болтами, труба у
+ * потолка, ржавые потёки и полоса «внимание» у цоколя — та же лента, что на
+ * двери. Пластины грязнее панелей WALL_METAL (словарь зоны A — без ржавчины).
+ * Лента стоит низко, а не по пояс, как у двери, и сношена до металла: дверь
+ * обязана оставаться узнаваемой, а целая нить янтаря по каждой стене была бы
+ * лентой «смотри сюда» (§1.1) вокруг всей зоны — заметнее врага.
+ */
+const paintTech: TexturePainter = (x, y) => {
+  // Труба у потолка: блик сверху, тень под ней, хомуты каждые 16 текселей.
+  if (y <= TECH_PIPE_BOTTOM) {
+    if (y === 0 || y === TECH_PIPE_BOTTOM) return P.G1;
+    if ((x & 15) >= 13) return y === 1 ? P.G6 : grain(P.G3, P.G4, x, y, 631, 0.5);
+    if (y === 1) return P.G5;
+    if (y <= 4) return grain(P.G2, P.G3, x, y, 637, 0.55, 0.3);
+    return P.G1;
+  }
+  // Полоса «внимание» в рамке: светлые грани сверху и снизу, сама — тень в стыке.
+  if (y >= TECH_HAZARD_TOP) {
+    if (y === TECH_HAZARD_TOP || y === TECH_HAZARD_BOTTOM + 1) return P.G4;
+    if (y === TECH_HAZARD_BOTTOM) return P.G1;
+    if (y < TECH_HAZARD_BOTTOM) {
+      if (hazard(x, y, TECH_HAZARD_BAND) === P.G0) return P.G0;
+      const worn = smoothNoise(x, y, 641, 8, TEX_SIZE);
+      if (worn > TECH_HAZARD_WEAR) return plinth(x, y); // краски нет
+      // Край износа — граница двух материалов.
+      return worn > TECH_HAZARD_WEAR - TECH_HAZARD_WEAR_EDGE ? grain(P.AMBER, plinth(x, y), x, y, 643, 0.5) : P.AMBER;
+    }
+    // Цоколь: грязь от пола поверх тёмной стали.
+    const color = plinth(x, y);
+    return y > 60 && speck(x, y, 661, 0.12) ? P.EARTH1 : color;
+  }
+  if (y === TECH_PLATE_TOP) return P.G3;
+  if (y === TECH_PLATE_SEAM) return P.G1;
+  if (y === TECH_PLATE_SEAM + 1) return P.G4;
+  if (y === TECH_PLATE_BOTTOM) return P.G1;
+  const bolt = techBolt(x, y, x & 31, y < TECH_PLATE_SEAM ? y - TECH_PLATE_TOP : y - TECH_PLATE_SEAM - 1);
+  if (bolt !== null) return bolt;
+  let color = grain(P.G3, P.G4, x, y, 673, 0.2 + (noise(0, y, 677) - 0.5) * 0.3, 0.35);
+  if (speck(x, y, 683, 0.01)) color = P.G4; // царапины
+  // Грязь от пола: брызги, выше — реже.
+  if (y > 40 && speck(x, y, 719, ((y - 40) / (TECH_PLATE_BOTTOM - 40)) * 0.1)) color = P.EARTH1;
+  return color;
+};
+
+// ───────────────────────── Зона C «Логово»: обрастание ─────────────────────────
+
+/**
+ * Seed рисунков сплошного обрастания (pelena.ts): по одному на текстуру,
+ * подобраны по развёртке 600 сидов (tmp/visuals/zones/seed-scan.mjs). В обоих
+ * масса занимает около 57 % стены и снизу её больше, чем сверху: 7044 — языки,
+ * поднимающиеся с пола (34 / 42 / 68 / 83 % по четвертям сверху вниз), 7454 —
+ * пятна по всей стене (48 / 58 / 59 / 68 %). Рисунки разные, чтобы чередование
+ * на соседних клетках не читалось узором обоев.
+ */
+const PELENA_GROWTH_SEED = 7044;
+const PELENA_GROWTH2_SEED = 7454;
+
+/** Порог массы: выше — Пелена затянула кладку. */
+const OVERGROWTH_MASS_EDGE = 0.5;
+/** Откуда кладка темнеет (копоть и сырость под обрастанием). */
+const OVERGROWTH_SOOT = 0.28;
+/** Край жилы и её ядро: пороги гребня поля. */
+const OVERGROWTH_VEIN_EDGE = 0.86;
+const OVERGROWTH_VEIN_CORE = 0.982;
+/** Светлое пятно массы: рябь выше порога — pelena2, ниже порога на эту ширину — дизер. */
+const OVERGROWTH_MOTTLE_LIGHT = 0.58;
+const OVERGROWTH_MOTTLE_EDGE = 0.08;
+/** Доля светлого зерна в тёмной массе и в светлом пятне: масса остаётся чёрно-багровой. */
+const OVERGROWTH_GRAIN = 0.08;
+const OVERGROWTH_LIGHT_GRAIN = 0.72;
+
+/**
+ * Сплошное обрастание на бетоне кладки (SUMWOLF-3) — стена логова. База — та
+ * же кладка, что WALL_STONE (concrete): ряды совпадают с соседними клетками.
+ *
+ * Слои, снизу вверх:
+ *  - кладка вне массы, темнее на ступень к обрастанию — копоть и сырость;
+ *  - край: один тексель дизера кладки в pelena1 — силуэт массы резкий, а не
+ *    пятно шума (читаемость силуэта прежде детализации);
+ *  - масса pelena1 с зерном pelena2 и светлыми пятнами pelena2 (рябь поля);
+ *    верхний край массы ловит свет — pelena2;
+ *  - жилы pelena2 с ядром pelena3 — разветвления внутри массы.
+ *
+ * Канала разряда нет: след разряда — другой материал (WALL_PELENA_SPARK).
+ * `pelena4` на стене запрещён (§2.5); кости g6/g7 здесь нет — наросты Кукловода
+ * остаются его подписью (§2.6). Светящихся текселов нет: стена темнеет по
+ * дистанции со всем кадром.
+ */
+function paintPelenaGrowth(seed: number): Texture {
+  const { mass, vein, mottle } = overgrowthField(seed);
+  const mottleEdge = OVERGROWTH_MOTTLE_LIGHT - OVERGROWTH_MOTTLE_EDGE;
+  /**
+   * Тексель в массе? Сосед по горизонтали берётся через край: клетка стены —
+   * вся текстура, и на стыке клеток край без шва. По вертикали края нет — стена
+   * одна клетка в высоту: ряд за верхней или нижней кромкой — не масса.
+   */
+  const solid = (x: number, y: number): boolean =>
+    y >= 0 && y < TEX_SIZE && mass[y * TEX_SIZE + (x & (TEX_SIZE - 1))]! > OVERGROWTH_MASS_EDGE;
+  return createTexture(TEX_SIZE, TEX_SIZE, (x, y) => {
+    const index = y * TEX_SIZE + x;
+    const density = mass[index]!;
+    if (density > OVERGROWTH_MASS_EDGE) {
+      const light = mottle[index]!;
+      let color = grain(
+        P.PELENA1,
+        P.PELENA2,
+        x,
+        y,
+        751,
+        light > OVERGROWTH_MOTTLE_LIGHT
+          ? OVERGROWTH_LIGHT_GRAIN
+          : light > mottleEdge
+            ? ((light - mottleEdge) / OVERGROWTH_MOTTLE_EDGE) * OVERGROWTH_LIGHT_GRAIN
+            : OVERGROWTH_GRAIN,
+      );
+      if (!solid(x, y - 1)) color = P.PELENA2; // верхний край ловит свет
+      const ridge = vein[index]!;
+      if (ridge > OVERGROWTH_VEIN_CORE) return P.PELENA3;
+      if (ridge > OVERGROWTH_VEIN_EDGE) {
+        color = grain(color, P.PELENA2, x, y, 757, (ridge - OVERGROWTH_VEIN_EDGE) / (1 - OVERGROWTH_VEIN_EDGE));
+      }
+      return color;
+    }
+    let color = concrete(x, y);
+    if (density > OVERGROWTH_SOOT) {
+      color = grain(color, darkerStep(color), x, y, 733, (density - OVERGROWTH_SOOT) / (OVERGROWTH_MASS_EDGE - OVERGROWTH_SOOT));
+    }
+    if (solid(x - 1, y) || solid(x + 1, y) || solid(x, y - 1) || solid(x, y + 1)) {
+      color = grain(color, P.PELENA1, x, y, 743, 0.5); // граница двух материалов
+    }
+    return color;
+  });
+}
+
+// ───────────────────────────────── проверка таблицы ─────────────────────────────────
+
+/** Зона стены (DESIGN §2.5): какой словарь окружения она обязана держать. */
+type WallZone = 'A' | 'B' | 'C';
+
+/**
+ * Семейства токенов по зонам (таблица §2.5): зона добавляет свои к словарю
+ * предыдущей. Кость `g7` и белый `g8` — не окружение (текст, цифры, наросты
+ * Кукловода): шкала окружения — `g0`–`g6`.
+ */
+const ZONE_FAMILIES: Readonly<Record<WallZone, readonly number[]>> = Object.freeze({
+  A: [P.G0, P.G1, P.G2, P.G3, P.G4, P.G5, P.G6, P.MISP1, P.MISP2, P.AMBER, P.AMBER_HI, P.SIGNAL],
+  B: [P.RUST1, P.RUST2, P.RUST3, P.EARTH1, P.EARTH2, P.EARTH3, P.SKIN1, P.SKIN2, P.SKIN3, P.OLIVE1, P.OLIVE2],
+  C: [P.PELENA1, P.PELENA2, P.PELENA3],
+});
+const ZONE_ORDER: readonly WallZone[] = ['A', 'B', 'C'];
+
+/** Словарь окружения зоны: своё семейство плюс все предыдущие зон. */
+function zoneTokens(zone: WallZone): ReadonlySet<number> {
+  const tokens = new Set<number>();
+  for (const step of ZONE_ORDER) {
+    for (const token of ZONE_FAMILIES[step]) tokens.add(token);
+    if (step === zone) break;
+  }
+  return tokens;
+}
+
+/**
+ * Подписи врагов (§2.6) — то, чем враг отличается от стен своей зоны на той же
+ * светлоте: светлое тряпьё и приклад рейдера `earth3`, кожа `skin1`–`skin3`,
+ * форма солдата `olive1`–`olive2` и его знак `signal`. Их зоны разрешают, стены
+ * — нет: в казармах штукатурка держится на `earth1`–`earth2`. Живой багровый
+ * `pelena4` в словари зон не входит вовсе — на стенах его не бывает никогда.
+ */
+const ENEMY_SIGNATURE: ReadonlySet<number> = new Set([P.EARTH3, P.SKIN1, P.SKIN2, P.SKIN3, P.OLIVE1, P.OLIVE2, P.SIGNAL]);
+
+/** Палитра «П-32» и имена её токенов — для проверки и сообщений (значения уникальны). */
+const PALETTE: ReadonlySet<number> = new Set(Object.values(P));
+const TOKEN_NAMES: ReadonlyMap<number, string> = new Map(Object.entries(P).map(([name, token]) => [token, name]));
+
+/**
+ * Проверка стены — аналог checkGlow спрайтов и checkLight бюстов. Держит то,
+ * что канон запрещает стенам, на уровне данных, а не взгляда:
+ *  - холст — TEX_SIZE × TEX_SIZE, без прозрачных текселов: стена непрозрачна;
+ *  - светящихся текселов нет (§2.7: свет — лампы, глаза, плазма и маяки);
+ *  - каждый тексел — токен словаря своей зоны (§2.5) и не подпись врага (§2.6):
+ *    ни `rust` в зоне A, ни `pelena4` нигде, ни `earth3` на штукатурке казарм.
+ * Ошибка художника или нового материала падает здесь, при сборке таблицы.
+ */
+function checkWall(name: string, zone: WallZone, texture: Texture): Texture {
+  const what = `стена ${name} (зона ${zone})`;
+  if (texture.width !== TEX_SIZE || texture.height !== TEX_SIZE) {
+    throw new Error(`${what}: холст ${texture.width}×${texture.height}, ожидалось ${TEX_SIZE}×${TEX_SIZE}`);
+  }
+  if (texture.fullbright !== undefined) {
+    throw new Error(`${what}: светящийся тексел — на стенах света нет (§2.7)`);
+  }
+  const allowed = zoneTokens(zone);
+  /** Токен вне словаря → почему; один раз на токен, чтобы сообщение читалось. */
+  const offenders = new Map<number, string>();
+  for (let i = 0; i < texture.pixels.length; i++) {
+    const pixel = texture.pixels[i]!;
+    if (pixel === TRANSPARENT_PIXEL) {
+      throw new Error(`${what}: прозрачный тексел №${i} — стена непрозрачна`);
+    }
+    const token = pixelToRgb(pixel);
+    if (offenders.has(token)) continue;
+    // Словарь зоны разрешает подпись врага (earth3 — земля зоны B), стена — нет.
+    if (allowed.has(token) && !ENEMY_SIGNATURE.has(token)) continue;
+    offenders.set(
+      token,
+      ENEMY_SIGNATURE.has(token)
+        ? 'подпись врага'
+        : PALETTE.has(token)
+          ? 'не словарь зоны'
+          : 'вне палитры «П-32»',
+    );
+  }
+  if (offenders.size > 0) {
+    const list = [...offenders]
+      .map(([token, why]) => `${TOKEN_NAMES.get(token) ?? `0x${token.toString(16)}`} (${why})`)
+      .join(', ');
+    throw new Error(`${what}: токены вне словаря стены (§2.5, §2.6) — ${list}`);
+  }
+  return texture;
+}
+
+/** Материал стены: словарь зоны — для проверки — и генератор текстуры. */
+interface WallMaterial {
+  readonly zone: WallZone;
+  readonly paint: () => Texture;
+}
+
+/** Материалы по id: каждой записи texture-ids.ts — своя текстура. */
+const WALL_MATERIALS: Readonly<Record<number, WallMaterial>> = Object.freeze({
+  [WALL_STONE]: { zone: 'A', paint: () => createTexture(TEX_SIZE, TEX_SIZE, paintConcrete) },
+  [WALL_METAL]: { zone: 'A', paint: () => createTexture(TEX_SIZE, TEX_SIZE, paintMetal) },
+  [DOOR_TEXTURE]: { zone: 'A', paint: () => createTexture(TEX_SIZE, TEX_SIZE, paintDoor) },
+  [WALL_PELENA_SPARK]: { zone: 'C', paint: () => paintPelenaSpark(PELENA_SPARK_SEED) },
+  [WALL_PELENA_SPARK2]: { zone: 'C', paint: () => paintPelenaSpark(PELENA_SPARK2_SEED) },
+  [WALL_BARRACKS]: { zone: 'B', paint: () => createTexture(TEX_SIZE, TEX_SIZE, paintBarracks) },
+  [WALL_BARRACKS_ROOM]: { zone: 'B', paint: () => createTexture(TEX_SIZE, TEX_SIZE, barracksRoomPainter()) },
+  [WALL_TECH]: { zone: 'B', paint: () => createTexture(TEX_SIZE, TEX_SIZE, paintTech) },
+  [WALL_PELENA_GROWTH]: { zone: 'C', paint: () => paintPelenaGrowth(PELENA_GROWTH_SEED) },
+  [WALL_PELENA_GROWTH2]: { zone: 'C', paint: () => paintPelenaGrowth(PELENA_GROWTH2_SEED) },
+});
+
+/**
+ * Текстуры стен и двери по id (индекс = id): таблица строится ПО СЛОВАРЮ, а не
+ * по порядку перечисления. Каждая запись texture-ids.ts получает материал, и
+ * наоборот: запись без материала или id, занятый дважды, падает здесь, при
+ * сборке, — иначе ячейка карты молча получила бы чужую текстуру. Каждая
+ * текстура проходит checkWall. Слот 0 и прочие свободные id — пустые (ячейка со
+ * значением 0 — пусто).
  */
 export function createWallTextures(): Texture[] {
+  const table: (Texture | undefined)[] = [];
+  for (const [name, id] of Object.entries(WALL_IDS)) {
+    const material = WALL_MATERIALS[id];
+    if (material === undefined) {
+      throw new Error(`Таблица стен: у записи ${name} (id ${String(id)}) нет материала в textures.ts`);
+    }
+    if (table[id] !== undefined) {
+      throw new Error(`Таблица стен: id ${id} занят дважды (${name})`);
+    }
+    table[id] = checkWall(name, material.zone, material.paint());
+  }
   const unused = createTexture(TEX_SIZE, TEX_SIZE, () => null);
-  return [
-    unused,
-    createTexture(TEX_SIZE, TEX_SIZE, paintConcrete),
-    createTexture(TEX_SIZE, TEX_SIZE, paintMetal),
-    createTexture(TEX_SIZE, TEX_SIZE, paintDoor),
-    paintPelenaSpark(PELENA_SPARK_SEED),
-    paintPelenaSpark(PELENA_SPARK2_SEED),
-  ];
+  for (let id = 0; id < table.length; id++) table[id] ??= unused;
+  return table as Texture[];
 }

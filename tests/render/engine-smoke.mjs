@@ -251,17 +251,17 @@ equal('darkenRgb: k = 1 — токен без изменений, k > 1 не о�
     'генерация текстур детерминирована (два прогона побайтно равны)',
     wall.every((t, i) => Buffer.from(t.pixels.buffer).equals(Buffer.from(again[i].pixels.buffer))),
   );
-  // Словарь id пока дублируется: texture-ids.ts (его читает sim) и константы в
-  // textures.ts (их берёт движок). Пока textures.ts не переэкспортирует их
-  // отсюда, расхождение — молчаливая поломка «ячейка карты → текстура», и
-  // ловится только здесь (SUMWOLF-22, ревью волны 2).
+  // Словарь id один (SUMWOLF-3): textures.ts переэкспортирует константы из
+  // texture-ids.ts (его читает sim, их берёт движок). Сверка остаётся: если
+  // словарь снова раздвоится, расхождение — молчаливая поломка «ячейка карты →
+  // текстура», и ловится только здесь (SUMWOLF-22, ревью волны 2).
   equal('словарь id: WALL_STONE — texture-ids.ts и textures.ts совпадают', ids.WALL_STONE, tex.WALL_STONE);
   equal('словарь id: WALL_METAL — texture-ids.ts и textures.ts совпадают', ids.WALL_METAL, tex.WALL_METAL);
   equal('словарь id: DOOR_TEXTURE — texture-ids.ts и textures.ts совпадают', ids.DOOR_TEXTURE, tex.DOOR_TEXTURE);
   equal('словарь id: WALL_PELENA_SPARK — texture-ids.ts и textures.ts совпадают', ids.WALL_PELENA_SPARK, tex.WALL_PELENA_SPARK);
   equal('словарь id: WALL_PELENA_SPARK2 — texture-ids.ts и textures.ts совпадают', ids.WALL_PELENA_SPARK2, tex.WALL_PELENA_SPARK2);
   equal(
-    'словарь id: таблица стен построена по id (длина = макс id + 1, слоты 1..5 заняты)',
+    'словарь id: таблица стен построена по id (длина = макс id + 1, слоты 1..10 заняты)',
     [
       wall.length,
       Boolean(wall[tex.WALL_STONE]),
@@ -269,8 +269,13 @@ equal('darkenRgb: k = 1 — токен без изменений, k > 1 не о�
       Boolean(wall[tex.DOOR_TEXTURE]),
       Boolean(wall[tex.WALL_PELENA_SPARK]),
       Boolean(wall[tex.WALL_PELENA_SPARK2]),
+      Boolean(wall[tex.WALL_BARRACKS]),
+      Boolean(wall[tex.WALL_BARRACKS_ROOM]),
+      Boolean(wall[tex.WALL_TECH]),
+      Boolean(wall[tex.WALL_PELENA_GROWTH]),
+      Boolean(wall[tex.WALL_PELENA_GROWTH2]),
     ].join('/'),
-    '6/true/true/true/true/true',
+    '11/true/true/true/true/true/true/true/true/true/true',
   );
 }
 
