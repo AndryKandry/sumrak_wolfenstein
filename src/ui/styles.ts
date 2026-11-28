@@ -783,12 +783,12 @@ const CSS = `
   gap: 16px;
 }
 .sw-controls-row .sw-keys { width: 176px; flex: none; }
-/* Компактная таблица брифинга (§4.6): 9 строк в 2 колонки (4+5), чтобы панель
-   влезала в кадр 600 px целиком, без скролла (SUMWOLF-99). Колонки заданы
-   явно — авто-плейсмент с одним якорем раскладывает 4+4+1. col 1 — движение/
-   поворот/огонь/действие (строки 1–4), col 2 — ствол/способность/Схема/слоты/
-   Esc (строки 5–9). Пауза использует .sw-controls без модификатора. Самая
-   широкая строка 311 px < трека 328 px — подписи в одну строку. */
+/* Компактная таблица брифинга (§4.6): 10 строк в 2 колонки (5+5), чтобы панель
+   влезала в кадр 600 px целиком, без скролла (SUMWOLF-99, V — SUMWOLF-120).
+   Колонки заданы явно — авто-плейсмент с одним якорем не справится. col 1 —
+   движение/поворот/огонь/действие/Esc (строки 1–5), col 2 — ствол/способность/
+   Схема/слоты/V (строки 6–10). Пауза использует .sw-controls без модификатора.
+   Самая широкая строка 311 px < трека 328 px — подписи в одну строку. */
 .sw-controls--cols {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -797,7 +797,7 @@ const CSS = `
   column-gap: 16px;
   align-content: start;
 }
-.sw-controls--cols .sw-controls-row:nth-child(n + 5) { grid-column: 2; }
+.sw-controls--cols .sw-controls-row:nth-child(n + 6) { grid-column: 2; }
 .sw-controls--cols .sw-controls-row { gap: 8px; }
 .sw-controls--cols .sw-controls-row .sw-keys { width: 112px; }
 /* Плашка-заглушка: полоса g1, маркер ▪ формой, не цветом (§4.8). */
@@ -834,13 +834,18 @@ const CSS = `
   background: color-mix(in srgb, var(--bg) 60%, transparent);
 }
 .sw-pause-panel { width: 440px; }
-.sw-pause-body { padding: 8px 0 16px; }
+/* Нижние 8 (было 16): панель с открытым списком управления (10 строк,
+   SUMWOLF-120) должна умещаться в кадр 600 px целиком, без скролла. */
+.sw-pause-body { padding: 8px 0 8px; }
 .sw-pause-items { display: flex; flex-direction: column; }
 .sw-pause-items .sw-menu-item { padding-left: 24px; }
-/* Список управления в паузе — тот же, что в брифинге (controls.ts). */
+/* Список управления в паузе — тот же, что в брифинге (controls.ts), в одну
+   колонку (панель 440 px, двух колонок не хватает по ширине). Шаг строк 4 px:
+   10 строк с шагом 8 px не влезают в кадр — список уезжает за низ (§4.1). */
 .sw-pause-controls {
   margin-top: 8px;
-  padding: 16px 24px 8px;
+  padding: 8px 24px 8px;
+  gap: 4px;
   border-top: 1px solid var(--line);
   box-shadow: inset 0 1px 0 var(--line-hi);
 }
@@ -1124,6 +1129,7 @@ const CSS = `
   grid-template-columns: 1fr 1fr;
   grid-template-rows: repeat(5, auto);
   grid-auto-flow: column;
+  row-gap: 8px; /* компакт держит свой шаг: 9-я строка здесь не помещалась и раньше */
   column-gap: 8px;
   align-content: start;
   margin-top: 8px;
