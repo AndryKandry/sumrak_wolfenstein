@@ -21,6 +21,17 @@ export type ScreenState =
 export type OutcomeAction = 'retry' | 'menu';
 
 /**
+ * Состояние полноэкранного режима для подписи кнопок экранов (SUMWOLF-120,
+ * ADR-0006 п. 2 дополнения). Подаёт точка сборки: supported =
+ * document.fullscreenEnabled, active — по fullscreenchange. UI сам режим не
+ * вызывает — только сигнал о клике (жест игрока остаётся точке сборки).
+ */
+export interface FullscreenState {
+  readonly supported: boolean;
+  readonly active: boolean;
+}
+
+/**
  * Данные экранов исхода — из снапшота последнего тика Рейда (снимает точка
  * сборки). classId '' — Рейд без класса (фикстуры): строка «Класс» показывает
  * «—» (контракт снапшота: отсутствие значения переносится).

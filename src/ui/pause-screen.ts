@@ -15,6 +15,7 @@
  */
 import { el } from './dom';
 import { controlsList } from './controls';
+import type { FullscreenButton } from './fullscreen-button';
 import type { MuteButton } from './mute-button';
 import { attachHoverSounds, type UiSounds } from './sounds';
 
@@ -34,6 +35,8 @@ export interface PauseDeps {
   sounds: UiSounds;
   /** Кнопка «Звук: вкл/выкл» (SUMWOLF-12); без аудио точки сборки — нет. */
   mute?: MuteButton;
+  /** Кнопка «Во весь экран»/«Свернуть» (SUMWOLF-120/101, ADR-0006 п. 2). */
+  fullscreen?: FullscreenButton;
 }
 
 export function buildPauseScreen(deps: PauseDeps): PauseScreen {
@@ -58,10 +61,12 @@ export function buildPauseScreen(deps: PauseDeps): PauseScreen {
     deps.sounds.click();
     deps.menu();
   });
-  // «Звук: вкл/выкл» (SUMWOLF-12) — после «Управление», перед выходом в меню:
-  // настройка не должна стоять последней. Стиль пунктов панели (§4.4/§4.10).
+  // «Звук: вкл/выкл» (SUMWOLF-12) и «Во весь экран» (SUMWOLF-120/101) — после
+  // «Управление», перед выходом в меню: настройка не должна стоять последней.
+  // Стиль пунктов панели (§4.4/§4.10); режим вызывает точка сборки.
   items.append(resumeButton, controlsButton);
   if (deps.mute !== undefined) items.append(deps.mute.root);
+  if (deps.fullscreen !== undefined) items.append(deps.fullscreen.root);
   items.append(menuButton);
 
   // Список управления — тот же, что в брифинге (controls.ts): скрыт по умолчанию.

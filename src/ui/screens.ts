@@ -26,9 +26,17 @@
  *   // capture — контракт «Esc → меню» заменён). «Продолжить» ОБЯЗАТЕЛЬНО
  *   // переоткрывает вентиль, иначе ввод в Рейде мёртв:
  *   screens.onResume(() => { if (raid !== null) gate.open(new LoopbackSink(raid.sim)); });
+ *   // Полноэкранный режим (SUMWOLF-120/101, ADR-0006 п. 2): кнопки меню и паузы
+ *   // зовут слушателя синхронно в клике — запрос режима и Keyboard Lock требуют
+ *   // жест игрока. Состояние обратно — по fullscreenchange (и сразу при маунте):
+ *   screens.onFullscreenToggle(() => { void setFullscreen(document.fullscreenElement === null); });
+ *   const syncFullscreen = () => screens.setFullscreen({
+ *     supported: document.fullscreenEnabled, active: document.fullscreenElement !== null });
+ *   document.addEventListener('fullscreenchange', syncFullscreen); syncFullscreen();
  */
 import { buildClassCards } from './class-cards';
 import { el } from './dom';
+import { buildFullscreenButton, type FullscreenButton } from './fullscreen-button';
 import { buildMenuScreen, type MenuScreen } from './menu-screen';
 import { buildClassSelectScreen, type ClassSelectScreen } from './class-select-screen';
 import { buildBriefingScreen, type BriefingScreen } from './briefing-screen';
@@ -42,7 +50,7 @@ import {
 import { buildMuteButton, type MuteButton } from './mute-button';
 import { createUiSounds, type UiSounds } from './sounds';
 import { mountStyles } from './styles';
-import type { OutcomeAction, OutcomeData, ScreenState } from './types';
+import type { OutcomeAction, OutcomeData, FullscreenState, ScreenState } from './types';
 import type { UiAudio } from '../audio/api';
 import type { ClassId } from '../sim/data/stats';
 
@@ -108,6 +116,20 @@ export interface ScreensHandle {
   onResume(listener: () => void): void;
   /** Разблокировать кнопки исходов — обе (точка сборки готова их обрабатывать). */
   setOutcomeActionsReady(ready: boolean): void;
+  /**
+   * Подписка: нажата кнопка «Во весь экран»/«Свернуть» меню или паузы
+   * (SUMWOLF-101, ADR-0006 п. 2). Слушателя зовут синхронно в клике: запрос
+   * режима и Keyboard Lock требуют жест игрока (там же, «Keyboard Lock» п. 2).
+   * Сам запрос режима — у точки сборки (тот же путь, что у клавиши V).
+   */
+  onFullscreenToggle(listener: () => void): void;
+  /**
+   * Состояние режима для подписи кнопок (SUMWOLF-120): supported =
+   * document.fullscreenEnabled (false — пункты заблокированы, §4.7), active —
+   * по fullscreenchange. Подаёт точка сборки сразу при маунте и на каждое
+   * событие; ui состояние не выводит сам.
+   */
+  setFullscreen(state: FullscreenState): void;
   /** Снять всё и вернуть DOM к исходному виду. */
   dispose(): void;
 }
@@ -135,6 +157,9 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   let outcomeListener: ((action: OutcomeAction) => void) | null = null;
   /** «Продолжить» из паузы: точка сборки переоткрывает вентиль ввода. */
   let resumeListener: (() => void) | null = null;
+  /** Кнопки полноэкранного режима: слушатель и состояние — от точки сборки. */
+  let fullscreenListener: (() => void) | null = null;
+  let fullscreenState: FullscreenState = { supported: false, active: false };
 
   const sounds: UiSounds = createUiSounds(audio);
   // Кнопка mute (SUMWOLF-12) — по экземпляру на меню и паузу: узел DOM не может
@@ -143,7 +168,19 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   // синхронизируется на show() своего экрана.
   const mute = (): MuteButton | undefined =>
     audio === undefined ? undefined : buildMuteButton(audio, sounds);
-  const menu: MenuScreen = buildMenuScreen(go, sounds, mute());
+  // Кнопки «Во весь экран» (SUMWOLF-120/101) — тоже по экземпляру на экран;
+  // в отличие от mute, есть всегда: режим не зависит от аудио, а до первого
+  // setFullscreen точка сборки показывается честное «не поддерживается»
+  // (§4.7, «призрак»), которое сразу заменит её вызов при маунте.
+  const fullscreen = (): FullscreenButton =>
+    buildFullscreenButton(() => fullscreenListener?.(), sounds);
+  const menuFullscreen = fullscreen();
+  const pauseFullscreen = fullscreen();
+  const syncFullscreenButtons = (): void => {
+    menuFullscreen.sync(fullscreenState);
+    pauseFullscreen.sync(fullscreenState);
+  };
+  const menu: MenuScreen = buildMenuScreen(go, sounds, mute(), menuFullscreen);
   const classSelect: ClassSelectScreen = buildClassSelectScreen({
     cards,
     selected: () => selected,
@@ -166,6 +203,7 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     menu: () => go('menu'),
     sounds,
     mute: mute(),
+    fullscreen: pauseFullscreen,
   });
 
   // Экраны исхода (SUMWOLF-8): показывают showOutcome, кнопки — в слушатель.
@@ -317,6 +355,15 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
       death.setActionsReady(ready);
       fail.setActionsReady(ready);
       summary.setActionsReady(ready);
+    },
+    /** Подписка: кнопки «Во весь экран» — тот же запрос режима, что у V, в main.ts. */
+    onFullscreenToggle(listener: () => void): void {
+      fullscreenListener = listener;
+    },
+    /** Состояние режима от точки сборки — обоим экземплярам кнопки. */
+    setFullscreen(next: FullscreenState): void {
+      fullscreenState = next;
+      syncFullscreenButtons();
     },
     dispose(): void {
       resizeObserver.disconnect();

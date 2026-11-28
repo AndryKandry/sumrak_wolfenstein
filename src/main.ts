@@ -23,7 +23,8 @@
  *
  * Полноэкранный режим (SUMWOLF-101): в режим входит вся страница — корень
  * документа через Fullscreen API, — поэтому на экране остаются и кадр, и
- * полоса подсказок под ним. Здесь только клавиша и запрос режима: размер
+ * полоса подсказок под ним. Вход — клавиша V и кнопки экранов (SUMWOLF-120,
+ * ADR-0006 п. 2); здесь только приём жеста и запрос режима: размер
  * кадра в режиме считает CSS (index.html, целый k), плоскость вёрстки экранов
  * ui пересчитывает по факту размера кадра. Сим не знает о режиме.
  *
@@ -210,6 +211,24 @@ function main(): void {
   // bubble-фазе, а режим переключается и из меню, и из паузы. Слушатель живёт
   // со страницей.
   window.addEventListener('keydown', onFullscreenKey, true);
+
+  // Кнопки экранов «Во весь экран»/«Свернуть» (SUMWOLF-120/101, ADR-0006 п. 2;
+  // сниппет architect) — тот же запрос режима, что у V: setFullscreen выше,
+  // дублирования нет. Экраны зовут слушателя синхронно в клике: жест игрока ещё
+  // в силе — его требуют requestFullscreen() и keyboard.lock() (там же,
+  // «Keyboard Lock» п. 2). Состояние ui отдаёт сам: supported и active — по
+  // fullscreenchange; событие приходит и при выходе браузером (Esc, удержание).
+  screens.onFullscreenToggle(() => {
+    void setFullscreen(document.fullscreenElement === null);
+  });
+  const syncFullscreen = (): void => {
+    screens.setFullscreen({
+      supported: document.fullscreenEnabled,
+      active: document.fullscreenElement !== null,
+    });
+  };
+  document.addEventListener('fullscreenchange', syncFullscreen);
+  syncFullscreen(); // подпись кнопок верна и без события: режим мог быть уже включён
 
   /** Текущий Рейд; null — Рейда нет (Sim ещё не создан). */
   let raid: Raid | null = null;

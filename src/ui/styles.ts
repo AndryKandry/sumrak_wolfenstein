@@ -373,12 +373,16 @@ const CSS = `
 /* Контурный ▷: внутренний треугольник цвета фона пробивает заливку. */
 .sw-cursor::after { inset: 4px 4px 4px 7px; background: var(--bg); display: none; }
 @media (hover: hover) {
-  .sw-menu-item:hover { color: var(--ink-hi); }
-  .sw-menu-item:hover .sw-cursor::before { background: var(--ink-soft); }
-  .sw-menu-item:hover .sw-cursor::after { display: block; }
+  .sw-menu-item:not(:disabled):hover { color: var(--ink-hi); }
+  .sw-menu-item:not(:disabled):hover .sw-cursor::before { background: var(--ink-soft); }
+  .sw-menu-item:not(:disabled):hover .sw-cursor::after { display: block; }
 }
 .sw-menu-item:focus-visible { color: var(--accent); }
 .sw-menu-item:focus-visible .sw-cursor::before { background: var(--accent); }
+/* Заблокированный пункт (нет поддержки полноэкранного режима, §4.7): «призрак»
+   — текст g4, глифа нет; hover/focus недоступны вместе с кликом. */
+.sw-menu-item:disabled { color: var(--ink-faint); }
+.sw-menu-item:disabled .sw-cursor { display: none; }
 .sw-menu-version {
   margin-top: auto;
   padding: 24px 16px;

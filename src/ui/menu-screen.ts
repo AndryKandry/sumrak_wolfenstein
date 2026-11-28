@@ -3,6 +3,7 @@
  * Фон — чёрный, по краям спокойный дизер Пелены (g0/pelena1/pelena2, ≤ 15 %).
  */
 import { el } from './dom';
+import type { FullscreenButton } from './fullscreen-button';
 import type { MuteButton } from './mute-button';
 import { attachHoverSounds, type UiSounds } from './sounds';
 import type { ScreenState } from './types';
@@ -24,6 +25,7 @@ export function buildMenuScreen(
   go: (state: ScreenState) => void,
   sounds: UiSounds,
   mute?: MuteButton,
+  fullscreen?: FullscreenButton,
 ): MenuScreen {
   const root = el('section', 'sw-screen sw-menu');
   root.setAttribute('aria-label', 'Главное меню');
@@ -56,6 +58,9 @@ export function buildMenuScreen(
   // «Звук: вкл/выкл» (SUMWOLF-12) — после навигационных пунктов, стиль тот же
   // (§4.4). Без аудио точки сборки кнопки нет: тумблер без состояния врал бы.
   if (mute !== undefined) items.append(mute.root);
+  // «Во весь экран» (SUMWOLF-120/101, ADR-0006 п. 2) — рядом с mute, среди
+  // настроек; режим вызывает точка сборки (жест игрока), подпись — по active.
+  if (fullscreen !== undefined) items.append(fullscreen.root);
   col.append(items);
 
   // Модалка «Об игре»: панель §4.3, три строки о мире.
