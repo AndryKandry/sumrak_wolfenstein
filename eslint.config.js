@@ -4,8 +4,9 @@
  * любое обращение к DOM/браузерному окружению.
  *
  * Намеренно МИНИМАЛЬНЫЙ конфиг: стилистика и типы — зона `tsc --noEmit`
- * (npm run build), здесь только sim-инвариант. Запуск: npm run lint:sim.
- * См. docs/adr/ (ADR-0002), docs/GLOSSARY.md.
+ * (npm run build), здесь только инварианты чистоты (sim и движок).
+ * Запуск: npm run lint:sim, npm run lint:engine.
+ * См. docs/adr/ (ADR-0002, ADR-0001 «Живой мир»), docs/GLOSSARY.md.
  *
  * Парсер: в проекте typescript@7 (нативный tsgo) — он не даёт JS-компиляторное
  * API, поэтому @typescript-eslint/parser с ним несовместим (peers: <6.1.0;
@@ -59,6 +60,62 @@ export default [
         { name: 'setInterval', message: 'ADR-0002: таймеры реального времени в src/sim запрещены — события в тиках.' },
         { name: 'setImmediate', message: 'ADR-0002: таймеры реального времени в src/sim запрещены — события в тиках.' },
         { name: 'process', message: 'ADR-0002: обращение к окружению процесса (process) в src/sim запрещено.' },
+      ],
+    },
+  },
+
+  // Гвард движка (ADR-0001 «Живой мир и время кадра», находка гейта SUMWOLF-137):
+  // src/render/engine — чистые функции от снапшота и тика. Время кадра приходит
+  // снаружи (snap.tick / NO_FRAME_TICK), случайность — только из hash (hash.ts);
+  // часы реального времени, случайность и DOM/браузерное окружение запрещены.
+  {
+    files: ['src/render/engine/**/*.ts'],
+    languageOptions: {
+      parser: babelParser,
+      parserOptions: {
+        requireConfigFile: false,
+        sourceType: 'module',
+        babelOptions: {
+          plugins: [['@babel/plugin-transform-typescript', { isTSX: false, allExtensions: true }]],
+        },
+      },
+    },
+    rules: {
+      // Недетерминированный источник «случайности» и часов: кадр обязан быть
+      // чистой функцией (снапшот, тик) — иначе тот же снапшот даёт другой кадр.
+      'no-restricted-properties': [
+        'error',
+        {
+          object: 'Math',
+          property: 'random',
+          message: 'ADR-0001: Math.random() в src/render/engine запрещён — случайность только через хеш (src/render/engine/hash.ts).',
+        },
+        {
+          object: 'Date',
+          property: 'now',
+          message: 'ADR-0001: Date.now() в src/render/engine запрещён — время кадра приходит снаружи (snap.tick / NO_FRAME_TICK).',
+        },
+        {
+          object: 'performance',
+          property: 'now',
+          message: 'ADR-0001: performance.now() в src/render/engine запрещён — время кадра приходит снаружи (snap.tick / NO_FRAME_TICK).',
+        },
+      ],
+
+      // Обращение к браузерному/внешнему окружению — DOM, часы, таймеры,
+      // процесс: движок не читает среду ни напрямую, ни через matchMedia.
+      'no-restricted-globals': [
+        'error',
+        { name: 'window', message: 'ADR-0001: обращение к DOM/window в src/render/engine запрещено.' },
+        { name: 'document', message: 'ADR-0001: обращение к DOM (document) в src/render/engine запрещено.' },
+        { name: 'navigator', message: 'ADR-0001: обращение к браузерному окружению в src/render/engine запрещено.' },
+        { name: 'localStorage', message: 'ADR-0001: обращение к браузерному хранилищу в src/render/engine запрещено.' },
+        { name: 'performance', message: 'ADR-0001: часы реального времени в src/render/engine запрещены — время кадра только snap.tick.' },
+        { name: 'requestAnimationFrame', message: 'ADR-0001: rAF в src/render/engine запрещён — кадр рисуется по снапшоту, не по расписанию среды.' },
+        { name: 'setTimeout', message: 'ADR-0001: таймеры реального времени в src/render/engine запрещены — события в тиках.' },
+        { name: 'setInterval', message: 'ADR-0001: таймеры реального времени в src/render/engine запрещены — события в тиках.' },
+        { name: 'setImmediate', message: 'ADR-0001: таймеры реального времени в src/render/engine запрещены — события в тиках.' },
+        { name: 'process', message: 'ADR-0001: обращение к окружению процесса (process) в src/render/engine запрещено.' },
       ],
     },
   },
