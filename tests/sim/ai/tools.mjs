@@ -1,16 +1,33 @@
 /**
- * ИИ-смоук SUMWOLF-10 — общие утилиты (tmp/, не коммитится).
+ * ИИ-смоук SUMWOLF-10 — общие утилиты.
  * Работает на функциональном ядре sim (state.ts: createSimState / stepSim /
  * snapshotOf) и на публичном API Sim — как determinism-smoke.mjs, плюс
  * сценарии, которым нужны прямые вызовы систем (урон, шум).
+ * Правила инвариантов кадра — общие (tests/sim/frame-invariants.mjs,
+ * SUMWOLF-55): один источник правил для обоих смоуков.
  */
 import { createHash } from 'node:crypto';
+import {
+  EPS,
+  animPhaseOk,
+  enemyVitalsOk,
+  idsAscendingOk,
+  idsShrunkOnlyOk,
+  isAnim,
+  isEnemyBody,
+  phaseLinearApplies,
+  phaseStep,
+  phaseStepOk,
+  puppetStateFieldOk,
+  stepWithinNorm,
+  timerRemainMsAt,
+  walkAnimOk,
+} from '../frame-invariants.mjs';
 
 export const REID = 20261125;
 export const TICK_MS = 1000 / 60;
-export const EPS = 1e-9;
-export const ANIMS = ['idle', 'walk', 'attack', 'pain', 'death'];
-export const ENEMY_KINDS = ['raider', 'soldier', 'puppet', 'puppeteer'];
+/** Допуск сравнений — общий с остальными смоуками (frame-invariants.mjs). */
+export { EPS };
 
 export function makeReporter(title) {
   let passed = 0;
@@ -113,7 +130,9 @@ export function makeTools(m) {
   function checkFrame(s, acc) {
     const map = s.map;
     const doors = s.doors;
-    const bodies = [s.player, ...s.entities.filter((e) => e.enemy !== null && !e.dead && !e.removed)];
+    // dead-правило — общее (frame-invariants.mjs): живой враг — единственное
+    // твёрдое тело; field и item — сущности, но не тела.
+    const bodies = [s.player, ...s.entities.filter(isEnemyBody)];
     for (const b of bodies) {
       if (!isFree(map, b.x, b.y, BODY_RADIUS - 1e-6, [], null, doors)) acc.inWall++;
       for (const cx of [Math.floor(b.x - 0.2), Math.floor(b.x + 0.2)]) {
@@ -137,26 +156,17 @@ export function makeTools(m) {
   function checkEntities(prevSnap, s, snap, acc) {
     // prev — сущности предыдущего кадра (та же последовательность id).
     const prev = prevSnap ? prevSnap.entities : null;
-    const ids = snap.entities.map((e) => e.id);
-    if (!ids.every((id, i) => Number.isInteger(id) && (i === 0 || id > ids[i - 1]))) acc.orderOk = false;
+    if (!idsAscendingOk(snap.entities)) acc.orderOk = false;
     // Состав списка сущностей вправе только УСЫХАТЬ — подбор предмета с пола
     // (SUMWOLF-56: removed); убитые и выброшенные остаются в списке. Новых
     // сущностей в тике не появляется, порядок оставшихся не меняется: ids —
     // подпоследовательность id прошлого кадра.
-    if (prev) {
-      const prevIds = prev.map((e) => e.id);
-      let j = 0;
-      const subsequence = ids.every((id) => {
-        while (j < prevIds.length && prevIds[j] !== id) j++;
-        return j++ < prevIds.length;
-      });
-      if (!subsequence) acc.idsStable = false;
-    }
+    if (prev && !idsShrunkOnlyOk(prev, snap.entities)) acc.idsStable = false;
     for (const e of snap.entities) {
-      if (!ANIMS.includes(e.anim)) acc.badAnim.push(`${snap.tick}:${e.id}:${e.anim}`);
-      // Циклические — строго в [0, 1); разовые (attack/pain/death) на последнем кадре — ровно 1.
-      const oneShot = e.anim !== 'idle' && e.anim !== 'walk';
-      if (!(e.animPhase >= 0 && (e.animPhase < 1 || (oneShot && e.animPhase === 1)))) acc.badPhase.push(`${snap.tick}:${e.id}:${e.anim}:${e.animPhase}`);
+      if (!isAnim(e.anim)) acc.badAnim.push(`${snap.tick}:${e.id}:${e.anim}`);
+      // Правило фазы — общее (frame-invariants.mjs): циклические — строго
+      // в [0, 1); разовые и кукла в подъёме (anim.ts startRise) — ровно 1.
+      if (!animPhaseOk(e)) acc.badPhase.push(`${snap.tick}:${e.id}:${e.anim}:${e.animPhase}`);
       if (e.kind === 'item') {
         const p = prev && prev.find((q) => q.id === e.id);
         if (p && (p.x !== e.x || p.y !== e.y)) acc.itemMoved++;
@@ -165,26 +175,23 @@ export function makeTools(m) {
       const p = prev && prev.find((q) => q.id === e.id);
       if (!p || p.dead || e.dead) continue;
       const moved = p.x !== e.x || p.y !== e.y;
-      if ((e.anim === 'walk') !== moved) acc.walkMismatch.push(`${snap.tick}:${e.id}:${e.anim}`);
+      if (!walkAnimOk(e.anim, moved)) acc.walkMismatch.push(`${snap.tick}:${e.id}:${e.anim}`);
       const len = Math.hypot(e.x - p.x, e.y - p.y);
-      if (len > ENEMY_WALK_SPEED / 60 + EPS) acc.tooFast.push(`${snap.tick}:${e.id}:${len}`);
+      if (!stepWithinNorm(len, ENEMY_WALK_SPEED, EPS)) acc.tooFast.push(`${snap.tick}:${e.id}:${len}`);
       // Видовые поля контракта: hp/maxHp/alerted — пара живому врагу; puppetState — живой кукле.
-      if (!(Number.isInteger(e.hp) && e.maxHp === ENEMIES[e.kind].hp && e.hp > 0 && e.hp <= e.maxHp && typeof e.alerted === 'boolean')) {
-        acc.hpBad.push(`${snap.tick}:${e.id}:${e.hp}/${e.maxHp}`);
-      }
-      if ((e.kind === 'puppet') !== (e.puppetState !== undefined)) acc.hpBad.push(`${snap.tick}:${e.id}:puppetState`);
+      if (!enemyVitalsOk(e, ENEMIES[e.kind].hp)) acc.hpBad.push(`${snap.tick}:${e.id}:${e.hp}/${e.maxHp}`);
+      if (!puppetStateFieldOk(e)) acc.hpBad.push(`${snap.tick}:${e.id}:puppetState`);
       // Циклическая фаза линейна по тику, пока анимация та же и кукла не меняет состояние.
-      const se = s.entities.find((q) => q.id === e.id);
-      if (p.anim === e.anim && (e.anim === 'walk' || e.anim === 'idle') && se.puppetState !== 'rising' && !(p.puppetState !== se.puppetState)) {
+      if (phaseLinearApplies(p, e)) {
         const period = e.anim === 'walk' ? WALK_PERIOD_TICKS : IDLE_PERIOD_TICKS;
-        const d = e.animPhase - p.animPhase - 1 / period;
-        if (Math.abs(d - Math.round(d)) > 1e-9) acc.walkMismatch.push(`${snap.tick}:${e.id}:фаза ${d}`);
+        const d = phaseStep(p.animPhase, e.animPhase, period);
+        if (!phaseStepOk(d)) acc.walkMismatch.push(`${snap.tick}:${e.id}:фаза ${d}`);
       }
     }
   }
 
   function checkRaid(prev, s, snap, acc) {
-    const expect = Math.round(Math.max(0, TIMER.totalTicks - snap.tick) * 1000 / 60);
+    const expect = timerRemainMsAt(TIMER.totalTicks, snap.tick);
     if (snap.timerRemainMs !== expect) acc.timerBad.push(`${snap.tick}:${snap.timerRemainMs}≠${expect}`);
     let lastSeq = 0;
     for (const ev of snap.events) {

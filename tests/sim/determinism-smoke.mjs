@@ -18,6 +18,8 @@
  *  - ИИ (SUMWOLF-10): враги бьют оперативника, Рейд завершается исходом «death»;
  *  - анимация: фазы считаются от тика, walk ⇔ сущность сдвинулась, разовая
  *    анимация замирает на фазе 1;
+ *  - правила инвариантов кадра — общие с ai/tools.mjs
+ *    (tests/sim/frame-invariants.mjs, SUMWOLF-55);
  *  - таймер: исход «fail» на тике 43 200 замораживает мир побайтно;
  *  - поля оперативника, отсутствие живых ссылок;
  *  - статически: в src/sim нет Math.random/Date.now/performance.now/DOM.
@@ -33,6 +35,21 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
+import {
+  EPS,
+  TICK_HZ,
+  animPhaseOk,
+  idsAscendingOk,
+  isAnim,
+  isEnemyBody,
+  phaseLinearApplies,
+  phaseStep,
+  phaseStepOk,
+  sameIdList,
+  stepWithinNorm,
+  timerRemainMsAt,
+  walkAnimOk,
+} from './frame-invariants.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const OUT = resolve(ROOT, 'tmp', 'sim-smoke');
@@ -152,14 +169,11 @@ const { STUB_MAP, MAP_W, MAP_H, PLAYER_SPAWN, STUB_SPAWNS, STUB_RAID } = world;
  */
 const QUIET_RAID = { ...STUB_RAID, spawns: STUB_RAID.spawns.filter((sp) => sp.kind === 'item') };
 
-const TICK_HZ = 60;
 /** Чуть меньше тика: один update() даёт не больше одного тика. */
 const DT = TICK_MS * (1 - 1e-9);
-const EPS = 1e-9;
 /** Виды сущностей — контракт EntityKind. */
 const KINDS = ['raider', 'soldier', 'puppet', 'puppeteer', 'item'];
 const ITEM_KEY_PREFIX = 'item:';
-const ANIMS = ['idle', 'walk', 'attack', 'pain', 'death'];
 const TIMER_TOTAL_TICKS = 12 * 60 * TICK_HZ;
 /** Canonical-ключи спрайтов — реальный словарь src/assets (объявляет его visuals). */
 const SPRITE_KEYS = new Set(assets.createSpriteTable().keys());
@@ -372,8 +386,7 @@ function wallClearance(map, x, y) {
  * не предмет»: вид field (Силовое поле Инженера, SUMWOLF-6) — сущность sim, но
  * не тело, и смоук не должен считать его стеной (секция 8b).
  */
-const ENEMY_KINDS = ['raider', 'soldier', 'puppet', 'puppeteer'];
-const isEnemy = (e) => ENEMY_KINDS.includes(e.kind) && !e.dead;
+const isEnemy = isEnemyBody;
 
 function newAcc() {
   return {
@@ -422,18 +435,15 @@ function checkFrame(snap, acc) {
 
 /** Сущности кадра: порядок, ключи, анимация, скорость. `prev` — предыдущий тик. */
 function checkEntities(prev, snap, acc) {
-  const ids = snap.entities.map((e) => e.id);
-  if (!ids.every((id, i) => Number.isInteger(id) && (i === 0 || id > ids[i - 1]))) acc.orderOk = false;
-  if (prev && JSON.stringify(ids) !== JSON.stringify(prev.entities.map((e) => e.id))) acc.idsStable = false;
+  if (!idsAscendingOk(snap.entities)) acc.orderOk = false;
+  if (prev && !sameIdList(prev.entities, snap.entities)) acc.idsStable = false;
   for (const e of snap.entities) {
     const p = prev && prev.entities.find((q) => q.id === e.id);
-    if (!ANIMS.includes(e.anim)) acc.badAnim.push(`${snap.tick}:${e.id}:${e.anim}`);
-    // Циклические (idle/walk) — строго в [0, 1); разовые (attack/pain/death) —
-    // ровно 1 на последнем кадре; кукла в подъёме — телеграф, тоже замирает на 1
-    // (anim.ts: startRise), anim при этом остаётся idle.
-    const oneShot = e.anim !== 'idle' && e.anim !== 'walk';
-    const holdsAtOne = oneShot || e.puppetState === 'rising';
-    if (!(e.animPhase >= 0 && (e.animPhase < 1 || (holdsAtOne && e.animPhase === 1)))) acc.badPhase.push(`${snap.tick}:${e.id}:${e.anim}:${e.animPhase}`);
+    if (!isAnim(e.anim)) acc.badAnim.push(`${snap.tick}:${e.id}:${e.anim}`);
+    // Правило фазы — общее (frame-invariants.mjs): циклические строго в [0, 1);
+    // разовые и кукла в подъёме (anim.ts: startRise, anim остаётся idle) — ровно
+    // 1 на последнем кадре.
+    if (!animPhaseOk(e)) acc.badPhase.push(`${snap.tick}:${e.id}:${e.anim}:${e.animPhase}`);
     if (!spriteKeyOk(e)) acc.badKey.push(`${snap.tick}:${e.id}:${e.spriteKey}`);
     if (e.dead) acc.deadSeen++;
     if (!isEnemy(e)) continue;
@@ -443,15 +453,15 @@ function checkEntities(prev, snap, acc) {
     if (!p) continue;
     const moved = p.x !== e.x || p.y !== e.y;
     if (e.kind === 'item' && moved) acc.itemMoved++;
-    if ((e.anim === 'walk') !== moved) acc.walkMismatch.push(`${snap.tick}:${e.id}:${e.anim}`);
+    if (!walkAnimOk(e.anim, moved)) acc.walkMismatch.push(`${snap.tick}:${e.id}:${e.anim}`);
     const step = Math.hypot(e.x - p.x, e.y - p.y);
-    if (step > ENEMY_WALK_SPEED / TICK_HZ + EPS) acc.tooFast.push(`${snap.tick}:${e.id}:${step}`);
+    if (!stepWithinNorm(step, ENEMY_WALK_SPEED, EPS)) acc.tooFast.push(`${snap.tick}:${e.id}:${step}`);
     // Подъём куклы идёт своим темпом (puppetRiseTicks) и меняет состояние —
     // линейность проверяем только у обычной ходьбы/стояния вне подъёма.
-    if (p.anim === e.anim && (e.anim === 'walk' || e.anim === 'idle') && e.puppetState !== 'rising' && p.puppetState === e.puppetState) {
+    if (phaseLinearApplies(p, e)) {
       const period = e.anim === 'walk' ? WALK_PERIOD_TICKS : IDLE_PERIOD_TICKS;
-      const d = e.animPhase - p.animPhase - 1 / period;
-      if (Math.abs(d - Math.round(d)) > 1e-9) acc.phaseJump.push(`${snap.tick}:${e.id}:${d}`);
+      const d = phaseStep(p.animPhase, e.animPhase, period);
+      if (!phaseStepOk(d)) acc.phaseJump.push(`${snap.tick}:${e.id}:${d}`);
     }
   }
 }
@@ -467,7 +477,7 @@ function checkPlayer(prev, snap, acc) {
     if (step > EPS && (p.x === prev.player.x || p.y === prev.player.y)) acc.playerOneAxis++;
   }
   // Формула контракта (types.ts): целые мс из номера тика, без накопления.
-  const expect = Math.round(Math.max(0, TIMER_TOTAL_TICKS - snap.tick) * 1000 / TICK_HZ);
+  const expect = timerRemainMsAt(TIMER_TOTAL_TICKS, snap.tick);
   if (snap.timerRemainMs !== expect || !Number.isInteger(snap.timerRemainMs)) {
     acc.timerBad.push(`${snap.tick}:${snap.timerRemainMs}≠${expect}`);
   }
@@ -526,7 +536,7 @@ console.log('\n== 2. Снапшот на тике 0: форма и старто�
   isTrue('entities — массив', Array.isArray(s0.entities) && s0.entities.length > 0, `${s0.entities.length} сущностей`);
   const kinds = new Set(s0.entities.map((e) => e.kind));
   isTrue('все 5 видов на карте: raider, soldier, puppet, puppeteer, item', KINDS.every((k) => kinds.has(k)), [...kinds].join(', '));
-  isTrue('id — целые, уникальные, по возрастанию', s0.entities.every((e, i) => Number.isInteger(e.id) && (i === 0 || e.id > s0.entities[i - 1].id)));
+  isTrue('id — целые, уникальные, по возрастанию', idsAscendingOk(s0.entities));
   isTrue('spriteKey по контракту (враг = вид, предмет = item:имя) и есть в словаре src/assets', s0.entities.every(spriteKeyOk), s0.entities.filter((e) => !spriteKeyOk(e)).map((e) => e.spriteKey).join(','));
   const itemKeys = s0.entities.filter((e) => e.kind === 'item').map((e) => e.spriteKey);
   isTrue('предметы-заглушки: item:medkit, item:ammo и Точка эвакуации (закрытый ключ), голого item нет',
@@ -832,7 +842,7 @@ console.log('\n== 8b. Вид field: Силовое поле Инженера —
   isTrue('special Инженера ставит поле: сущность вида field в клетке перед оперативником (2.5; 1.5)', f !== undefined && f.x === 2.5 && f.y === 1.5, f ? `#${f.id} (${f.x}; ${f.y}) ${f.spriteKey}` : 'нет');
   isTrue('ключ вида field по контракту (spriteKey = kind) и есть в словаре src/assets; dead = false', f !== undefined && spriteKeyOk(f) && f.dead === false, f ? f.spriteKey : 'нет');
   const ids = placed.getSnapshot().entities.map((e) => e.id);
-  isTrue('порядок id не ломается: поле — последняя сущность, id продолжает список', ids.every((id, i) => Number.isInteger(id) && (i === 0 || id > ids[i - 1])) && f !== undefined && f.id === ids[ids.length - 1], `ids: ${ids.join(',')}`);
+  isTrue('порядок id не ломается: поле — последняя сущность, id продолжает список', idsAscendingOk(placed.getSnapshot().entities) && f !== undefined && f.id === ids[ids.length - 1], `ids: ${ids.join(',')}`);
 
   // Прогон с полем на карте держит инварианты кадра; оперативник входит в клетку.
   const acc = newAcc();
