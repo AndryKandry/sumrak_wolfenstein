@@ -1,0 +1,33 @@
+// Точка сборки смоуков view-слоя и зон (tests/render/weapon-smoke.mjs,
+// zones-smoke.mjs): настоящая цепочка Sim → CanvasRenderer.draw (движок → HUD →
+// planes пола/потолка) плюс view-модель оружия от первого лица.
+export { CanvasRenderer, frameText } from '../../src/render/canvas-renderer';
+export { createHudOverlay } from '../../src/ui/hud/overlay';
+export {
+  Camera,
+  DistanceShading,
+  FrameBuffer,
+  GridMap,
+  MuzzleFlash,
+  NO_EVENT_AGE,
+  NO_FLASH_STYLE,
+  PlaneRenderer,
+  Raycaster,
+  SnapshotWorld,
+  VIEW_H,
+  VIEW_W,
+  createCombatAges,
+  createTexture,
+  pixelToRgb,
+  scanCombatAges,
+} from '../../src/render/engine';
+export * as engine from '../../src/render/engine';
+export { VIEW_3D } from '../../src/render/renderer';
+export { Sim, stepSim } from '../../src/sim/sim';
+export { createSimState, snapshotOf } from '../../src/sim/state';
+export { killEnemy } from '../../src/sim/combat';
+export { createRaidMap } from '../../src/sim/data/raid-map';
+export { P } from '../../src/render/palette';
+export { COMBAT, PERSEUS, PERSEUS_SCHEMES, TIMER, WEAPONS, CLASSES } from '../../src/sim/data/stats';
+export { createSpriteTable, createSpriteTextures } from '../../src/assets/sprites';
+export { createWeaponViews, MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS } from '../../src/assets/weapon-view';
