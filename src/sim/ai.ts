@@ -121,7 +121,6 @@ const DEG_TO_RAD = Math.PI / 180;
 const FULL_FOV_DEG = 360;
 
 const TWO_PI = Math.PI * 2;
-const HALF_PI = Math.PI / 2;
 
 /**
  * Сколько тиков стоит враг, уступивший дорогу союзнику (onBodyBlock): 0,2 с.
@@ -1132,6 +1131,8 @@ function stepWander(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   // Блуждание поворачивает врага только шагом: стоя (в том числе с нулевой
   // скоростью — так смотрят в спину подходящему), он смотрит, куда смотрел.
   const facing = e.angle;
+  const x0 = e.x;
+  const y0 = e.y;
   const moved = stepDir(e, ai, ctx, Math.cos(w.heading), Math.sin(w.heading), true);
   if (!isWalking(moved)) {
     e.angle = facing;
@@ -1141,9 +1142,15 @@ function stepWander(e: EntityState, ai: AiState, ctx: AiContext): boolean {
     w.ticksLeft = randInt(rng, ENEMY_PATROL.blockedTicksMin, ENEMY_PATROL.blockedTicksMax);
     return false;
   }
-  if (moved === 'slidX') w.heading = Math.cos(w.heading) >= 0 ? 0 : Math.PI;
-  else if (moved === 'slidY') w.heading = Math.sin(w.heading) >= 0 ? HALF_PI : -HALF_PI;
-  // Скользит вдоль стены: идти и смотреть вдоль свободной оси, а не в стену.
+  // Идти и смотреть туда, куда шаг прошёл ФАКТИЧЕСКИ. Прежде замысел ставился
+  // по знаку СВОЕЙ компоненты — верно лишь для скольжения прямого шага. Итог
+  // шага боком (advance) — тот же slidX/slidY, и в углу замысел разворачивался
+  // ПРОТИВ сдвига, в стену: вбок, назад, вбок — по треугольнику одного шага до
+  // конца фазы ходьбы (до 2,5 с walk на месте, взгляд дёргался на 90° каждый
+  // тик). А пока шаг боком шёл вдоль обеих осей, замысел оставался в стену —
+  // качели «влево-вправо» на том же месте. Теперь шаг боком поворачивает
+  // патруль вдоль себя: враг обходит угол, а не упирается в него лбом.
+  w.heading = Math.atan2(e.y - y0, e.x - x0);
   e.angle = w.heading;
   return true;
 }
