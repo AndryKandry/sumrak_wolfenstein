@@ -243,7 +243,19 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   // раньше bubble-слушателей KeyboardController.
   const guard = (event: KeyboardEvent): void => {
     if (state === 'game') return;
-    if (root.contains(event.target as Node)) return;
+    // target бывает не Node: синтетический keydown с target = window —
+    // EventTarget, и contains на нём бросает TypeError «parameter 1 is not of
+    // type 'Node'» (SUMWOLF-92). Node узнаём по nodeType ДО contains (у window
+    // его нет). Не `instanceof Node`: глобала Node в node-рантайме смоука
+    // (мини-DOM) нет — ReferenceError, проверено на сетке tests/integration.
+    const target = event.target;
+    if (
+      target !== null &&
+      typeof (target as Partial<Node>).nodeType === 'number' &&
+      root.contains(target as Node)
+    ) {
+      return;
+    }
     if (!GAME_KEYS.has(event.code)) return;
     event.stopPropagation();
     event.preventDefault();
