@@ -1,5 +1,6 @@
 /**
  * Состояния экранной машины UI (SUMWOLF-7/8, DESIGN §4.1, §4.10).
+ * 'lobby' — Лобби: места отряда и выбор класса каждым местом (SUMWOLF-151).
  * 'game' — оверлей скрыт: кадр и HUD в работе, ввод идёт в CommandSink.
  *
  * Исходы Рейда (SUMWOLF-8, DESIGN §4.10) — три конечных DOM-экрана поверх
@@ -9,13 +10,45 @@
  */
 export type ScreenState =
   | 'menu'
-  | 'classSelect'
+  | 'lobby'
   | 'briefing'
   | 'game'
   | 'pause'
   | 'death'
   | 'fail'
   | 'summary';
+
+/**
+ * Действие пада в Лобби (SUMWOLF-151): D-крест ↑/↓ — шаг по классам, A —
+ * подтвердить класс места. Тот же набор литералов объявлен в
+ * input/gamepad.ts (LobbyPadAction): input и ui не импортируют друг друга,
+ * совместимость — структурная.
+ */
+export type LobbyPadAction = 'up' | 'down' | 'confirm';
+
+/**
+ * Источник состояния геймпадов для Лобби (SUMWOLF-150/151). Подаёт точка
+ * сборки (экземпляр GamepadController из input/gamepad.ts — сигнатуры
+ * совпадают структурно); без него места 1–4 просто ждут пад («нажми A»).
+ */
+export interface LobbyPadSource {
+  /** Индекс пада, привязанного к месту 1..4; null — место свободно. */
+  seatPad(seat: number): number | null;
+  /** Подписка: привязка мест сменилась (пад занял или освободил место). */
+  onSeatsChanged(listener: () => void): void;
+  /** Подписка: ввод пада места в Лобби (D-крест и A). */
+  onLobbyInput(listener: (seat: number, action: LobbyPadAction) => void): void;
+}
+
+/**
+ * Одна строка состава отряда к старту Рейда (SUMWOLF-151): место (номер в
+ * отряде, он же PlayerId оперативника) и выбранный класс. Подаётся точке
+ * сборки слушателем onStartSquad — Sim строит отряд по нему.
+ */
+export interface SquadEntry {
+  readonly seat: number;
+  readonly classId: string;
+}
 
 /** Кнопки экранов исхода: «Повторить Рейд»/«Новый Рейд» и «В меню». */
 export type OutcomeAction = 'retry' | 'menu';

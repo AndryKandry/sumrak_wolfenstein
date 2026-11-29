@@ -426,7 +426,9 @@ const CSS = `
 }
 
 /* ── Выбор класса (§4.5): рейл 304 + панель деталей 592 при k = 3 ─────── */
-.sw-class {
+/* .sw-lobby (SUMWOLF-151) делит раскладку рейла с выбором класса. */
+.sw-class,
+.sw-lobby {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -442,6 +444,73 @@ const CSS = `
   gap: 16px;
   flex: 1;
   min-height: 0;
+}
+
+/* ── Лобби отряда (SUMWOLF-151): рейл места 0 + панель «Отряд» ────────── */
+/* Панель «Отряд»: полоса-заголовок g3, строки мест в углублениях (§4.3). */
+.sw-squad {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.sw-squad-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  overflow: hidden;
+}
+/* Строка места: место и игрок — слева, класс с подсказкой ввода — стеком
+   справа от них. Признак состояния кроме цвета — планка готовости (§1.3). */
+.sw-seat {
+  position: relative;
+  display: grid;
+  grid-template-columns: 104px 80px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 6px 12px;
+}
+.sw-seat-id {
+  color: var(--ink-hi);
+  white-space: nowrap;
+}
+.sw-seat-player { white-space: nowrap; }
+.sw-seat-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sw-seat-class {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+/* Свободное место: класс-заглушка «—» тусклый, подсказка зовёт нажать A. */
+.sw-seat--free .sw-seat-class { color: var(--ink-faint); }
+/* Готов: планка 4 px amber слева, класс янтарём — как выбранная карточка. */
+.sw-seat--ready::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--accent);
+}
+.sw-seat--ready .sw-seat-class { color: var(--accent); }
+/* Подсказка статуса и кнопки: подсказка слева, действия справа (§4.3).
+   Подсказка занимает остаток ширины и не отжимает кнопки. */
+.sw-squad-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-self: center;
+  text-align: left;
 }
 
 .sw-rail {
@@ -1079,6 +1148,28 @@ const CSS = `
 .sumwolf-ui--compact .sw-card-name { font-size: 13px; line-height: 16px; }
 .sumwolf-ui--compact .sw-card-role { margin-top: 0; line-height: 16px; }
 .sumwolf-ui--compact .sw-portrait { display: none; }
+/* Лобби компакт (SUMWOLF-151): строка места 40, шапка панели 32. */
+.sumwolf-ui--compact .sw-lobby { padding: 16px; gap: 4px; }
+.sumwolf-ui--compact .sw-squad-body { padding: 8px; gap: 4px; }
+.sumwolf-ui--compact .sw-seat {
+  grid-template-columns: 72px 72px minmax(0, 1fr);
+  gap: 8px;
+  min-height: 36px;
+  padding: 2px 8px;
+}
+.sumwolf-ui--compact .sw-seat-id,
+.sumwolf-ui--compact .sw-seat-player,
+.sumwolf-ui--compact .sw-seat-hint {
+  font-size: 13px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+/* Подсказка статуса не переносится: не влезает — обрезается (кегль §3.2). */
+.sumwolf-ui--compact .sw-squad-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sumwolf-ui--compact .sw-seat-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .sumwolf-ui--compact .sw-detail-head { height: 32px; padding: 0 12px; gap: 8px; }
 .sumwolf-ui--compact .sw-detail-body { padding: 12px 16px; gap: 16px; }
 .sumwolf-ui--compact .sw-detail-info { gap: 8px; }

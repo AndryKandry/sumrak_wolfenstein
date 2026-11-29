@@ -1,7 +1,8 @@
 /**
- * Экранная машина UI (SUMWOLF-7): главное меню → выбор класса → брифинг,
- * 'game' — оверлей скрыт. Экраны — DOM-оверлеи точно поверх кадра (DESIGN
- * §4.1): доступны клавиатуре, скринридеру и playwright.
+ * Экранная машина UI (SUMWOLF-7): главное меню → Лобби отряда (SUMWOLF-151:
+ * места и классы) → брифинг, 'game' — оверлей скрыт. Экраны — DOM-оверлеи
+ * точно поверх кадра (DESIGN §4.1): доступны клавиатуре, скринридеру и
+ * playwright.
  *
  * Границы модуля: UI не знает о сим — только о данных карточек (stats.ts)
  * и колбэках интеграции. Ввод: пока оверлей виден, игровые клавиши
@@ -38,7 +39,7 @@ import { buildClassCards } from './class-cards';
 import { el } from './dom';
 import { buildFullscreenButton, type FullscreenButton } from './fullscreen-button';
 import { buildMenuScreen, type MenuScreen } from './menu-screen';
-import { buildClassSelectScreen, type ClassSelectScreen } from './class-select-screen';
+import { buildLobbyScreen, type LobbyScreen } from './lobby-screen';
 import { buildBriefingScreen, type BriefingScreen } from './briefing-screen';
 import { buildPauseScreen, type PauseScreen } from './pause-screen';
 import {
@@ -50,7 +51,14 @@ import {
 import { buildMuteButton, type MuteButton } from './mute-button';
 import { createUiSounds, type UiSounds } from './sounds';
 import { mountStyles } from './styles';
-import type { OutcomeAction, OutcomeData, FullscreenState, ScreenState } from './types';
+import type {
+  OutcomeAction,
+  OutcomeData,
+  FullscreenState,
+  ScreenState,
+  LobbyPadSource,
+  SquadEntry,
+} from './types';
 import type { UiAudio } from '../audio/api';
 import type { ClassId } from '../sim/data/stats';
 
@@ -87,7 +95,7 @@ interface ScreenView {
 export interface ScreensHandle {
   /** Текущее состояние ('game' — оверлей скрыт). */
   readonly state: ScreenState;
-  /** Выбранный в рейле класс. */
+  /** Класс места 0 (хоста), подтверждённый в лобби. */
   readonly selectedClass: ClassId;
   /** Показать экран; 'game' прячет оверлей и возвращает ввод симуляции. */
   show(state: ScreenState): void;
@@ -95,6 +103,18 @@ export interface ScreensHandle {
   setRaidAvailable(available: boolean): void;
   /** Подписка: игрок подтвердил вход в пузырь (SUMWOLF-10). */
   onStartRaid(listener: (classId: ClassId) => void): void;
+  /**
+   * Подписка: подтверждённый состав отряда (SUMWOLF-151) — места и классы,
+   * место 0 первым. Зовётся перед onStartRaid на том же «Входе в пузырь»:
+   * Sim строится по составу, classId — класс хоста (squad[0]).
+   */
+  onStartSquad(listener: (squad: readonly SquadEntry[]) => void): void;
+  /**
+   * Подать источник падов (GamepadController, input/gamepad.ts) лобби —
+   * места 1–4 привязываются по A и выбирают класс D-крестом. null (пада нет
+   * в среде) — места 1–4 «ждут»: экран остаётся рабочим на одной клавиатуре.
+   */
+  setLobbyPadSource(source: LobbyPadSource | null): void;
   /**
    * Показать экран исхода Рейда (SUMWOLF-8, DESIGN §4.10): 'death' | 'fail' |
    * 'evacuation' → «Смерть» / «Провал» / «Итоги». Данные — снапшот последнего
@@ -151,9 +171,10 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   wrap.appendChild(root);
 
   const cards = buildClassCards();
-  let selected = 0;
   let state: ScreenState = 'menu';
   let raidListener: ((classId: ClassId) => void) | null = null;
+  /** Состав отряда к старту Рейда — от лобби через брифинг (SUMWOLF-151). */
+  let squadListener: ((squad: readonly SquadEntry[]) => void) | null = null;
   let outcomeListener: ((action: OutcomeAction) => void) | null = null;
   /** «Продолжить» из паузы: точка сборки переоткрывает вентиль ввода. */
   let resumeListener: (() => void) | null = null;
@@ -181,21 +202,37 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     pauseFullscreen.sync(fullscreenState);
   };
   const menu: MenuScreen = buildMenuScreen(go, sounds, mute(), menuFullscreen);
-  const classSelect: ClassSelectScreen = buildClassSelectScreen({
+  /**
+   * Лобби (SUMWOLF-151): места отряда и выбор класса каждым местом. Класс
+   * места 0 и состав отряда живут в лобби; хост («Начать Рейд») уводит в
+   * брифинг — состав фиксируется на момент подтверждения (ADR-0007 п. 3:
+   * состав входит один раз, при создании Рейда).
+   */
+  let hostClass: ClassId = cards[0]!.id;
+  let squad: readonly SquadEntry[] = [];
+  const lobby: LobbyScreen = buildLobbyScreen({
     cards,
-    selected: () => selected,
-    select: (index) => {
-      selected = index;
-    },
-    confirm: () => go('briefing'),
-    back: () => go('menu'),
     sounds,
+    start: () => {
+      squad = lobby.squad();
+      const host = squad.find((entry) => entry.seat === 0);
+      if (host !== undefined) {
+        const index = cards.findIndex((card) => card.id === host.classId);
+        if (index >= 0) hostClass = cards[index]!.id;
+      }
+      go('briefing');
+    },
+    back: () => go('menu'),
   });
   const briefing: BriefingScreen = buildBriefingScreen({
     cards,
-    selected: () => selected,
-    back: () => go('classSelect'),
-    raid: () => raidListener?.(cards[selected]!.id),
+    selected: () => Math.max(cards.findIndex((card) => card.id === hostClass), 0),
+    back: () => go('lobby'),
+    raid: () => {
+      // Состав отряда — раньше класса: точка сборки строит Sim по обоим.
+      squadListener?.(squad);
+      raidListener?.(hostClass);
+    },
     sounds,
   });
   const pause: PauseScreen = buildPauseScreen({
@@ -217,7 +254,7 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
 
   const screens = new Map<ScreenState, ScreenView>([
     ['menu', menu],
-    ['classSelect', classSelect],
+    ['lobby', lobby],
     ['briefing', briefing],
     ['pause', pause],
     ['death', death],
@@ -341,7 +378,7 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
       return state;
     },
     get selectedClass(): ClassId {
-      return cards[selected]!.id;
+      return hostClass;
     },
     show,
     setRaidAvailable(available: boolean): void {
@@ -349,6 +386,12 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     },
     onStartRaid(listener: (classId: ClassId) => void): void {
       raidListener = listener;
+    },
+    onStartSquad(listener: (squad: readonly SquadEntry[]) => void): void {
+      squadListener = listener;
+    },
+    setLobbyPadSource(source: LobbyPadSource | null): void {
+      lobby.setPadSource(source);
     },
     showOutcome(data: OutcomeData): void {
       const screen: OutcomeScreen =

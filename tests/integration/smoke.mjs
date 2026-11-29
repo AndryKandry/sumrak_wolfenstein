@@ -414,7 +414,7 @@ const UI_DEFECTS = [
   },
   {
     id: 'UI-2',
-    file: 'src/ui/class-select-screen.ts',
+    file: 'src/ui/lobby-screen.ts',
     title: 'return стоит посреди сборки: рейл и панель — мёртвый код, onShow падает по TDZ (rail)',
     detect: (code) => {
       const at = code.indexOf('return { root, onShow };');
@@ -488,6 +488,21 @@ const state = () => (uiRoot.hidden ? 'game' : visibleScreens().join(' | '));
 /** Текст видимых экранов. */
 const uiText = () => screenEls().filter((el) => !el.hidden).map((el) => el.textContent).join(' ');
 const button = (text) => all((el) => el.tagName === 'BUTTON' && el.textContent.trim() === text)[0];
+/**
+ * Кнопка на ВИДИМОМ экране: надпись может повторяться на разных экранах
+ * («Начать Рейд» — пункт меню и кнопка лобби, SUMWOLF-151), а скрытые экраны
+ * стоят в DOM со всеми своими кнопками.
+ */
+const screenButton = (text) => {
+  for (const screen of screenEls()) {
+    if (screen.hidden) continue;
+    const match = all(
+      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === text && screen.contains(el),
+    )[0];
+    if (match !== undefined) return match;
+  }
+  return undefined;
+};
 const snap = (index) => log.raids[index].sim.getSnapshot();
 /** Поза оперативника — позиция и угол: сравнивать «до/после». */
 const pose = (index) => {
@@ -554,11 +569,11 @@ eq('S3 Sim не создан, пока игрок в меню', log.raids.length
 step(30);
 eq('S4 без Рейда цикл не рисует: 30 кадров → putImageData', canvas.puts, 0);
 
-console.log('\n== N. Экранная машина: меню → класс → брифинг ==');
+console.log('\n== N. Экранная машина: меню → лобби → брифинг ==');
 const startButton = button('Начать Рейд');
 check('N1 в меню кнопка «Начать Рейд» доступна', startButton !== undefined && !startButton.disabled);
 startButton.click();
-eq('N2 «Начать Рейд» → выбор класса', state(), 'sw-screen sw-class');
+eq('N2 «Начать Рейд» → лобби отряда', state(), 'sw-screen sw-lobby');
 // Клавиша вне Рейда — как реальное нажатие: цель Node (body), bubbles до
 // window (SUMWOLF-92: синтетический keydown на window даёт target = window —
 // не Node, capture-гард экранов в браузере падает с TypeError).
@@ -593,10 +608,23 @@ eq('N4 ↑/↓ рейла: выбрана вторая карточка (aria-se
 check('N5 выбранная карточка — Штурмовик', cards[1]?.getAttribute('aria-label')?.startsWith('Штурмовик МИСП') === true);
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
-eq('N6 Enter → брифинг', state(), 'sw-screen sw-briefing');
-check('N7 брифинг показывает выбранный класс', uiText().includes('Штурмовик МИСП'));
+const seatRows = all((el) => el.classList.contains('sw-seat'));
+check(
+  'N6 Enter подтверждает класс места 0: строка места готова (планка + класс)',
+  seatRows[0]?.classList.contains('sw-seat--ready') === true &&
+    seatRows[0]?.textContent.includes('Штурмовик') === true,
+  `место 0: ${seatRows[0]?.className}, «${seatRows[0]?.textContent}»`,
+);
+check(
+  'N6b места 1–4 без Gamepad API ждут: «Нажми A на геймпаде»',
+  seatRows.slice(1).every((row) => row.textContent.includes('Нажми A на геймпаде')),
+  seatRows.slice(1).map((row) => row.textContent).join(' | '),
+);
+screenButton('Начать Рейд').click(); // хост (место 0) подтвердил состав — SUMWOLF-151
+eq('N7 хост подтвердил отряд → брифинг', state(), 'sw-screen sw-briefing');
+check('N8 брифинг показывает класс места 0', uiText().includes('Штурмовик МИСП'));
 const enterButton = button('Вход в пузырь');
-check('N8 «Вход в пузырь» разблокирован (setRaidAvailable)', enterButton !== undefined && !enterButton.disabled);
+check('N9 «Вход в пузырь» разблокирован (setRaidAvailable)', enterButton !== undefined && !enterButton.disabled);
 
 console.log('\n== R. Старт Рейда: «Вход в пузырь» ==');
 enterButton.click();
@@ -735,9 +763,11 @@ console.log('\n== P. Новый Рейд после паузы: зажатая �
 button('В главное меню').click();
 eq('P0 «В главное меню» из паузы → меню', state(), 'sw-screen sw-menu');
 button('Начать Рейд').click();
-eq('P1 выбор класса: прежний выбор сохранён', cards[1]?.getAttribute('aria-selected'), 'true');
+eq('P1 лобби: прежний выбор места 0 сохранён', cards[1]?.getAttribute('aria-selected'), 'true');
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
+screenButton('Начать Рейд').click(); // хост подтвердил состав отряда
+eq('P1b хост подтвердил отряд → брифинг', state(), 'sw-screen sw-briefing');
 button('Вход в пузырь').click();
 eq('P2 создан новый Sim (старый не переиспользуется)', log.raids.length, 2);
 eq('P3 класс тот же — assault', log.raids[1]?.classId, 'assault');

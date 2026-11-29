@@ -48,7 +48,7 @@ export function buildMenuScreen(
   const items = el('div', 'sw-menu-items');
   const startButton = menuItem('Начать Рейд', () => {
     sounds.click();
-    go('classSelect');
+    go('lobby'); // Лобби отряда (SUMWOLF-151): места и выбор класса каждым местом
   });
   const aboutButton = menuItem('Об игре', () => {
     sounds.click();

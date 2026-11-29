@@ -44,6 +44,7 @@
  * с видимым курсором. Сим не знает о захвате: команда ввода та же.
  */
 import { AudioEngine, type AudioHandle } from './audio';
+import { GamepadController } from './input/gamepad';
 import { KeyboardController } from './input/keyboard';
 import { MouseController } from './input/mouse';
 import { InputGate } from './net/gate';
@@ -56,7 +57,7 @@ import type { ClassId } from './sim/data/stats';
 import type { RaidOutcome, Snapshot } from './sim/types';
 import { createHudOverlay } from './ui/hud/overlay';
 import { mountScreens } from './ui/screens';
-import type { OutcomeData } from './ui/types';
+import type { OutcomeData, SquadEntry } from './ui/types';
 
 /**
  * Сид Рейда [game] (ADR-0002, ADR-0006): фиксирован — один и тот же Рейд
@@ -198,6 +199,20 @@ function main(): void {
   const gate = new InputGate(raidIsRunning);
   // Слушатели window, живут со страницей.
   new KeyboardController(gate);
+  // Геймпады мест 1–4 (SUMWOLF-150, ADR-0007 п. 5): опрос — раз в кадр в
+  // игровом цикле ниже, до шага sim; команды мест идут через тот же вентиль
+  // (playerId каждой команде ставит seatSinkOf внутри контроллера). Start
+  // пада — пауза, как Esc: не команда, зовёт ui (ADR-0007 п. 5).
+  const gamepads = new GamepadController({
+    sink: gate,
+    isActive: raidIsRunning,
+    inLobby: () => screens.state === 'lobby',
+    onPause: () => {
+      if (raidIsRunning()) screens.show('pause');
+    },
+  });
+  // Лобби (SUMWOLF-151) читает из контроллера привязку мест и ввод падов.
+  screens.setLobbyPadSource(gamepads);
   // Захват курсора (SUMWOLF-65): кадр ввод получает здесь, сам элементы
   // страницы не ищет (ADR-0006 п. 1–2). Потеря захвата в 'game' — не по воле
   // игры — пауза: без взгляда игрока Рейд не идёт (DESIGN §4.10).
@@ -233,11 +248,27 @@ function main(): void {
   /** Текущий Рейд; null — Рейда нет (Sim ещё не создан). */
   let raid: Raid | null = null;
 
+  /**
+   * Состав отряда из лобби (SUMWOLF-151): места и классы, место 0 первым.
+   * Приходит перед onStartRaid на том же «Входе в пузырь»; «Повторить Рейд»
+   * ведёт тот же состав — как и тот же класс.
+   */
+  let pendingSquad: readonly SquadEntry[] = [];
+  screens.onStartSquad((squad) => {
+    pendingSquad = squad;
+  });
+
   /** Начать Рейд с классом — единственная точка, где возникает Sim. */
   const startRaid = (classId: ClassId): void => {
-    // Класс входит в sim один раз — здесь (ADR-0006 п. 4). Ошибка данных Рейда
-    // не глотается: до show('game') дело не доходит, UI остаётся на брифинге.
-    const sim = new Sim(RAID_SEED, createRaidMap(), classId);
+    // Класс и состав отряда входят в sim один раз — здесь (ADR-0006 п. 4,
+    // ADR-0007 п. 3). Ошибка данных Рейда не глотается: до show('game') дело
+    // не доходит, UI остаётся на брифинге.
+    const sim = new Sim(
+      RAID_SEED,
+      createRaidMap(),
+      classId,
+      pendingSquad.map((entry) => entry.classId),
+    );
     const transport = new LoopbackSink(sim);
     raid = { sim, classId, transport };
     // HUD-оверлей — на Рейд: его презентационное состояние (курсор событий)
@@ -277,6 +308,9 @@ function main(): void {
   const frame = (now: number): void => {
     const dtMs = Math.min(Math.max(now - last, 0), MAX_FRAME_MS);
     last = now;
+    // Геймпады опрашиваются каждый кадр — и вне 'game' тоже: в лобби пад
+    // привязывается к месту по A. До шага sim и до закрытия вентиля.
+    gamepads.poll(dtMs);
     if (raid !== null && raidIsRunning()) {
       raid.sim.update(dtMs);
       const snap = raid.sim.getSnapshot(); // один снапшот на кадр: рендеру, звуку и маршруту
