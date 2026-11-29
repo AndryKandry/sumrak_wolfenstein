@@ -175,11 +175,11 @@ export interface RaidMapData {
   readonly map: MapSnapshot;
   readonly doors: readonly RaidDoorDef[];
   readonly spawns: readonly EntitySpawn[];
-  readonly playerSpawn: RaidPlayerSpawn;
   /**
    * Точки входа отряда (ADR-0007 п. 3, SUMWOLF-149): ровно SQUAD_MAX записей —
-   * по одной на оперативника 0..SQUAD_MAX−1. [0] — прежняя Точка входа, тот же
-   * объект, что playerSpawn: сингл читает playerSpawn, отряд — playerSpawns[i].
+   * по одной на оперативника 0..SQUAD_MAX−1. Единственный источник Точек входа
+   * (SUMWOLF-148, отдельного поля нет — фолбэка нет): сингл читает [0], отряд —
+   * playerSpawns[i]; [0] — прежняя Точка входа, объект не менялся (SUMWOLF-91).
    * Остальные — свободные клетки Тамбура рядом, не вплотную. Число записей —
    * та же единица лимита отряда, что SQUAD_MAX (types.ts) и SQUAD.maxSize
    * (stats.ts): сверка равенства — у balance-smoke (ОТ-1, A-14), здесь —
@@ -349,14 +349,12 @@ const OPERATIVE_BODY_RADIUS = 0.2;
 const PLAYER_GAP_MIN = 0.5;
 const SPAWN_LEAD: RaidPlayerSpawn = { x: 11.5, y: 3.5, angle: (-3 * Math.PI) / 4 };
 const PLAYER_SPAWNS: readonly RaidPlayerSpawn[] = [
-  SPAWN_LEAD, // оперативник 0 — прежняя Точка входа
+  SPAWN_LEAD, // оперативник 0 — прежняя Точка входа (её читает сингл: [0])
   { x: 9.5, y: 2.5, angle: 0 },
   { x: 11.5, y: 2.5, angle: Math.PI },
   { x: 13.5, y: 3.5, angle: Math.PI },
   { x: 10.5, y: 4.5, angle: -Math.PI / 2 },
 ];
-/** Точка входа сингла — оперативник 0, тот же объект (переход на отряд). */
-const PLAYER_SPAWN: RaidPlayerSpawn = SPAWN_LEAD;
 
 /**
  * Точка эвакуации — клетка Тамбура (12,3), где раньше стояла запись сцены
@@ -742,7 +740,6 @@ export function createRaidMap(): RaidMapData {
     map: { width: RAID_MAP_W, height: RAID_MAP_H, cells, zones: ZONE_REGIONS },
     doors: DOORS,
     spawns: SPAWNS,
-    playerSpawn: PLAYER_SPAWN,
     playerSpawns: PLAYER_SPAWNS,
     evacPos: EVAC_POS,
     passTiers: PASS_TIERS,

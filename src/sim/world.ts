@@ -171,7 +171,6 @@ export const STUB_RAID: RaidMapData = {
   map: STUB_MAP,
   doors: [],
   spawns: STUB_SPAWNS,
-  playerSpawn: PLAYER_SPAWN,
   // Точки входа Отряда — все места (STUB_PLAYER_SPAWNS): сингл берёт [0] и есть
   // прежняя PLAYER_SPAWN (ОТ-0); смок отряда ставит 2–5 оперативников тем же
   // фикстуром. Авторская карта выдаёт ровно SQUAD_MAX записей (SUMWOLF-149).
