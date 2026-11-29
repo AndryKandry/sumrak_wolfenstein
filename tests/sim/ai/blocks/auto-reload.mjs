@@ -1,0 +1,280 @@
+/**
+ * О-19b (SUMWOLF-180/194, спека §4.7) и П-6 (§4.5): старт автоперезарядки тем же
+ * тиком, что выстрел, опустошивший обойму; инвариант «активный ствол (Схема) с
+ * пустой обоймой при запасе всегда в перезарядке»; урон Отказа 10 и метрика
+ * «с 85 HP до 1 — ≥ 9 Отказов» под зажатым курком.
+ *
+ * Постановка — tmp/gd-180/rig.mjs (прототип game-designer), повторена на
+ * реализации в tmp/gd-194/rig.mjs: тихий Рейд (все враги мертвы), курок зажат с
+ * тика 0, замер по снапшотам и событиям; ожидания — таблица О-19b §4.7 и
+ * таблица «Отказы под зажатым курком» §4.5. Работает с ядром sim напрямую.
+ */
+export async function runAutoReload(R, m) {
+  const { createSimState, snapshotOf } = m.state;
+  const { stepSim } = m.sim;
+  const { killEnemy } = m.combat;
+  const { createRaidMap } = m.raidmap;
+  const { WEAPONS, PERSEUS, PERSEUS_SCHEMES, CLASSES } = m.stats;
+  const REID = 20261125;
+  const NO_HIT = { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 };
+  const HELD = [{ kind: 'trigger', held: true }];
+  const IDLE = [{ kind: 'trigger', held: false }];
+  const sec = (t) => (t / 60).toFixed(1);
+  const judge = WEAPONS.judge;
+
+  /** Тихий Рейд заданного класса: все враги мертвы, оперативник лицом в западную стену. */
+  const quiet = (classId = '') => {
+    const s = createSimState(REID, createRaidMap(), classId);
+    killEnemy(s, s.players[0], s.boss, NO_HIT);
+    for (const e of s.entities) if (e.enemy !== null) killEnemy(s, s.players[0], e, 'damage');
+    s.players[0].x = 4.5;
+    s.players[0].y = 1.5;
+    s.players[0].angle = Math.PI;
+    return s;
+  };
+  /**
+   * Прогон ticks тиков с командой cmdAt(t): выстрелы и Отказы — по событиям
+   * (первое появление seq), кадры «обойма 0» — снапшот после шага, «0 без хода
+   * перезарядки» — ammo 0 и reloadProgress undefined (HUD мигал бы «пусто»).
+   */
+  const play = (s, ticks, cmdAt) => {
+    const seen = new Set();
+    const shots = [];
+    const fails = [];
+    const emptyNoReloadTicks = [];
+    let emptyFrames = 0;
+    let hp1Tick = -1;
+    for (let t = 0; t < ticks; t++) {
+      stepSim(s, cmdAt(t));
+      const sn = snapshotOf(s);
+      for (const ev of sn.events) {
+        if (seen.has(ev.seq)) continue;
+        seen.add(ev.seq);
+        if (ev.kind === 'playerShot') shots.push(ev.tick - 1);
+        if (ev.kind === 'perseusFailed') fails.push(ev.tick - 1);
+      }
+      if (sn.player.ammo === 0) {
+        emptyFrames++;
+        if (sn.player.reloadProgress === undefined) emptyNoReloadTicks.push(t);
+      }
+      if (hp1Tick < 0 && sn.player.hp === 1) hp1Tick = t;
+    }
+    return { shots, fails, emptyNoReload: emptyNoReloadTicks.length, emptyNoReloadTicks, emptyFrames, hp1Tick };
+  };
+  const gaps = (a) => a.slice(1).map((t, i) => t - a[i]);
+  const weaponOf = (s, id) => s.players[0].arsenal.weapons.find((w) => w.weaponId === id);
+
+  // ══ 1. «Судья», курок зажат с тика 0: тики выстрелов, темп, кадры «пусто» ══
+  R.section('О-19b: «Судья» под зажатым курком — перезарядка стартует выстрелом, опустошившим обойму (SUMWOLF-180/194)');
+  {
+    const r = play(quiet(), 60 * 60, () => HELD);
+    const g = gaps(r.shots);
+    R.ok(`тики выстрелов: ${r.shots.slice(0, 8).join(', ')}… — пауза между обоймами ${judge.reloadTicks} = reloadTicks (было 72 = cd + reload)`,
+      r.shots.slice(0, 8).join() === '0,24,48,72,96,144,168,192' && g.every((x, i) => x === ((i + 1) % judge.magazine === 0 ? judge.reloadTicks : judge.cooldownTicks)),
+      `интервалы ${[...new Set(g)].join('/')}`);
+    R.ok(`за 60 с — ${r.shots.length} выстрелов (было 108; +15,8 % темпа)`, r.shots.length === 125, `${r.shots.length}`);
+    R.ok('кадров «обойма 0 без хода перезарядки» — 0 (было 504 = 14 % времени: HUD мигал «пусто» на каждую обойму)',
+      r.emptyNoReload === 0 && r.emptyFrames > 0, `кадров с обоймой 0: ${r.emptyFrames}, без хода: ${r.emptyNoReload}`);
+  }
+
+  // ══ 2. «Шквал» и «Марсельеза»: пауза между обоймами = reloadTicks ══
+  for (const [classId, id, was] of [['scout', 'shkval', 96], ['assault', 'marseleza', 136]]) {
+    const w = WEAPONS[id];
+    const s = quiet(classId);
+    // Смена ствола — командой тика 0 (задержка О-8), дальше курок зажат; метка кадра = тик sim.
+    const r = play(s, 60 * 60, (t) => (t === 0 ? [{ kind: 'select', slot: w.slot }] : HELD));
+    const pauses = [...new Set(gaps(r.shots).filter((x) => x > w.cooldownTicks))];
+    // Запас конечный: после его исчерпания ствол честно «пуст» (раздел 5), поэтому
+    // кадры «0 без хода» считаем до кадра последнего выстрела включительно.
+    const last = r.shots[r.shots.length - 1];
+    const before = r.emptyNoReloadTicks.filter((t) => t < last).length;
+    R.ok(`«${id}» под зажатым курком: пауза между обоймами ${pauses.join('/')} = reloadTicks (было ${was} = cd + reload); кадров «0 без хода» до последнего выстрела (тик ${last}) — 0`,
+      pauses.length === 1 && pauses[0] === w.reloadTicks && before === 0,
+      `выстрелов ${r.shots.length}, кадров «0 без хода» ${r.emptyNoReload} из ${r.emptyFrames}, из них до последнего выстрела ${before}`);
+  }
+
+  // ══ 3. Клик после 5-го выстрела «Судьи» (курок отпущен на 97-м) ══
+  {
+    const s = quiet();
+    const r = play(s, 151, (t) => (t === 143 || t === 150 ? [{ kind: 'fire' }] : t <= 96 ? HELD : IDLE));
+    const last = r.shots[r.shots.length - 1];
+    R.ok(`перезарядка шла УЖЕ к клику на тике 143 (курок отпущен с 97-го): клик не запускал её и выстрела не дал — выстрелы ${r.shots.join(', ')}`,
+      r.shots.join() === '0,24,48,72,96,150' && last === 150, `${r.shots.join(', ')} (до О-19b: перезарядка не начата, клик её запускал)`);
+    R.ok('клик на тике 150 — выстрел ТЕМ ЖЕ ТИКОМ (перезарядка закончилась к тику 144 без ввода); кадров «0 без хода» — 0',
+      last === 150 && r.emptyNoReload === 0, `последний выстрел ${last}, кадров «0 без хода» ${r.emptyNoReload}`);
+    // Ход перезарядки виден до готовности: 47/48 (0,98) на кадре 142, на кадре 143 обойма уже полная
+    // (ADR-0004 п. 20: перезарядка завершается к следующему тику, после попытки огня этого).
+    const s2 = quiet();
+    const frames = [];
+    for (let t = 0; t <= 143; t++) {
+      stepSim(s2, t <= 96 ? HELD : IDLE);
+      if (t >= 141) frames.push({ t, ammo: snapshotOf(s2).player.ammo, rp: snapshotOf(s2).player.reloadProgress });
+    }
+    R.ok(`ход перезарядки виден до готовности: кадр 142 — ammo 0, ход 47/48 (0,98); кадр 143 — обойма полная, поля нет`,
+      frames.length === 3 && frames[1].ammo === 0 && Math.abs(frames[1].rp - 47 / judge.reloadTicks) < 1e-9 && frames[2].ammo === judge.magazine && frames[2].rp === undefined,
+      frames.map((f) => `${f.t}: ammo ${f.ammo}, ход ${f.rp === undefined ? '—' : f.rp.toFixed(4)}`).join(' | '));
+  }
+
+  // ══ 4. Клик 2/с, 200 кликов («Судья») ══
+  {
+    const r = play(quiet(), 30 * 200, (t) => (t % 30 === 0 ? [{ kind: 'fire' }] : IDLE));
+    R.ok(`200 кликов с частотой 2/с — ${r.shots.length} выстрелов (было 144: потери — только клики в ходе видимой перезарядки)`, r.shots.length === 167, `${r.shots.length}`);
+  }
+
+  // ══ 5. Конечный запас исчерпан — «пусто» честно, перезарядки нет ══
+  {
+    const s = quiet('scout');
+    const r = play(s, 60 * 60, (t) => (t === 0 ? [{ kind: 'select', slot: WEAPONS.shkval.slot }] : HELD));
+    const w = weaponOf(s, 'shkval');
+    const last = r.shots[r.shots.length - 1];
+    const pct = Math.round((100 * r.emptyNoReload) / (60 * 60));
+    // Кадр последнего выстрела (запас уже 0) и все после него — «пусто» без хода; до него таких кадров нет.
+    R.ok(`«Шквал» Скаута: ${r.shots.length} выстрелов (обойма 50 + запас light 50), дальше «пусто» честно — перезарядки нет, ${pct} % кадров «пусто» без хода`,
+      r.shots.length === 100 && s.players[0].arsenal.reserve.light === 0 && w.reloadEndTick === -1
+        && r.emptyNoReloadTicks.every((t) => t >= last) && r.emptyNoReload === 60 * 60 - last && pct === 81,
+      `выстрелов ${r.shots.length}, запас ${s.players[0].arsenal.reserve.light}, reloadEndTick ${w.reloadEndTick}, кадров «0 без хода» ${r.emptyNoReload} с тика ${last} из ${60 * 60 - last} (${pct} %)`);
+  }
+
+  // ══ 6. «Персей», 60 с зажатого курка, каждая Схема: кадры «0 без хода», Отказы, HP (П-6) ══
+  R.section('О-19b + П-6: «Персей» под зажатым курком — 0 кадров «пусто», Отказы и урон себе (failSelfDamage 10)');
+  const expected = { stream: { fails: 6, hp1: -1, was: 396 }, arc: { fails: 8, hp1: -1, was: 240 }, bolt: { fails: 9, hp1: 3559, was: 858 }, ball: { fails: 13, hp1: 2430, was: 1287 } };
+  for (const [scheme, b] of Object.entries(PERSEUS_SCHEMES)) {
+    const s = quiet('operator');
+    s.players[0].arsenal.perseus.scheme = scheme;
+    const r = play(s, 60 * 60, () => HELD);
+    const e = expected[scheme];
+    const name = { stream: 'Поток', arc: 'Дуга', bolt: 'Болт', ball: 'Шар' }[scheme];
+    R.ok(`«${name}» (обойма ${b.magazine}, reload ${b.reloadTicks}): кадров «обойма 0 без хода перезарядки» за 60 с — 0 (было ${e.was}), из ${r.emptyFrames} с обоймой 0`,
+      r.emptyNoReload === 0, `${r.emptyNoReload}`);
+    // П-6: урон Отказа 10 — с 85 HP до 1 не меньше 9 Отказов; «Болт» — HP = 1 не раньше 55 с, «Шар» — 40,5 с.
+    const hpOk = e.hp1 < 0 ? r.hp1Tick === -1 && s.players[0].hp > 1 : r.hp1Tick === e.hp1 && s.players[0].hp === 1;
+    R.ok(`«${name}»: ${r.shots.length} выстрелов / ${r.fails.length} Отказов за 60 с; HP Оператора (${CLASSES.operator.maxHp}) = 1 ${e.hp1 < 0 ? 'не достигнут за 60 с' : `на тике ${e.hp1} = ${sec(e.hp1)} с`}`,
+      r.fails.length === e.fails && hpOk, `HP в конце ${s.players[0].hp}, тик HP = 1: ${r.hp1Tick}`);
+  }
+  // «Поток»: выстрел-Отказ, опустошивший обойму (40-й), начинает перезарядку тем же тиком —
+  // снаряжение идёт во время Отказа, покой — после него: Отказ 162 + 89 = 251 т до выстрела (4,18 с).
+  {
+    const s = quiet('operator');
+    s.players[0].arsenal.perseus.scheme = 'stream';
+    let failFrame = null;
+    const seen = new Set();
+    const shots = [];
+    for (let t = 0; t < 700 && failFrame === null; t++) {
+      stepSim(s, HELD);
+      const sn = snapshotOf(s);
+      for (const ev of sn.events) {
+        if (seen.has(ev.seq)) continue;
+        seen.add(ev.seq);
+        if (ev.kind === 'playerShot') shots.push(ev.tick - 1);
+        if (ev.kind === 'perseusFailed') failFrame = { t: ev.tick - 1, rp: sn.player.reloadProgress, ammo: sn.player.ammo, mag: sn.player.ammo };
+      }
+    }
+    const failTicks = PERSEUS.coolDelayTicks + (Math.ceil((PERSEUS.heatMaxUnits + 1 - PERSEUS.heatReleaseUnits) / PERSEUS.coolUnits) - 1) * PERSEUS.coolIntervalTicks;
+    let next = -1;
+    let emptyNoReload = 0;
+    while (next < 0 && s.tick < 1200) {
+      stepSim(s, HELD);
+      const sn = snapshotOf(s);
+      if (sn.player.ammo === 0 && sn.player.reloadProgress === undefined) emptyNoReload++;
+      for (const ev of sn.events) if (ev.kind === 'playerShot' && !seen.has(ev.seq)) { seen.add(ev.seq); next = ev.tick - 1; }
+    }
+    R.ok(`«Поток»: 40-й выстрел (тик ${failFrame.t}) — Отказ с пустой обоймой: перезарядка начата тем же тиком (ход ${failFrame.rp?.toFixed(3)}, ammo 0), шла во время Отказа; следующий выстрел через ${next - failFrame.t} т = ${sec(next - failFrame.t)} с (Отказ ${failTicks} + перезарядка 90 − 1)`,
+      shots.length === 40 && failFrame.ammo === 0 && failFrame.rp !== undefined && Math.abs(failFrame.rp - 1 / PERSEUS_SCHEMES.stream.reloadTicks) < 1e-9
+        && next - failFrame.t === failTicks + PERSEUS_SCHEMES.stream.reloadTicks - 1 && emptyNoReload === 0,
+      `выстрелов до Отказа ${shots.length}, ход ${failFrame.rp}, до следующего выстрела ${next - failFrame.t}, кадров «0 без хода» ${emptyNoReload}`);
+  }
+
+  // ══ 7. «Персей», путь (а): Схема с пустой обоймой без перезарядки заряжается без курка ══
+  {
+    // Отказ на «Шаре» с пустой обоймой (обойма 1, Перегрев 150 → 260): перезарядка начата, но
+    // пересборка её снимает; Отказ снят — снаряжение стартует без курка тиком снятия.
+    const s = quiet('operator');
+    const ps = s.players[0].arsenal.perseus;
+    ps.scheme = 'ball';
+    ps.magazine.ball = 1;
+    ps.magazine.stream = 0; // новая Схема вернётся с пустой обоймой
+    s.players[0].resource = PERSEUS.heatMaxUnits - 50;
+    s.players[0].x = 5.5;
+    s.players[0].y = 1.5;
+    s.players[0].angle = 0;
+    stepSim(s, [{ kind: 'fire' }]);
+    const failTick = s.tick - 1;
+    const failHeat = s.players[0].resource;
+    const failTicks = PERSEUS.coolDelayTicks + (Math.ceil((failHeat + 1 - PERSEUS.heatReleaseUnits) / PERSEUS.coolUnits) - 1) * PERSEUS.coolIntervalTicks;
+    stepSim(s, [{ kind: 'scheme' }]); // пересборка снимает перезарядку
+    const ps1 = s.players[0].arsenal.perseus;
+    const jamTicks = failTicks;
+    let liftTick = -1;
+    let reloadStart = -1;
+    let shots = 0;
+    let emptyNoReloadWhileAssembled = 0;
+    const seen = new Set(snapshotOf(s).events.filter((e) => e.kind === 'playerShot').map((e) => e.seq));
+    for (let t = 0; t < jamTicks + 2; t++) {
+      stepSim(s, IDLE); // курок отпущен: снаряжение — без ввода
+      const sn = snapshotOf(s);
+      if (!ps1.jammed && liftTick < 0) liftTick = s.tick - 1;
+      if (ps1.reloadEndTick >= 0 && reloadStart < 0) reloadStart = s.tick - 1;
+      if (sn.player.ammo === 0 && sn.player.reloadProgress === undefined && s.tick - 1 >= ps1.reassembleUntilTick && !ps1.jammed) emptyNoReloadWhileAssembled++;
+      for (const ev of sn.events) if (ev.kind === 'playerShot' && !seen.has(ev.seq)) { seen.add(ev.seq); shots++; }
+    }
+    R.ok(`«Шар»: Отказ на тике ${failTick} (H ${failHeat}) с пустой обоймой — перезарядка начата, пересборка её сняла; Отказ снят на тике ${liftTick} = ${failTick} + ${jamTicks}`,
+      ps1.jammed === false && liftTick === failTick + jamTicks && ps1.scheme === 'stream', `снятие ${liftTick}, схема ${ps1.scheme}`);
+    R.ok(`…в тик снятия Отказа перезарядка пустой обоймы стартовала БЕЗ КУРКА (тик ${reloadStart}), выстрелов без ввода — 0, кадров «0 без хода» после сборки и снятия — 0`,
+      reloadStart === liftTick && shots === 0 && emptyNoReloadWhileAssembled === 0 && ps1.reloadEndTick >= 0,
+      `старт перезарядки ${reloadStart}, выстрелов ${shots}, кадров «0 без хода» ${emptyNoReloadWhileAssembled}`);
+    // Доводим без ввода: перезарядка завершается, обойма полная — и только после этого клик стреляет.
+    while (ps1.reloadEndTick >= 0) stepSim(s, IDLE);
+    const ammoAfter = snapshotOf(s).player.ammo;
+    stepSim(s, [{ kind: 'fire' }]);
+    const fired = snapshotOf(s).events.some((e) => e.kind === 'playerShot' && e.tick === s.tick);
+    R.ok('…перезарядка завершилась без ввода (обойма полной), клик после неё — выстрел тем же тиком', ammoAfter === PERSEUS_SCHEMES.stream.magazine && fired, `обойма ${ammoAfter}, выстрел ${fired}`);
+  }
+
+  // ══ 8. Арсенал: вернувшийся ствол с пустой обоймой заряжается без курка в тик смены ══
+  {
+    const s = quiet();
+    const w = weaponOf(s, 'judge');
+    play(s, 100, () => HELD); // 5 выстрелов (последний на 96), перезарядка идёт
+    const relBefore = w.reloadEndTick;
+    stepSim(s, [{ kind: 'select', slot: 1 }]); // кинжал в руках — перезарядка «Судьи» снята
+    for (let t = 0; t < 100; t++) stepSim(s, IDLE);
+    const switchTick = s.tick;
+    stepSim(s, [{ kind: 'select', slot: 2 }]); // обратно к «Судье» с пустой обоймой
+    const sn = snapshotOf(s);
+    R.ok(`смена уводит перезарядку (шла до reloadEndTick ${relBefore}, под кинжалом снята), возврат на тике ${switchTick} стартует её без курка: ход ${sn.player.reloadProgress?.toFixed(4)}, ammo ${sn.player.ammo}, ствол ${sn.player.weaponId}, reloadEndTick ${weaponOf(s, 'judge').reloadEndTick}`,
+      relBefore === 144 && sn.player.weaponId === 'judge' && sn.player.ammo === 0 && Math.abs(sn.player.reloadProgress - 1 / judge.reloadTicks) < 1e-9,
+      `ход ${sn.player.reloadProgress}`);
+    R.ok('…перезарядка идёт параллельно задержке смены (О-8): weaponSwitchProgress показан тем же кадром', sn.player.weaponSwitchProgress !== undefined && sn.player.weaponSwitchProgress < 1,
+      `ход смены ${sn.player.weaponSwitchProgress?.toFixed(3)}`);
+    let emptyNoReload = 0;
+    let shots = 0;
+    const seen = new Set(sn.events.filter((e) => e.kind === 'playerShot').map((e) => e.seq));
+    while (weaponOf(s, 'judge').reloadEndTick >= 0) {
+      stepSim(s, IDLE);
+      const p = snapshotOf(s).player;
+      if (p.ammo === 0 && p.reloadProgress === undefined) emptyNoReload++;
+      for (const ev of snapshotOf(s).events) if (ev.kind === 'playerShot' && !seen.has(ev.seq)) { seen.add(ev.seq); shots++; }
+    }
+    R.ok('…без ввода перезарядка завершилась (обойма полная), выстрелов нет, кадров «0 без хода» — 0', weaponOf(s, 'judge').ammo === judge.magazine && shots === 0 && emptyNoReload === 0,
+      `обойма ${weaponOf(s, 'judge').ammo}, выстрелов ${shots}, кадров «0 без хода» ${emptyNoReload}`);
+    // Запаса нет — «пусто» остаётся честным: смена к стволу с пустой обоймой и нулевым запасом перезарядку не начинает.
+    const s2 = quiet('scout');
+    stepSim(s2, [{ kind: 'select', slot: WEAPONS.shkval.slot }]);
+    play(s2, 60 * 60, () => HELD); // «Шквал»: 100 выстрелов, запас 0, «пусто»
+    stepSim(s2, [{ kind: 'select', slot: 2 }]);
+    stepSim(s2, [{ kind: 'select', slot: WEAPONS.shkval.slot }]);
+    const p2 = snapshotOf(s2).player;
+    R.ok('…запас исчерпан — возврат к стволу с пустой обоймой перезарядку НЕ начинает: «пусто» честно (startReload → false)', p2.weaponId === 'shkval' && p2.ammo === 0 && p2.reloadProgress === undefined && weaponOf(s2, 'shkval').reloadEndTick === -1,
+      `ствол ${p2.weaponId}, ammo ${p2.ammo}, ход ${p2.reloadProgress}`);
+  }
+
+  // ══ 9. Детерминизм ══
+  {
+    const run = () => {
+      const s = quiet('operator');
+      const r = play(s, 60 * 20, (t) => (t % 97 < 70 ? HELD : IDLE));
+      return JSON.stringify([r.shots, r.fails, snapshotOf(s).player.hp, snapshotOf(s).player.ammo]);
+    };
+    R.ok('детерминизм: два прогона «Персея» под рваным курком дают те же выстрелы, Отказы, HP и обойму', run() === run(), '');
+  }
+}

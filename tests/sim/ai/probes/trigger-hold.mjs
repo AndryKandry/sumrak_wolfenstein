@@ -2,6 +2,12 @@
 // курком темпом WEAPONS.cooldownTicks — фронт курка даёт первый выстрел, дальше
 // тик, а не ввод, задаёт темп («Судья» — 2,5/с; раньше нужно было ≥ 2,5 нажатий/с).
 //
+// О-19b (SUMWOLF-180/194, спека §4.7): автоперезарядка стартует выстрелом,
+// опустошившим обойму, тем же тиком — пауза между обоймами ровно reloadTicks
+// (было cd + reload, пин «≥ 72»), под удержанием нет кадра «обойма 0 без хода
+// перезарядки», отпущенный курок перезарядку не замораживает. Полная
+// поведенческая проверка О-19b — tests/sim/ai/blocks/auto-reload.mjs.
+//
 // Формат — как у tests/sim/ai/probes/*.mjs: экспорт runTriggerHoldProbe(R, L, m);
 // запуск — tmp/simdev-47/run-47.mjs probe=93. Перенос в tests — за test-devops.
 const TICK = 1 / 60;
@@ -46,7 +52,28 @@ export function runTriggerHoldProbe(R, L, m) {
     R.ok(`«Судья», курок зажат на тике ${start}: первый выстрел на тике ${first} (фронт курка)`, first === start, `${first}`);
     R.ok(`…далее темп ровно ${judge.cooldownTicks} тиков (${hz(judge.cooldownTicks)}/с) в пределах обоймы: ${gaps.filter((_, i) => i < judge.magazine - 1).join(', ')} (до правки — один выстрел на всё удержание)`,
       shots.length > 1 && gaps.slice(0, judge.magazine - 1).every((g) => g === judge.cooldownTicks) && shots.length >= judge.magazine, `выстрелов ${shots.length}`);
-    R.ok(`автоперезарядка под удержанием: после ${judge.magazine} выстрелов пауза ≥ reloadTicks (${judge.reloadTicks}), затем огонь продолжается`, shots.length > judge.magazine && gaps.slice(judge.magazine - 1).some((g) => g >= judge.reloadTicks) && burst >= judge.magazine, `пауза ${gaps[judge.magazine - 1]}`);
+    // О-19b: перезарядка стартует выстрелом, опустошившим обойму, — пауза между
+    // обоймами ровно reloadTicks (48), а не cd + reload (72); все прочие интервалы — cooldownTicks.
+    R.ok(`автоперезарядка под удержанием (О-19b): после каждых ${judge.magazine} выстрелов пауза ровно reloadTicks (${judge.reloadTicks}), затем огонь продолжается`,
+      shots.length > judge.magazine && gaps.every((g, i) => g === ((i + 1) % judge.magazine === 0 ? judge.reloadTicks : judge.cooldownTicks)) && burst >= judge.magazine,
+      `паузы между обоймами ${gaps.filter((_, i) => (i + 1) % judge.magazine === 0).join('/')} (интервалы ${[...new Set(gaps)].join('/')})`);
+  }
+
+  // ── 1b. О-19b: инвариант «пустая обойма при запасе — всегда перезарядка» ──
+  {
+    const s = quiet();
+    const { snapshotOf } = m.state;
+    let emptyNoReload = 0, emptyFrames = 0, reloadFrames = 0;
+    for (let t = 0; t < 60 * 10; t++) {
+      stepSim(s, [{ kind: 'trigger', held: true }]);
+      const p = snapshotOf(s).player;
+      if (p.ammo !== 0) continue;
+      emptyFrames++;
+      if (p.reloadProgress === undefined) emptyNoReload++;
+      else reloadFrames++;
+    }
+    R.ok('под зажатым курком «Судьи» 10 с: кадров «обойма 0 без хода перезарядки» — 0 (до О-19b — 14 % времени: кулдаун между опустошением и стартом)',
+      emptyNoReload === 0 && reloadFrames > 0, `кадров с обоймой 0: ${emptyFrames}, из них с ходом перезарядки: ${reloadFrames}`);
   }
 
   // ── 2. Темп задаёт тик, а не ввод: нажатия 2,5 Гц и «каждый тик» дают те же тики выстрелов ──
@@ -63,12 +90,29 @@ export function runTriggerHoldProbe(R, L, m) {
     R.ok(`быстрее темпа не бывает: ни один интервал не меньше ${judge.cooldownTicks} тиков`, spacing(fastShots).every((g) => g >= judge.cooldownTicks), '');
   }
 
-  // ── 3. Отпускание останавливает: после held:false выстрелов нет ──
+  // ── 3. Отпускание останавливает огонь, но не перезарядку (О-19b) ──
   {
     const s = quiet();
+    const { snapshotOf } = m.state;
     const shots = fireTicks(s, 60 * 2, (t) => t < 100);
     const last = shots[shots.length - 1];
     R.ok(`отпущен на тике 100 — последний выстрел не позже 100 (перезарядки под отпущенным курком огонь не продолжает)`, last <= 100 && shots.length >= 3, `последний ${last}, всего ${shots.length}`);
+    const w = s.players[0].arsenal.weapons.find((x) => x.weaponId === 'judge');
+    const readyTick = last + judge.reloadTicks;
+    R.ok(`5-й выстрел (тик ${last}) опустошил обойму — перезарядка стартовала тем же тиком (к тику ${s.tick - 1} идёт, заканчивает к тику ${readyTick})`,
+      shots.length === judge.magazine && w.ammo === 0 && w.reloadEndTick === readyTick, `ammo ${w.ammo}, reloadEndTick ${w.reloadEndTick}`);
+    // Без ввода доводим до готовности: перезарядка идёт и завершается, «пусто» без хода не показывается, выстрелов нет.
+    let emptyNoReload = 0;
+    const seen = new Set(shots);
+    let extraShots = 0;
+    while (s.tick <= readyTick) {
+      stepSim(s, [{ kind: 'trigger', held: false }]);
+      const sn = snapshotOf(s);
+      if (sn.player.ammo === 0 && sn.player.reloadProgress === undefined) emptyNoReload++;
+      for (const ev of sn.events) if (ev.kind === 'playerShot' && !seen.has(ev.tick - 1)) { extraShots++; seen.add(ev.tick - 1); }
+    }
+    R.ok(`отпущенный курок не замораживает перезарядку: без ввода к тику ${readyTick} обойма полная, кадров «пусто» без хода — 0, выстрелов — 0`,
+      w.ammo === judge.magazine && w.reloadEndTick === -1 && emptyNoReload === 0 && extraShots === 0, `ammo ${w.ammo}, кадров «пусто» ${emptyNoReload}, выстрелов ${extraShots}`);
   }
 
   // ── 4. Клинок под удержанием: взмах темпом cooldownTicks ──

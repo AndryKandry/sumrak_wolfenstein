@@ -136,22 +136,25 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
       `(${hits[0].fromX}; ${hits[0].fromY})`);
   }
 
-  // ══ 2. Перезарядка в снапшоте (ADR-0004 п. 20) ══
-  R.section('Боёвка: reloadProgress «Судьи» — 47 ходов 1/48..47/48');
+  // ══ 2. Перезарядка в снапшоте (ADR-0004 п. 20; О-19b — старт выстрелом, опустошившим обойму) ══
+  R.section('Боёвка: reloadProgress «Судьи» — перезарядка стартует выстрелом, опустошившим обойму (О-19b); 47 ходов 1/48..47/48');
   {
     const reloadTicks = WEAPONS.judge.reloadTicks;
     const s = quiet();
     tele(s, 4.5, 1.5, Math.PI); // выстрелы в стену за спиной: попаданий нет
-    // Пять кликов с кулдауном — обойма в ноль; шестой клик начинает перезарядку.
-    for (let i = 0; i < 5; i++) {
+    // Четыре клика с кулдауном; пятый опустошает обойму и тем же тиком начинает перезарядку (О-19b).
+    for (let i = 0; i < 4; i++) {
       click(s);
       wait(s, WEAPONS.judge.cooldownTicks + 4);
     }
+    const before = snap(s).player;
+    const tClick = s.tick;
     click(s);
     const first = snap(s).player;
-    R.ok('клик по пустой обойме: перезарядка началась — в том же тике ход 1/48, ammo 0',
-      Math.abs(first.reloadProgress - 1 / reloadTicks) < 1e-9 && first.ammo === 0,
-      `ход ${first.reloadProgress}, ammo ${first.ammo}`);
+    const shotNow = snap(s).events.some((e) => e.kind === 'playerShot' && e.tick === tClick + 1);
+    R.ok('выстрел, опустошивший обойму, начинает перезарядку ТЕМ ЖЕ ТИКОМ (О-19b): ход 1/48, ammo 0; до него перезарядки не было',
+      before.ammo === 1 && before.reloadProgress === undefined && Math.abs(first.reloadProgress - 1 / reloadTicks) < 1e-9 && first.ammo === 0 && shotNow,
+      `до: ammo ${before.ammo}, ход ${before.reloadProgress}; после: ход ${first.reloadProgress}, ammo ${first.ammo}, выстрел ${shotNow}`);
     const progress = [first.reloadProgress];
     for (let t = 0; t < reloadTicks + 2; t++) {
       wait(s, 1);
@@ -159,25 +162,33 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
       if (p.reloadProgress === undefined) break;
       progress.push(p.reloadProgress);
     }
-    R.ok(`поле живёт ${reloadTicks - 1} тик: ход 1/48..47/48 — единицы не достигает`,
+    R.ok(`поле живёт ${reloadTicks - 1} тик от выстрела, опустошившего обойму: ход 1/48..47/48 — единицы не достигает`,
       progress.length === reloadTicks - 1 && progress.every((v, i) => Math.abs(v - (i + 1) / reloadTicks) < 1e-9),
       `${progress.length} ходов: ${progress[0].toFixed(4)} … ${progress[progress.length - 1].toFixed(4)}`);
     R.ok('на тике готовности поля нет — обойма уже полная', snap(s).player.reloadProgress === undefined && snap(s).player.ammo === WEAPONS.judge.magazine,
       `ammo ${snap(s).player.ammo}`);
+    // Клик по пустой обойме больше не «съедается»: перезарядка к любому такому клику уже идёт,
+    // а клик после её хода — выстрел тем же тиком (спека §4.7).
+    const tReady = s.tick;
+    stepSim(s, [{ kind: 'fire' }]);
+    const firedNow = snap(s).events.some((e) => e.kind === 'playerShot' && e.tick === tReady + 1);
+    R.ok('клик сразу после готовности — выстрел тем же тиком (до О-19b первый клик только запускал перезарядку)',
+      firedNow && judge(s).ammo === WEAPONS.judge.magazine - 1 && snap(s).player.reloadProgress === undefined,
+      `выстрел ${firedNow}, ammo ${judge(s).ammo}`);
   }
 
   {
     // Клик во время перезарядки не сбрасывает её; смена ствола снимает поле.
     const s = quiet();
     tele(s, 4.5, 1.5, Math.PI);
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 4; i++) {
       click(s);
       wait(s, WEAPONS.judge.cooldownTicks + 4);
     }
-    click(s); // пустая обойма — перезарядка
+    click(s); // 5-й выстрел: обойма пуста, перезарядка идёт с этого тика (О-19b)
     wait(s, 10);
     const mid = snap(s).player.reloadProgress;
-    click(s); // клик во время перезарядки
+    click(s); // клик по пустой обойме во время перезарядки
     wait(s, 1);
     const afterClick = snap(s).player.reloadProgress;
     R.ok('клик во время перезарядки ничего не сбрасывает: ход продолжается', mid !== undefined && afterClick !== undefined && afterClick > mid,
@@ -191,25 +202,21 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
   }
 
   {
-    // «Персей»: обойма «Шара» — 2; третий клик по пустой начинает перезарядку,
-    // пересборка Схемы её снимает (обойма новой Схемы полная).
+    // «Персей»: обойма «Шара» — 2; второй выстрел опустошает её и начинает перезарядку
+    // тем же тиком (О-19b), пересборка Схемы её снимает (обойма новой Схемы полная).
     const s = quiet(REID, 'puppet', 'operator');
     s.players[0].resourceMax = PERSEUS.heatMaxUnits * 10; // без Отказа: проверяем именно перезарядку
     s.players[0].arsenal.perseus.scheme = 'ball';
     tele(s, 4.5, 1.5, Math.PI);
     click(s);
     wait(s, 95);
-    click(s);
-    wait(s, 95);
+    const before = snap(s).player;
     click(s);
     const reloading = snap(s).player;
-    const ballReload = PERSEUS_SCHEMES_RELOAD();
-    function PERSEUS_SCHEMES_RELOAD() {
-      return m.stats.PERSEUS_SCHEMES ? m.stats.PERSEUS_SCHEMES.ball.reloadTicks : 90;
-    }
-    R.ok(`«Персей»: клик по пустой обойме — перезарядка в том же тике, ход 1/${ballReload}`,
-      Math.abs(reloading.reloadProgress - 1 / ballReload) < 1e-9 && reloading.ammo === 0 && reloading.weaponId === 'perseus',
-      `ход ${reloading.reloadProgress}, ammo ${reloading.ammo}, scheme ${reloading.schemeId}`);
+    const ballReload = m.stats.PERSEUS_SCHEMES.ball.reloadTicks;
+    R.ok(`«Персей»: выстрел, опустошивший обойму «Шара», начинает перезарядку тем же тиком — ход 1/${ballReload}; до него перезарядки не было`,
+      before.ammo === 1 && before.reloadProgress === undefined && Math.abs(reloading.reloadProgress - 1 / ballReload) < 1e-9 && reloading.ammo === 0 && reloading.weaponId === 'perseus',
+      `до: ammo ${before.ammo}, ход ${before.reloadProgress}; после: ход ${reloading.reloadProgress}, ammo ${reloading.ammo}, scheme ${reloading.schemeId}`);
     stepSim(s, [{ kind: 'scheme' }]); // пересборка Схемы
     wait(s, 1);
     const after = snap(s).player;
@@ -223,22 +230,59 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
   {
     const s = quiet(REID, 'puppet', 'operator');
     s.players[0].resourceMax = PERSEUS.heatMaxUnits;
-    s.players[0].arsenal.perseus.scheme = 'ball'; // 110 единиц за выстрел, обойма 2: второй выстрел добирает до 220 ≥ 200
+    s.players[0].arsenal.perseus.scheme = 'ball'; // 110 единиц за выстрел, обойма 2
     tele(s, 5.5, 1.5, 0);
+    const ps = s.players[0].arsenal.perseus;
     const orders = [];
-    for (let i = 0; i < 5; i++) {
+    let failTick = -1;
+    let failHeat = 0;
+    // Клик, пауза 95 т (кулдаун «Шара» 90), клик… до выстрела-Отказа. При О-19b перезарядка
+    // пустой обоймы идёт сразу после 2-го выстрела и закрывает окно покоя: Отказ — на 3-м
+    // выстреле с H 265 (до О-19b перезарядка ждала 3-го клика, покой остужал — H 200).
+    for (let i = 0; i < 5 && failTick < 0; i++) {
       click(s);
       const tickEvents = snap(s).events;
-      const pair = tickEvents.filter((e) => e.kind === 'playerShot' || e.kind === 'perseusFailed');
-      if (pair.some((e) => e.kind === 'perseusFailed')) orders.push(tickEvents.filter((e) => e.kind === 'playerShot' || e.kind === 'perseusFailed').map((e) => e.kind).join(' > '));
-      wait(s, 95);
-      if (orders.length) break;
+      if (tickEvents.some((e) => e.kind === 'perseusFailed')) {
+        orders.push(tickEvents.filter((e) => e.kind === 'playerShot' || e.kind === 'perseusFailed').map((e) => e.kind).join(' > '));
+        failTick = s.tick - 1;
+        failHeat = s.players[0].resource;
+      } else {
+        wait(s, 95);
+      }
     }
     R.ok('выстрел, доводящий Перегрев до Отказа: playerShot записан, perseusFailed тем же тиком ПОСЛЕ него',
       orders.length === 1 && orders[0] === 'playerShot > perseusFailed', orders.join(' | ') || 'отказа не было');
-    R.ok('…после Отказа «Персей» заклинило (jammed) — curок щёлкает вхолостую до охлаждения',
-      s.players[0].arsenal.perseus.jammed && s.players[0].resource <= s.players[0].resourceMax,
-      `heat ${s.players[0].resource}/${s.players[0].resourceMax}`);
+    R.ok('…после Отказа «Персей» заклинило (jammed): Перегрев выстрела-Отказа H ≥ максимума',
+      ps.jammed && failHeat >= PERSEUS.heatMaxUnits && s.players[0].resource === failHeat,
+      `heat ${failHeat}/${PERSEUS.heatMaxUnits}`);
+    // Отказ (П-3): 60 тиков покоя + шаги охлаждения по 5 раз в 3 тика, снятие — тик шага,
+    // выводящего шкалу строго ниже heatReleaseUnits, и в тот же тик выстрел. Курок зажат с тика
+    // после Отказа: пока Отказ держится — щёлкает вхолостую. Инвариант О-19b: кадров
+    // «обойма 0 без хода перезарядки» за Отказ — 0 (здесь обойма не пуста: Отказ на выстреле
+    // с остатком 1; пустая обойма в Отказе — блок auto-reload).
+    const failTicks = PERSEUS.coolDelayTicks + (Math.ceil((failHeat + 1 - PERSEUS.heatReleaseUnits) / PERSEUS.coolUnits) - 1) * PERSEUS.coolIntervalTicks;
+    let jammedFrames = 0;
+    let emptyNoReload = 0;
+    let shotsInJam = 0;
+    let firstShotAfter = -1;
+    const seen = new Set(snap(s).events.filter((e) => e.kind === 'playerShot').map((e) => e.seq));
+    for (let t = 0; t < failTicks + 60; t++) {
+      stepSim(s, [{ kind: 'trigger', held: true }]);
+      const sn = snap(s);
+      if (ps.jammed) {
+        jammedFrames++;
+        if (sn.player.ammo === 0 && sn.player.reloadProgress === undefined) emptyNoReload++;
+      }
+      for (const e of sn.events) {
+        if (e.kind !== 'playerShot' || seen.has(e.seq)) continue;
+        seen.add(e.seq);
+        if (ps.jammed) shotsInJam++;
+        else if (firstShotAfter < 0) firstShotAfter = s.tick - 1;
+      }
+    }
+    R.ok(`Отказ ${failTicks} тиков (H ${failHeat}, формула П-3): под зажатым курком выстрелов в Отказе 0, первый выстрел — тем же тиком, что снятие; кадров «обойма 0 без перезарядки» за Отказ — 0`,
+      jammedFrames === failTicks - 1 && shotsInJam === 0 && firstShotAfter === failTick + failTicks && emptyNoReload === 0,
+      `кадров Отказа после тика Отказа ${jammedFrames} (ожидалось ${failTicks - 1}), выстрелов в Отказе ${shotsInJam}, первый выстрел на тике ${firstShotAfter} (снятие ${failTick + failTicks}), кадров «пусто» ${emptyNoReload}`);
   }
 
   // ══ 4. Снаряд «Шара» в снапшоте (SUMWOLF-5, ADR-0004 п. 18) ══

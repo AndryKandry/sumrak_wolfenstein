@@ -9,7 +9,9 @@
  * регрессия проб ИИ — тревога, поле зрения, удар в спину, ранение куклы,
  * поводок Кукловода (перенос проб sim-dev, SUMWOLF-44/45/46/49/50/51);
  * огневая дисциплина рядовых и тело врага (SUMWOLF-90);
- * приказ Кукловода кукле без цели — В-18 (SUMWOLF-141).
+ * приказ Кукловода кукле без цели — В-18 (SUMWOLF-141);
+ * автоперезарядка тем же тиком с опустошения обоймы и урон Отказа — О-19b / П-6
+ * (SUMWOLF-180/194).
  */
 import { bundle } from './ai/bundle.mjs';
 import { makeReporter, makeTools } from './ai/tools.mjs';
@@ -22,6 +24,7 @@ import { runOutcomes } from './ai/blocks/outcomes.mjs';
 import { runStatic } from './ai/blocks/static.mjs';
 import { runRegression } from './ai/blocks/regression.mjs';
 import { runCombatEvents } from './ai/blocks/combat-events.mjs';
+import { runAutoReload } from './ai/blocks/auto-reload.mjs';
 import { makeLib } from './ai/probes/lib.mjs';
 import { runPathBodiesProbe } from './ai/probes/path-bodies.mjs';
 import { runTriggerHoldProbe } from './ai/probes/trigger-hold.mjs';
@@ -38,7 +41,7 @@ const T = makeTools(m);
 // Пробы поля пути и удержания курка (SUMWOLF-47/93) идут до puppet-waves:
 // path-bodies временно подменяет PUPPETEER.riseWithoutOrders (try/finally).
 const withProbeLib = (run) => async (R, m) => run(R, makeLib(m), m);
-for (const block of [runDeterminism, runMapIntegration, runPuppets, runBoss, runEnemyAi, runOutcomes, runStatic, runCombatEvents, runEvacPointProbe, runSlotSwapProbe, withProbeLib(runPathBodiesProbe), withProbeLib(runTriggerHoldProbe), runPuppetWavesProbe, runRegression]) {
+for (const block of [runDeterminism, runMapIntegration, runPuppets, runBoss, runEnemyAi, runOutcomes, runStatic, runCombatEvents, runAutoReload, runEvacPointProbe, runSlotSwapProbe, withProbeLib(runPathBodiesProbe), withProbeLib(runTriggerHoldProbe), runPuppetWavesProbe, runRegression]) {
   try {
     await block(total, m, T);
   } catch (err) {

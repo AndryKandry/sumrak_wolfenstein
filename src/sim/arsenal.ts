@@ -20,10 +20,12 @@
  * ствола не сжигает патроны (спека §4.1). Обойма — у ствола. null-кап
  * («Судья», «Персей») — запас бесконечен: в состоянии не хранится и не тратится.
  *
- * ПЕРЕЗАРЯДКА — автоматическая: пустая обойма и попытка огня (weapons.ts).
- * Ручной перезарядки нет: команда не решена game-designer (commands.ts).
- * Ход перезарядки ствола в руках — поле PlayerSnapshot.reloadProgress
- * (arsenalSnapshot).
+ * ПЕРЕЗАРЯДКА — автоматическая (О-19; ручной нет — команда не решена
+ * game-designer, commands.ts). Старт — выстрелом, опустошившим обойму (weapons.ts
+ * tryFire), либо без курка в тик смены, если ставший активным ствол с пустой
+ * обоймой (activate, О-19b): «пусто» без хода перезарядки — только при
+ * исчерпанном конечном запасе. Ход перезарядки ствола в руках — поле
+ * PlayerSnapshot.reloadProgress (arsenalSnapshot).
  *
  * СМЕНА СТВОЛА не мгновенна (О-8): с тика применения смены (SelectCmd,
  * SwitchCmd, ствол с полом в руки) и до readyTick огня нет — weapons.ts и
@@ -207,19 +209,31 @@ function switchTicks(from: string, to: string): number {
   return from === 'judge' || to === 'judge' ? COMBAT.weaponSwitchPistolTicks : COMBAT.weaponSwitchTicks;
 }
 
-/** Сделать активным ствол `target` (индекс в weapons либо PERSEUS_ACTIVE). false — ничего не менялось. */
+/**
+ * Сделать активным ствол `target` (индекс в weapons либо PERSEUS_ACTIVE). false —
+ * ничего не менялось.
+ *
+ * О-19b: перезарядка брошенного ствола снимается, а вернувшийся ствол с пустой
+ * обоймой заряжается без курка — тем же тиком, что смена (спека §4.7, §10.5
+ * п. 2, предпочтительное размещение): перезарядка идёт параллельно задержке
+ * смены, готовность к огню — max(readyTick, reloadEndTick), HUD с тика смены
+ * показывает «перезарядку», а не «пусто». Через startReload: запаса нет —
+ * остаётся честное «пусто» (присвоение reloadEndTick напрямую начало бы
+ * «перезарядку из ничего»). «Персей» — свой порядок (perseus.ts stepPerseus).
+ */
 function activate(a: ArsenalState, target: number, tick: number): boolean {
   if (target === a.active) return false;
   const current = a.active === PERSEUS_ACTIVE ? undefined : a.weapons[a.active];
   const next = target === PERSEUS_ACTIVE ? undefined : a.weapons[target];
   if (target !== PERSEUS_ACTIVE && next === undefined) return false;
-  // Перезарядка брошенного ствола снимается: вернёшься — начнётся заново.
+  // Перезарядка брошенного ствола снимается: вернёшься — начнётся без курка.
   if (current !== undefined) current.reloadEndTick = -1;
   else if (a.perseus !== null) a.perseus.reloadEndTick = -1;
   const from = activeWeaponId(a);
   a.active = target;
   a.switchStartTick = tick;
   a.readyTick = tick + switchTicks(from, next?.weaponId ?? PERSEUS_WEAPON_ID);
+  if (next !== undefined && next.ammo === 0 && next.reloadEndTick < 0) startReload(a, next, tick);
   return true;
 }
 
@@ -368,6 +382,10 @@ export function pickWeapon(a: ArsenalState, weaponId: string, magazine: number |
     // (задержка и ход weaponSwitchProgress), только прежний ушёл на пол.
     a.switchStartTick = tick;
     a.readyTick = tick + switchTicks(previousId, id);
+    // …и правило О-19b то же, что в activate: вошедший с пустой обоймой
+    // (вернувшийся с пола ствол, выброшенный в ходе перезарядки) заряжается
+    // с тика смены — иначе «пусто» держалось бы до первого курка.
+    if (weapon.ammo === 0) startReload(a, weapon, tick);
   } else if (WEAPON_PICKUP.autoSwitch) {
     activate(a, index, tick);
   }

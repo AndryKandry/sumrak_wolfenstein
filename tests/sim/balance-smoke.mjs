@@ -10,7 +10,12 @@
  *
  * Проверка Т-0 держит единственный инвариант, связывающий два источника
  * частоты: TICK_HZ (src/sim/tick.ts) === TICKS_PER_SEC (src/sim/data/stats.ts).
- * Всего проверок 59: 58 из §8 [К]-спеки (ID/Т/И/О/П/В/Э) + Т-0.
+ * Всего проверок 60: 59 из §8 [К]-спеки (ID/Т/И/О/П/В/Э; О-19b — SUMWOLF-194) + Т-0.
+ *
+ * О-19b (SUMWOLF-180/194, спека §4.7): перезарядка стартует выстрелом,
+ * опустошившим обойму, тем же тиком — интервал между обоймами = max(cd, reload).
+ * Модели ttk()/sustained()/heatSim()/autoFire() считают по этому правилу;
+ * поведенческая проверка (сим) — tests/sim/ai/blocks/auto-reload.mjs.
  */
 import { readFileSync } from 'node:fs';
 import { TICKS_PER_SEC, TIMER, PLAYER, COMBAT, AMMO, WEAPONS, PERSEUS, PERSEUS_SCHEMES, CLASSES, CLASS_LOADOUT,
@@ -29,17 +34,22 @@ const hitP = (r, d, sigma) => (d <= r ? 1 : Math.min(1, Math.asin(Math.min(1, r 
 // урон с учётом брони и пробития (спека §3.3)
 const eff = (dmg, pierce, armor) => Math.max(COMBAT.minDamage, dmg - Math.max(0, armor - pierce));
 
+// О-19b: выстрел, опустошивший обойму, начинает перезарядку тем же тиком, поэтому
+// интервал между обоймами = max(cooldownTicks, reloadTicks): перезарядка идёт
+// параллельно кулдауну (спека §4.7). Было cd + reload — старт первой попыткой огня
+// после кулдауна.
+const betweenMags = (w) => Math.max(w.cooldownTicks, w.reloadTicks);
 function ttk(w, e) { // все попадания; выстрелы в t = 0, cd, 2cd…; перезарядка после каждой обоймы
   const per = eff(w.damage, w.piercing, e.armor) * w.pellets;
   const n = Math.ceil(e.hp / per);
   let t = 0;
-  for (let i = 2; i <= n; i++) { t += w.cooldownTicks; if ((i - 1) % w.magazine === 0) t += w.reloadTicks; }
+  for (let i = 2; i <= n; i++) { if ((i - 1) % w.magazine === 0) t += betweenMags(w); else t += w.cooldownTicks; }
   return { n, t };
 }
 function sustained(w, seconds) { // одиночная цель, все попадания
   let shots = 0, t = 0, m = w.magazine;
   const end = seconds * TICKS_PER_SEC;
-  while (t < end) { shots++; m--; t += w.cooldownTicks; if (m === 0) { t += w.reloadTicks; m = w.magazine; } }
+  while (t < end) { shots++; m--; t += m === 0 ? betweenMags(w) : w.cooldownTicks; if (m === 0) m = w.magazine; }
   return shots * w.damage * w.pellets / seconds;
 }
 
@@ -165,19 +175,39 @@ const turnStep = PLAYER.turnSpeedRadPerSec / TICKS_PER_SEC / rad;
 const reachable = (d) => Math.min(1, 2 * Math.asin(Math.min(1, R.hitRadius / d)) / rad / turnStep);
 console.log(`  инфо   шаг прицела клавиатурным поворотом ${turnStep.toFixed(2)}°/тик (TURN_SPEED ${(PLAYER.turnSpeedRadPerSec / rad).toFixed(0)}°/с): доля позиций цели, достижимых прицелом — 6 кл ${(reachable(6) * 100).toFixed(0)} %, 8 кл ${(reachable(8) * 100).toFixed(0)} %, 12 кл ${(reachable(12) * 100).toFixed(0)} %, 15 кл ${(reachable(15) * 100).toFixed(0)} % (без mouse-look)`);
 ok('О-7c', WEAPONS.knife.noiseRadiusCells === 0 && WEAPONS['phase-sword'].noiseRadiusCells === 0 && Object.values(guns).every((w) => w.noiseRadiusCells > 0), 'ближний бой бесшумный (канон «Скрытное»), выстрел слышен');
+// О-19b (SUMWOLF-180/194, §4.7): перезарядка стартует выстрелом, опустошившим
+// обойму, тем же тиком — интервал между обоймами = max(cooldownTicks, reloadTicks),
+// перезарядка идёт параллельно кулдауну (было cd + reload). Статик — модель тиков
+// выстрелов под зажатым курком: «Судья» 0, 24, 48, 72, 96, 144, 168… (цикл 144 т
+// на 5 выстрелов, было 168), 125 выстрелов за 60 с (было 108); «Шквал» 90 (было
+// 96), «Марсельеза» 120 (было 136). Поведение на sim (тики выстрелов, кадры
+// «0 без reloadProgress», клик после перезарядки, конец конечного запаса) —
+// tests/sim/ai/blocks/auto-reload.mjs.
+const timeline = (w, ticks) => { const out = []; let t = 0, m = w.magazine; while (t < ticks) { out.push(t); m--; t += m === 0 ? betweenMags(w) : w.cooldownTicks; if (m === 0) m = w.magazine; } return out; };
+const judgeLine = timeline(J, 3600);
+const gaps19b = [['judge', J], ['shkval', K], ['marseleza', M], ['persival', V], ['rukh', RH], ['suleiman', L]];
+ok('О-19b', judgeLine.slice(0, 8).join() === '0,24,48,72,96,144,168,192' && judgeLine.length === 125
+  && [[J, 48], [K, 90], [M, 120], [V, 108], [RH, 90], [L, 96]].every(([w, gap]) => betweenMags(w) === gap)
+  && gaps19b.every(([, w]) => betweenMags(w) === Math.max(w.cooldownTicks, w.reloadTicks) && betweenMags(w) < w.cooldownTicks + w.reloadTicks),
+  `старт перезарядки тем же тиком, что выстрел: «Судья» под зажатым курком — тики ${judgeLine.slice(0, 8).join(', ')}… (цикл ${J.magazine * J.cooldownTicks + betweenMags(J) - J.cooldownTicks} т на ${J.magazine} выстрелов, было ${J.magazine * J.cooldownTicks + J.reloadTicks}), ${judgeLine.length} выстрелов за 60 с (до О-19b 108); интервал между обоймами = max(cd, reload): ${gaps19b.map(([id, w]) => `${id} ${betweenMags(w)} (было ${w.cooldownTicks + w.reloadTicks})`).join(', ')}`);
 
 console.log('\n== П. Персей ==');
 ok('П-1', near(PERSEUS_SCHEMES.bolt.damage[0] / J.damage, 65 / 13) && Math.abs(PERSEUS_SCHEMES.bolt.damage[0] / J.damage - 43.5 / 8.5) / (43.5 / 8.5) < 0.03 && PERSEUS.piercing === 15, `«Болт» ${PERSEUS_SCHEMES.bolt.damage[0]} = ×${(PERSEUS_SCHEMES.bolt.damage[0] / J.damage).toFixed(2)} «Судьи» (канон 43,5/8,5 = 5,12); пробитие ${PERSEUS.piercing}`);
+// Модели «Персея» — по правилам О-19b (спека §4.7, §10.4): перезарядка Схемы
+// стартует выстрелом, опустошившим обойму, тем же тиком (б) — и выстрелом-Отказом;
+// Схема с пустой обоймой без перезарядки снаряжается без курка (а). Перезарядка —
+// не покой: рвёт счётчик покоя (rest = 0), как busy в stepPerseus.
 function heatSim(s, seconds, HI, LO) {
   let t = 0, heat = 0, cd = 0, mag = s.magazine, rel = 0, rest = 1e9, dmg = 0, fired = 0, fails = 0, resting = false, failed = false;
   while (t < seconds * TICKS_PER_SEC) {
     if (rest >= PERSEUS.coolDelayTicks && (rest - PERSEUS.coolDelayTicks) % PERSEUS.coolIntervalTicks === 0) heat = Math.max(0, heat - PERSEUS.coolUnits);
     if (failed && heat < PERSEUS.heatReleaseUnits) failed = false;
     if (resting && heat <= LO) resting = false;
+    if (!failed && mag <= 0 && rel <= 0) { rel = s.reloadTicks; mag = s.magazine; } // (а): без курка
     const ready = cd <= 0 && rel <= 0 && !failed && !resting;
-    if (ready && mag <= 0) { rel = s.reloadTicks; mag = s.magazine; }
     if (ready && rel <= 0) {
       heat += s.heatUnits; dmg += s.damage[0]; fired++; cd = s.cooldownTicks; mag--; rest = 0;
+      if (mag <= 0) { rel = s.reloadTicks; mag = s.magazine; } // (б): тем же тиком, и в Отказе
       if (heat >= PERSEUS.heatMaxUnits) { fails++; failed = true; resting = true; }
       else if (heat + s.heatUnits > HI) resting = true;
     }
@@ -192,9 +222,9 @@ function autoFire(s) { // непрерывная стрельба с автом�
     const ready = cd <= 0 && rel <= 0;
     if (ready && mag <= 0) { rel = s.reloadTicks; mag = s.magazine; }
     if (ready && rel <= 0) {
-      heat += s.heatUnits; fired++; rest = 0;
+      heat += s.heatUnits; fired++; rest = 0; cd = s.cooldownTicks; mag--;
+      if (mag <= 0) { rel = s.reloadTicks; mag = s.magazine; } // О-19b (б)
       if (heat >= PERSEUS.heatMaxUnits) return { safe: fired - 1, at: sec(t), H: heat };
-      cd = s.cooldownTicks; mag--;
     }
     if (cd > 0) cd--; if (rel > 0) { rel--; rest = 0; } rest++; t++;
   }
@@ -215,26 +245,47 @@ ok('П-3', failTicks(200) === 162 && sec(failTicks(200)) === 2.7
   && af.stream.H === 200 && failTicks(af.stream.H) === 162
   && af.arc.H === 216 && failTicks(af.arc.H) === 171
   && af.bolt.H === 200 && failTicks(af.bolt.H) === 162
-  && af.ball.H === 220 && failTicks(af.ball.H) === 174,
-  `Отказ — точная модель §4.5: покой ${sec(PERSEUS.coolDelayTicks).toFixed(1)} с + шаги охлаждения по ${PERSEUS.coolUnits} ед. раз в ${PERSEUS.coolIntervalTicks} тика (первый — на 60-м тике покоя), шагов ⌈(H + 1 − ${PERSEUS.heatReleaseUnits}) / ${PERSEUS.coolUnits}⌉ по Перегреву H выстрела-Отказа; H = 200 → ${failTicks(200)} тика = ${sec(failTicks(200)).toFixed(2)} с; непрерывным огнём: ${Object.entries(af).map(([k, v]) => `${k} H ${v.H} → ${failTicks(v.H)}`).join(' / ')} тиков`);
-// Сверхмаксимальный Перегрев (§8, SUMWOLF-62): худшая дисциплина курка — пауза
-// в один шаг охлаждения перед выстрелом доводит Перегрев до «почти 200», и
-// Отказ заходит за максимум. §8 фиксирует потолок Отказа 192 тика (3,20 с) при
-// любом режиме огня и худшие дисциплины по таблице П-3: «Болт» H 235 → 183,
-// «Шар» H 250 → 192. H «Шара» — маркер потолка из спеки: в тиковой модели
-// «Шар» до H 250 не доходит (кулдаун 90 тиков снимает охлаждением 55 ед.,
-// достижимый максимум H 220 → 174) — SUMWOLF-70, решение [К].
-// «Поток» с пустой обоймой: при Отказе перезарядка не идёт — сначала снятие,
-// затем снаряжение обоймы: 162 + reloadTicks до первого выстрела.
-const WORST_H = { bolt: 235, ball: 250 }; // Перегрев выстрела-Отказа худшей дисциплины (§8, таблица П-3)
+  && af.ball.H === 275 && failTicks(af.ball.H) === 207,
+  `Отказ — точная модель §4.5: покой ${sec(PERSEUS.coolDelayTicks).toFixed(1)} с + шаги охлаждения по ${PERSEUS.coolUnits} ед. раз в ${PERSEUS.coolIntervalTicks} тика (первый — на 60-м тике покоя), шагов ⌈(H + 1 − ${PERSEUS.heatReleaseUnits}) / ${PERSEUS.coolUnits}⌉ по Перегреву H выстрела-Отказа; H = 200 → ${failTicks(200)} тика = ${sec(failTicks(200)).toFixed(2)} с; непрерывным огнём (О-19b): ${Object.entries(af).map(([k, v]) => `${k} H ${v.H} → ${failTicks(v.H)}`).join(' / ')} тиков — «Шар» при О-19b: перезарядка (90 т) закрывает окно покоя кулдауна, первый Отказ с холодного H 275 (до О-19b — 220)`);
+// Сверхмаксимальный Перегрев (§8, SUMWOLF-62/70): худшая дисциплина курка — пауза
+// перед выстрелом доводит Перегрев к «почти 200», и Отказ заходит за максимум.
+// Свидетели худшей дисциплины (исчерпывающий поиск SUMWOLF-70, повторены на sim):
+// «Поток» H 200 → 162, «Дуга» H 223 → 174, «Болт» H 235 → 183; при переносе
+// Перегрева через пересборку — H 300 → 222 тика (3,70 с), H ≤ 194 + heatUnits.
+// Формулировки «"Шар" до H 250 не доходит» и «дольше 192 при любом режиме нет»
+// сняты (SUMWOLF-70): H 250 достижим одним «Шаром» (пауза 105–107 после 2-го
+// выстрела) — свидетель даёт охлаждающую часть 192.
+// При О-19b (§4.7) перезарядка закрывает окно покоя: под зажатым курком «Шар» —
+// первый Отказ H 275 → 207, далее H 245 → 189 (3,15–3,45 с; «до выстрела» при
+// пустой обойме = Отказ + перезарядка в любом порядке — сумма прежняя). Худшая
+// дисциплина «Шара» при О-19b — пересчёт поиска SUMWOLF-70 на реализации
+// (tmp/gd-194/worst.mjs: BFS по состояниям, модель сверена с ядром на 720 000
+// тиков): H 305 → 225 тиков (3,75 с), паузы 90 / 104 после перезарядки / 123 / 0
+// (110 → 165 → 195 → 195 → 305: Перегрев переносится через пары «выстрел →
+// перезарядка без покоя → выстрел»). Это ВЫШЕ предела 222 (3,70 с): оценка спеки
+// «H ≤ 285 → 213» считала окно из трёх выстрелов с холодного и не учитывала
+// перенос. Предел 222 при любом режиме огня при О-19b НЕ держится — находка
+// SUMWOLF-194, решение за game-designer; пин 225 фиксирует измеренное, а не
+// критерий. Отказ с пустой обоймой при О-19b длится дольше на перезарядку
+// минус один тик (перезарядка идёт внутри Отказа, покой — после неё):
+// «Поток» 162 + 89 = 251 = 4,18 с до выстрела (до О-19b 162 + 90 = 252).
+const WORST_H = { bolt: 235, ball: 250, ballO19b: 305 }; // Перегрев выстрела-Отказа худшей дисциплины (§8, таблица П-3)
+const streamEmpty = failTicks(200) + PERSEUS_SCHEMES.stream.reloadTicks - 1;
 ok('П-3b', failTicks(WORST_H.bolt) === 183 && sec(failTicks(WORST_H.bolt)) === 3.05
   && failTicks(WORST_H.ball) === 192 && sec(failTicks(WORST_H.ball)) === 3.2
-  && failTicks(200) + PERSEUS_SCHEMES.stream.reloadTicks === 252 && sec(failTicks(200) + PERSEUS_SCHEMES.stream.reloadTicks) === 4.2,
-  `сверхмакс: «Болт» H ${WORST_H.bolt} → ${failTicks(WORST_H.bolt)} тика = ${sec(failTicks(WORST_H.bolt)).toFixed(2)} с; «Шар» H ${WORST_H.ball} (потолок) → ${failTicks(WORST_H.ball)} тика = ${sec(failTicks(WORST_H.ball)).toFixed(2)} с — дольше Отказа при любом режиме огня нет; «Поток» с пустой обоймой: снятие ${failTicks(200)} + перезарядка ${PERSEUS_SCHEMES.stream.reloadTicks} = ${failTicks(200) + PERSEUS_SCHEMES.stream.reloadTicks} тика = ${sec(failTicks(200) + PERSEUS_SCHEMES.stream.reloadTicks).toFixed(2)} с до первого выстрела`);
+  && failTicks(WORST_H.ballO19b) === 225 && sec(failTicks(WORST_H.ballO19b)) === 3.75
+  && streamEmpty === 251 && Math.abs(sec(streamEmpty) - 4.18) < 0.005
+  && failTicks(300) === 222 && sec(failTicks(300)) === 3.7,
+  `сверхмакс: «Болт» H ${WORST_H.bolt} → ${failTicks(WORST_H.bolt)} тика = ${sec(failTicks(WORST_H.bolt)).toFixed(2)} с; «Шар» H ${WORST_H.ball} (до О-19b) → ${failTicks(WORST_H.ball)} тика = ${sec(failTicks(WORST_H.ball)).toFixed(2)} с; «Шар» при О-19b H ${WORST_H.ballO19b} → ${failTicks(WORST_H.ballO19b)} тика = ${sec(failTicks(WORST_H.ballO19b)).toFixed(2)} с — выше предела 222 (перенос через пересборку, H 300 → ${failTicks(300)}): при О-19b предел НЕ держится, находка SUMWOLF-194; «Поток» с пустой обоймой при О-19b: Отказ с перезарядкой внутри ${failTicks(200)} + ${PERSEUS_SCHEMES.stream.reloadTicks - 1} = ${streamEmpty} тика = ${sec(streamEmpty).toFixed(2)} с до первого выстрела`);
 const s80 = Object.fromEntries(Object.entries(PERSEUS_SCHEMES).map(([k, s]) => [k, heatSim(s, 120, 160, 40)]));
-ok('П-4', s80.stream.dps >= 50 && s80.arc.dps >= 35 && s80.bolt.dps >= 40 && s80.ball.dps >= 40 && s80.stream.dps < sus.persival, `устойчивый DPS (политика 80/20, 120 с): ${Object.entries(s80).map(([k, v]) => `${k} ${v.dps.toFixed(1)} (отказов ${v.fails})`).join('; ')}; «Дуга» ×3 цели ≈ ${(s80.arc.dps * 78 / 36).toFixed(0)}, «Шар» ×3 ≈ ${(s80.ball.dps * 242 / 110).toFixed(0)}; «Персиваль» ${sus.persival.toFixed(1)}`);
+ok('П-4', s80.stream.dps >= 50 && s80.arc.dps >= 35 && s80.bolt.dps >= 40 && s80.ball.dps >= 40 && s80.stream.dps < sus.persival, `устойчивый DPS (политика 80/20, 120 с; перезарядка Схемы стартует выстрелом — О-19b): ${Object.entries(s80).map(([k, v]) => `${k} ${v.dps.toFixed(1)} (отказов ${v.fails})`).join('; ')}; «Дуга» ×3 цели ≈ ${(s80.arc.dps * 78 / 36).toFixed(0)}, «Шар» ×3 ≈ ${(s80.ball.dps * 242 / 110).toFixed(0)}; «Персиваль» ${sus.persival.toFixed(1)}; бот 80/20 на sim при О-19b (спека §8): 52,8 / 37,5 / 47,1 / 39,4`);
 ok('П-5', sec(PERSEUS.schemeSwitchTicks) === 1, `пересборка Схемы ${sec(PERSEUS.schemeSwitchTicks)} с`);
-ok('П-6', PERSEUS.failSelfDamage === 25 && PERSEUS.failSelfDamage < Math.min(...names.map((k) => CLASSES[k].maxHp)), `урон себе ${PERSEUS.failSelfDamage} (< min maxHp ${Math.min(...names.map((k) => CLASSES[k].maxHp))}); не смертелен по правилу (HP ≥ 1)`);
+// П-6 (SUMWOLF-180, §4.5): 10 = удар рейдера (ENEMIES.raider.melee.damage), 12 % HP
+// Оператора; с 85 HP до 1 — ⌈84 / 10⌉ = 9 Отказов (при 25 было 4). Поведение —
+// tests/sim/ai/blocks/auto-reload.mjs (HP = 1 под зажатым курком: «Болт» 59,3 с, «Шар» 40,5 с).
+const p6Fails = Math.ceil((CLASSES.operator.maxHp - 1) / PERSEUS.failSelfDamage);
+ok('П-6', PERSEUS.failSelfDamage === 10 && PERSEUS.failSelfDamage < Math.min(...names.map((k) => CLASSES[k].maxHp)) && p6Fails === 9 && PERSEUS.failSelfDamage === ENEMIES.raider.melee.damage,
+  `урон себе ${PERSEUS.failSelfDamage} (< min maxHp ${Math.min(...names.map((k) => CLASSES[k].maxHp))}; = удару рейдера ${ENEMIES.raider.melee.damage}); с полного HP Оператора (${CLASSES.operator.maxHp}) до 1 — ${p6Fails} Отказов (≥ 9); не смертелен по правилу (HP ≥ 1)`);
 ok('П-7', PERSEUS.heatMaxUnits === 200 && near(PERSEUS.heatMaxUnits / 20, 10) && near(PERSEUS_SCHEMES.bolt.heatUnits / 10, 4) && Math.abs(43.5 / 10 - 4.35) < 0.01, `шкала: ${PERSEUS.heatMaxUnits} единиц = 20 очков канона (1 очко = 10 единиц = 5 %); «Болт» = ${PERSEUS_SCHEMES.bolt.heatUnits / 10} очка (канон 4,35 за выстрел 6d10+10)`);
 console.log('\n== В. Враги ==');
 function ttd(hp, first, cycle, n) { return n <= 0 ? Infinity : sec(first) + (n - 1) * sec(cycle); }
