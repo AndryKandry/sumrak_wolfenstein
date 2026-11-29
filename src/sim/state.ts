@@ -45,7 +45,7 @@ import { gainAdrenalineOnKill, inAura } from './abilities';
 import { EnemyBlocks, absorbFieldAt, fieldBetween } from './fields';
 import { TICK_HZ } from './tick';
 import type { AiContext } from './ai';
-import { raiseAlarm, damagePlayer, type PuppeteerDeathCause } from './combat';
+import { PLAYER_ID, raiseAlarm, damagePlayer, type PuppeteerDeathCause } from './combat';
 import {
   nudgePuppet as puppetNudged,
   onEnemyDamaged as puppetOnDamaged,
@@ -355,6 +355,7 @@ export function snapshotOf(s: SimState): Snapshot {
   const tick = s.tick;
   const bossDead = s.bossDead;
   const evacPoint = s.evacPoint;
+  const player = playerSnapshotOf(s, tick);
   const entities: EntitySnapshot[] = [];
   for (const e of s.entities) {
     if (e.removed) continue;
@@ -368,7 +369,11 @@ export function snapshotOf(s: SimState): Snapshot {
     doors: s.doors.toSnapshots(tick),
     entities,
     projectiles: toProjectileSnapshots(s.projectiles),
-    player: playerSnapshotOf(s, tick),
+    // Отряд (ADR-0007): пока в sim один оперативник, отряд — он сам, и он же
+    // ведущий. Заглушка снимается задачей отряда (SUMWOLF-148).
+    player,
+    players: [player],
+    leadPlayerId: PLAYER_ID,
     events: s.events.inWindow(tick),
     secretsFound: 0, // секреты — SUMWOLF-9
     secretsTotal: 0,
@@ -391,12 +396,18 @@ export function snapshotOf(s: SimState): Snapshot {
 function playerSnapshotOf(s: SimState, tick: number): PlayerSnapshot {
   const p = s.player;
   const player: { -readonly [K in keyof PlayerSnapshot]: PlayerSnapshot[K] } = {
+    id: PLAYER_ID,
     x: p.x,
     y: p.y,
     angle: p.angle,
     classId: p.classId,
     hp: p.hp,
     maxHp: p.maxHp,
+    // Отряд (ADR-0007): до многопользовательского отряда оперативник один —
+    // он же оперативник 0; заглушки полей отряда снимает SUMWOLF-148.
+    dead: p.hp <= 0,
+    anim: 'idle',
+    animPhase: 0,
     resource: p.resource,
     resourceMax: p.resourceMax,
     ...arsenalSnapshot(p.arsenal, tick),
