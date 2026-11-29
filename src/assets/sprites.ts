@@ -49,6 +49,12 @@
  *    тексел» по Байеру (§2.4 п. 5), без альфы;
  *  - затемнение по дистанции накладывает движок: спрайты хранят чистые токены.
  *
+ * ОПЕРАТИВНИКИ ОТРЯДА (SUMWOLF-152, ADR-0007 п. 4) — отдельным модулем
+ * operatives.ts: рисунок семи классов, ключи `operative:<classId>#<место>`
+ * и кадры по PlayerSnapshot.anim. Здесь они только входят в общий словарь:
+ * запись вида с пустыми стадиями повреждений и кадрами смерти, плюс поля
+ * walk/attack (OperativeAsset) и выбор кадра — operativeFrame.
+ *
  * Спрайт — ASCII-шаблон: художник видит пиксели прямо в коде (git diff
  * читаем), разбор — raster.ts. Детерминировано по построению: ни шума, ни
  * состояния; вуаль — чистая функция координат (матрица Байера). Один кадр
@@ -83,6 +89,19 @@ import type { SpriteAsset } from '../render/engine/sprite-table';
 import { createTexture, type Texture } from '../render/engine/texture';
 import { P } from '../render/palette';
 import { ENEMY_FRAMES, wounded } from './enemy-frames';
+import {
+  OPERATIVE_ATTACK_FRAME,
+  OPERATIVE_DEATH_FRAMES,
+  OPERATIVE_WALK_FRAMES,
+  OPERATIVE_CLASSES,
+  SEAT_ACCENTS,
+  operativeFrameName,
+  operativeKey,
+  operativeSpecs,
+  isAccentSign,
+  type OperativeSpec,
+} from './operatives';
+import type { EntityAnim } from '../sim/types';
 import { parseTemplate, SIGN_TOKENS } from './raster';
 
 /**
@@ -163,6 +182,11 @@ interface SpriteSpec {
    * спрайт стоит на полу: onFloor(height).
    */
   readonly vMove?: number;
+  /**
+   * Токен нашивки места — цвет знака % шаблона (оперативники). Нет поля — знака %
+   * в шаблоне быть не должно: место без нашивки не читается.
+   */
+  readonly accent?: number;
   readonly art: string;
 }
 
@@ -954,7 +978,24 @@ function enemyFrameSpecs(base: readonly SpriteSpec[]): SpriteSpec[] {
 }
 
 /** Словарь спрайтов. Порядок задаёт id текстур (id = номер в списке + 1), поэтому новые ключи добавляются только в конец. */
-const SPECS: readonly SpriteSpec[] = [...BASE_SPECS, ...enemyFrameSpecs(BASE_SPECS)];
+/** Оперативники: те же поля, размер в клетках и постановка на пол, что у записей operatives.ts. */
+function operativeSpriteSpec(spec: OperativeSpec): SpriteSpec {
+  return {
+    key: spec.key,
+    size: spec.size,
+    width: spec.width,
+    height: spec.height,
+    vMove: spec.vMove,
+    accent: spec.accent,
+    art: spec.art,
+  };
+}
+
+const SPECS: readonly SpriteSpec[] = [
+  ...BASE_SPECS,
+  ...enemyFrameSpecs(BASE_SPECS),
+  ...operativeSpecs().map(operativeSpriteSpec),
+];
 
 /** id текстуры спрайта по ключу; ключа нет в словаре — 0 (слот не используется). */
 function textureId(key: string): number {
@@ -1002,8 +1043,12 @@ function checkGlow(rows: readonly string[], glow: Glow | undefined, what: string
  * Тексель шаблона: точка — прозрачно; знак вуали — решётка по Байеру
  * (токен либо прозрачный тексел); всякий другой знак — токен «П-32».
  */
-function templateTexel(sign: string, x: number, y: number, key: string): Rgb | null {
+function templateTexel(sign: string, x: number, y: number, key: string, accent: number | undefined): Rgb | null {
   if (sign === '.') return null; // прозрачный тексель
+  if (isAccentSign(sign)) {
+    if (accent === undefined) throw new Error(`спрайт «${key}»: знак нашивки в шаблоне без токена места`);
+    return accent;
+  }
   const veil = VEIL[sign];
   if (veil !== undefined) {
     const level = bayer4(x, y);
@@ -1021,7 +1066,7 @@ function paintSprite(spec: SpriteSpec): Texture {
   return createTexture(
     spec.size,
     spec.size,
-    (x, y) => templateTexel(rows[y]![x]!, x, y, spec.key),
+    (x, y) => templateTexel(rows[y]![x]!, x, y, spec.key, spec.accent),
     // Маска светящихся текселов — только у спрайтов с ядром: без маски поле
     // Texture.fullbright не создаётся и горячий цикл рендера прежний.
     spec.glow === undefined ? undefined : (x, y) => isGlow(rows[y]![x]!),
@@ -1164,5 +1209,89 @@ export function createSpriteTable(): SpriteFrameTable {
       },
     });
   }
+  // Оперативники — записи вида с кадрами (те же по значению, что отдаёт
+  // createOperativeTable): ключ вида держит кадры, каждое имя кадра —
+  // самостоятельная запись словаря.
+  for (const [key, asset] of operativeAssets(at)) table.set(key, asset);
   return table;
+}
+
+/**
+ * Кадры оперативника сверх SpriteFrames: цикл шага и атака. Стадий
+ * повреждений нет ('pain' оперативнику не выдаётся, боли в [К] нет) —
+ * frames.damage пуст; смерти — те же имена и правило, что у врагов.
+ */
+export interface OperativeAsset extends SpriteFrameAsset {
+  /** Кадры смерти обязательны; стадий повреждений нет (пусто). */
+  readonly frames: SpriteFrames;
+  /** Цикл шага по animPhase; кадры чередуются (walk0, walk1). */
+  readonly walk: readonly SpriteAsset[];
+  /** Кадр атаки — тот же тик, что событие playerShot. */
+  readonly attack: SpriteAsset;
+}
+
+/** Записи видов оперативников: класс × место; кадры — по именам из operatives.ts. */
+function operativeAssets(at: (key: string) => SpriteAsset): ReadonlyMap<string, OperativeAsset> {
+  const records = new Map<string, OperativeAsset>();
+  for (const classId of OPERATIVE_CLASSES) {
+    for (let seat = 0; seat < SEAT_ACCENTS.length; seat++) {
+      const base = operativeKey(classId, seat);
+      records.set(base, {
+        ...at(base),
+        frames: { damage: [], death: OPERATIVE_DEATH_FRAMES.map((frame) => at(operativeFrameName(classId, seat, frame))) },
+        walk: OPERATIVE_WALK_FRAMES.map((frame) => at(operativeFrameName(classId, seat, frame))),
+        attack: at(operativeFrameName(classId, seat, OPERATIVE_ATTACK_FRAME)),
+      });
+    }
+  }
+  return records;
+}
+
+/** Canonical-ключ вида оперативника → запись с кадрами (createSpriteTable держит те же записи). */
+export function createOperativeTable(): ReadonlyMap<string, OperativeAsset> {
+  const views = new Map<string, SpriteAsset>();
+  for (const spec of SPECS) views.set(spec.key, viewOf(spec));
+  return operativeAssets((key) => {
+    const view = views.get(key);
+    if (view === undefined) throw new Error(`словарь спрайтов: нет записи «${key}»`);
+    return view;
+  });
+}
+
+/** Номер кадра шага по фазе цикла 0..1; фаза вне цикла (NaN, отрицательная) — первый кадр. */
+export function walkStage(phase: number, frames: number): number {
+  if (!(Number.isFinite(phase) && phase >= 0) || frames < 1) return 0;
+  return Math.floor(phase * frames) % frames;
+}
+
+/** Состояние оперативника, по которому выбирается кадр, — поля PlayerSnapshot. */
+export interface OperativeFrameState {
+  /** Погиб: кадры смерти по прогрессу animPhase; сильнее anim. */
+  readonly dead: boolean;
+  readonly anim: EntityAnim;
+  /** Прогресс текущего кадра 0..1 (у погибшего — падения). */
+  readonly animPhase: number;
+}
+
+/**
+ * Кадр оперативника по состоянию записи снапшота (тот же объект, что в записи
+ * таблицы, — без аллокаций; пригоден и адаптеру, и смоукам):
+ *  - погибший — стадии смерти, правило deathStage: падение, падение, труп;
+ *  - 'walk' — цикл шага по фазе (walkStage);
+ *  - 'attack' — кадр атаки; остальное ('idle', 'pain') — базовый кадр.
+ */
+export function operativeFrame(asset: OperativeAsset, state: OperativeFrameState): SpriteAsset {
+  if (state.dead) return nth(asset.frames.death, deathStage(state.animPhase, asset.frames.death.length));
+  if (state.anim === 'walk') return asset.walk[walkStage(state.animPhase, asset.walk.length)] ?? asset;
+  if (state.anim === 'attack') return asset.attack;
+  return asset;
+}
+
+/** Эталон для смоуков адаптера: canonical-ключ кадра по классу, месту и состоянию. */
+export function operativeFrameKey(classId: string, seat: number, state: OperativeFrameState): string {
+  let frame = '';
+  if (state.dead) frame = nth(OPERATIVE_DEATH_FRAMES, deathStage(state.animPhase, OPERATIVE_DEATH_FRAMES.length));
+  else if (state.anim === 'walk') frame = nth(OPERATIVE_WALK_FRAMES, walkStage(state.animPhase, OPERATIVE_WALK_FRAMES.length));
+  else if (state.anim === 'attack') frame = OPERATIVE_ATTACK_FRAME;
+  return frame === '' ? operativeKey(classId, seat) : operativeFrameName(classId, seat, frame);
 }
