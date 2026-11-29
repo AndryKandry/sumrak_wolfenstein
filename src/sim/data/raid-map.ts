@@ -368,9 +368,9 @@ const EVAC_POS: EvacPos = { x: 12.5, y: 3.5 };
  * Спавны сущностей: 30 врагов по [К]-балансу (§7.2) — 10 рейдеров (казармы 7,
  * техзона 3), 6 солдат (склад), 13 кукол (11 в логове волнами §6.3 тегами
  * `wave`, 2 Страхующие куклы `insurance: true` — вне логова, О-1) и Кукловод;
- * Точка входа, пропуска и груз (8 аптечек, 10 ящиков патронов, 5 стволов),
- * плюс 9 записей лор-декора Пелены без itemId (SUMWOLF-103) — см. блок в конце
- * списка. Точка
+ * Точка входа, пропуска и груз (8 аптечек, 22 ящика патронов: 10 в крыльях +
+ * 12 на маршрутах, 5 стволов), плюс 9 записей лор-декора Пелены без itemId
+ * (SUMWOLF-103) — см. блок в конце списка. Точка
  * эвакуации записью спавна НЕ задаётся — только полем evacPos (см. EVAC_POS).
  * Позиции — центры клеток (целое + 0.5); ячейка обязана быть пустой,
  * это проверяет createRaidMap, а в sim — spawnEntities.
@@ -484,6 +484,30 @@ const SPAWNS: readonly EntitySpawn[] = [
   { kind: 'item', x: 27.5, y: 18.5, spriteKey: 'item:medkit', itemId: 'medkit' },
   { kind: 'item', x: 18.5, y: 26.5, spriteKey: 'item:medkit', itemId: 'medkit' },
   { kind: 'item', x: 18.5, y: 27.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+
+  // Дропы патронов НА МАРШРУТЕ (SUMWOLF-176, фидбек владельца v0.2: «патроны
+  // кончились, нигде не было новых на карте») — 12 ящиков вдоль магистралей,
+  // по порядку прохода Рейда; раскладка и BFS — tmp/s201-ammo-drops-bfs.mjs.
+  // Все клетки свободны (не спавны врагов/декора, не Точки входа), не карманы
+  // (≥ 2 свободных соседа), равномерно по крыльям: Тамбур и коридоры 5,
+  // казармы 2, склад 2, техзона 1, логово 2. Балансовых чисел [К] здесь нет —
+  // ПОПОВНЕНИЕ ящика задаёт PICKUPS.ammoCrate (stats.ts, game-designer); в
+  // RAID_PLAN.ammoCrates (итог 11) маршрутные дропы пока не учтены — счётчик
+  // [К] ведёт game-designer. «Судья» — бесконечный запас (GLOSSARY, stats.ts
+  // WEAPONS.judge): ящики пополняют только имеющиеся конечные стволы
+  // («Шквал», «Марсельеза», «Персиваль», «Птица Рух», «Сулейман»).
+  { kind: 'item', x: 11.5, y: 4.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // Тамбур, у выхода в кольцо дозора (2 кл от входа)
+  { kind: 'item', x: 15.5, y: 4.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // горловина-связка, путь к складу
+  { kind: 'item', x: 9.5, y: 6.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // казармы, вход у двери (9,5)
+  { kind: 'item', x: 12.5, y: 10.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // казармы, центр крыла
+  { kind: 'item', x: 17.5, y: 8.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // склад, вход у замка яруса 1 (16,8)
+  { kind: 'item', x: 21.5, y: 13.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // склад, южная кромка у выхода
+  { kind: 'item', x: 3.5, y: 15.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // кольцо дозора, запад — путь к техзоне
+  { kind: 'item', x: 28.5, y: 15.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // кольцо дозора, восток — обход
+  { kind: 'item', x: 5.5, y: 17.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // техзона, вход у двери (5,16)
+  { kind: 'item', x: 15.5, y: 24.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // горловина, путь к двери логова (16,22)
+  { kind: 'item', x: 18.5, y: 22.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // логово, вход у замка яруса 2 (16,22)
+  { kind: 'item', x: 22.5, y: 19.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }, // Северная комната логова
 
   // Лор-декор Пелены (SUMWOLF-103): записи БЕЗ itemId — декор не подбирается
   // (подбор читает только itemId, A-2; у сцены и декора его нет). Фантом-тень —

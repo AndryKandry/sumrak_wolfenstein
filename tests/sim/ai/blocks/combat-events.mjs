@@ -62,9 +62,15 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
       tickEvents.map((e) => e.kind).join(', '));
     R.ok('порядок возникновения в тике: playerShot идёт РАНЬШЕ своего enemyHit', shot >= 0 && tickEvents.indexOf(hits[0]) > shot,
       `${tickEvents.map((e) => e.kind).join(' > ')}`);
-    R.ok('enemyHit: playerId, entityId цели и урон после брони куклы',
-      hits[0].playerId === 0 && hits[0].entityId === target.id && hits[0].damage === afterArmor(WEAPONS.judge.damage, ENEMIES.puppet.armor, WEAPONS.judge.piercing),
-      `#${hits[0].entityId} −${hits[0].damage} (ожидалось −${afterArmor(WEAPONS.judge.damage, ENEMIES.puppet.armor, WEAPONS.judge.piercing)})`);
+    // «Судья» критует в центральных 20 % броска разброса (×2, «Крит на 9/10»):
+    // значение броска зависит от выравнивания потока rng, а его сдвигает число
+    // сущностей карты (SUMWOLF-176: +12 ящиков патронов на маршрутах) —
+    // проверяем урон по броне ИЛИ крит сверху него.
+    const judgeBase = afterArmor(WEAPONS.judge.damage, ENEMIES.puppet.armor, WEAPONS.judge.piercing);
+    R.ok('enemyHit: playerId, entityId цели и урон после брони куклы (крит «Судьи» ×2 — сверху базового)',
+      hits[0].playerId === 0 && hits[0].entityId === target.id
+        && (hits[0].damage === judgeBase || hits[0].damage === judgeBase * COMBAT.critMult),
+      `#${hits[0].entityId} −${hits[0].damage} (базовый −${judgeBase}, крит −${judgeBase * COMBAT.critMult})`);
   }
 
   {
@@ -295,8 +301,8 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
     const s = createSimState(REID);
     const sn = snap(s);
     const evac = sn.entities.find((e) => String(e.spriteKey).startsWith('item:evac'));
-    R.ok('на авторской карте Точка — сущность #66 из 66, последняя в списке (id = записям спавна + 1), ключ закрытого состояния (Этап «hunt»)',
-      evac !== undefined && evac.id === 66 && sn.entities.length === 66 && raid.spawns.length === 65
+    R.ok('на авторской карте Точка — сущность #78 из 78, последняя в списке (id = записям спавна + 1), ключ закрытого состояния (Этап «hunt»)',
+      evac !== undefined && evac.id === 78 && sn.entities.length === 78 && raid.spawns.length === 77
         && evac.spriteKey === 'item:evac-closed' && evac.x === raid.evacPos.x && evac.y === raid.evacPos.y
         && !raid.spawns.some((sp) => sp.kind === 'item' && String(sp.spriteKey).startsWith('item:evac')),
       evac ? `#${evac.id} ${evac.spriteKey} (${evac.x}; ${evac.y})` : 'нет');
@@ -336,8 +342,8 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
     const rec = createSimState(REID, withRecord);
     const recSnap = snap(rec);
     const keys = recSnap.entities.filter((e) => String(e.spriteKey).startsWith('item:evac')).map((e) => `${e.id}:${e.spriteKey}`);
-    R.ok('запись сцены с ключом Точки — не цель: цель из evacPos (id 67 = записи + 1), запись стала предметом #66',
-      rec.evacPoint.id === 67 && keys.join(' ') === '66:item:evac 67:item:evac-closed' && recSnap.entities.length === 67, keys.join(' '));
+    R.ok('запись сцены с ключом Точки — не цель: цель из evacPos (id 79 = записи + 1), запись стала предметом #78',
+      rec.evacPoint.id === 79 && keys.join(' ') === '78:item:evac 79:item:evac-closed' && recSnap.entities.length === 79, keys.join(' '));
     rec.bossDead = true;
     rec.players[0].x = base.evacPos.x;
     rec.players[0].y = base.evacPos.y;
