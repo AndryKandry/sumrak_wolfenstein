@@ -32,12 +32,12 @@ const section = (name) => console.log(`\n== ${name} ==`);
 // ── фикстуры ──────────────────────────────────────────────────────────────
 const ITEMS = STUB_RAID.spawns.filter((sp) => sp.kind === 'item');
 const SPAWN0 = { x: 1.5, y: 1.5, angle: 0 };
-const raid = (spawns = ITEMS, playerSpawn = SPAWN0) => ({ ...STUB_RAID, spawns, playerSpawn, playerSpawns: [playerSpawn] });
+const raid = (spawns = ITEMS, playerSpawn = SPAWN0) => ({ ...STUB_RAID, spawns, playerSpawns: [playerSpawn] });
 /** Коридор в одну клетку: 8×3, свободна только строка y = 1 (x = 1..6). Точка эвакуации — в нём же, на востоке. */
 const WALL = STUB_MAP.cells[0];
 const corridor = (spawns = [], playerSpawn = SPAWN0) => ({
   map: { width: 8, height: 3, cells: [WALL,WALL,WALL,WALL,WALL,WALL,WALL,WALL, WALL,0,0,0,0,0,0,WALL, WALL,WALL,WALL,WALL,WALL,WALL,WALL,WALL] },
-  doors: [], spawns, playerSpawn, playerSpawns: [playerSpawn], evacPos: { x: 6.5, y: 1.5 }, passTiers: {}, secrets: [],
+  doors: [], spawns, playerSpawns: [playerSpawn], evacPos: { x: 6.5, y: 1.5 }, passTiers: {}, secrets: [],
 });
 const raider = (x, y, angle = Math.PI) => ({ kind: 'raider', x, y, angle });
 const NO_HIT = { piercing: 0, piercesSlaveShield: false, painBonusPct: 0 };
