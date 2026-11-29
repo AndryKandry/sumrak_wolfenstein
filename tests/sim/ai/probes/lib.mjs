@@ -94,7 +94,6 @@ export function makeLib(m) {
       map: { width: w, height: h, cells },
       doors: [],
       spawns,
-      playerSpawn: { x: px + 0.5, y: py + 0.5, angle: 0 },
       playerSpawns: [{ x: px + 0.5, y: py + 0.5, angle: 0 }],
       passTiers: {},
       secrets: [],
