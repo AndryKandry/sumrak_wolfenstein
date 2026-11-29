@@ -15,8 +15,9 @@
  *                       что у убитого врага (sprites.ts): падение, падение, труп;
  *      'walk'        → walk[⌊animPhase · walk.length⌋ mod walk.length];
  *      'attack'      → attack (один кадр — тот же тик, что событие playerShot);
- *      'idle'        → базовый кадр записи.
- *    'pain' оперативнику не выдаётся — рисуется как 'idle'.
+ *      'idle'        → idle[⌊animPhase · idle.length⌋ mod idle.length] — цикл
+ *                       покоя: базовый кадр записи и кадр дыхания idle1.
+ *    'pain' оперативнику не выдаётся (types.ts) — рисуется базовым кадром покоя.
  *    Адаптеру и смоукам — operativeFrame (кадр по состоянию, без строк и
  *    аллокаций), createOperativeTable (ключ вида → запись с кадрами) и
  *    operativeFrameKey (эталон — имя кадра по состоянию) в sprites.ts;
@@ -25,7 +26,7 @@
  * СХЕМА ВАРИАЦИЙ — 35 запечённых ключей против перекраски по маске. Движок без
  * палитры (ADR-0004): перекраска «по маске» означала бы подборку цвета в
  * горячем цикле спрайтов и новое поле контракта. Запечённые варианты движок не
- * замечают: 7 классов × 5 мест × 7 кадров = 245 обычных текстур 32×32 (1 МБ);
+ * замечают: 7 классов × 5 мест × 8 кадров = 280 обычных текстур 32×32 (1,1 МБ);
  * мест в рисунке меняет только нашивка.
  *
  * ХУДОЖЕСТВЕННЫЕ ПРАВИЛА (docs/design/DESIGN.md):
@@ -77,25 +78,45 @@ const SIZE = 32;
  * поверх ролей токенов) и запись в §2. Таблица лежит здесь одной константой —
  * ратификация или замена набора есть правка одного места.
  *
- * Почему эти пять (замеры tmp/visuals/, ΔE00 CIEDE2000 с затемнением движка):
+ * Почему эти пять (замеры tmp/visuals/seat-dE.txt — ΔE00 CIEDE2000 после
+ * настоящего затемнения движка; кадры — tmp/visuals/players-matrix-*.png):
  *  - 0 misp2 — знак МИСП (§2.5): Ведущий, клавиатура и мышь; синего нет в массе
  *    стен ни одной зоны (ΔE00 к стенам ≥ 11 даже на 11 кл);
  *  - 1 amber, 2 plasma2 — тёплое и холодное семейства, далеко разнесены;
  *  - 3 g8 — белый: в П-32 нет пятого «безопасного» оттенка. pelena4 — живая
- *    опасность (§1.2), signal — нарукавный знак солдата (§2.6): оливковый
- *    Штурмовик с зелёной нашивкой читается как Солдат (проверено кадром
- *    движка, tmp/visuals/allies-vs-enemies-*.png), earth3 — тряпьё рейдера и
- *    стены зоны B;
+ *    опасность (§1.2), signal — нарукавный знак солдата (§2.6): тот же токен,
+ *    оливковый Штурмовик с зелёной нашивкой читается как Солдат (кадр движка,
+ *    tmp/visuals/players-matrix-signal.png), earth3 — тряпьё рейдера и масса
+ *    стен зоны B (к её стенам ΔE00 0 — нашивка исчезает);
  *  - 4 rust3 — оранжево-коричневый: от янтаря отличается светлотой (L* 50 против
- *    74), поэтому набор держится при красно-зелёной дальтонии (ΔE00 ≥ 13,7 на
- *    3 кл против 2,3 у набора с signal).
- * Минимальная парная разность: ΔE00 23,7 / 15,0 / 9,8 на 1 / 8 / 11 кл (слабая
- * пара — amber–rust3: на 11 кл оба уже тёмные). Слабее всего нашивка читается
- * в зоне B (земля и ржавчина стен): amber и rust3 — ΔE00 11–15 к стенам.
+ *    74), поэтому набор держится при красно-зелёной дальтонии.
+ *
+ * Минимальная парная разность набора — слабейшая из 10 пар мест, по строкам
+ * зрения и дистанциям 2 / 6 / 11 кл (фактор затемнения 239 / 188 / 102):
+ *   норма          23,2 / 19,6 / 9,8    amber–rust3
+ *   дейтеранопия   15,8 / 14,2 / 9,2    misp2–plasma2, на 11 кл amber–rust3
+ *   протанопия     14,4 / 13,3 / 8,9    plasma2–g8
+ * Набор «misp2, amber, plasma2, earth3, signal» на тех же строках:
+ *   норма          15,0 / 15,0 / 11,1   amber–earth3
+ *   дейтеранопия    6,6 / 5,9 / 4,2     earth3–signal
+ *   протанопия      2,4 / 2,4 / 2,0     amber–signal — места не различаются
+ * Замер по кадру движка (tmp/visuals/players-matrix.mjs) совпал с таблицей
+ * нормального зрения: выборка ближайшим соседом без смешивания, нашивка в
+ * кадре — токен × фактор; строки дальтонии считаются по тем же цветам. Слабее
+ * всего нашивка читается в зоне B (земля и ржавчина стен): к массе зоны на
+ * 2 / 6 / 11 кл amber — ΔE00 15 / 15 / 11, rust3 — 16 / 12 / 7.
+ *
+ * Остаточный риск для гейта: все пять токенов мест — ещё и детали классов
+ * (amber — визор Инженера и обложка Храмовника, plasma2 — очки и окно
+ * Оператора, misp2 — линза Разведчика, g8 — шлем Медика и мантия Храмовника,
+ * rust3 — инжекторы Штурмовика). Свободного яркого токена в П-32 нет:
+ * остальные — подписи врагов (signal, earth3, skin3, g7, pelena4) или ядра
+ * fullbright (amber-hi, plasma3). Место отличает только положение (плечи) и
+ * шов, не сам цвет.
  *
  * НАШИВКА ИЛИ ОБВОДКА — тоже решение гейта. Здесь нашивка: пара 4×3 на плечах
- * со швом. Её площадь в кадре (замер рендером): 75 px на 3 кл, 21 px на 6,
- * 10 px на 8, 4 px на 11 — уверенно до ~8 кл; на пределе видимости врагов
+ * со швом. Её площадь в кадре (замер рендером, обе нашивки): 198 px на 2 кл,
+ * 24 px на 6, 4 px на 11 — уверенно до ~8 кл; на пределе видимости врагов
  * (≈ 11 кл, §2.7) остаётся цветной точкой, дальше (18 кл из §10.3 спеки
  * баланса) весь кадр чёрный по §2.7 — там не читается ничто. Обводка видна
  * дальше (прототип tmp/visuals/outline-vs-patch.png), но выглядит трассировкой
@@ -106,7 +127,14 @@ export const SEAT_ACCENTS: readonly Color[] = Object.freeze([P.MISP2, P.AMBER, P
 /** Знак шаблона — тексел нашивки места (токен подставляется при сборке). */
 const ACCENT_SIGN = '%';
 
-/** Имена кадров живого оперативника: покой — базовый, шаг — два зеркальных, атака — один. */
+/**
+ * Имена кадров покоя по фазе цикла idle (IDLE_PERIOD_TICKS, sim/anim.ts — фаза
+ * идёт по кругу 0..1): первый — базовый кадр записи (имя пустое), второй —
+ * кадр дыхания `idle1`: та же стойка, голова ниже на тексел (BREATH_DROP).
+ * Нашивка и корпус неподвижны — цвет места не «ходит» по кадру.
+ */
+export const OPERATIVE_IDLE_FRAMES = ['', 'idle1'] as const;
+/** Имена кадров живого оперативника: шаг — два зеркальных, атака — один. */
 export const OPERATIVE_WALK_FRAMES = ['walk0', 'walk1'] as const;
 export const OPERATIVE_ATTACK_FRAME = 'attack';
 /** Кадры смерти — те же имена и правило выбора, что у врагов (DEATH_FRAMES). */
@@ -338,8 +366,11 @@ type Paint = Readonly<Record<'A' | 'B' | 'C' | 'H' | 'J' | 'F' | 'G' | 'K' | 'E'
 
 /** Рисунок класса: голова, корпус, ствол атаки, покрой ног, слои и роспись смерти. */
 interface ClassArt {
-  /** Голова с убором (глухой шлем, каска, капюшон, маска, очки) — штамп на холст, строки 0–8. */
-  readonly head: (grid: Grid) => void;
+  /**
+   * Голова с убором (глухой шлем, каска, капюшон, маска, очки) — штамп на холст,
+   * строки 0–8. `drop` — сдвиг вниз, текселов: 0 — стойка, 1 — кадр дыхания.
+   */
+  readonly head: (grid: Grid, drop: number) => void;
   /** Корпус с руками и снаряжением покоя: 16 знаков, строки 9–19 (x = 8). */
   readonly torso: string;
   /** Атака: ствол наведён на зрителя — [верх, дуло, низ] по 4 знака и кисть подпоры (5). */
@@ -390,7 +421,7 @@ const ART: Readonly<Record<OperativeClassId, ClassArt>> = {
    * стальная плаха со щитом-знаком (ядро g8, тело g6).
    */
   warrior: {
-    head: (grid) => put(grid, 11, 1, block(10, `
+    head: (grid, drop) => put(grid, 11, 1 + drop, block(10, `
 ..566665..
 .55666643.
 5556666443
@@ -442,7 +473,7 @@ const ART: Readonly<Record<OperativeClassId, ClassArt>> = {
    * Токены §2.6: olive1, olive2, g3, skin2, инжекторы rust3.
    */
   assault: {
-    head: (grid) => put(grid, 11, 1, block(10, `
+    head: (grid, drop) => put(grid, 11, 1 + drop, block(10, `
 ..OOOOOO..
 .OOOOOOOo.
 OOOOOOOOoo
@@ -478,7 +509,7 @@ sss3444444443sss
    * Токены §2.6: earth1–earth3, skin3, линза misp2.
    */
   scout: {
-    head: (grid) => put(grid, 11, 1, block(10, `
+    head: (grid, drop) => put(grid, 11, 1 + drop, block(10, `
 ...DDee...
 ..DDeeeD..
 .DDeeeeeD.
@@ -524,14 +555,14 @@ DDeeeeeeeeeeeDdd
    * на поясе, «Шквал» у пояса. Токены §2.6: olive2, g3, g4, визор amber.
    */
   engineer: {
-    head: (grid) => {
-      put(grid, 12, 0, block(8, `
+    head: (grid, drop) => {
+      put(grid, 12, 0 + drop, block(8, `
 44444444
 4aaaaaa4
 4aaaaaa4
 40000004
 `));
-      put(grid, 11, 4, block(10, `
+      put(grid, 11, 4 + drop, block(10, `
 .44444443.
 4444444433
 4ssssssso3
@@ -580,7 +611,7 @@ DDeeeeeeeeeeeDdd
    * лица и снарядов). Токены §2.6: g2–g6, olive2, plasma1–plasma3.
    */
   operator: {
-    head: (grid) => put(grid, 10, 1, block(12, `
+    head: (grid, drop) => put(grid, 10, 1 + drop, block(12, `
 ...555555...
 ..555555554.
 .55555555443
@@ -638,7 +669,7 @@ DDeeeeeeeeeeeDdd
    * Самый светлый силуэт ростера. Токены §2.6: g7, g8, skin2, кушак rust2.
    */
   templar: {
-    head: (grid) => put(grid, 11, 1, block(10, `
+    head: (grid, drop) => put(grid, 11, 1 + drop, block(10, `
 ...8888...
 ..888887..
 .88888876.
@@ -674,7 +705,7 @@ DDeeeeeeeeeeeDdd
    * Токены §2.6: g7, g8, olive2, skin2, крест pelena3.
    */
   medic: {
-    head: (grid) => put(grid, 11, 1, block(10, `
+    head: (grid, drop) => put(grid, 11, 1 + drop, block(10, `
 ....88....
 ..888888..
 .888ZZ888.
@@ -860,31 +891,49 @@ const DEATH_ART: readonly string[] = [deathArt(0), deathArt(1), deathArt(2)];
 /** Размер в клетках — как у врагов: текстура 32×32 на 0,75 × 0,75 (DESIGN §11.5). */
 const CELLS = 0.75;
 
+/**
+ * Кадр дыхания (idle1): голова ниже на столько текселов. Один тексел холста —
+ * с 4 клеток это ~1,4 px кадра: стоящий союзник «дышит», не меняя стойки.
+ * Корпус и нашивка неподвижны — цвет места не ходит по кадру.
+ */
+const BREATH_DROP = 1;
+
+/** Кадры класса: изданный набор (по порядку словаря) и кадр дыхания — он дописывается в конец словаря. */
+interface ClassFrames {
+  readonly frames: readonly string[];
+  readonly breath: string;
+}
+
 /** Кадры одного класса (знак % ещё не расписан — место подставляется при сборке). */
-function classFrames(art: ClassArt): readonly string[] {
+function classFrames(art: ClassArt): ClassFrames {
   const [stand, step] = LEGS[art.legs];
-  const body = (torso: string): Grid => {
+  const body = (torso: string, drop = 0): Grid => {
     const grid = blank();
     art.back?.(grid);
     put(grid, TORSO_X, TORSO_Y, torso);
-    art.head(grid);
+    art.head(grid, drop);
     return grid;
   };
   const idle = body(art.torso);
+  const breath = body(art.torso, BREATH_DROP);
   const walk0 = body(art.torso);
   const walk1 = body(art.torso);
   const attack = body(GUN_TORSO(art.gun, art.torso));
-  for (const grid of [idle, walk0, walk1]) art.front?.(grid);
+  for (const grid of [idle, breath, walk0, walk1]) art.front?.(grid);
   // Швы нашивки — поверх корпуса и снаряжения, до ног.
-  for (const grid of [idle, walk0, walk1, attack]) put(grid, TORSO_X, 10, PATCH_SEAMS);
+  for (const grid of [idle, breath, walk0, walk1, attack]) put(grid, TORSO_X, 10, PATCH_SEAMS);
   put(idle, LEG_X, LEG_Y, stand);
+  put(breath, LEG_X, LEG_Y, stand);
   put(walk0, LEG_X, LEG_Y, step);
   put(walk1, LEG_X, LEG_Y, mirror(step));
   put(attack, LEG_X, LEG_Y, stand);
-  return [
-    ...[idle, walk0, walk1, attack].map(lines),
-    ...DEATH_ART.map((pose) => relabel(pose, art.paint)),
-  ];
+  return {
+    frames: [
+      ...[idle, walk0, walk1, attack].map(lines),
+      ...DEATH_ART.map((pose) => relabel(pose, art.paint)),
+    ],
+    breath: lines(breath),
+  };
 }
 
 /*
@@ -899,9 +948,12 @@ const PATCH_SEAMS = block(16, `
 .0000......0000.
 `);
 
-/** Кадр → имя: покой (базовый ключ), шаг, атака, смерть. */
+/**
+ * Изданный набор кадр → имя, по порядку словаря: покой (базовый ключ — тот же
+ * кадр, что OPERATIVE_IDLE_FRAMES[0]), шаг, атака, смерть.
+ */
 const FRAME_NAMES: readonly string[] = [
-  '',
+  OPERATIVE_IDLE_FRAMES[0],
   ...OPERATIVE_WALK_FRAMES,
   OPERATIVE_ATTACK_FRAME,
   ...OPERATIVE_DEATH_FRAMES,
@@ -921,31 +973,36 @@ export interface OperativeSpec {
 
 /**
  * Все записи оперативников: класс × место × кадр. Порядок устойчив (ростер,
- * места 0..4, кадры), новые текстуры дописываются в конец словаря спрайтов.
+ * места 0..4, кадры изданного набора), новые текстуры дописываются в конец
+ * словаря спрайтов: id уже изданных не сдвигаются (sprites.ts). Кадры дыхания
+ * (idle1) идут после всего изданного набора — все классы, все места.
  */
 export function operativeSpecs(): OperativeSpec[] {
   if (SEAT_ACCENTS.length !== SQUAD_MAX) {
     throw new Error(`цветов мест ${SEAT_ACCENTS.length}, а мест в отряде ${SQUAD_MAX} (types.ts SQUAD_MAX)`);
   }
   const specs: OperativeSpec[] = [];
-  for (const classId of OPERATIVE_CLASSES) {
-    const frames = classFrames(ART[classId]);
-    frames.forEach((art, index) => {
-      if (!art.includes(ACCENT_SIGN)) throw new Error(`оперативник «${classId}»: в кадре №${index} нет нашивки места`);
-      SEAT_ACCENTS.forEach((accent, seat) => {
-        const frame = FRAME_NAMES[index]!;
-        specs.push({
-          key: frame === '' ? operativeKey(classId, seat) : operativeFrameName(classId, seat, frame),
-          size: SIZE,
-          width: CELLS,
-          height: CELLS,
-          vMove: onFloor(CELLS),
-          accent,
-          art,
-        });
+  const bake = (classId: OperativeClassId, frame: string, art: string): void => {
+    if (!art.includes(ACCENT_SIGN)) {
+      throw new Error(`оперативник «${classId}»: в кадре «${frame === '' ? 'покой' : frame}» нет нашивки места`);
+    }
+    SEAT_ACCENTS.forEach((accent, seat) => {
+      specs.push({
+        key: frame === '' ? operativeKey(classId, seat) : operativeFrameName(classId, seat, frame),
+        size: SIZE,
+        width: CELLS,
+        height: CELLS,
+        vMove: onFloor(CELLS),
+        accent,
+        art,
       });
     });
-  }
+  };
+  const painted = OPERATIVE_CLASSES.map((classId) => classFrames(ART[classId]));
+  painted.forEach(({ frames }, index) => {
+    frames.forEach((art, frame) => bake(OPERATIVE_CLASSES[index]!, FRAME_NAMES[frame]!, art));
+  });
+  painted.forEach(({ breath }, index) => bake(OPERATIVE_CLASSES[index]!, OPERATIVE_IDLE_FRAMES[1], breath));
   return specs;
 }
 

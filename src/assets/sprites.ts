@@ -58,7 +58,7 @@
  * operatives.ts: рисунок семи классов, ключи `operative:<classId>#<место>`
  * и кадры по PlayerSnapshot.anim. Здесь они только входят в общий словарь:
  * запись вида с пустыми стадиями повреждений и кадрами смерти, плюс поля
- * walk/attack (OperativeAsset) и выбор кадра — operativeFrame.
+ * idle/walk/attack (OperativeAsset) и выбор кадра — operativeFrame.
  *
  * Спрайт — ASCII-шаблон: художник видит пиксели прямо в коде (git diff
  * читаем), разбор — raster.ts. Детерминировано по построению: ни шума, ни
@@ -97,6 +97,7 @@ import { ENEMY_FRAMES, wounded } from './enemy-frames';
 import {
   OPERATIVE_ATTACK_FRAME,
   OPERATIVE_DEATH_FRAMES,
+  OPERATIVE_IDLE_FRAMES,
   OPERATIVE_WALK_FRAMES,
   OPERATIVE_CLASSES,
   SEAT_ACCENTS,
@@ -1305,13 +1306,15 @@ export function createSpriteTable(): SpriteFrameTable {
 }
 
 /**
- * Кадры оперативника сверх SpriteFrames: цикл шага и атака. Стадий
+ * Кадры оперативника сверх SpriteFrames: цикл покоя, цикл шага и атака. Стадий
  * повреждений нет ('pain' оперативнику не выдаётся, боли в [К] нет) —
  * frames.damage пуст; смерти — те же имена и правило, что у врагов.
  */
 export interface OperativeAsset extends SpriteFrameAsset {
   /** Кадры смерти обязательны; стадий повреждений нет (пусто). */
   readonly frames: SpriteFrames;
+  /** Цикл покоя по animPhase (IDLE_PERIOD_TICKS); кадры чередуются (базовый, idle1). */
+  readonly idle: readonly SpriteAsset[];
   /** Цикл шага по animPhase; кадры чередуются (walk0, walk1). */
   readonly walk: readonly SpriteAsset[];
   /** Кадр атаки — тот же тик, что событие playerShot. */
@@ -1324,12 +1327,20 @@ function operativeAssets(at: (key: string) => SpriteAsset): ReadonlyMap<string, 
   for (const classId of OPERATIVE_CLASSES) {
     for (let seat = 0; seat < SEAT_ACCENTS.length; seat++) {
       const base = operativeKey(classId, seat);
-      records.set(base, {
+      // Запись собирается в два шага: первый кадр покоя — сама запись вида (тот же
+      // объект, ключ без имени кадра), поэтому в запись он встаёт после её создания.
+      const record = {
         ...at(base),
-        frames: { damage: [], death: OPERATIVE_DEATH_FRAMES.map((frame) => at(operativeFrameName(classId, seat, frame))) },
+        frames: {
+          damage: [],
+          death: OPERATIVE_DEATH_FRAMES.map((frame) => at(operativeFrameName(classId, seat, frame))),
+        },
+        idle: [] as SpriteAsset[],
         walk: OPERATIVE_WALK_FRAMES.map((frame) => at(operativeFrameName(classId, seat, frame))),
         attack: at(operativeFrameName(classId, seat, OPERATIVE_ATTACK_FRAME)),
-      });
+      };
+      record.idle = OPERATIVE_IDLE_FRAMES.map((frame) => (frame === '' ? record : at(operativeFrameName(classId, seat, frame))));
+      records.set(base, record);
     }
   }
   return records;
@@ -1346,7 +1357,10 @@ export function createOperativeTable(): ReadonlyMap<string, OperativeAsset> {
   });
 }
 
-/** Номер кадра шага по фазе цикла 0..1; фаза вне цикла (NaN, отрицательная) — первый кадр. */
+/**
+ * Номер кадра циклической анимации (шаг, покой) по фазе цикла 0..1; фаза вне
+ * цикла (NaN, отрицательная) — первый кадр.
+ */
 export function walkStage(phase: number, frames: number): number {
   if (!(Number.isFinite(phase) && phase >= 0) || frames < 1) return 0;
   return Math.floor(phase * frames) % frames;
@@ -1366,12 +1380,16 @@ export interface OperativeFrameState {
  * таблицы, — без аллокаций; пригоден и адаптеру, и смоукам):
  *  - погибший — стадии смерти, правило deathStage: падение, падение, труп;
  *  - 'walk' — цикл шага по фазе (walkStage);
- *  - 'attack' — кадр атаки; остальное ('idle', 'pain') — базовый кадр.
+ *  - 'attack' — кадр атаки;
+ *  - 'idle' — цикл покоя по фазе (то же правило, что walkStage): базовый кадр
+ *    записи и кадр дыхания idle1;
+ *  - остальное ('pain' — оперативнику не выдаётся) — базовый кадр.
  */
 export function operativeFrame(asset: OperativeAsset, state: OperativeFrameState): SpriteAsset {
   if (state.dead) return nth(asset.frames.death, deathStage(state.animPhase, asset.frames.death.length));
   if (state.anim === 'walk') return asset.walk[walkStage(state.animPhase, asset.walk.length)] ?? asset;
   if (state.anim === 'attack') return asset.attack;
+  if (state.anim === 'idle') return asset.idle[walkStage(state.animPhase, asset.idle.length)] ?? asset;
   return asset;
 }
 
@@ -1381,5 +1399,6 @@ export function operativeFrameKey(classId: string, seat: number, state: Operativ
   if (state.dead) frame = nth(OPERATIVE_DEATH_FRAMES, deathStage(state.animPhase, OPERATIVE_DEATH_FRAMES.length));
   else if (state.anim === 'walk') frame = nth(OPERATIVE_WALK_FRAMES, walkStage(state.animPhase, OPERATIVE_WALK_FRAMES.length));
   else if (state.anim === 'attack') frame = OPERATIVE_ATTACK_FRAME;
+  else if (state.anim === 'idle') frame = nth(OPERATIVE_IDLE_FRAMES, walkStage(state.animPhase, OPERATIVE_IDLE_FRAMES.length));
   return frame === '' ? operativeKey(classId, seat) : operativeFrameName(classId, seat, frame);
 }
