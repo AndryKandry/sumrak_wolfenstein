@@ -1,8 +1,9 @@
 /**
  * О-19b (SUMWOLF-180/194, спека §4.7) и П-6 (§4.5): старт автоперезарядки тем же
  * тиком, что выстрел, опустошивший обойму; инвариант «активный ствол (Схема) с
- * пустой обоймой при запасе всегда в перезарядке»; урон Отказа 10 и метрика
- * «с 85 HP до 1 — ≥ 9 Отказов» под зажатым курком.
+ * пустой обоймой при запасе всегда в перезарядке» — в том числе когда запас даёт
+ * ящик патронов (подбор тем же тиком стартует перезарядку без курка); урон Отказа 10
+ * и метрика «с 85 HP до 1 — ≥ 9 Отказов» под зажатым курком.
  *
  * Постановка — tmp/gd-180/rig.mjs (прототип game-designer), повторена на
  * реализации в tmp/gd-194/rig.mjs: тихий Рейд (все враги мертвы), курок зажат с
@@ -14,7 +15,7 @@ export async function runAutoReload(R, m) {
   const { stepSim } = m.sim;
   const { killEnemy } = m.combat;
   const { createRaidMap } = m.raidmap;
-  const { WEAPONS, PERSEUS, PERSEUS_SCHEMES, CLASSES } = m.stats;
+  const { WEAPONS, AMMO, PERSEUS, PERSEUS_SCHEMES, CLASSES } = m.stats;
   const REID = 20261125;
   const NO_HIT = { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 };
   const HELD = [{ kind: 'trigger', held: true }];
@@ -22,9 +23,14 @@ export async function runAutoReload(R, m) {
   const sec = (t) => (t / 60).toFixed(1);
   const judge = WEAPONS.judge;
 
-  /** Тихий Рейд заданного класса: все враги мертвы, оперативник лицом в западную стену. */
-  const quiet = (classId = '') => {
-    const s = createSimState(REID, createRaidMap(), classId);
+  /**
+   * Тихий Рейд заданного класса: все враги мертвы, оперативник лицом в западную стену.
+   * `extra` — предметы сверх карты, в конце списка спавна (id и фазы сущностей
+   * карты не сдвигаются; своя сцена — для ящика патронов, раздел 8).
+   */
+  const quiet = (classId = '', extra = []) => {
+    const raid = createRaidMap();
+    const s = createSimState(REID, extra.length === 0 ? raid : { ...raid, spawns: [...raid.spawns, ...extra] }, classId);
     killEnemy(s, s.players[0], s.boss, NO_HIT);
     for (const e of s.entities) if (e.enemy !== null) killEnemy(s, s.players[0], e, 'damage');
     s.players[0].x = 4.5;
@@ -266,6 +272,55 @@ export async function runAutoReload(R, m) {
     const p2 = snapshotOf(s2).player;
     R.ok('…запас исчерпан — возврат к стволу с пустой обоймой перезарядку НЕ начинает: «пусто» честно (startReload → false)', p2.weaponId === 'shkval' && p2.ammo === 0 && p2.reloadProgress === undefined && weaponOf(s2, 'shkval').reloadEndTick === -1,
       `ствол ${p2.weaponId}, ammo ${p2.ammo}, ход ${p2.reloadProgress}`);
+
+    // Ящик патронов при честном «пусто» (SUMWOLF-194, находка reviewer): та же сцена —
+    // запас 0, обойма 0, перезарядки нет; ящик под ногами даёт запас, и инвариант О-19b
+    // вступает в силу ТЕМ ЖЕ ТИКОМ подбора (collectItems раньше stepWeapons):
+    // перезарядка без курка. До правки «пусто» без хода держалось до первого курка.
+    // Тамбур: ряд y = 1 — пол; ящики в клетках x = 5 и x = 7 — вне радиуса подбора
+    // (0,6) от места оперативника (4,5; 1,5), пока он не встанет в их клетку.
+    const CRATE = (x) => ({ kind: 'item', x, y: 1.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' });
+    const shkval = WEAPONS.shkval;
+    const s3 = quiet('scout', [CRATE(5.5), CRATE(7.5)]);
+    stepSim(s3, [{ kind: 'select', slot: shkval.slot }]);
+    const w3 = weaponOf(s3, 'shkval');
+    const light = () => s3.players[0].arsenal.reserve.light;
+    while (w3.ammo !== 0 || w3.reloadEndTick >= 0 || light() !== 0) stepSim(s3, HELD); // 100 выстрелов → честное «пусто»
+    const pre = snapshotOf(s3).player;
+    let crateEmptyNoReload = 0;
+    let crateShots = 0;
+    const seenShot = new Set(snapshotOf(s3).events.filter((e) => e.kind === 'playerShot').map((e) => e.seq));
+    /** Один тик без ввода: кадр «обойма 0 без хода» и выстрелы — в счётчики. */
+    const idleFrame = () => {
+      stepSim(s3, IDLE);
+      const sn = snapshotOf(s3);
+      if (sn.player.ammo === 0 && sn.player.reloadProgress === undefined) crateEmptyNoReload++;
+      for (const ev of sn.events) if (ev.kind === 'playerShot' && !seenShot.has(ev.seq)) { seenShot.add(ev.seq); crateShots++; }
+      return sn;
+    };
+    s3.players[0].x = 5.5; // под ногами ящик №1, курок отпущен
+    const t3 = s3.tick;
+    const sn3 = idleFrame(); // тик подбора
+    const rel3 = w3.reloadEndTick;
+    R.ok(`ящик патронов при честном «пусто» («Шквал»: ammo ${pre.ammo}, запас 0, хода нет): подбор на тике ${t3} — запас light 0 → ${light()}, перезарядка начата ТЕМ ЖЕ ТИКОМ без курка: ammo ${sn3.player.ammo}, ход ${sn3.player.reloadProgress?.toFixed(4)} = 1/${shkval.reloadTicks}, reloadEndTick ${rel3} = тик подбора + ${shkval.reloadTicks}; событие ammoPicked`,
+      pre.ammo === 0 && pre.reloadProgress === undefined && sn3.player.weaponId === 'shkval' && sn3.player.ammo === 0 && light() === AMMO.light.crate
+        && Math.abs(sn3.player.reloadProgress - 1 / shkval.reloadTicks) < 1e-9 && rel3 === t3 + shkval.reloadTicks
+        && sn3.events.some((e) => e.kind === 'ammoPicked' && e.tick === t3 + 1),
+      `до ящика: ammo ${pre.ammo}, ход ${pre.reloadProgress}; после: ход ${sn3.player.reloadProgress}, кадров «0 без хода» ${crateEmptyNoReload} (до правки: ход undefined, «пусто» до первого курка)`);
+    for (let i = 0; i < 10; i++) idleFrame();
+    const rp10 = snapshotOf(s3).player.reloadProgress;
+    s3.players[0].x = 7.5; // ящик №2 — перезарядка идёт
+    const t4 = s3.tick;
+    const sn4 = idleFrame();
+    R.ok(`повторный ящик в ходе перезарядки (тик ${t4}): запас light ${AMMO.light.crate} → ${light()}, перезарядка НЕ перезапущена — reloadEndTick ${w3.reloadEndTick} прежний, ход ${rp10?.toFixed(4)} → ${sn4.player.reloadProgress?.toFixed(4)} растёт, ammo ${sn4.player.ammo}`,
+      light() === 2 * AMMO.light.crate && w3.reloadEndTick === rel3 && rp10 !== undefined && sn4.player.ammo === 0
+        && Math.abs(sn4.player.reloadProgress - (1 - (rel3 - (t4 + 1)) / shkval.reloadTicks)) < 1e-9 && sn4.player.reloadProgress > rp10
+        && sn4.events.some((e) => e.kind === 'ammoPicked' && e.tick === t4 + 1),
+      `reloadEndTick ${w3.reloadEndTick} (старт ${rel3}), ход ${sn4.player.reloadProgress}`);
+    while (w3.reloadEndTick >= 0) idleFrame();
+    R.ok(`…без ввода перезарядка завершилась: обойма ${w3.ammo} = ${shkval.magazine} (${AMMO.light.crate} + ${AMMO.light.crate} из двух ящиков), запас ${light()}, выстрелов ${crateShots}, кадров «0 без хода» с тика подбора — ${crateEmptyNoReload}`,
+      w3.ammo === shkval.magazine && light() === 0 && w3.reloadEndTick === -1 && crateShots === 0 && crateEmptyNoReload === 0,
+      `обойма ${w3.ammo}, запас ${light()}`);
   }
 
   // ══ 9. Детерминизм ══

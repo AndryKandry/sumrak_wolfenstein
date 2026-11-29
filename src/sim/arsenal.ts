@@ -23,7 +23,8 @@
  * ПЕРЕЗАРЯДКА — автоматическая (О-19; ручной нет — команда не решена
  * game-designer, commands.ts). Старт — выстрелом, опустошившим обойму (weapons.ts
  * tryFire), либо без курка в тик смены, если ставший активным ствол с пустой
- * обоймой (activate, О-19b): «пусто» без хода перезарядки — только при
+ * обоймой (activate, О-19b), либо в тик ящика патронов, давшего запас такому
+ * стволу в руках (applyAmmoCrate): «пусто» без хода перезарядки — только при
  * исчерпанном конечном запасе. Ход перезарядки ствола в руках — поле
  * PlayerSnapshot.reloadProgress (arsenalSnapshot).
  *
@@ -297,8 +298,18 @@ export function finishReload(a: ArsenalState, w: WeaponState, byTick: number): b
  * Ящик патронов (PICKUPS.ammoCrate): пополняет каждый ИМЕЮЩИЙСЯ конечный тип
  * на AMMO.crate в пределах капа. false — пополнять нечего: конечных типов нет
  * или все на капе — ящик остаётся на полу, как аптечка на полном HP.
+ *
+ * О-19b: ящик, давший запас стволу в руках с пустой обоймой (до ящика запас
+ * был 0 — «пусто» было честным), тем же тиком начинает ему перезарядку — без
+ * курка, как смена к пустому стволу (activate; спека §4.7 п. 2: активный ствол
+ * с пустой обоймой без перезарядки заряжается ближайшим тиком). Иначе «пусто»
+ * без хода держалось бы до первого курка. Только через startReload и только
+ * если перезарядки нет: начатую ящик не перезапускает (startReload не читает
+ * reloadEndTick — прямой вызов перезапустил бы ход), стволы с не-пустой
+ * обоймой не трогает. «Персей» в руках — свой порядок (perseus.ts stepPerseus);
+ * его ящик и не касается (запас бесконечен).
  */
-export function applyAmmoCrate(a: ArsenalState): boolean {
+export function applyAmmoCrate(a: ArsenalState, tick: number): boolean {
   let applied = false;
   const seen = new Set<AmmoId>();
   for (const w of a.weapons) {
@@ -311,6 +322,9 @@ export function applyAmmoCrate(a: ArsenalState): boolean {
     a.reserve[type] = Math.min(cap, a.reserve[type] + crate);
     applied = true;
   }
+  if (!applied || a.active === PERSEUS_ACTIVE) return applied;
+  const active = a.weapons[a.active];
+  if (active !== undefined && active.ammo === 0 && active.reloadEndTick < 0) startReload(a, active, tick);
   return applied;
 }
 

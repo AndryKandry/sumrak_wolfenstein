@@ -330,9 +330,13 @@ function collectMedkit(s: SimState, p: PlayerState, e: EntityState): void {
   s.events.emit(s.tick + 1, { kind: 'medkitPicked', playerId: p.id, heal });
 }
 
-/** Ящик патронов (PICKUPS.ammoCrate): пополняет имеющиеся конечные типы (arsenal.ts). */
+/**
+ * Ящик патронов (PICKUPS.ammoCrate): пополняет имеющиеся конечные типы; ствол в
+ * руках с пустой обоймой тем же тиком начинает перезарядку без курка (О-19b,
+ * arsenal.ts applyAmmoCrate).
+ */
 function collectAmmoCrate(s: SimState, p: PlayerState, e: EntityState): void {
-  if (!applyAmmoCrate(p.arsenal)) return;
+  if (!applyAmmoCrate(p.arsenal, s.tick)) return;
   e.removed = true;
   s.events.emit(s.tick + 1, { kind: 'ammoPicked', playerId: p.id });
 }
