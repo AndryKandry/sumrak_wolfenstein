@@ -24,3 +24,4 @@ export { decodeInput, decodeTickPacket, encodeInput, encodeTickPacket, isEncodab
 export { wallClock, type Clock } from './clock';
 export { HostHub, type HostHubOptions, type HostHubStats } from './hub';
 export { LockstepDriver, type LockstepDriverOptions, type LockstepDriverStats, type TickableSim } from './driver';
+export { LocalRoomGuest, LocalRoomHost, createRoomCode, type LocalRoomOptions } from './local-room';

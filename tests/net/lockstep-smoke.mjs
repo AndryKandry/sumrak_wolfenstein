@@ -16,10 +16,11 @@
  *
  * Детерминизм: время — ManualClock, случайность — LCG (lib.mjs).
  */
-import { ManualClock, allOf, bundle, deepEqual, equal, hex, isTrue, lcg, randInt, report, sameBytes, snapshotHash, summary, throws } from './lib.mjs';
+import { ManualClock, allOf, bundle, deepEqual, equal, flush, hex, isTrue, lcg, randInt, report, sameBytes, snapshotHash, summary, throws } from './lib.mjs';
 
-const { net, sim: simMod } = await bundle();
+const { net, sim: simMod, raidmap } = await bundle();
 const { Sim } = simMod;
+const { createRaidMap } = raidmap;
 const {
   COMMAND_KINDS,
   COMMAND_KIND_CODES,
@@ -33,7 +34,11 @@ const {
   encodeTickPacket,
   HostHub,
   LockstepDriver,
+  LocalRoomGuest,
+  LocalRoomHost,
+  createRoomCode,
 } = net;
+const ROOM_CHANNEL = (code) => `sumwolf:room:${code}`;
 /** Фейк транспорта: записывает отправленное, пакеты вручную — слушателю. */
 const fakeTransport = () => ({
   sent: [],
@@ -299,7 +304,7 @@ console.log('\n== C. Кодек: protocol + codec ==');
   const checks = msgs.map((m) => [m.t, deepEqual(decodeControl(encodeControl(m)), m) && encodeControl(decodeControl(encodeControl(m))) === encodeControl(m)]);
   allOf('C7 encodeControl/decodeControl: round-trip шести типов (объект и текст)', checks);
   equal('C7 …ключи в тексте: t, v, затем поля', encodeControl(msgs[0]), '{"t":"join","v":1,"from":"node-guest-7"}');
-  equal('C7 …start с пустым squad (Отряд из одного) декодится', decodeControl(encodeControl({ ...msgs[3], squad: [] }))?.squad.length, 0);
+  equal('C7 …start с squad из одного класса (Отряд из одного) декодится', decodeControl(encodeControl({ ...msgs[3], squad: ['scout'] }))?.squad.length, 1);
   isTrue('C7 …join с чужой версией декодится (политика версий — у комнаты)', decodeControl('{"t":"join","v":7,"from":"x"}') !== null);
   const bad = [
     'не JSON', '', '[]', 'null', '"join"', '42', '{}', '{"t":"reload"}',
@@ -309,7 +314,10 @@ console.log('\n== C. Кодек: protocol + codec ==');
     '{"t":"welcome","v":1,"to":"x","seat":2,"seats":2}', '{"t":"welcome","v":1,"to":"x","seat":5,"seats":5}', '{"t":"welcome","v":1,"to":"x","seat":0,"seats":0}',
     '{"t":"welcome","v":1,"to":"x","seat":0,"seats":6}', '{"t":"welcome","v":1,"to":"x","seat":0,"seats":5.5}', '{"t":"welcome","v":1,"seat":0,"seats":5}',
     '{"t":"reject","v":1,"to":"x","reason":"xx"}', '{"t":"reject","v":1,"to":"x"}',
-    '{"t":"start","v":1,"seed":1,"raidId":"r","squad":["a","b","c","d","e"],"inputDelayTicks":2}',
+    '{"t":"start","v":1,"seed":1,"raidId":"r","squad":[],"inputDelayTicks":2}',
+    '{"t":"start","v":1,"seed":1,"raidId":"r","squad":["a","b","c","d","e","f"],"inputDelayTicks":2}',
+    '{"t":"start","v":1,"seed":1,"raidId":"r","squad":["a",5],"inputDelayTicks":2}',
+    '{"t":"start","v":1,"seed":1,"raidId":"r","squad":[""],"inputDelayTicks":2}',
     '{"t":"start","v":1,"seed":-1,"raidId":"r","squad":[],"inputDelayTicks":2}',
     '{"t":"start","v":1,"seed":1.5,"raidId":"r","squad":[],"inputDelayTicks":2}',
     '{"t":"start","v":1,"seed":1,"raidId":"","squad":[],"inputDelayTicks":2}',
@@ -608,6 +616,147 @@ console.log('\n== D. Драйвер тик-пакетов (фейк-sim) ==');
     reference.update(1000 / 60);
   }
   equal('D13 …снапшот за драйвером побайтно равен прямому прогону тех же команд', snapshotHash(sim.getSnapshot()) === snapshotHash(reference.getSnapshot()), true);
+}
+
+// ============================================================================
+console.log('\n== L. Контур: две вкладки на настоящем BroadcastChannel ==');
+{
+  const roomCode = createRoomCode();
+  equal('L0 код комнаты: 4 знака из алфавита без 0/O/1/I', `${roomCode.length}/${/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/.test(roomCode)}`, '4/true');
+  isTrue('L0 …коды случайны: 20 кодов — больше 15 разных', new Set(Array.from({ length: 20 }, createRoomCode)).size > 15);
+
+  const SEED = 20261126;
+  const SQUAD = ['assault', 'scout']; // место 0 — хост (клавиатура и мышь), место 1 — гость
+  const clock = new ManualClock();
+  const hub = new HostHub({ seats: 2, clock });
+  const room = new LocalRoomHost({ roomCode, nodeId: 'host-tab', hub, seats: 2 });
+  const joins = [];
+  const leaves = [];
+  room.onGuestJoin((seat) => joins.push(seat));
+  room.onGuestLeave((seat) => leaves.push(seat));
+  room.open();
+  const hostSim = new Sim(SEED, createRaidMap(), SQUAD[0], SQUAD.slice(1));
+  const hostDriver = new LockstepDriver({ transport: hub, sim: hostSim, seats: [0] });
+
+  // Сниффер: третья вкладка на down-канале — байты провода и управляющие сообщения.
+  const sniffer = new BroadcastChannel(ROOM_CHANNEL(roomCode));
+  const wire = [];
+  const wireControl = [];
+  sniffer.onmessage = (event) => {
+    if (typeof event.data === 'string') {
+      try {
+        wireControl.push(JSON.parse(event.data));
+      } catch {
+        wireControl.push({ t: 'мусор' });
+      }
+    } else if (event.data instanceof Uint8Array) wire.push(event.data);
+  };
+
+  // Гость.
+  const guest = new LocalRoomGuest({ roomCode, nodeId: 'guest-tab' });
+  const guestControl = [];
+  let guestSim = null;
+  let guestDriver = null;
+  guest.onControl((msg) => {
+    guestControl.push(msg);
+    if (msg.t === 'start') {
+      guestSim = new Sim(msg.seed, createRaidMap(), msg.squad[0], msg.squad.slice(1));
+      guestDriver = new LockstepDriver({ transport: guest, sim: guestSim, seats: [guest.seat], inputDelayTicks: msg.inputDelayTicks });
+      guestDriver.start();
+    }
+  });
+  guest.sendCommands(0, [{ kind: 'use', playerId: 1 }]); // до welcome — некуда, молча
+  guest.join();
+  await flush();
+  equal('L1 гость вошёл: welcome с местом 1 и размером Отряда; на хосте — событие', `${guest.seat}/${guest.seats}/${joins.join(',')}/${JSON.stringify(guestControl[0])}`, `1/2/1/${JSON.stringify({ t: 'welcome', v: PROTOCOL_VERSION, to: 'guest-tab', seat: 1, seats: 2 })}`);
+
+  // Лобби: чужая версия, третий гость — полный, после старта — поздний.
+  const stranger = new BroadcastChannel(ROOM_CHANNEL(roomCode));
+  stranger.postMessage(JSON.stringify({ t: 'join', v: 99, from: 'old-client' }));
+  stranger.postMessage(JSON.stringify({ t: 'join', v: PROTOCOL_VERSION, from: 'third-client' }));
+  stranger.postMessage('не JSON');
+  stranger.postMessage(JSON.stringify({ t: 'join', v: PROTOCOL_VERSION }));
+  await flush();
+  const rejects = wireControl.filter((m) => m.t === 'reject');
+  equal('L1 reject: чужая версия → protocol, мест нет → full; мусор и join без from проигнорированы', `${rejects.map((m) => `${m.to}:${m.reason}`).join(',')}/${joins.length}`, 'old-client:protocol,third-client:full/1');
+
+  // Старт Рейда.
+  clock.set(5000);
+  hub.start();
+  hostDriver.start();
+  room.sendControl({ t: 'start', v: PROTOCOL_VERSION, seed: SEED, raidId: 'raid-main', squad: SQUAD, inputDelayTicks: 2 });
+  await flush();
+  await flush();
+  const startMsg = guestControl.find((m) => m.t === 'start');
+  equal('L2 старт дошёл гостю: сид, состав, D — из одного сообщения; ввод гостя дошёл хосту без опозданий', `${startMsg?.seed}/${startMsg?.squad.join(',')}/${startMsg?.inputDelayTicks}/${guestDriver?.appliedTick ?? 'x'}/${hub.stats.lateInputs}`, `20261126/assault,scout/2/-1/0`);
+  stranger.postMessage(JSON.stringify({ t: 'join', v: PROTOCOL_VERSION, from: 'late-client' }));
+  await flush();
+  equal('L2 …после старта новый гость получает reject started', wireControl.filter((m) => m.t === 'reject' && m.to === 'late-client').map((m) => m.reason).join(','), 'started');
+
+  // 300 тиков: ввод обоих мест — детерминированный LCG; время — ManualClock.
+  const next = lcg(158);
+  const DIRS = [1, 0, -1];
+  const statsBeforeEvil = { ...hub.stats };
+  for (let n = 0; n < 300; n++) {
+    if (next() % 7 === 0) hostDriver.apply({ kind: 'move', dir: DIRS[next() % 3] });
+    if (next() % 11 === 0) guestDriver.apply({ kind: 'turn', dir: DIRS[next() % 3], playerId: 1 });
+    if (next() % 13 === 0) hostDriver.apply({ kind: 'trigger', held: next() % 2 === 0 });
+    if (next() % 17 === 0) guestDriver.apply({ kind: 'angleDelta', delta: (next() % 100) / 1000 - 0.05, playerId: 1 });
+    if (next() % 29 === 0) hostDriver.apply({ kind: 'fire' });
+    if (next() % 31 === 0) guestDriver.apply({ kind: 'use', playerId: 1 });
+    if (n === 100) {
+      // Битый бинарный ввод в up-канал гостя от посторонней вкладки: комната не замечает.
+      const evil = new BroadcastChannel(`${ROOM_CHANNEL(roomCode)}:up:guest-tab`);
+      evil.postMessage(new Uint8Array([1, 255, 7, 0]));
+      evil.postMessage('text instead of bytes');
+      evil.postMessage(new ArrayBuffer(3));
+      evil.close();
+    }
+    clock.advance(TICK);
+    hub.poll(); // пакет n: драйвер хоста применяет (синхронно), ретранслятор — в канал
+    await flush(); // пакет гостю → драйвер гостя применяет и шлёт ввод n + D → хосту
+    await flush();
+  }
+  const hostSnap = hostSim.getSnapshot();
+  const guestSnap = guestSim.getSnapshot();
+  const hostHash = snapshotHash(hostSnap);
+  equal('L3 300 тиков: хост применил 300, гость применил 300, концентратор выпустил 300', `${hostDriver.appliedTick}/${guestDriver.appliedTick}/${hub.emittedTick}`, '299/299/299');
+  equal('L3 …sha256 снапшотов хоста и гостя равны ( тот же сид, те же команды)', `${hostHash === snapshotHash(guestSnap)} / ${hostSnap.tick}`, 'true / 300');
+  isTrue('L3 …Рейд жил: оперативники сдвинулись с Точек входа', hostSnap.players.some((p, i) => p.x !== new Sim(SEED, createRaidMap(), SQUAD[0], SQUAD.slice(1)).getSnapshot().players[i].x || p.y !== new Sim(SEED, createRaidMap(), SQUAD[0], SQUAD.slice(1)).getSnapshot().players[i].y));
+  equal('L3 …ни lagging, ни отключений: ввод успевал в окно D', `${hub.seatState(0)}/${hub.seatState(1)}`, 'active/active');
+  equal('L3 …битый ввод отброшен декодером до концентратора: счётчики хоста чистые', JSON.stringify(hub.stats) === JSON.stringify(statsBeforeEvil), true);
+
+  // Провод = журнал: сниффер видел те же байты, что хост записал.
+  const journal = hub.journal();
+  equal('L4 сниффер на down-канале принял 300 пакетов — байт-в-байт журнал хоста', `${wire.length}/${wire.every((b, i) => sameBytes(b, journal[i]))}`, '300/true');
+  isTrue('L4 …в потоке были и фронты, и уровни обоих мест', journal.some((b) => decodeTickPacket(b, 2).commands.some((c) => c.kind === 'fire')) && journal.some((b) => decodeTickPacket(b, 2).commands.some((c) => c.kind === 'angleDelta')) && journal.every((b) => decodeTickPacket(b, 2).commands.some((c) => c.kind === 'move' && c.playerId === 1)));
+
+  // Реплей: третий Sim по журналу (и четвёртый — по байтам провода) → тот же хеш.
+  const replay = (packets) => {
+    const sim = new Sim(SEED, createRaidMap(), SQUAD[0], SQUAD.slice(1));
+    for (const bytes of packets) {
+      const packet = decodeTickPacket(bytes, 2);
+      for (const cmd of packet.commands) sim.apply(cmd);
+      sim.update(TICK);
+    }
+    return snapshotHash(sim.getSnapshot());
+  };
+  equal('L5 реплей журналом третьим Sim → тот же sha256', replay(journal) === hostHash, true);
+  equal('L5 …реплей байтами провода (сниффер) четвёртым Sim → тот же sha256', replay(wire) === hostHash, true);
+
+  // Выход гостя и закрытие комнаты.
+  guest.dispose();
+  await flush();
+  equal('L6 guest.dispose(): leave дошёл, хост отсоединил подключение (событие)', `${leaves.join(',')}/${guest.seat}`, '1/null');
+  room.close();
+  sniffer.close();
+  stranger.close();
+  equal('L6 …close() не dispose-ит hub: журнал и счётчики целы', `${hub.journal().length}/${hub.emittedTick}`, '300/299');
+  allOf('L7 ошибки сборки — исключение', [
+    ['пустой код комнаты', throws(() => new LocalRoomHost({ roomCode: '', hub, seats: 2 })) instanceof Error],
+    ['Отряд из одного — не комната', throws(() => new LocalRoomHost({ roomCode: 'ABCD', hub, seats: 1 })) instanceof Error],
+    ['гость с пустым кодом', throws(() => new LocalRoomGuest({ roomCode: '' })) instanceof Error],
+  ]);
 }
 
 process.exitCode = summary() ? 1 : 0;

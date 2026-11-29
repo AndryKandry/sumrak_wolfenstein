@@ -73,8 +73,11 @@ export function lcg(seed) {
 /** Целое 0..max−1 из ГПСЧ. */
 export const randInt = (next, max) => next() % max;
 
-/** Дать событийному циклу доставить сообщения BroadcastChannel. */
-export const flush = () => new Promise((r) => setImmediate(r));
+/** Дать событийному циклу доставить сообщения BroadcastChannel (два оборота: доставка → ответ → доставка). */
+export const flush = async () => {
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+};
 
 // ---------- учёт результатов (как wiring-smoke) ----------
 const results = [];

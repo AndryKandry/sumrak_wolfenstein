@@ -110,7 +110,11 @@ export type ControlMsg =
       readonly v: number;
       readonly seed: number;
       readonly raidId: string;
-      /** Классы оперативников мест 1..N−1 — как четвёртый аргумент Sim(seed, рейд, класс, squad). */
+      /**
+       * Классы оперативников ВСЕХ мест по номеру (место 0 первым): размер Отряда
+       * = squad.length. Гость собирает Sim(seed, рейд, squad[0], squad.slice(1)) —
+       * тот же состав, что у хоста; класс места 0 тоже нужен, иначе Sim не собрать.
+       */
       readonly squad: readonly string[];
       readonly inputDelayTicks: number;
     }
@@ -124,8 +128,8 @@ const REJECT_REASONS: readonly RejectReason[] = ['protocol', 'full', 'started'];
 const SEAT_STATES: readonly SeatNetState[] = ['active', 'lagging', 'disconnected'];
 /** Верхняя граница задержки ввода в стартовом сообщении — защита от абсурда, не баланс. */
 const INPUT_DELAY_TICKS_MAX = 16;
-/** Верхняя граница размера Отряда в стартовом сообщении. */
-const SQUAD_LIST_MAX = SQUAD_MAX - 1;
+/** Максимальное число знаков в id класса — это данные content, не свободный текст. */
+const CLASS_ID_MAX = 32;
 
 function isPlayerId(value: unknown): value is PlayerId {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < SQUAD_MAX;
@@ -152,8 +156,11 @@ function isOneOf<T extends string>(value: unknown, allowed: readonly T[]): value
   return typeof value === 'string' && (allowed as readonly string[]).includes(value);
 }
 
-function isStringList(value: unknown, max: number): value is readonly string[] {
-  return Array.isArray(value) && value.length <= max && value.every((item) => typeof item === 'string');
+/** Состав Отряда: непустой список классов (место 0 первым), не длиннее SQUAD_MAX. */
+function isSquadList(value: unknown): value is readonly string[] {
+  return (
+    Array.isArray(value) && isSquadSize(value.length) && value.every((item) => isNonEmptyString(item) && item.length <= CLASS_ID_MAX)
+  );
 }
 
 /** Управляющее сообщение → JSON-текст. Отправитель доверяет своим данным (типы); декодер — нет. */
@@ -209,7 +216,7 @@ export function decodeControl(text: string): ControlMsg | null {
         Number.isSafeInteger(seed) &&
         seed >= 0 &&
         isNonEmptyString(raidId) &&
-        isStringList(squad, SQUAD_LIST_MAX) &&
+        isSquadList(squad) &&
         typeof inputDelayTicks === 'number' &&
         Number.isInteger(inputDelayTicks) &&
         inputDelayTicks >= 0 &&
