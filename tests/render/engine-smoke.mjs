@@ -636,6 +636,12 @@ const spriteTex = tex.createSpriteTextures();
 // и STYLE выше): проверки не зависят от ассетов.
 spriteTex[tex.SPRITE_MARKER] = createTexture(64, 64, () => WHITE);
 spriteTex[tex.SPRITE_ENEMY] = createTexture(64, 64, (x, y) => (x >= 20 && x < 44 && y >= 16 && y < 64) || (x >= 26 && x < 38 && y >= 4 && y < 16) ? 0xe74c3c : null);
+/**
+ * Незаданный id текстуры спрайта — первый id ЗА таблицей: за ассетами и слотами
+ * теста. Не литерал: таблица assets растёт (188cb8e — с 41 до 286 записей), и
+ * литерал 99 стал реальным спрайтом `operative:assault#3:death0`.
+ */
+const UNKNOWN_SPRITE_ID = spriteTex.length;
 const rc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, textures: wallTex, spriteTextures: spriteTex });
 const frame = new FrameBuffer(W, H);
 const cam = new Camera();
@@ -903,7 +909,7 @@ function bounds(color) {
       sprite(tex.SPRITE_MARKER, 3.501, 3.5), // вплотную к глазу
       sprite(tex.SPRITE_MARKER, 3.5, 3.5 + 1e-9),
       sprite(tex.SPRITE_MARKER, Number.NaN, 3.5), // NaN — не должен отравить кадр
-      sprite(99, 5.5, 3.5), // незаданный id текстуры
+      sprite(UNKNOWN_SPRITE_ID, 5.5, 3.5), // незаданный id текстуры
     ]);
   } catch (e) {
     thrown = e;
@@ -1225,7 +1231,7 @@ console.log('\n== Viewport 3D-вида (V0–V8, ADR-0005) ==');
     sp(tex.SPRITE_MARKER, 2.5, 3.5),
   ]);
   add('mapb-near', MAP_B, 3.5, 3.5, 0, [sp(tex.SPRITE_MARKER, 4.5, 3.5)]); // глубина 1: выше и ниже вида
-  add('mapb-tall-wide', MAP_B, 3.5, 3.5, 0, [sp(99, 5.5, 3.5, 4, 3, 0)]); // заглушка 4×3: шире и выше вида
+  add('mapb-tall-wide', MAP_B, 3.5, 3.5, 0, [sp(UNKNOWN_SPRITE_ID, 5.5, 3.5, 4, 3, 0)]); // заглушка 4×3: шире и выше вида
   for (const openness of [0, 0.5, 1]) {
     const { map, door } = corridor();
     door.openness = openness;

@@ -253,12 +253,16 @@ const room = (() => {
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) cells.push(x === 0 || y === 0 || x === w - 1 || y === h - 1 ? 1 : 0);
   return { width: w, height: h, cells, zones: [] };
 })();
-const UNKNOWN_ID = 99;
+// Таблица стен нужна и ниже (раздел D — двери), и здесь: id незаданной стены
+// берём первым ЗА таблицей, не литералом — таблица assets растёт.
+const wallTex = assets.createWallTextures();
+/** Незаданный id текстуры стены — первый id за таблицей: движок рисует заглушку-ошибку. */
+const UNKNOWN_ID = wallTex.length;
 const unknownWall = { ...room, cells: room.cells.map((v, i) => (i === 4 * room.width + 6 ? UNKNOWN_ID : v)) };
 
 {
   game.draw(snap(unknownWall, playerAt(2.5, 4.5, 0), undefined, undefined));
-  near('W3 ячейка с id 99: z-буфер центрального столбца 3.5', rc.zBuffer[CENTER], 3.5);
+  near(`W3 ячейка с id ${UNKNOWN_ID}: z-буфер центрального столбца 3.5`, rc.zBuffer[CENTER], 3.5);
   const buf = shown(state);
   const checks = [];
   // Стена с 3.5: колонка 70.4 px, верх = 80 − 35.2 = 44.8 → строки 44..115; 80 — строка
@@ -302,7 +306,6 @@ const unknownWall = { ...room, cells: room.cells.map((v, i) => (i === 4 * room.w
 console.log('\n== D. Двери из снапшота ==');
 const corridor = mapFromAscii(['#######', '#..D..#', '#######']);
 const corridorNs = mapFromAscii(['#####', '#...#', '#.D.#', '#...#', '#####']);
-const wallTex = assets.createWallTextures();
 const doorTex = wallTex[assets.DOOR_TEXTURE];
 const stoneTex = wallTex[assets.WALL_STONE];
 /** Ожидаемый пиксель колонки: независимая проекция грани E/W (стена или дверь). */
