@@ -25,14 +25,14 @@ export async function runPuppets(R, m, T) {
   // ── 1. Телеграф подъёма: оперативник подошёл на 3 кл ──
   {
     const s = fresh(21.5, 19.5);
-    const near = byId(s, 14); // Предбанник (20,5; 18,5): 1,41 кл, прямая видимость
-    const far = byId(s, 15); // Предбанник (25,5; 18,5): 4,47 кл — лично не подходит
+    const near = byId(s, 14); // Северная комната (20,5; 18,5): 1,41 кл, прямая видимость
+    const far = byId(s, 15); // Северная комната (25,5; 18,5): 4,47 кл — лично не подходит
     R.ok('до шага все куклы в ожидании, не насторожены', puppets(s).every((e) => e.puppetState === 'dormant' && e.alerted === false));
     const x0 = near.x;
     const y0 = near.y;
     stepSim(s, []);
     R.ok('первый же тик: кукла в 1,41 кл начала подъём (rising) и насторожена', near.puppetState === 'rising' && near.alerted === true && s.tick === 1);
-    R.ok('волна Предбанника приказана: кукла волны увидела оперативника (зрение 8 кл) — дальняя тоже встаёт', s.wavesOrdered.has('ante-room') && far.puppetState === 'rising', `ante-room: ${s.wavesOrdered.has('ante-room')}; дальняя: ${far.puppetState}`);
+    R.ok('волна Северной комнаты приказана: кукла волны увидела оперативника (зрение 8 кл) — дальняя тоже встаёт', s.wavesOrdered.has('ante-room') && far.puppetState === 'rising', `ante-room: ${s.wavesOrdered.has('ante-room')}; дальняя: ${far.puppetState}`);
     const phases = [snapOf(s, near).animPhase]; // тик 1: фаза 1/RISE
     let still = true;
     for (let k = 2; k <= RISE; k++) {
@@ -57,13 +57,13 @@ export async function runPuppets(R, m, T) {
   }
 
   // ── 2. Волны по условиям §6.3 и потолок активных ──
-  // (20,5; 21,5): прямая на куклу wave-1 (25,5; 21,5) открыта; на Предбанник — за стеной ряда 20.
+  // (20,5; 21,5): прямая на куклу wave-1 (25,5; 21,5) открыта; на Северную комнату — за стеной ряда 20.
   const s = fresh(20.5, 21.5);
   const w1 = ofWave(s, 'wave-1');
   const w2 = ofWave(s, 'wave-2');
   const w3 = ofWave(s, 'wave-3');
   stepSim(s, []);
-  R.ok('вход в зал: приказана только wave-1 (кукла волны увидела); Предбанник, wave-2, wave-3 ждут', s.wavesOrdered.has('wave-1') && ['wave-2', 'wave-3', 'ante-room'].every((w) => !s.wavesOrdered.has(w)), [...s.wavesOrdered].join(','));
+  R.ok('вход в зал: приказана только wave-1 (кукла волны увидела); Северная комната, wave-2, wave-3 ждут', s.wavesOrdered.has('wave-1') && ['wave-2', 'wave-3', 'ante-room'].every((w) => !s.wavesOrdered.has(w)), [...s.wavesOrdered].join(','));
   R.ok('куклы wave-1 поднимаются; остальные лежат', w1.every((e) => e.puppetState === 'rising') && [...w2, ...w3].every((e) => e.puppetState === 'dormant'), `wave-1: ${states(w1)}; wave-2: ${states(w2)}`);
   step(s, RISE + 1);
   R.ok('через телеграф wave-1 активна (3 активных)', w1.every((e) => e.puppetState === 'active') && T.activePuppetCount(s) === 3);
@@ -85,17 +85,17 @@ export async function runPuppets(R, m, T) {
   kill(s, w1[2]);
   stepSim(s, []);
   R.ok('место освободилось — на следующем тике одна кукла wave-3 в подъёме, вторая ждёт места', w3.filter((e) => e.puppetState === 'rising').length === 1 && w3.filter((e) => e.puppetState === 'dormant').length === 1 && T.activePuppetCount(s) === PUPPETEER.maxActivePuppets, `wave-3: ${states(w3)}; активных ${T.activePuppetCount(s)}`);
-  // Проход в Предбанник — клетки (22, 20) и (23, 20). Из зала под проходом
-  // (22,5; 21,5) куклы Предбанника оперативника не видят; в самом проходе
-  // (22,5; 20,5) — видят: это и есть «вошёл в предбанник».
+  // Проход в Северную комнату — клетки (22, 20) и (23, 20). Из зала под проходом
+  // (22,5; 21,5) куклы Северной комнаты оперативника не видят; в самом проходе
+  // (22,5; 20,5) — видят: это и есть «вошёл в Северную комнату».
   const ante = ofWave(s, 'ante-room');
   T.teleport(s, 22.5, 21.5);
   stepSim(s, []);
-  R.ok('в зале под проходом Предбанник оперативника не видит — волна не приказана', !s.wavesOrdered.has('ante-room'));
+  R.ok('в зале под проходом Северная комната оперативника не видит — волна не приказана', !s.wavesOrdered.has('ante-room'));
   const wasAnte = s.wavesOrdered.has('ante-room');
   T.teleport(s, 22.5, 20.5);
   stepSim(s, []);
-  R.ok('от прохода в Предбанник кукла Предбанника видит оперативника — волна ante-room приказана; места заняты, куклы ждут', !wasAnte && s.wavesOrdered.has('ante-room') && ante.every((e) => e.puppetState === 'dormant'), `ante-room приказана: ${s.wavesOrdered.has('ante-room')}; мест занято (${T.activePuppetCount(s)}), куклы: ${states(ante)}`);
+  R.ok('от прохода в Северную комнату кукла Северной комнаты видит оперативника — волна ante-room приказана; места заняты, куклы ждут', !wasAnte && s.wavesOrdered.has('ante-room') && ante.every((e) => e.puppetState === 'dormant'), `ante-room приказана: ${s.wavesOrdered.has('ante-room')}; мест занято (${T.activePuppetCount(s)}), куклы: ${states(ante)}`);
   const insurance = puppets(s).filter((e) => e.insurance);
   R.ok('«страхующие» (2) в волны не входят и лежат в камере техзоны', insurance.length === 2 && insurance.every((e) => e.wave === null && e.puppetState === 'dormant'));
 
