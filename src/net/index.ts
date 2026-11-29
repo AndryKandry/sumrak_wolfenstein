@@ -1,0 +1,24 @@
+/**
+ * Barrel net-слоя (SUMWOLF-158): контур lockstep v0.4. Контракты сингл-пути
+ * (sink.ts, gate.ts) и транспортный контракт (transport.ts) импортируются
+ * напрямую — они объявлены раньше и в barrel не входят.
+ */
+export {
+  COMMAND_KINDS,
+  COMMAND_KIND_BY_CODE,
+  COMMAND_KIND_CODES,
+  COMMANDS_PER_SEAT_MAX,
+  INPUT_DELAY_TICKS,
+  MSG_INPUT,
+  MSG_TICK,
+  NEUTRALIZATION,
+  PROTOCOL_VERSION,
+  decodeControl,
+  encodeControl,
+  isSquadSize,
+  type ControlMsg,
+  type NodeId,
+  type SeatNetState,
+} from './protocol';
+export { decodeInput, decodeTickPacket, encodeInput, encodeTickPacket, isEncodableCommand, type InputMessage } from './codec';
+export { wallClock, type Clock } from './clock';

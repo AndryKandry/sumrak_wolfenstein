@@ -4,9 +4,15 @@
  * любое обращение к DOM/браузерному окружению.
  *
  * Намеренно МИНИМАЛЬНЫЙ конфиг: стилистика и типы — зона `tsc --noEmit`
- * (npm run build), здесь только инварианты чистоты (sim и движок).
- * Запуск: npm run lint:sim, npm run lint:engine.
- * См. docs/adr/ (ADR-0002, ADR-0001 «Живой мир»), docs/GLOSSARY.md.
+ * (npm run build), здесь только инварианты чистоты (sim, движок и net).
+ * Запуск: npm run lint:sim, npm run lint:engine, npm run lint:net.
+ * См. docs/adr/ (ADR-0002, ADR-0001 «Живой мир», ADR-0007 п. 7), docs/GLOSSARY.md.
+ *
+ * Гвард net-слоя (ADR-0007 п. 7, SUMWOLF-158): тот же список, что у sim, плюс
+ * performance.now() — время в контур приходит ТОЛЬКО инъекцией Clock
+ * (src/net/clock.ts — единственный файл, где чтение среды разрешено). Транспорт
+ * двух вкладок (local-room.ts) пользуется BroadcastChannel и crypto — это
+ * среда доставки и код комнаты, не время и не случайность sim.
  *
  * Парсер: в проекте typescript@7 (нативный tsgo) — он не даёт JS-компиляторное
  * API, поэтому @typescript-eslint/parser с ним несовместим (peers: <6.1.0;
@@ -15,6 +21,59 @@
  * для no-restricted-* этого достаточно.
  */
 import babelParser from '@babel/eslint-parser';
+
+/** Общие для sim/engine/net настройки парсера TS через babel. */
+const tsParser = {
+  requireConfigFile: false,
+  sourceType: 'module',
+  babelOptions: {
+    plugins: [['@babel/plugin-transform-typescript', { isTSX: false, allExtensions: true }]],
+  },
+};
+
+/**
+ * Правила гварда net-слоя (ADR): ADR-0002-совместимые запреты — случайность,
+ * часы среды, таймеры, DOM — плюс performance.now() вне clock.ts.
+ * @param allowPerformance — true только для src/net/clock.ts.
+ */
+function netRules(allowPerformance) {
+  const restricted = [
+    {
+      object: 'Math',
+      property: 'random',
+      message: 'ADR-0007: Math.random() в src/net запрещён — комната не знает случайности; код комнаты — crypto.getRandomValues (local-room.ts).',
+    },
+    {
+      object: 'Date',
+      property: 'now',
+      message: 'ADR-0007: Date.now() в src/net запрещён — время контура приходит инъекцией Clock (src/net/clock.ts).',
+    },
+  ];
+  const globals = [
+    { name: 'window', message: 'ADR-0007: обращение к DOM/window в src/net запрещено — транспорт знает только среду доставки (BroadcastChannel).' },
+    { name: 'document', message: 'ADR-0007: обращение к DOM (document) в src/net запрещено.' },
+    { name: 'navigator', message: 'ADR-0007: обращение к браузерному окружению в src/net запрещено.' },
+    { name: 'localStorage', message: 'ADR-0007: обращение к браузерному хранилищу в src/net запрещено.' },
+    { name: 'requestAnimationFrame', message: 'ADR-0007: rAF в src/net запрещён — тики назначает концентратор по Clock, не расписание кадра.' },
+    { name: 'setTimeout', message: 'ADR-0007: таймеры реального времени в src/net запрещены — время только через Clock.' },
+    { name: 'setInterval', message: 'ADR-0007: таймеры реального времени в src/net запрещены — время только через Clock.' },
+    { name: 'setImmediate', message: 'ADR-0007: таймеры реального времени в src/net запрещены — время только через Clock.' },
+    { name: 'process', message: 'ADR-0007: обращение к окружению процесса (process) в src/net запрещено.' },
+  ];
+  if (!allowPerformance) {
+    restricted.push({
+      object: 'performance',
+      property: 'now',
+      message: 'ADR-0007: performance.now() в src/net разрешён только в src/net/clock.ts — передайте Clock (hub.ts, driver.ts не знают среды).',
+    });
+    globals.push({ name: 'performance', message: 'ADR-0007: часы среды в src/net — только src/net/clock.ts (wallClock); остальным время приходит Clock.' });
+  }
+  return {
+    'no-restricted-properties': ['error', ...restricted],
+    'no-restricted-globals': ['error', ...globals],
+  };
+}
+
 
 export default [
   {
@@ -118,5 +177,21 @@ export default [
         { name: 'process', message: 'ADR-0001: обращение к окружению процесса (process) в src/render/engine запрещено.' },
       ],
     },
+  },
+
+  // Гвард net-слоя (ADR-0007 п. 7, SUMWOLF-158): правила sim — случайность,
+  // часы, таймеры, DOM — плюс performance.now(). Чтение среды разрешено только
+  // clock.ts (wallClock): концентратор и драйвер получают Clock инъекцией и
+  // проверяются в node с ManualClock.
+  {
+    files: ['src/net/**/*.ts'],
+    ignores: ['src/net/clock.ts'], // локальный ignores (при files) действует только на этот объект
+    languageOptions: { parser: babelParser, parserOptions: tsParser },
+    rules: netRules(false),
+  },
+  {
+    files: ['src/net/clock.ts'],
+    languageOptions: { parser: babelParser, parserOptions: tsParser },
+    rules: netRules(true),
   },
 ];

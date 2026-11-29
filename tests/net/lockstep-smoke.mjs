@@ -1,0 +1,291 @@
+/**
+ * Смоук контура lockstep (SUMWOLF-158, ADR-0007 п. 7): node, без браузера.
+ * Запуск: npm run test:net   (или node tests/net/lockstep-smoke.mjs)
+ *
+ * Схема сборки — tests/render/wiring-smoke.mjs: vite lib-бандл (src/net barrel,
+ * настоящий Sim, карта Рейда) в tmp/net-smoke, смоук сам её собирает и грузит.
+ *
+ * Разделы (по коммитам задачи; каждый добавлялся вместе со своим поведением):
+ *  - C — кодек: round-trip всех 10 видов, золотые байты (LE, f64le), пустой
+ *    пакет, все отвержения → null без исключений, фазз 2 000 мутаций LCG —
+ *    ни одного throw, encode(decode(x)) стабилен; управляющие JSON.
+ *  - H — концентратор хоста (ManualClock).
+ *  - D — драйвер тик-пакетов (фейк-sim).
+ *  - L — контур: два инстанса на настоящем BroadcastChannel, 300 тиков,
+ *    sha256 снапшотов равны; реплей журналом третьим Sim.
+ *
+ * Детерминизм: время — ManualClock, случайность — LCG (lib.mjs).
+ */
+import { ManualClock, allOf, bundle, deepEqual, equal, hex, isTrue, lcg, randInt, report, sameBytes, summary, throws } from './lib.mjs';
+
+const { net } = await bundle();
+const {
+  COMMAND_KINDS,
+  COMMAND_KIND_CODES,
+  COMMANDS_PER_SEAT_MAX,
+  PROTOCOL_VERSION,
+  decodeControl,
+  decodeInput,
+  decodeTickPacket,
+  encodeControl,
+  encodeInput,
+  encodeTickPacket,
+} = net;
+
+/** Все 10 видов команд, адресат — место 1; порядок — как в commands.ts. */
+const ALL_KINDS = [
+  { kind: 'move', dir: 1, playerId: 1 },
+  { kind: 'turn', dir: -1, playerId: 1 },
+  { kind: 'use', playerId: 1 },
+  { kind: 'fire', playerId: 1 },
+  { kind: 'switch', playerId: 1 },
+  { kind: 'trigger', held: true, playerId: 1 },
+  { kind: 'special', playerId: 1 },
+  { kind: 'scheme', playerId: 1 },
+  { kind: 'select', slot: 6, playerId: 1 },
+  { kind: 'angleDelta', delta: 0.125, playerId: 1 },
+];
+
+// ============================================================================
+console.log('\n== C. Кодек: protocol + codec ==');
+{
+  equal('C0 COMMAND_KINDS — порядок объединения Command (commands.ts)', COMMAND_KINDS.join(','), 'move,turn,use,fire,switch,trigger,special,scheme,select,angleDelta');
+  equal('C0 …коды = индексы (move 0, trigger 5, angleDelta 9)', Object.entries(COMMAND_KIND_CODES).map(([k, v]) => `${k}=${v}`).join(','), 'move=0,turn=1,use=2,fire=3,switch=4,trigger=5,special=6,scheme=7,select=8,angleDelta=9');
+  equal('C0 …версия протокола и лимит', `${PROTOCOL_VERSION}/${COMMANDS_PER_SEAT_MAX}`, '1/64');
+
+  // Золотые байты — посчитаны руками по схеме (codec.ts, шапка).
+  // Золотой пакет: тик 0x01020304, 3 места, 3 команды — move(место 1, dir 1),
+  // angleDelta(место 1, 0.125 = 0x3FC0000000000000), trigger(место 0, зажат).
+  const golden = encodeTickPacket({ tick: 0x01020304, commands: [ALL_KINDS[0], ALL_KINDS[9], { kind: 'trigger', held: true, playerId: 0 }] }, 3);
+  equal('C1 тик-пакет: u8 тип=2 · u32le тик · u8 мест=3 · u32le команды=3 · команды (move i8, angleDelta f64le, trigger u8)', golden && hex(golden),
+    '02 04 03 02 01 03 03 00 00 00 01 00 01 01 09 00 00 00 00 00 00 c0 3f 00 05 01');
+  const empty = encodeTickPacket({ tick: 0, commands: [] }, 1);
+  equal('C1 …пустой пакет: только заголовок, 10 байт', empty && hex(empty), '02 00 00 00 00 01 00 00 00 00');
+  const inputGolden = encodeInput(7, [{ kind: 'select', slot: 6, playerId: 1 }, { kind: 'fire', playerId: 1 }], 3);
+  equal('C1 сообщение ввода: u8 тип=1 · u32le тик · u32le команды · команды (select u8, fire 0 байт)', inputGolden && hex(inputGolden), '01 07 00 00 00 02 00 00 00 01 08 06 01 03');
+}
+
+{
+  // Round-trip всех видов, три места, адресат у каждой команды.
+  const bytes = encodeTickPacket({ tick: 4294967295, commands: ALL_KINDS }, 3);
+  const back = bytes && decodeTickPacket(bytes, 3);
+  isTrue('C2 round-trip тик-пакета: все 10 видов, u32-тик max, адресаты сохранены', back !== null && back.tick === 4294967295 && deepEqual(back.commands, ALL_KINDS), back ? `${bytes.length} байт` : 'null');
+  const inBytes = encodeInput(123, ALL_KINDS, 3);
+  const inBack = inBytes && decodeInput(inBytes, 3);
+  isTrue('C2 round-trip сообщения ввода: все 10 видов', inBack !== null && inBack.tick === 123 && deepEqual(inBack.commands, ALL_KINDS));
+  const noSeat = decodeTickPacket(encodeTickPacket({ tick: 1, commands: [{ kind: 'use' }] }, 2), 2);
+  equal('C2 …команда без адресата кодируется местом 0 (playerId ?? 0)', noSeat && noSeat.commands[0].playerId, 0);
+  // View-безопасность: пакет в середине большего буфера.
+  const buf = new Uint8Array(bytes.length + 6);
+  buf.set(bytes, 3);
+  const view = new Uint8Array(buf.buffer, 3, bytes.length);
+  isTrue('C2 …декод из подсмотра (byteOffset 3) — тот же пакет', deepEqual(decodeTickPacket(view, 3), back));
+  // Числа как есть: типичные приращения мыши, −0, денормал, большое.
+  const deltas = [0.0031, -0.0175, 123.456789012345, 5e-324, 1e300, -0];
+  const rt = decodeTickPacket(encodeTickPacket({ tick: 1, commands: deltas.map((delta) => ({ kind: 'angleDelta', delta, playerId: 0 })) }, 1), 1);
+  isTrue('C3 angleDelta переносится как есть (f64le, без квантования): 0.0031, −0.0175, 12 знаков, денормал, 1e300, −0',
+    rt !== null && rt.commands.every((c, i) => Object.is(c.delta, deltas[i])),
+    rt ? rt.commands.map((c) => String(c.delta)).join(',') : 'null');
+  equal('C3 …−0 сохраняет знак (байты f64le −0)', hex(encodeTickPacket({ tick: 0, commands: [{ kind: 'angleDelta', delta: -0 }] }, 1).subarray(12)), '00 00 00 00 00 00 00 80');
+}
+
+{
+  // Все отвержения → null, без исключения. Каждая строка — свой слом.
+  const good = encodeTickPacket({ tick: 5, commands: [{ kind: 'move', dir: 1, playerId: 1 }, { kind: 'angleDelta', delta: 0.5, playerId: 0 }, { kind: 'trigger', held: true, playerId: 0 }] }, 3);
+  const withByte = (i, v) => { const b = good.slice(); b[i] = v; return b; };
+  const tickCases = [
+    ['пустой буфер', new Uint8Array(0)],
+    ['короче заголовка (9 байт)', good.slice(0, 9)],
+    ['не Uint8Array (ArrayBuffer)', good.buffer],
+    ['не Uint8Array (массив)', Array.from(good)],
+    ['тип 3', withByte(0, 3)],
+    ['тип 1 (ввод вместо тик-пакета)', withByte(0, 1)],
+    ['тип 0', withByte(0, 0)],
+    ['мест = 0', withByte(5, 0)],
+    ['мест = 6', withByte(5, 6)],
+    ['мест ≠ ожидаемого (2 при 3)', withByte(5, 2)],
+    ['число команд > мест × 64 (193)', (() => { const b = good.slice(); new DataView(b.buffer).setUint32(6, 193, true); return b; })()],
+    ['число команд = 2^32−1', (() => { const b = good.slice(); new DataView(b.buffer).setUint32(6, 0xffffffff, true); return b; })()],
+    ['playerId ≥ мест (3)', withByte(10, 3)],
+    ['playerId 255', withByte(10, 255)],
+    ['dir = 2', withByte(12, 2)],
+    ['dir = −2', withByte(12, 0xfe)],
+    ['held = 2', withByte(25, 2)],
+    ['held = 255', withByte(25, 255)],
+    ['kind = 10', withByte(11, 10)],
+    ['kind = 255', withByte(11, 255)],
+    ['NaN в delta', (() => { const b = good.slice(); new DataView(b.buffer).setFloat64(15, Number.NaN, true); return b; })()],
+    ['+Inf в delta', (() => { const b = good.slice(); new DataView(b.buffer).setFloat64(15, Number.POSITIVE_INFINITY, true); return b; })()],
+    ['−Inf в delta', (() => { const b = good.slice(); new DataView(b.buffer).setFloat64(15, Number.NEGATIVE_INFINITY, true); return b; })()],
+    ['хвост: лишний байт', new Uint8Array([...good, 0])],
+    ['обрезан payload trigger (25 из 26)', good.slice(0, good.length - 1)],
+    ['обрезан payload angleDelta (22 из 26)', good.slice(0, 22)],
+    ['обрезан заголовок второй команды (14 из 26)', good.slice(0, 14)],
+    ['count=1, а в буфере 3 команды → хвост', (() => { const b = good.slice(); new DataView(b.buffer).setUint32(6, 1, true); return b; })()],
+    ['select slot = 0', encodeInput(1, [{ kind: 'select', slot: 0, playerId: 1 }], 3)],
+    ['select slot = 7', encodeInput(1, [{ kind: 'select', slot: 7, playerId: 1 }], 3)],
+  ];
+  const checks = tickCases.map(([name, bytes]) => [name, throws(() => decodeTickPacket(bytes, 3)) === null && decodeTickPacket(bytes, 3) === null]);
+  allOf('C4 decodeTickPacket отвергает без исключения (null)', checks);
+  // То же для сообщения ввода: заголовок 9 байт (0 тип, 1..4 тик, 5..8 команды), команда с 9 (seat, kind).
+  const okIn = encodeInput(1, [{ kind: 'use', playerId: 1 }, { kind: 'angleDelta', delta: 0.5, playerId: 2 }], 3); // 9 + 2 + 10 = 21 байт
+  equal('C4 …эталон ввода: 21 байт', okIn && okIn.length, 21);
+  const withIn = (i, v) => { const b = okIn.slice(); b[i] = v; return b; };
+  const inCases = [
+    ['пустой', new Uint8Array(0)],
+    ['короче заголовка (8)', okIn.slice(0, 8)],
+    ['ArrayBuffer вместо Uint8Array', okIn.buffer],
+    ['тип 2 (тик-пакет вместо ввода)', withIn(0, 2)],
+    ['число команд > мест × 64 (193)', (() => { const b = okIn.slice(); new DataView(b.buffer).setUint32(5, 193, true); return b; })()],
+    ['playerId ≥ мест (3)', withIn(9, 3)],
+    ['kind 10', withIn(10, 10)],
+    ['NaN во второй команде', (() => { const b = okIn.slice(); new DataView(b.buffer).setFloat64(13, Number.NaN, true); return b; })()],
+    ['хвост: лишний байт', new Uint8Array([...okIn, 1])],
+    ['обрезан payload angleDelta (20 из 21)', okIn.slice(0, 20)],
+    ['count=1, а команд 2 → хвост', (() => { const b = okIn.slice(); new DataView(b.buffer).setUint32(5, 1, true); return b; })()],
+  ];
+  allOf('C4 decodeInput отвергает: null без исключения', inCases.map(([name, bytes]) => [name, throws(() => decodeInput(bytes, 3)) === null && decodeInput(bytes, 3) === null]));
+  isTrue('C4 …эталон ввода декодится', deepEqual(decodeInput(okIn, 3), { tick: 1, commands: [{ kind: 'use', playerId: 1 }, { kind: 'angleDelta', delta: 0.5, playerId: 2 }] }));
+  allOf('C4 …ожидаемый размер Отряда вне 1..5 — null даже для верных байтов', [
+    ['seats 0', decodeTickPacket(good, 0) === null],
+    ['seats 6', decodeTickPacket(good, 6) === null],
+    ['seats 1.5', decodeTickPacket(good, 1.5) === null],
+    ['decodeInput seats 0', decodeInput(encodeInput(1, [], 3), 0) === null],
+  ]);
+  // select slot вне 1..6 через декодер: собираем вручную (кодировщик такое не выпустит).
+  const slotPacket = (slot) => { const b = encodeTickPacket({ tick: 1, commands: [{ kind: 'select', slot: 1, playerId: 1 }] }, 3); b[12] = slot; return b; };
+  allOf('C4 …select slot 0 / 7 вручную', [['slot 0', decodeTickPacket(slotPacket(0), 3) === null], ['slot 7', decodeTickPacket(slotPacket(7), 3) === null], ['slot 1 — принят', decodeTickPacket(slotPacket(1), 3) !== null]]);
+
+  // Кодировщик столь же строгий.
+  const packet = (commands, seats = 3, tick = 1) => encodeTickPacket({ tick, commands }, seats);
+  const encCases = [
+    ['seats 0', packet([], 0)],
+    ['seats 6', packet([], 6)],
+    ['seats 1.5', packet([], 1.5)],
+    ['tick −1', packet([], 3, -1)],
+    ['tick 1.5', packet([], 3, 1.5)],
+    ['tick 2^32', packet([], 3, 4294967296)],
+    ['tick NaN', packet([], 3, Number.NaN)],
+    ['команды — не массив', encodeTickPacket({ tick: 1, commands: null }, 3)],
+    ['пакет null', encodeTickPacket(null, 3)],
+    ['dir 2', packet([{ kind: 'move', dir: 2, playerId: 1 }])],
+    ['held = 1 (число)', packet([{ kind: 'trigger', held: 1, playerId: 1 }])],
+    ['slot 0', packet([{ kind: 'select', slot: 0, playerId: 1 }])],
+    ['slot 1.5', packet([{ kind: 'select', slot: 1.5, playerId: 1 }])],
+    ['NaN', packet([{ kind: 'angleDelta', delta: Number.NaN, playerId: 1 }])],
+    ['+Inf', packet([{ kind: 'angleDelta', delta: Number.POSITIVE_INFINITY, playerId: 1 }])],
+    ['неизвестный kind', packet([{ kind: 'reload', playerId: 1 }])],
+    ['нет kind', packet([{ playerId: 1 }])],
+    ['playerId = мест', packet([{ kind: 'use', playerId: 3 }])],
+    ['playerId −1', packet([{ kind: 'use', playerId: -1 }])],
+    ['playerId 1.5', packet([{ kind: 'use', playerId: 1.5 }])],
+    ['65 команд одного места', packet(Array.from({ length: 65 }, () => ({ kind: 'use', playerId: 1 })))],
+    ['undefined в списке', packet([undefined])],
+  ];
+  allOf('C5 encodeTickPacket не кодирует недопустимое (null)', encCases.map(([name, v]) => [name, v === null]));
+  allOf('C5 encodeInput столь же строгий', [
+    ['seats 0', encodeInput(1, [], 0) === null],
+    ['tick −1', encodeInput(-1, [], 3) === null],
+    ['65 команд места', encodeInput(1, Array.from({ length: 65 }, () => ({ kind: 'fire', playerId: 2 })), 3) === null],
+    ['64 команды места — принят', encodeInput(1, Array.from({ length: 64 }, () => ({ kind: 'fire', playerId: 2 })), 3) !== null],
+    ['playerId вне Отряда', encodeInput(1, [{ kind: 'fire', playerId: 3 }], 3) === null],
+  ]);
+  equal('C5 …64 на место × 3 места = 192 команды — принят (заголовок + 192 × 2 байта)', packet(Array.from({ length: 192 }, (_, i) => ({ kind: 'use', playerId: i % 3 })))?.length, 10 + 192 * 2);
+  equal('C5 …65-я команда места при 192 у других — null', packet([...Array.from({ length: 64 }, () => ({ kind: 'use', playerId: 0 })), ...Array.from({ length: 64 }, () => ({ kind: 'use', playerId: 1 })), ...Array.from({ length: 65 }, () => ({ kind: 'use', playerId: 2 }))]) === null, true);
+}
+
+{
+  // Фазз: 2 000 мутаций детерминированным LCG. Ни одного throw; принятый пакет
+  // кодируется обратно в те же байты (каноничность декодера).
+  const next = lcg(20261129);
+  const seeds = [
+    encodeTickPacket({ tick: 4321, commands: [ALL_KINDS[0], ALL_KINDS[9], { kind: 'trigger', held: false, playerId: 2 }, { kind: 'select', slot: 3, playerId: 0 }] }, 3),
+    encodeTickPacket({ tick: 0, commands: [] }, 3),
+    encodeInput(99, [{ kind: 'move', dir: -1, playerId: 2 }, { kind: 'angleDelta', delta: -2.5e-9, playerId: 0 }], 3),
+  ];
+  const mutate = (b) => {
+    const op = randInt(next, 7);
+    const out = b.slice();
+    if (op === 0) { const i = randInt(next, out.length); out[i] ^= 1 << randInt(next, 8); return out; } // бит
+    if (op === 1) { const i = randInt(next, out.length); out[i] = randInt(next, 256); return out; } // байт
+    if (op === 2) return out.slice(0, Math.max(0, out.length - 1 - randInt(next, 3))); // обрезать
+    if (op === 3) return new Uint8Array([...out, ...Array.from({ length: 1 + randInt(next, 3) }, () => randInt(next, 256))]); // хвост
+    if (op === 4) { const i = randInt(next, out.length); return new Uint8Array([...out.slice(0, i), ...out.slice(i + 1)]); } // удалить
+    if (op === 5) { const i = randInt(next, out.length + 1); return new Uint8Array([...out.slice(0, i), randInt(next, 256), ...out.slice(i)]); } // вставить
+    return new Uint8Array(Array.from({ length: randInt(next, 40) }, () => randInt(next, 256))); // мусор
+  };
+  let thrown = 0;
+  let accepted = 0;
+  let rejected = 0;
+  let unstable = 0;
+  const N = 2000;
+  for (let i = 0; i < N; i++) {
+    const isInput = i % 2 === 1;
+    const base = seeds[(i >> 1) % seeds.length];
+    const m = mutate(base);
+    const decode = isInput ? decodeInput : decodeTickPacket;
+    const encode = isInput ? (v) => encodeInput(v.tick, v.commands, 3) : (v) => encodeTickPacket(v, 3);
+    let decoded;
+    try {
+      decoded = decode(m, 3);
+    } catch (e) {
+      thrown++;
+      continue;
+    }
+    if (decoded === null) rejected++;
+    else {
+      accepted++;
+      if (!sameBytes(encode(decoded), m)) unstable++;
+    }
+  }
+  equal(`C6 фазз ${N} мутаций (LCG, сид 20261129): ни одного throw`, thrown, 0);
+  equal('C6 …принятые пакеты кодируются обратно в те же байты (encode(decode(x)) = x)', unstable, 0);
+  isTrue('C6 …фазз покрыл оба пути: и отвержения, и приёмы', accepted > 50 && rejected > 500, `принято ${accepted}, отвергнуто ${rejected}`);
+  const againA = lcg(7);
+  const againB = lcg(7);
+  const againC = lcg(8);
+  isTrue('C6 …ГПСЧ смоука детерминирован: тот же сид — та же последовательность, другой сид — другая',
+    [againA(), againA(), againA(), againA()].join() === [againB(), againB(), againB(), againB()].join() && againA() !== againC());
+}
+
+{
+  // Управляющие JSON: round-trip всех шести типов, строгий декодер.
+  const msgs = [
+    { t: 'join', v: PROTOCOL_VERSION, from: 'node-guest-7' },
+    { t: 'welcome', v: PROTOCOL_VERSION, to: 'node-guest-7', seat: 2, seats: 3 },
+    { t: 'reject', v: PROTOCOL_VERSION, to: 'node-guest-7', reason: 'full' },
+    { t: 'start', v: PROTOCOL_VERSION, seed: 20261126, raidId: 'raid-main', squad: ['scout', 'soldier'], inputDelayTicks: 2 },
+    { t: 'seat', v: PROTOCOL_VERSION, seat: 1, state: 'lagging' },
+    { t: 'leave', v: PROTOCOL_VERSION, from: 'node-guest-7' },
+  ];
+  const checks = msgs.map((m) => [m.t, deepEqual(decodeControl(encodeControl(m)), m) && encodeControl(decodeControl(encodeControl(m))) === encodeControl(m)]);
+  allOf('C7 encodeControl/decodeControl: round-trip шести типов (объект и текст)', checks);
+  equal('C7 …ключи в тексте: t, v, затем поля', encodeControl(msgs[0]), '{"t":"join","v":1,"from":"node-guest-7"}');
+  equal('C7 …start с пустым squad (Отряд из одного) декодится', decodeControl(encodeControl({ ...msgs[3], squad: [] }))?.squad.length, 0);
+  isTrue('C7 …join с чужой версией декодится (политика версий — у комнаты)', decodeControl('{"t":"join","v":7,"from":"x"}') !== null);
+  const bad = [
+    'не JSON', '', '[]', 'null', '"join"', '42', '{}', '{"t":"reload"}',
+    '{"t":"join"}', '{"t":"join","v":1}', '{"t":"join","from":"x"}', '{"t":"join","v":1,"from":""}', '{"t":"join","v":1,"from":7}',
+    '{"t":"join","v":"1","from":"x"}', '{"t":"join","v":-1,"from":"x"}', '{"t":"join","v":1.5,"from":"x"}',
+    '{"t":"join","v":1,"from":"x","extra":1}',
+    '{"t":"welcome","v":1,"to":"x","seat":2,"seats":2}', '{"t":"welcome","v":1,"to":"x","seat":5,"seats":5}', '{"t":"welcome","v":1,"to":"x","seat":0,"seats":0}',
+    '{"t":"welcome","v":1,"to":"x","seat":0,"seats":6}', '{"t":"welcome","v":1,"to":"x","seat":0,"seats":5.5}', '{"t":"welcome","v":1,"seat":0,"seats":5}',
+    '{"t":"reject","v":1,"to":"x","reason":"xx"}', '{"t":"reject","v":1,"to":"x"}',
+    '{"t":"start","v":1,"seed":1,"raidId":"r","squad":["a","b","c","d","e"],"inputDelayTicks":2}',
+    '{"t":"start","v":1,"seed":-1,"raidId":"r","squad":[],"inputDelayTicks":2}',
+    '{"t":"start","v":1,"seed":1.5,"raidId":"r","squad":[],"inputDelayTicks":2}',
+    '{"t":"start","v":1,"seed":1,"raidId":"","squad":[],"inputDelayTicks":2}',
+    '{"t":"start","v":1,"seed":1,"raidId":"r","squad":"a","inputDelayTicks":2}',
+    '{"t":"start","v":1,"seed":1,"raidId":"r","squad":[1],"inputDelayTicks":2}',
+    '{"t":"start","v":1,"seed":1,"raidId":"r","squad":[],"inputDelayTicks":99}',
+    '{"t":"start","v":1,"seed":1,"raidId":"r","squad":[],"inputDelayTicks":-1}',
+    '{"t":"start","v":1,"seed":1,"raidId":"r","squad":[]}',
+    '{"t":"seat","v":1,"seat":1,"state":"xx"}', '{"t":"seat","v":1,"seat":5,"state":"active"}', '{"t":"seat","v":1,"state":"active"}',
+    '{"t":"leave","v":1}',
+  ];
+  const badChecks = bad.map((text) => [text.slice(0, 60), throws(() => decodeControl(text)) === null && decodeControl(text) === null]);
+  allOf(`C7 decodeControl строгий: ${bad.length} сломов → null без исключения`, badChecks);
+  isTrue('C7 …не-строка на входе → null', decodeControl(null) === null && decodeControl(undefined) === null && decodeControl(7) === null);
+}
+
+process.exitCode = summary() ? 1 : 0;
