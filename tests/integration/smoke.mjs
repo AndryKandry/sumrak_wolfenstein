@@ -192,7 +192,16 @@ class FakeElement extends FakeNode {
     this._parent = null;
   }
   contains(node) {
-    for (let n = node; n !== null && n !== undefined; n = n._parent) if (n === this) return true;
+    // Контракт Node.contains — как в браузере (SUMWOLF-92): null → false, не
+    // Node → TypeError. Node в этом DOM — тот, у кого есть nodeType (элемент,
+    // документ, текст); window — только EventTarget, nodeType у него нет, и
+    // keydown с target = window роняет capture-гард экранов TypeError-ом —
+    // смоук обязан падать так же, как браузер, а не прощать.
+    if (node === null) return false;
+    if (typeof node.nodeType !== 'number') {
+      throw new TypeError("Failed to execute 'contains' on 'Node': parameter 1 is not of type 'Node'.");
+    }
+    for (let n = node; n !== null; n = n._parent) if (n === this) return true;
     return false;
   }
   get textContent() {
@@ -550,8 +559,10 @@ const startButton = button('Начать Рейд');
 check('N1 в меню кнопка «Начать Рейд» доступна', startButton !== undefined && !startButton.disabled);
 startButton.click();
 eq('N2 «Начать Рейд» → выбор класса', state(), 'sw-screen sw-class');
-// Клавиша, зажатая вне Рейда (мимо глушения ui — прямо в вентиль): не копится.
-window.dispatchEvent(key('keydown', 'KeyW'));
+// Клавиша вне Рейда — как реальное нажатие: цель Node (body), bubbles до
+// window (SUMWOLF-92: синтетический keydown на window даёт target = window —
+// не Node, capture-гард экранов в браузере падает с TypeError).
+document.body.dispatchEvent(key('keydown', 'KeyW'));
 eq('N3 вентиль закрыт вне Рейда: транспорт не получал команд', log.commands.length, 0);
 keydown(document.activeElement, 'ArrowDown');
 const cards = all((el) => el.classList.contains('sw-card'));
@@ -583,7 +594,7 @@ eq('R10 максимум здоровья — класса Штурмовик [�
 check('R11 Арсенал Штурмовика: «Марсельеза» в слоте 4', snap(0).player.weapons.some((w) => w.weaponId === 'marseleza' && w.slot === 4));
 check('R12 зажатая в меню клавиша не перетекла в Рейд (W держали с N3)', samePose(0, spawn0), showPose(spawn0) + ' → ' + showPose(pose(0)));
 check('R13 HUD рисуется: статусбар (строки 160–199) залит', litPixels(160, 200) >= 320 * 40 * 0.9, `${litPixels(160, 200)} из ${320 * 40} px`);
-window.dispatchEvent(key('keyup', 'KeyW'));
+document.body.dispatchEvent(key('keyup', 'KeyW'));
 
 console.log('\n== I. Ввод: клавиатура и мышь идут через вентиль ==');
 const moves = () => commands().filter((c) => c.kind === 'move');
@@ -654,14 +665,14 @@ const frozenPuts = canvas.puts;
 step(30);
 check('G3 Рейд заморожен: тики и кадр стоят', snap(0).tick === frozenTick && canvas.puts === frozenPuts, `тик ${snap(0).tick}, putImageData ${canvas.puts}`);
 mark = log.commands.length;
-window.dispatchEvent(key('keydown', 'KeyD'));
+document.body.dispatchEvent(key('keydown', 'KeyD'));
 step(5);
 eq('G4 вентиль отсоединён: ввод из меню в транспорт не доходит', log.commands.length - mark, 0);
 
 console.log('\n== C. «Продолжить» из паузы: Рейд тот же, ввод снова идёт ==');
 const pausedPose = pose(0);
-// В G4 клавишу D зажали белым ящиком (прямо в window) — отпускаем тем же путём.
-window.dispatchEvent(key('keyup', 'KeyD'));
+// В G4 клавишу D зажали как реальное нажатие (цель Node — body) — отпускаем тем же путём.
+document.body.dispatchEvent(key('keyup', 'KeyD'));
 const resumeButton = button('Продолжить');
 check('C1 в паузе есть «Продолжить»', resumeButton !== undefined && !resumeButton.disabled);
 resumeButton.click();
@@ -733,7 +744,7 @@ const outcomePuts = canvas.puts;
 step(30);
 check('O8 после исхода Рейд заморожен: тики и кадр стоят', snap(1).tick === outcomeTick && canvas.puts === outcomePuts);
 mark = log.commands.length;
-window.dispatchEvent(key('keydown', 'KeyF'));
+document.body.dispatchEvent(key('keydown', 'KeyF'));
 step(5);
 eq('O9 ввод после исхода в транспорт не доходит', log.commands.length - mark, 0);
 retryButton.click();
