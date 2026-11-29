@@ -16,9 +16,10 @@
  *
  * Детерминизм: время — ManualClock, случайность — LCG (lib.mjs).
  */
-import { ManualClock, allOf, bundle, deepEqual, equal, hex, isTrue, lcg, randInt, report, sameBytes, summary, throws } from './lib.mjs';
+import { ManualClock, allOf, bundle, deepEqual, equal, hex, isTrue, lcg, randInt, report, sameBytes, snapshotHash, summary, throws } from './lib.mjs';
 
-const { net } = await bundle();
+const { net, sim: simMod } = await bundle();
+const { Sim } = simMod;
 const {
   COMMAND_KINDS,
   COMMAND_KIND_CODES,
@@ -31,7 +32,42 @@ const {
   encodeInput,
   encodeTickPacket,
   HostHub,
+  LockstepDriver,
 } = net;
+/** Фейк транспорта: записывает отправленное, пакеты вручную — слушателю. */
+const fakeTransport = () => ({
+  sent: [],
+  listener: null,
+  disposed: false,
+  sendCommands(tick, commands) {
+    this.sent.push({ tick, commands });
+  },
+  onTickPacket(listener) {
+    this.listener = listener;
+  },
+  dispose() {
+    this.disposed = true;
+  },
+  deliver(tick, commands = []) {
+    this.listener({ tick, commands });
+  },
+});
+/** Фейк sim: примененные команды и число тиков. */
+const fakeSim = () => ({
+  applied: [],
+  updates: 0,
+  apply(cmd) {
+    this.applied.push(cmd);
+  },
+  update() {
+    this.updates++;
+  },
+});
+/** Строка команд: «место:вид[:значение]» по порядку. */
+const shape = (commands) =>
+  commands
+    .map((c) => `${c.playerId ?? 0}:${c.kind}${c.dir !== undefined ? `:${c.dir}` : c.held !== undefined ? `:${c.held}` : c.slot !== undefined ? `:${c.slot}` : ''}`)
+    .join(' ');
 const TICK = 1000 / 60;
 
 /** Все 10 видов команд, адресат — место 1; порядок — как в commands.ts. */
@@ -306,8 +342,6 @@ console.log('\n== H. Концентратор хоста (ManualClock) ==');
   };
   /** Команда места — для читаемости потока. */
   const cmd = (playerId, kind, extra = {}) => ({ kind, playerId, ...extra });
-  /** Строка команд пакета: «место:вид[:значение]» по порядку. */
-  const shape = (packet) => packet.commands.map((c) => `${c.playerId ?? 0}:${c.kind}${c.dir !== undefined ? `:${c.dir}` : c.held !== undefined ? `:${c.held}` : ''}`).join(' ');
   const NEUTRAL = (seat) => [cmd(seat, 'move', { dir: 0 }), cmd(seat, 'turn', { dir: 0 }), cmd(seat, 'trigger', { held: false })];
   clock.set(1000);
   hub.connect(1, [1]);
@@ -342,7 +376,7 @@ console.log('\n== H. Концентратор хоста (ManualClock) ==');
   hub.onInput(1, 2, [cmd(1, 'move', { dir: -1 })]); // место 2 молчит
   equal('H4 месту нет ввода: в срок и за 49 мс grace пакет не выпущен (ждём всех)', `${step()}/${step(49)}`, '0/0');
   equal('H4 …по дедлайну (TICK_MS + 50 мс) пакет выпущен', step(1), 1);
-  equal('H4 …месту 2 подставлена нейтрализация (move 0, turn 0, trigger false)', shape({ commands: packets[2].commands.filter((c) => c.playerId === 2) }), shape({ commands: NEUTRAL(2) }));
+  equal('H4 …месту 2 подставлена нейтрализация (move 0, turn 0, trigger false)', shape(packets[2].commands.filter((c) => c.playerId === 2)), shape(NEUTRAL(2)));
   equal('H4 …место 2 — lagging, событие ушло один раз', `${hub.seatState(2)} / ${events.join(',')}`, 'lagging / 2:lagging');
   hub.sendCommands(3, [{ kind: 'move', dir: 1 }]);
   hub.onInput(1, 3, [cmd(1, 'move', { dir: -1 })]);
@@ -375,7 +409,7 @@ console.log('\n== H. Концентратор хоста (ManualClock) ==');
   equal('H8 чужие места (playerId ∉ мест подключения) — отброшены командой, посчитаны', hub.stats.droppedForeignSeat - before.droppedForeignSeat, 2);
   equal('H8 …некодируемые команды (dir 7, NaN, чужой вид, null) — отброшены, посчитаны', hub.stats.droppedInvalid - before.droppedInvalid, 4);
   equal('H8 …место 1 без единой команды: дедлайн, нейтрализация, lagging', `${step()}/${step(50)}`, '0/1');
-  equal('H8 …в пакете у хоста только верная команда, у места 1 — нейтрализация, у места 2 — своя', shape(packets[6]), `0:move:1 ${shape({ commands: NEUTRAL(1) })} 2:move:1`);
+  equal('H8 …в пакете у хоста только верная команда, у места 1 — нейтрализация, у места 2 — своя', shape(packets[6].commands), `0:move:1 ${shape(NEUTRAL(1))} 2:move:1`);
 
   // disconnect(conn): ввод игнорируется, место остаётся в Отряде с нейтрализацией.
   hub.disconnect(1);
@@ -383,7 +417,7 @@ console.log('\n== H. Концентратор хоста (ManualClock) ==');
   hub.onInput(1, 7, [cmd(1, 'use')]);
   hub.sendCommands(7, [{ kind: 'move', dir: 1 }]);
   hub.onInput(2, 7, [cmd(2, 'move', { dir: 1 })]);
-  equal('H9 disconnect(conn): ввод подключения отброшен без счётчиков; место 1 — дедлайн и нейтрализация', `${step()}/${step(50)} / ${JSON.stringify(hub.stats) === JSON.stringify(statsBefore)} / ${shape({ commands: packets[7].commands.filter((c) => c.playerId === 1) })}`, `0/1 / true / ${shape({ commands: NEUTRAL(1) })}`);
+  equal('H9 disconnect(conn): ввод подключения отброшен без счётчиков; место 1 — дедлайн и нейтрализация', `${step()}/${step(50)} / ${JSON.stringify(hub.stats) === JSON.stringify(statsBefore)} / ${shape(packets[7].commands.filter((c) => c.playerId === 1))}`, `0/1 / true / ${shape(NEUTRAL(1))}`);
   equal('H9 …место 1 — lagging (тишина меньше disconnectMs — ещё не «отключён»)', hub.seatState(1), 'lagging');
 
   // Re-join: новое подключение занимает то же место.
@@ -391,7 +425,7 @@ console.log('\n== H. Концентратор хоста (ManualClock) ==');
   hub.onInput(3, 8, [cmd(1, 'move', { dir: -1 })]);
   hub.sendCommands(8, [{ kind: 'move', dir: 1 }]);
   hub.onInput(2, 8, [cmd(2, 'move', { dir: 1 })]);
-  equal('H10 re-join: подключение 3 ведёт место 1, пакет в срок, место снова active', `${step()} / ${shape(packets[8])} / ${events.at(-1)}`, `1 / ${`0:move:1 1:move:-1 2:move:1`} / 1:active`);
+  equal('H10 re-join: подключение 3 ведёт место 1, пакет в срок, место снова active', `${step()} / ${shape(packets[8].commands)} / ${events.at(-1)}`, `1 / ${`0:move:1 1:move:-1 2:move:1`} / 1:active`);
 
   // Тишина > disconnectMs → disconnected: место перестают ждать; расписание переякоривается.
   clock.advance(5001);
@@ -400,7 +434,7 @@ console.log('\n== H. Концентратор хоста (ManualClock) ==');
   events.length = 0;
   equal('H11 после заморозки > disconnectMs: один poll — один пакет (переякорение, нет fast-forward)', `${hub.poll()}/${hub.poll()}`, '1/0');
   equal('H11 …место 1 — disconnected, событие; места 0 и 2 (ввели только что) — active', `${hub.seatState(1)} / ${events.join(',')}`, 'disconnected / 1:disconnected');
-  equal('H11 …место 1 в пакете — нейтрализация', shape({ commands: packets[9].commands.filter((c) => c.playerId === 1) }), shape({ commands: NEUTRAL(1) }));
+  equal('H11 …место 1 в пакете — нейтрализация', shape(packets[9].commands.filter((c) => c.playerId === 1)), shape(NEUTRAL(1)));
   hub.onInput(3, 11, [cmd(1, 'move', { dir: 1 })]);
   equal('H11 …ввод от отключённого места в окне возвращает active', `${hub.seatState(1)} / ${events.join(',')}`, 'active / 1:disconnected,1:active');
 
@@ -457,6 +491,123 @@ console.log('\n== H. Концентратор хоста (ManualClock) ==');
     hub.poll();
   }
   equal('H17 journalDepth 2: журнал хранит 2 последних пакета, тик 0 вытеснен', `${hub.journal().length} / ${hub.packetBytesAt(0)} / ${deepEqual(hub.packetBytesAt(1), hub.journal()[0])} / ${deepEqual(hub.packetBytesAt(2), hub.journal()[1])}`, '2 / undefined / true / true');
+}
+
+// ============================================================================
+console.log('\n== D. Драйвер тик-пакетов (фейк-sim) ==');
+{
+  const t = fakeTransport();
+  const sim = fakeSim();
+  const driver = new LockstepDriver({ transport: t, sim }); // D = 2 по умолчанию
+  driver.apply({ kind: 'move', dir: 1 });
+  equal('D1 до start: appliedTick −1, stalled false, ничего не отправлено', `${driver.appliedTick}/${driver.stalled}/${t.sent.length}`, '-1/false/0');
+  t.deliver(0, [{ kind: 'use', playerId: 0 }]);
+  equal('D1 …пакет до start отброшен и посчитан (ошибка порядка сборки видна в счётчике, не зависанием)', `${sim.updates}/${driver.stats.droppedLocal}`, '0/1');
+  driver.start();
+  equal('D2 start шлёт D = 2 сообщений: тики 0 и 1', t.sent.map((m) => m.tick).join(','), '0,1');
+  equal('D2 …сообщение 0: уровни ВПЕРЕДИ, затем очередь (граница move 1)', shape(t.sent[0].commands), '0:move:1 0:turn:0 0:trigger:false 0:move:1');
+  equal('D2 …сообщение 1: только уровни (очередь пуста)', shape(t.sent[1].commands), '0:move:1 0:turn:0 0:trigger:false');
+  driver.start();
+  equal('D2 …повторный start — ничего не шлёт', t.sent.length, 2);
+  equal('D2 …без ввода уровни на старте 0 / 0 / курок отпущен', (() => { const t0 = fakeTransport(); new LockstepDriver({ transport: t0, sim: fakeSim() }).start(); return shape(t0.sent[0].commands); })(), '0:move:0 0:turn:0 0:trigger:false');
+
+  t.deliver(0, [{ kind: 'use', playerId: 0 }, { kind: 'move', dir: 1, playerId: 1 }]);
+  equal('D3 пакет 0: команды применены по порядку, ровно один update, appliedTick 0', `${shape(sim.applied)}/${sim.updates}/${driver.appliedTick}`, '0:use 1:move:1/1/0');
+  equal('D3 …сразу отправлен ввод тика 0 + D = 2', t.sent.at(-1).tick, 2);
+  equal('D3 …ввод тика 2 — только уровни', shape(t.sent.at(-1).commands), '0:move:1 0:turn:0 0:trigger:false');
+  t.deliver(1, []);
+  equal('D3 пакет 1: ещё один update (ровно один на пакет), ввод тика 3', `${sim.updates}/${t.sent.at(-1).tick}`, '2/3');
+  t.deliver(1, []);
+  equal('D4 повтор пакета 1 отброшен по номеру: update не было, посчитан', `${sim.updates}/${driver.stats.droppedDuplicates}/${driver.appliedTick}`, '2/1/1');
+
+  t.deliver(3, [{ kind: 'fire', playerId: 0 }]);
+  equal('D5 пакет 3 при применённом 1: stalled, не применён', `${driver.stalled}/${sim.updates}/${driver.appliedTick}`, 'true/2/1');
+  t.deliver(2, [{ kind: 'use', playerId: 0 }]);
+  equal('D5 недостающий пришёл: оба по порядку, stalled снят', `${driver.stalled}/${driver.appliedTick}/${sim.updates}/${shape(sim.applied.slice(2))}`, 'false/3/4/0:use 0:fire');
+  equal('D5 …ввод уехал за оба тика: 4 и 5', t.sent.slice(-2).map((m) => m.tick).join(','), '4,5');
+  t.deliver(7, []);
+  t.deliver(5, []);
+  equal('D6 два пакета вперёд при пропуске: слот один, остаётся ближайший (5)', `${driver.stalled}/${driver.appliedTick}`, 'true/3');
+  t.deliver(4, []);
+  t.deliver(5, []);
+  equal('D6 …недостающие пришли: применены 4 и 5 (7 потерян — контракт транспорта это исключает), повтор 5 отброшен', `${driver.appliedTick}/${driver.stalled}/${driver.stats.droppedDuplicates}`, '5/false/2');
+
+  driver.dispose();
+  equal('D7 dispose: транспорт отсоединён', t.disposed, true);
+  driver.apply({ kind: 'use' });
+  t.deliver(6, []);
+  equal('D7 …после dispose: ввод и пакеты игнорируются, ввод посчитан', `${sim.updates}/${driver.stats.droppedLocal}/${driver.appliedTick}`, '6/2/5');
+}
+{
+  const t = fakeTransport();
+  const sim = fakeSim();
+  const driver = new LockstepDriver({ transport: t, sim });
+  driver.apply({ kind: 'move', dir: 1 }); // W один раз
+  driver.start();
+  for (let n = 0; n < 5; n++) t.deliver(n, []);
+  const withMove = t.sent.filter((m) => m.commands.some((c) => c.kind === 'move' && c.dir === 1)).length;
+  equal('D8 «W один раз»: move 1 в каждом сообщении — 2 на старте + 5 по пакетам', `${t.sent.length}/${withMove}`, '7/7');
+  driver.apply({ kind: 'move', dir: 0 }); // отпустил
+  t.deliver(5, []);
+  equal('D8 …отпускание: граница move 0 в следующем сообщении; до того — уровень 1', `${shape(t.sent.at(-1).commands)} / ${shape(t.sent.at(-2).commands)}`, '0:move:0 0:turn:0 0:trigger:false 0:move:0 / 0:move:1 0:turn:0 0:trigger:false');
+  driver.apply({ kind: 'trigger', held: true });
+  driver.apply({ kind: 'trigger', held: false });
+  t.deliver(6, []);
+  equal('D9 клик курка за тик: уровень (false) + обе границы (true, false) в одном сообщении', shape(t.sent.at(-1).commands), '0:move:0 0:turn:0 0:trigger:false 0:trigger:true 0:trigger:false');
+  t.deliver(7, []);
+  equal('D9 …следующее сообщение — только уровни (клик не повторяется)', shape(t.sent.at(-1).commands), '0:move:0 0:turn:0 0:trigger:false');
+  driver.apply({ kind: 'move', dir: 7 }); // грязный уровень — отброшен, уровень не тронут
+  for (let i = 0; i < 100; i++) driver.apply({ kind: 'use' });
+  t.deliver(8, []);
+  const message = t.sent.at(-1).commands;
+  equal('D10 100 фронтов за тик: сообщение = 3 уровня + 61 фронт (лимит 64), хвост отброшен и посчитан', `${message.length}/${message.slice(0, 3).map((c) => c.kind).join(',')}/${message.filter((c) => c.kind === 'use').length}/${driver.stats.droppedLocal}`, '64/move,turn,trigger/61/40');
+  t.deliver(9, []);
+  equal('D10 …очередь опустела: следующее сообщение — только уровни (отброшенное не копится)', shape(t.sent.at(-1).commands), '0:move:0 0:turn:0 0:trigger:false');
+}
+{
+  const t = fakeTransport();
+  const sim = fakeSim();
+  const driver = new LockstepDriver({ transport: t, sim, seats: [0, 1], inputDelayTicks: 3 });
+  driver.apply({ kind: 'use', playerId: 2 }); // чужое место
+  driver.apply({ kind: 'use', playerId: 1 });
+  driver.apply({ kind: 'turn', dir: -1, playerId: 1 });
+  driver.apply({ kind: 'fire' });
+  driver.start();
+  equal('D11 клиент ведёт места [0, 1]: уровни обоих по возрастанию, затем очередь в порядке прихода', shape(t.sent[0].commands), '0:move:0 0:turn:0 0:trigger:false 1:move:0 1:turn:-1 1:trigger:false 1:use 1:turn:-1 0:fire');
+  equal('D11 …чужое место (2) отброшено и посчитано — ошибка проводки, не ввод', driver.stats.droppedLocal, 1);
+  equal('D11 …D = 3: на старте три сообщения (тики 0, 1, 2)', t.sent.map((m) => m.tick).join(','), '0,1,2');
+  t.deliver(0, []);
+  equal('D11 …после пакета 0 — ввод тика 3', t.sent.at(-1).tick, 3);
+  allOf('D12 ошибки сборки — исключение', [
+    ['inputDelayTicks 0', throws(() => new LockstepDriver({ transport: t, sim, inputDelayTicks: 0 })) instanceof Error],
+    ['inputDelayTicks 1.5', throws(() => new LockstepDriver({ transport: t, sim, inputDelayTicks: 1.5 })) instanceof Error],
+    ['inputDelayTicks 99', throws(() => new LockstepDriver({ transport: t, sim, inputDelayTicks: 99 })) instanceof Error],
+    ['commandsPerSeatMax 2 (меньше трёх уровней)', throws(() => new LockstepDriver({ transport: t, sim, commandsPerSeatMax: 2 })) instanceof Error],
+    ['commandsPerSeatMax 65', throws(() => new LockstepDriver({ transport: t, sim, commandsPerSeatMax: 65 })) instanceof Error],
+    ['seats []', throws(() => new LockstepDriver({ transport: t, sim, seats: [] })) instanceof Error],
+    ['seats [5]', throws(() => new LockstepDriver({ transport: t, sim, seats: [5] })) instanceof Error],
+    ['seats [1, 1]', throws(() => new LockstepDriver({ transport: t, sim, seats: [1, 1] })) instanceof Error],
+  ]);
+}
+{
+  // Настоящий Sim за драйвером: update(1000 / TICK_HZ) — ровно один тик на пакет.
+  const t = fakeTransport();
+  const sim = new Sim(20261126);
+  const driver = new LockstepDriver({ transport: t, sim });
+  driver.apply({ kind: 'move', dir: 1 });
+  driver.start();
+  const ticks = [];
+  for (let n = 0; n < 10; n++) {
+    t.deliver(n, t.sent[n].commands); // loopback: пакет n = ввод тика n
+    ticks.push(sim.getSnapshot().tick);
+  }
+  equal('D13 настоящий Sim: 10 пакетов → тики 1..10 по одному', ticks.join(','), '1,2,3,4,5,6,7,8,9,10');
+  const reference = new Sim(20261126);
+  for (let n = 0; n < 10; n++) {
+    for (const c of t.sent[n].commands) reference.apply(c);
+    reference.update(1000 / 60);
+  }
+  equal('D13 …снапшот за драйвером побайтно равен прямому прогону тех же команд', snapshotHash(sim.getSnapshot()) === snapshotHash(reference.getSnapshot()), true);
 }
 
 process.exitCode = summary() ? 1 : 0;

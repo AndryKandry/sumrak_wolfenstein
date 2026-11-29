@@ -23,3 +23,4 @@ export {
 export { decodeInput, decodeTickPacket, encodeInput, encodeTickPacket, isEncodableCommand, type InputMessage } from './codec';
 export { wallClock, type Clock } from './clock';
 export { HostHub, type HostHubOptions, type HostHubStats } from './hub';
+export { LockstepDriver, type LockstepDriverOptions, type LockstepDriverStats, type TickableSim } from './driver';
