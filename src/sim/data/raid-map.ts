@@ -15,8 +15,9 @@
  *    (зона C);
  *  - «Техническая зона» (юго-запад, бетон с металлической камерой) — запасы
  *    (зона B);
- *  - Точка входа (спавн сцены) и Точка эвакуации (поле evacPos) — в Тамбуре,
- *    у входа (GLOSSARY).
+ *  - Точки входа отряда (playerSpawns, SUMWOLF-149: пять мест оперативников,
+ *    [0] — прежняя Точка входа) и Точка эвакуации (поле evacPos) — в Тамбуре,
+ *    у входа (GLOSSARY); спавн сцены item:entry стоит на клетке Точки входа.
  *
  * Маршрут: вход → казармы (пропуск 1) → склад (дверь яруса 1) → логово
  * (дверь яруса 2) → назад в Тамбур к эвакуации. Кольцевой коридор и
@@ -118,7 +119,7 @@ import {
   WALL_STONE,
   WALL_TECH,
 } from '../../assets/texture-ids';
-import type { DoorAxis, MapSnapshot, ZoneRegion } from '../types';
+import { SQUAD_MAX, type DoorAxis, type MapSnapshot, type ZoneRegion } from '../types';
 import type { EntitySpawn } from '../entities';
 
 /** Размер сетки Рейда, клеток. */
@@ -175,6 +176,16 @@ export interface RaidMapData {
   readonly doors: readonly RaidDoorDef[];
   readonly spawns: readonly EntitySpawn[];
   readonly playerSpawn: RaidPlayerSpawn;
+  /**
+   * Точки входа отряда (ADR-0007 п. 3, SUMWOLF-149): ровно SQUAD_MAX записей —
+   * по одной на оперативника 0..SQUAD_MAX−1. [0] — прежняя Точка входа, тот же
+   * объект, что playerSpawn: сингл читает playerSpawn, отряд — playerSpawns[i].
+   * Остальные — свободные клетки Тамбура рядом, не вплотную. Число записей —
+   * та же единица лимита отряда, что SQUAD_MAX (types.ts) и SQUAD.maxSize
+   * (stats.ts): сверка равенства — у balance-smoke (ОТ-1, A-14), здесь —
+   * честная ошибка данных при расхождении.
+   */
+  readonly playerSpawns: readonly RaidPlayerSpawn[];
   /**
    * Позиция Точки эвакуации, центр клетки Тамбура у входа (GLOSSARY).
    * Обязательное поле (ADR-0004 п. 14; контракт — state.ts placeEvacPoint):
@@ -300,15 +311,52 @@ const PASS_TIERS: Readonly<Record<number, string>> = {
 };
 
 /**
- * Точка входа оперативника МИСП — Тамбур. Взгляд на северо-запад (−3π/4), в
- * раскрытый угол кольцевого коридора дозора: первый кадр Рейда — коридор с
- * глубиной (дальняя стена ряда 0 уходит до 4.7 кл), а не стена в упор —
- * прежний angle π/2 «лицом на юг» давал стену (11,5) в 1.5 кл во всём кадре
- * 66° (E2E SUMWOLF-13). Проверка лучей (SUMWOLF-91, tmp/s91-spawn-view.mjs):
- * вперёд 3.54 кл, ближе 2.14 кл стен нет. Дверь Тамбура (9,5) в казармы —
- * за спиной, юго-запад: разворот в камере 5×3 без препятствий.
+ * Точки входа отряда — пять мест в Тамбуре (SUMWOLF-149, ADR-0007 п. 3).
+ * Оперативник 0 — прежняя Точка входа БЕЗ ИЗМЕНЕНИЙ: первый кадр сингла не
+ * сдвигается (SUMWOLF-91). Остальные — свободные клетки рядом, не вплотную:
+ * центры не ближе соседней клетки (1.0 кл) — телу 0.2 кл хватает зазора
+ * 0.6 кл при норме 0.5. Никто не стоит на пути двери (9,5)
+ * — клетки (9,4), (9,5), (9,6) свободны, — на клетке сцены Точки входа (10,3)
+ * и на Точке эвакуации (12,3). Раскладка не запирает отряд: любые четверо
+ * стоящих не отрезают пятого от свободных клеток Тамбура и створа двери
+ * (BFS tmp/s149-squad-spawns.mjs — связка плотнее к центру, (11,3), (12,2),
+ * (12,4), (10,4), отрезала восточный карман).
+ *
+ * Ракурсы — критерий SUMWOLF-91/8ad2001: впереди ≥ 2 кл и в кадре FOV 66°
+ * нет стен ближе 2 кл, есть глубина (проверка лучей tmp/s149-squad-spawns.mjs,
+ * DDA как в rays). По Тамбуру смотрят в коридор, не в стену:
+ *  - 0 (11.5, 3.5) −135° — северо-запад, раскрытый угол кольцевого коридора
+ *    дозора: вперёд 3.54 кл, ближе 2.14 кл стен нет (SUMWOLF-91); прежний
+ *    angle π/2 «лицом на юг» давал стену (11,5) в 1.5 кл во всём кадре
+ *    (E2E SUMWOLF-13) — не повторять;
+ *  - 1 (9.5, 2.5) 0° — на восток по северному ряду Тамбура: след разряда
+ *    (13,2) в 3.5 кл, у кромки кадра — кольцевой коридор дозора (север и
+ *    северо-запад отсюда — стены столбца x=8 и ряда 0 ближе 1.6 кл);
+ *  - 2 (11.5, 2.5) 180° — на запад по северному ряду, в раскрытый угол
+ *    коридора дозора: стена столбца x=8 в 2.5 кл (север отсюда — стена
+ *    ряда 0 в 1.8 кл, потому не «на север»);
+ *  - 3 (13.5, 3.5) 180° — на запад по средней полосе: до стены 4.5 кл
+ *    (северо-запад упирался в след разряда (13,2) в 0.5 кл);
+ *  - 4 (10.5, 4.5) −90° — на север, в кольцевой коридор дозора, вперёд 4.5 кл
+ *    (северо-запад упирался в стену (8,4) в 1.5 кл).
+ * Дверь Тамбура (9,5) в казармы — за спиной: разворот в камере 5×3 без
+ * препятствий.
  */
-const PLAYER_SPAWN: RaidPlayerSpawn = { x: 11.5, y: 3.5, angle: (-3 * Math.PI) / 4 };
+/** Радиус тела оперативника, кл: дубликат BODY_RADIUS (sim/collision.ts) —
+ * данные не импортируют логику sim; расхождение ловят проверки данных. */
+const OPERATIVE_BODY_RADIUS = 0.2;
+/** Минимальный зазор между телами Точек входа, кл — норма расстановки отряда. */
+const PLAYER_GAP_MIN = 0.5;
+const SPAWN_LEAD: RaidPlayerSpawn = { x: 11.5, y: 3.5, angle: (-3 * Math.PI) / 4 };
+const PLAYER_SPAWNS: readonly RaidPlayerSpawn[] = [
+  SPAWN_LEAD, // оперативник 0 — прежняя Точка входа
+  { x: 9.5, y: 2.5, angle: 0 },
+  { x: 11.5, y: 2.5, angle: Math.PI },
+  { x: 13.5, y: 3.5, angle: Math.PI },
+  { x: 10.5, y: 4.5, angle: -Math.PI / 2 },
+];
+/** Точка входа сингла — оперативник 0, тот же объект (переход на отряд). */
+const PLAYER_SPAWN: RaidPlayerSpawn = SPAWN_LEAD;
 
 /**
  * Точка эвакуации — клетка Тамбура (12,3), где раньше стояла запись сцены
@@ -536,10 +584,11 @@ function cellAt(cells: readonly number[], width: number, height: number, x: numb
 /**
  * Валидация данных карты: список DOORS обязан совпадать со знаками дверей в
  * шаблоне, косяки двери — стены, створы — пустые проходы, спавны — на пустых
- * клетках, Точка эвакуации — на пустой не-дверной клетке, регионы зон
- * (SUMWOLF-116) — в карте и без пересечений разных зон. Тихо «починить»
- * данные нельзя: ошибка планировки Рейда роняет сборку карты, а не ломает
- * прохождение.
+ * клетках, Точки входа отряда (SUMWOLF-149) — ровно SQUAD_MAX на свободных
+ * не-дверных клетках без повторов и зазором между телами, Точка эвакуации —
+ * на пустой не-дверной клетке, регионы зон (SUMWOLF-116) — в карте и без
+ * пересечений разных зон. Тихо «починить» данные нельзя: ошибка планировки
+ * Рейда роняет сборку карты, а не ломает прохождение.
  */
 function validateRaidData(
   rows: readonly string[],
@@ -547,6 +596,7 @@ function validateRaidData(
   doors: readonly RaidDoorDef[],
   spawns: readonly EntitySpawn[],
   evac: EvacPos,
+  playerSpawns: readonly RaidPlayerSpawn[],
   zones: readonly ZoneRegion[],
 ): void {
   const doorCells = new Set<string>();
@@ -587,12 +637,54 @@ function validateRaidData(
   for (const key of doorCells) {
     if (!signCells.has(key)) throw new Error(`Дверь (${key}) из DOORS не помечена в шаблоне`);
   }
+  const entityCells = new Set<string>();
   for (const spawn of spawns) {
     const cx = Math.floor(spawn.x);
     const cy = Math.floor(spawn.y);
     if (cellAt(cells, RAID_MAP_W, RAID_MAP_H, cx, cy) !== 0) {
       throw new Error(`Спавн «${spawn.kind}» в стене (${spawn.x}, ${spawn.y})`);
     }
+    entityCells.add(`${cx},${cy}`);
+  }
+  // Точки входа отряда (SUMWOLF-149, ADR-0007 п. 3): лимит отряда закреплён
+  // и числом мест — ровно SQUAD_MAX записей (равенство с SQUAD.maxSize сверяет
+  // balance-smoke, ОТ-1). Каждая — на свободной не-дверной клетке, клетки не
+  // повторяются и не заняты записями спавна сущностей: отряд не «слипается»
+  // в одну клетку и не роняет старт на занятом теле или предмете. Зазор между
+  // телами: центры не ближе 0.9 кл (тело 0.2 + зазор 0.5, норма данных).
+  // Обзор лучами и достижимость — проверки данных tmp/ (s149-squad-spawns).
+  if (playerSpawns.length !== SQUAD_MAX) {
+    throw new Error(
+      `Точек входа отряда ${playerSpawns.length}, ожидалось ${SQUAD_MAX} (SQUAD_MAX, ADR-0007 п. 3)`,
+    );
+  }
+  const playerCells = new Set<string>();
+  for (const spawn of playerSpawns) {
+    const cx = Math.floor(spawn.x);
+    const cy = Math.floor(spawn.y);
+    const key = `${cx},${cy}`;
+    if (cellAt(cells, RAID_MAP_W, RAID_MAP_H, cx, cy) !== 0) {
+      throw new Error(`Точка входа отряда (${spawn.x}, ${spawn.y}) в стене: ячейка должна быть пустой`);
+    }
+    if (doorCells.has(key)) {
+      throw new Error(`Точка входа отряда (${spawn.x}, ${spawn.y}) в ячейке двери (${cx},${cy})`);
+    }
+    if (entityCells.has(key)) {
+      throw new Error(`Точка входа отряда (${spawn.x}, ${spawn.y}) на клетке записи спавна (${cx},${cy})`);
+    }
+    if (playerCells.has(key)) {
+      throw new Error(`Точка входа отряда (${spawn.x}, ${spawn.y}) повторяет клетку другой Точки (${cx},${cy})`);
+    }
+    for (const other of playerSpawns) {
+      if (other === spawn) continue;
+      const gap = Math.hypot(other.x - spawn.x, other.y - spawn.y) - 2 * OPERATIVE_BODY_RADIUS;
+      if (gap < PLAYER_GAP_MIN) {
+        throw new Error(
+          `Точки входа (${spawn.x}, ${spawn.y}) и (${other.x}, ${other.y}) вплотную: зазор тел ${gap.toFixed(2)} кл, минимум ${PLAYER_GAP_MIN}`,
+        );
+      }
+    }
+    playerCells.add(key);
   }
   // Точка эвакуации: клетка — проход, не ячейка двери (полную проверку тел sim
   // делает в placeEvacPoint; здесь — статичная геометрия данных).
@@ -640,17 +732,18 @@ function validateRaidData(
 
 /**
  * Собрать карту Рейда среза: сетка, зоны пола, двери, спавны, пропуска,
- * секреты и Точка эвакуации (evacPos). Чистая функция без состояния — sim
- * вызывает один раз при старте Рейда.
+ * секреты, Точки входа отряда (playerSpawns) и Точка эвакуации (evacPos).
+ * Чистая функция без состояния — sim вызывает один раз при старте Рейда.
  */
 export function createRaidMap(): RaidMapData {
   const cells = decodeTemplate(ROWS, RAID_MAP_W, RAID_MAP_H);
-  validateRaidData(ROWS, cells, DOORS, SPAWNS, EVAC_POS, ZONE_REGIONS);
+  validateRaidData(ROWS, cells, DOORS, SPAWNS, EVAC_POS, PLAYER_SPAWNS, ZONE_REGIONS);
   return {
     map: { width: RAID_MAP_W, height: RAID_MAP_H, cells, zones: ZONE_REGIONS },
     doors: DOORS,
     spawns: SPAWNS,
     playerSpawn: PLAYER_SPAWN,
+    playerSpawns: PLAYER_SPAWNS,
     evacPos: EVAC_POS,
     passTiers: PASS_TIERS,
     secrets: SECRETS,

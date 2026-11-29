@@ -156,6 +156,10 @@ export const STUB_RAID: RaidMapData = {
   doors: [],
   spawns: STUB_SPAWNS,
   playerSpawn: PLAYER_SPAWN,
+  // Фикстура — сингл: Отряд из одного (ОТ-0), поле обязательное (RaidMapData).
+  // Состав отряда в sim читает с SUMWOLF-148 — там сверить с контрактной
+  // нормой «ровно SQUAD_MAX» авторской карты (createRaidMap, SUMWOLF-149).
+  playerSpawns: [PLAYER_SPAWN],
   // У Точки входа, клеткой восточнее: дальше радиуса достижения 0,6 — стоящий
   // на спавне оперативник не эвакуируется.
   evacPos: { x: 2.5, y: 1.5 },
