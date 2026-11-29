@@ -6,7 +6,7 @@
  *
  * Реализует Transport (transport.ts) для клиента lockstep самого хоста:
  * sendCommands — ввод ЛОКАЛЬНЫХ мест хоста (hostSeats, по умолчанию [0]);
- * onTickPacket — выпущенные пакеты (драйвер хоста, ретранслятор комнаты).
+ * onTickPacket — выпущенные пакеты (драйвер хоста; Relay комнаты — local-room.ts).
  * Гости попадают сюда через onInput(conn, …) по номеру подключения, который
  * комната выдаёт при входе (local-room.ts); место привязано к подключению
  * один раз — connect(conn, seats).
@@ -16,11 +16,14 @@
  *   (все неотключённые места прислали ввод N+1  и  now ≥ lastEmit + TICK_MS)
  *   или  now ≥ lastEmit + TICK_MS + lateGraceMs (50 мс).
  * Запаздывающее место получает нейтрализацию ТОЛЬКО по дедлайну — Рейд плавно
- * замедляется вместе со всеми, без однотиковых рывков. Расписание: выпуск «все
- * готовы и время пришло» держит каденцию 60 Гц (после короткой заморозки poll
- * наверстывает до REANCHOR_TICKS тиков за вызов); выпуск по дедлайну и выпуск
- * после заморозки дольше REANCHOR_TICKS переякоривается на «сейчас» — у
- * опоздавшего места полное окно grace на следующий тик, fast-forward нет.
+ * замедляется вместе со всеми, без однотиковых рывков. Расписание два вида
+ * выпуска, и переякорка на «сейчас» — свойство ТОЛЬКО дедлайна:
+ *   - «все готовы и время пришло»: lastEmit += TICK_MS, каденция 60 Гц держится;
+ *     после короткой заморозки poll наверстывает несколько тиков за вызов, но
+ *     только пока now < lastEmit + TICK_MS + grace — при grace 50 мс это не
+ *     больше 3 пакетов (дальше вступает дедлайн);
+ *   - по дедлайну (кто-то не успел): lastEmit = now — у опоздавшего места
+ *     полное окно grace на следующий тик; fast-forward нет: за вызов один пакет.
  *
  * ПРАВИЛА onInput — вход недоверенный (ADR-0007 п. 7), отбрасывается без
  * исключения и без остановки контура:
@@ -30,6 +33,9 @@
  *    (droppedInvalid) — хост не выпускает пакет, который сам же отверг бы;
  *  - tick ≤ emittedTick → опоздал, целиком (lateInputs, по сообщению);
  *  - tick > emittedTick + maxAheadTicks → сообщение отброшено (droppedOverflow);
+ *    ИНВАРИАНТ ТОЧКИ СБОРКИ (SUMWOLF-155): maxAheadTicks ≥ inputDelayTicks
+ *    драйверов — гость шлёт ввод тика emitted + D, при D > maxAheadTicks каждое
+ *    его сообщение отбрасывается и место навсегда lagging (гейт SUMWOLF-158);
  *  - больше COMMANDS_PER_SEAT_MAX команд места за тик → хвост отброшен
  *    (droppedOverflow, по команде).
  *
@@ -54,8 +60,6 @@ import type { TickPacket, Transport } from './transport';
 
 /** Длительность тика, мс — та же единица, что TICK_MS в sim.ts (из листового tick.ts). */
 const TICK_MS = 1000 / TICK_HZ;
-/** Позже обычного выпуска больше чем на столько тиков — расписание переякоряется. */
-const REANCHOR_TICKS = 4;
 /** Номер подключения локальных мест хоста; гостям выдаются номера больше. */
 const HOST_CONN = 0;
 /** Верхняя граница поля тика (u32). */
@@ -72,7 +76,13 @@ export interface HostHubOptions {
   readonly lateGraceMs?: number;
   /** Тишина места дольше этого — «отключён», мс. */
   readonly disconnectMs?: number;
-  /** Анти-флуд: ввод дальше этого числа тиков от последнего выпущенного отбрасывается. */
+  /**
+   * Анти-флуд: ввод дальше этого числа тиков от последнего выпущенного отбрасывается.
+   * ИНВАРИАНТ точки сборки: maxAheadTicks ≥ inputDelayTicks драйверов (гость шлёт
+   * ввод тика emitted + D; при D > maxAheadTicks каждое сообщение гостя — в брак,
+   * место навсегда lagging). У концентратора нет D — связать в коде нечему, проверяет
+   * сборка (SUMWOLF-155): по умолчанию 8 хватает для D ≤ 8; D выше — поднять и это.
+   */
   readonly maxAheadTicks?: number;
   /** Глубина журнала в пакетах (по умолчанию без лимита: нужен реплей Рейда с нуля). */
   readonly journalDepth?: number;
@@ -132,6 +142,7 @@ export class HostHub implements Transport {
     this.clock = opts.clock;
     this.lateGraceMs = opts.lateGraceMs ?? 50;
     this.disconnectMs = opts.disconnectMs ?? 5000;
+    // ≥ inputDelayTicks драйверов — инвариант точки сборки, см. HostHubOptions.maxAheadTicks.
     this.maxAheadTicks = opts.maxAheadTicks ?? 8;
     this.journalDepth = opts.journalDepth ?? Number.POSITIVE_INFINITY;
     const hostSeats = opts.hostSeats ?? [0];
@@ -178,8 +189,11 @@ export class HostHub implements Transport {
       this.lastInputMs[seat] = this.clock.now();
       this.setState(seat, 'active');
     }
+    // Повторный connect с уже своим местом дубля не добавляет (disconnect идёт по списку мест).
     const known = this.conns.get(conn);
-    this.conns.set(conn, { seats: known === undefined ? [...seats] : [...known.seats, ...seats] });
+    const merged: PlayerId[] = known === undefined ? [] : [...known.seats];
+    for (const seat of seats) if (!merged.includes(seat)) merged.push(seat);
+    this.conns.set(conn, { seats: merged });
   }
 
   /** Отвязать подключение: его места остаются в Отряде и получают нейтрализацию, пока не «отключён». */
@@ -253,7 +267,9 @@ export class HostHub implements Transport {
   /**
    * Выпустить готовые пакеты; возвращает число выпущенных за вызов. Точка
    * сборки зовёт каждый кадр; задержка между poll не влияет на результат —
-   * только на число пакетов за вызов (наверстывание ≤ REANCHOR_TICKS).
+   * только на число пакетов за вызов. Наверстывание — пока все готовы и
+   * now < lastEmitMs + TICK_MS + grace (при grace 50 мс — не больше 3 пакетов);
+   * дальше — дедлайн, переякорка на «сейчас» и один пакет за вызов.
    */
   poll(): number {
     if (!this.started || this.disposed) return 0;
@@ -372,13 +388,12 @@ export class HostHub implements Transport {
     }
     this.emitted = target;
     // Расписание. Выпуск «все готовы и время пришло» держит каденцию 60 Гц:
-    // после короткой заморозки poll наверстывает до REANCHOR_TICKS тиков за
-    // вызов. Выпуск по дедлайну и выпуск после долгой заморозки переякоряются
-    // на «сейчас»: опоздавшему месту достаётся полное окно grace на следующий
-    // тик (Рейд плавно замедляется вместе со всеми), fast-forward нет.
-    const behind = now - this.lastEmitMs;
-    this.lastEmitMs =
-      byDeadline || behind > (1 + REANCHOR_TICKS) * TICK_MS + this.lateGraceMs ? now : this.lastEmitMs + TICK_MS;
+    // lastEmit += TICK_MS, и после короткой заморозки poll наверстывает тики за
+    // вызов — но лишь пока now < lastEmit + TICK_MS + grace (иначе это уже
+    // дедлайн). Выпуск по дедлайну переякоривается на «сейчас»: опоздавшему
+    // месту достаётся полное окно grace на следующий тик (Рейд плавно
+    // замедляется вместе со всеми), fast-forward нет.
+    this.lastEmitMs = byDeadline ? now : this.lastEmitMs + TICK_MS;
     const packet: TickPacket = { tick: target, commands };
     for (const listener of [...this.packetListeners]) listener(packet);
   }

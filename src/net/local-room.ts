@@ -4,9 +4,15 @@
  * концентратором (hub.ts); гость — вкладка с драйвером (driver.ts). Контракт
  * Transport (transport.ts) у гостя; хост получает ввод через hub.onInput.
  *
- * КАНАЛЫ. Имя канала — адрес отправителя: место привязано при входе, подделать
- * чужой канал нельзя (вкладка публикует только в свой up-канал); для relay
- * (160) WS-сокет займёт то же место 1:1 — отсюда имена, а не рассылка «всем».
+ * КАНАЛЫ. Имя канала — адрес ПОЛУЧАТЕЛЯ: хост подписан на down (все вкладки
+ * комнаты) и на up:<nodeId> каждого вошедшего гостя; всё, что приходит на
+ * up-канал узла, комната относит к месту этого узла — КТО БЫ НИ ПУБЛИКОВАЛ.
+ * BroadcastChannel отправителя не аутентифицирует: любая вкладка того же
+ * происхождения может открыть чужое имя (смоук L делает это вкладкой «evil»).
+ * Защита здесь — строгий декодер (битое отбрасывается до концентратора) и
+ * проверка мест в hub (чужое место — отброшено); аутентификация отправителя —
+ * вне рамок v0.4, вопрос relay (SUMWOLF-160), WS-сокет которого займёт то же
+ * место 1:1 — отсюда имена каналов, а не рассылка «всем».
  *  - `sumwolf:room:<code>` (down): хост → все — тик-пакеты (Uint8Array) и
  *    управляющие JSON (welcome/reject/start/seat). Он же — вход гостей: гость
  *    публикует сюда join/leave, хост слушает (свои сообщения отправитель не
@@ -14,10 +20,12 @@
  *  - `sumwolf:room:<code>:up:<nodeId>` (up): гость → хост — сообщения ввода
  *    (Uint8Array). Хост подписывается при join.
  *
- * Правила комнаты: `join.v ≠ PROTOCOL_VERSION` → reject{protocol}; места
- * гостям 1..seats−1 по порядку входа, нет мест → reject{full}; после start →
- * reject{started}. Повторный join известного узла — welcome с тем же местом.
- * leave (или disconnect узла) → место свободно, hub.disconnect(conn).
+ * Правила комнаты: `join.v ≠ PROTOCOL_VERSION` → reject{protocol} (в отказе —
+ * версия ХОСТА; гость разбирает reject до сверки версии, иначе старый клиент
+ * не увидит отказ — гейт SUMWOLF-158); места гостям 1..seats−1 по порядку
+ * входа, нет мест → reject{full}; после start → reject{started}. Повторный
+ * join известного узла — welcome с тем же местом. leave (или disconnect
+ * узла) → место свободно, hub.disconnect(conn).
  *
  * Вход недоверенный: `string` → decodeControl (null — игнор), `Uint8Array` →
  * декод пакетов/ввода (null — игнор, битый ввод не роняет комнату), прочее
@@ -225,6 +233,16 @@ export class LocalRoomHost {
   }
 }
 
+/** Счётчики транспорта гостя — диагностика проводки, не gameplay. */
+export interface LocalRoomGuestStats {
+  /**
+   * Сообщения ввода, которые не закодировались (некодируемая команда, место вне
+   * Отряда): в канал не ушли. Драйвер такое отсеивает до отправки (driver.ts),
+   * рост счётчика — ошибка сборки, а не ввод.
+   */
+  readonly undecodableInputs: number;
+}
+
 export class LocalRoomGuest implements Transport {
   private readonly code: string;
   private readonly nodeId: NodeId;
@@ -235,6 +253,7 @@ export class LocalRoomGuest implements Transport {
   private joinedSeat: PlayerId | null = null;
   private squadSize = 0;
   private disposed = false;
+  private undecodableInputs = 0;
 
   constructor(opts: LocalRoomOptions) {
     if (!isRoomCode(opts.roomCode)) throw new Error('LocalRoomGuest: код комнаты — непустая строка до 32 знаков');
@@ -266,11 +285,25 @@ export class LocalRoomGuest implements Transport {
     this.down.postMessage(encodeControl({ t: 'join', v: PROTOCOL_VERSION, from: this.nodeId }));
   }
 
-  /** Transport: ввод места → хосту (up-канал). До welcome — некуда: молча. */
+  /**
+   * Transport: ввод места → хосту (up-канал). До welcome — некуда: молча.
+   * Не закодировалось — тоже не уходит, но НЕ молча: посчитано в stats
+   * (гейт SUMWOLF-158: молчаливая потеря сообщения = место без уровней тика,
+   * хост ждёт дедлайн — рывок у всех).
+   */
   sendCommands(tick: number, commands: readonly PlayerCommand[]): void {
     if (this.up === null || this.joinedSeat === null) return;
     const bytes = encodeInput(tick, commands, this.squadSize);
-    if (bytes !== null) this.up.postMessage(bytes);
+    if (bytes === null) {
+      this.undecodableInputs++;
+      return;
+    }
+    this.up.postMessage(bytes);
+  }
+
+  /** Счётчики транспорта — снимок. */
+  get stats(): LocalRoomGuestStats {
+    return { undecodableInputs: this.undecodableInputs };
   }
 
   onTickPacket(listener: (packet: TickPacket) => void): void {
@@ -301,7 +334,11 @@ export class LocalRoomGuest implements Transport {
     if (this.disposed) return;
     if (typeof data === 'string') {
       const msg = decodeControl(data);
-      if (msg === null || msg.v !== PROTOCOL_VERSION) return;
+      if (msg === null) return;
+      // reject — ДО сверки версии: хост другой версии кладёт в отказ СВОЮ версию,
+      // и это единственное сообщение, которое старый клиент обязан увидеть; всё
+      // прочее с чужой версией — не для этого протокола (гейт SUMWOLF-158).
+      if (msg.t !== 'reject' && msg.v !== PROTOCOL_VERSION) return;
       switch (msg.t) {
         case 'welcome':
           if (msg.to !== this.nodeId) return;

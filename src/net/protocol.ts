@@ -26,7 +26,9 @@
  * Версия протокола (PROTOCOL_VERSION) меняется при любом изменении схемы —
  * потоковой или управляющей; политика версий — у комнаты (local-room.ts:
  * join с чужой версией → reject{protocol}), декодер пропускает любую целую
- * версию, чтобы отказ успел уйти.
+ * версию, чтобы отказ дошёл: получатель разбирает reject ДО сверки версии
+ * (в отказе стоит версия ОТПРАВИТЕЛЯ, у старого клиента она чужая — гейт
+ * SUMWOLF-158).
  */
 import type { Command, PlayerCommand } from '../sim/commands';
 import { SQUAD_MAX, type PlayerId } from '../sim/types';
@@ -44,6 +46,14 @@ export const COMMANDS_PER_SEAT_MAX = 64;
 
 /** Задержка ввода D в тиках: ввод тика N уходит, когда применён пакет N − D (ADR-0007 п. 7: 2–3 тика). */
 export const INPUT_DELAY_TICKS = 2;
+
+/**
+ * Верхняя граница задержки ввода — одна для декодера `start` и для драйвера
+ * (driver.ts): 0 недопустим (ввод тика применялся бы в момент выпуска пакета —
+ * не успевает), защита от абсурда, не баланс. Инвариант точки сборки (ADR-0007
+ * п. 7.1): `maxAheadTicks` концентратора ≥ D — иначе ввод гостя отбрасывается.
+ */
+export const INPUT_DELAY_TICKS_MAX = 16;
 
 /** Виды команд — в порядке объединения Command (sim/commands.ts); индекс = код в потоке. */
 export const COMMAND_KINDS = [
@@ -100,7 +110,11 @@ export type SeatNetState = 'active' | 'lagging' | 'disconnected';
 /** Идентификатор узла комнаты (вкладки); у BroadcastChannel — часть имени канала. */
 export type NodeId = string;
 
-/** Управляющее сообщение комнаты; `v` — версия протокола отправителя. */
+/**
+ * Управляющее сообщение комнаты; `v` — версия протокола отправителя. У `reject`
+ * получатель версию НЕ сверяет: хост другой версии кладёт в отказ свою, и это
+ * единственное сообщение, которое старый клиент обязан увидеть (local-room.ts).
+ */
 export type ControlMsg =
   | { readonly t: 'join'; readonly v: number; readonly from: NodeId }
   | { readonly t: 'welcome'; readonly v: number; readonly to: NodeId; readonly seat: PlayerId; readonly seats: number }
@@ -112,10 +126,11 @@ export type ControlMsg =
       readonly raidId: string;
       /**
        * Классы оперативников ВСЕХ мест по номеру (место 0 первым): размер Отряда
-       * = squad.length. Гость собирает Sim(seed, рейд, squad[0], squad.slice(1)) —
+       * = squad.length. Гость собирает Sim(seed, Рейд, squad[0], squad.slice(1)) —
        * тот же состав, что у хоста; класс места 0 тоже нужен, иначе Sim не собрать.
        */
       readonly squad: readonly string[];
+      /** Задержка ввода D гостя: целое 1..INPUT_DELAY_TICKS_MAX — та же граница, что в конструкторе драйвера. */
       readonly inputDelayTicks: number;
     }
   | { readonly t: 'seat'; readonly v: number; readonly seat: PlayerId; readonly state: SeatNetState }
@@ -126,8 +141,6 @@ const NODE_ID_MAX = 64;
 type RejectReason = Extract<ControlMsg, { readonly t: 'reject' }>['reason'];
 const REJECT_REASONS: readonly RejectReason[] = ['protocol', 'full', 'started'];
 const SEAT_STATES: readonly SeatNetState[] = ['active', 'lagging', 'disconnected'];
-/** Верхняя граница задержки ввода в стартовом сообщении — защита от абсурда, не баланс. */
-const INPUT_DELAY_TICKS_MAX = 16;
 /** Максимальное число знаков в id класса — это данные content, не свободный текст. */
 const CLASS_ID_MAX = 32;
 
@@ -172,7 +185,9 @@ export function encodeControl(msg: ControlMsg): string {
  * JSON-текст → управляющее сообщение или null, без исключения. Строго: объект
  * (не массив), ровно поля своего типа, `t` известен, `v` — целое неотрицательное
  * (любая версия: отказ по версии отправляет комната, см. шапку), границы
- * места/размера Отряда/причины/состояния проверены. Лишнее поле — null:
+ * места/размера Отряда/причины/состояния проверены, `inputDelayTicks` — 1..
+ * INPUT_DELAY_TICKS_MAX (декодер и драйвер держат одну константу: сообщение,
+ * которое драйвер не соберёт, до сборки не доходит). Лишнее поле — null:
  * расширение схемы требует новой версии протокола.
  */
 export function decodeControl(text: string): ControlMsg | null {
@@ -219,7 +234,7 @@ export function decodeControl(text: string): ControlMsg | null {
         isSquadList(squad) &&
         typeof inputDelayTicks === 'number' &&
         Number.isInteger(inputDelayTicks) &&
-        inputDelayTicks >= 0 &&
+        inputDelayTicks >= 1 &&
         inputDelayTicks <= INPUT_DELAY_TICKS_MAX
         ? { t: 'start', v, seed, raidId, squad: [...squad], inputDelayTicks }
         : null;

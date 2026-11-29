@@ -9,6 +9,7 @@ export {
   COMMAND_KIND_CODES,
   COMMANDS_PER_SEAT_MAX,
   INPUT_DELAY_TICKS,
+  INPUT_DELAY_TICKS_MAX,
   MSG_INPUT,
   MSG_TICK,
   NEUTRALIZATION,
@@ -24,4 +25,4 @@ export { decodeInput, decodeTickPacket, encodeInput, encodeTickPacket, isEncodab
 export { wallClock, type Clock } from './clock';
 export { HostHub, type HostHubOptions, type HostHubStats } from './hub';
 export { LockstepDriver, type LockstepDriverOptions, type LockstepDriverStats, type TickableSim } from './driver';
-export { LocalRoomGuest, LocalRoomHost, createRoomCode, type LocalRoomOptions } from './local-room';
+export { LocalRoomGuest, LocalRoomHost, createRoomCode, type LocalRoomGuestStats, type LocalRoomOptions } from './local-room';

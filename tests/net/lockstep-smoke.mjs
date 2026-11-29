@@ -13,6 +13,12 @@
  *  - D — драйвер тик-пакетов (фейк-sim).
  *  - L — контур: два инстанса на настоящем BroadcastChannel, 300 тиков,
  *    sha256 снапшотов равны; реплей журналом третьим Sim.
+ *  - Гейт SUMWOLF-158 (регрессии по находкам reviewer): C8 — границы D в
+ *    декодере = границы драйвера (LOW-1); D14 — некодируемый фронт очереди не
+ *    топит сообщение (MEDIUM-2); H18 — наверстывание ≤ 3 и порог переякорки =
+ *    дедлайн (LOW-3); H19 — повторный connect без дубля места (NIT-4);
+ *    L8 — reject от хоста чужой версии доходит гостю (MEDIUM-1) и транспорт
+ *    не теряет некодируемый ввод молча (MEDIUM-2).
  *
  * Детерминизм: время — ManualClock, случайность — LCG (lib.mjs).
  */
@@ -25,6 +31,7 @@ const {
   COMMAND_KINDS,
   COMMAND_KIND_CODES,
   COMMANDS_PER_SEAT_MAX,
+  INPUT_DELAY_TICKS_MAX,
   PROTOCOL_VERSION,
   decodeControl,
   decodeInput,
@@ -333,6 +340,26 @@ console.log('\n== C. Кодек: protocol + codec ==');
   allOf(`C7 decodeControl строгий: ${bad.length} сломов → null без исключения`, badChecks);
   isTrue('C7 …не-строка на входе → null', decodeControl(null) === null && decodeControl(undefined) === null && decodeControl(7) === null);
 }
+{
+  // Гейт 158 (LOW-1): границы inputDelayTicks в декодере = границы драйвера, одна
+  // константа INPUT_DELAY_TICKS_MAX (protocol.ts). Раньше декодер пускал 0, а
+  // конструктор драйвера гостя бросал внутри onmessage.
+  const start = (d) => `{"t":"start","v":1,"seed":1,"raidId":"r","squad":["a"],"inputDelayTicks":${d}}`;
+  equal('C8 …граница D одна для декодера и драйвера: INPUT_DELAY_TICKS_MAX из protocol.ts', INPUT_DELAY_TICKS_MAX, 16);
+  allOf('C8 …start.inputDelayTicks: 0 и 17 отвергнуты, 1 и 16 приняты', [
+    ['0 → null', decodeControl(start(0)) === null],
+    ['1 → принят', decodeControl(start(1)) !== null],
+    ['16 → принят', decodeControl(start(16)) !== null],
+    ['17 → null', decodeControl(start(17)) === null],
+  ]);
+  const t8 = fakeTransport();
+  const agree = Array.from({ length: 18 }, (_, d) => d).every((d) => {
+    const decoded = decodeControl(start(d)) !== null;
+    const built = throws(() => new LockstepDriver({ transport: t8, sim: fakeSim(), inputDelayTicks: d })) === null;
+    return decoded === built;
+  });
+  isTrue('C8 …для каждого D 0..17 декодер принимает ровно то, что собирает драйвер', agree);
+}
 
 // ============================================================================
 console.log('\n== H. Концентратор хоста (ManualClock) ==');
@@ -469,7 +496,7 @@ console.log('\n== H. Концентратор хоста (ManualClock) ==');
   ]);
 }
 {
-  // До start: ввод принимается, но ничего не выпускается; наверстывание ≤ 4 тиков.
+  // До start: ввод принимается, но ничего не выпускается; наверстывание ≤ 3 пакетов.
   const clock = new ManualClock();
   const hub = new HostHub({ seats: 1, clock });
   const packets = [];
@@ -499,6 +526,62 @@ console.log('\n== H. Концентратор хоста (ManualClock) ==');
     hub.poll();
   }
   equal('H17 journalDepth 2: журнал хранит 2 последних пакета, тик 0 вытеснен', `${hub.journal().length} / ${hub.packetBytesAt(0)} / ${deepEqual(hub.packetBytesAt(1), hub.journal()[0])} / ${deepEqual(hub.packetBytesAt(2), hub.journal()[1])}`, '2 / undefined / true / true');
+}
+{
+  // Гейт 158 (LOW-3): наверстывание — пока now < lastEmit + TICK_MS + grace (при
+  // grace 50 мс = 3 тика не больше 3 пакетов за вызов); с этого порога — ветка
+  // дедлайна: переякорка на «сейчас», один пакет за вызов. Отдельного порога
+  // «заморозка > 4 тиков» не было — REANCHOR_TICKS был мёртвым дизъюнктом.
+  const clock = new ManualClock();
+  const hub = new HostHub({ seats: 1, clock });
+  const packets = [];
+  hub.onTickPacket((p) => packets.push(p));
+  hub.start();
+  hub.sendCommands(0, [{ kind: 'move', dir: 1 }]);
+  clock.advance(TICK);
+  equal('H18 …сетап: тик 0 в срок, lastEmitMs = now', `${hub.poll()}/${hub.emittedTick}`, '1/0');
+  for (let t = 1; t <= 5; t++) hub.sendCommands(t, [{ kind: 'move', dir: 1 }]);
+  clock.advance(TICK + 50 - 0.001); // все готовы, на волосок ниже дедлайна
+  equal('H18 наверстывание до дедлайна: 3 пакета за вызов (4-му не хватает TICK_MS), повторный poll — ничего', `${hub.poll()}/${hub.poll()}/${hub.emittedTick}`, '3/0/3');
+  clock.advance(0.002);
+  equal('H18 …через TICK_MS после третьего — тик 4 в срок, каденция 60 Гц держится', `${hub.poll()}/${hub.emittedTick}`, '1/4');
+  clock.advance(TICK + 50); // все готовы (ввод тика 5 уже лежит), но заморозка ≥ дедлайна
+  equal('H18 …с порога TICK_MS + grace — выпуск по дедлайну: один пакет за вызов (переякорка), не 60', `${hub.poll()}/${hub.poll()}/${hub.emittedTick}`, '1/0/5');
+  hub.sendCommands(6, [{ kind: 'move', dir: 1 }]);
+  equal('H18 …переякорка: следующий тик — через TICK_MS от выпуска по дедлайну, не сразу', `${hub.poll()}/${(() => { clock.advance(TICK); return hub.poll(); })()}/${hub.emittedTick}`, '0/1/6');
+}
+{
+  // Гейт 158 (NIT-4): повторный connect(conn, seats) с уже своим местом не должен
+  // добавлять дубль в список мест подключения. Список внутренний; наблюдаемо —
+  // ввод принимается по своим местам, disconnect освобождает ВСЕ места, re-join
+  // другим подключением переводит владельца.
+  const cmd = (playerId, kind, extra = {}) => ({ kind, playerId, ...extra });
+  const NEUTRAL = (seat) => [cmd(seat, 'move', { dir: 0 }), cmd(seat, 'turn', { dir: 0 }), cmd(seat, 'trigger', { held: false })];
+  const clock = new ManualClock();
+  const hub = new HostHub({ seats: 3, clock });
+  const packets = [];
+  hub.onTickPacket((p) => packets.push(p));
+  hub.connect(7, [1]);
+  hub.connect(7, [1]);
+  hub.connect(7, [2]);
+  hub.connect(7, [1, 2]);
+  hub.connect(7, [1, 2]);
+  hub.start();
+  hub.sendCommands(0, [{ kind: 'move', dir: 1 }]);
+  hub.onInput(7, 0, [{ kind: 'move', dir: -1, playerId: 1 }, { kind: 'turn', dir: 1, playerId: 2 }, { kind: 'use', playerId: 0 }]);
+  clock.advance(TICK);
+  equal('H19 повторный connect с уже своими местами: идемпотентен — оба места ведутся подключением, чужое (0) отброшено', `${hub.poll()}/${shape(packets[0].commands)}/${hub.stats.droppedForeignSeat}`, '1/0:move:1 1:move:-1 2:turn:1/1');
+  hub.disconnect(7);
+  const before = { ...hub.stats };
+  hub.onInput(7, 1, [{ kind: 'use', playerId: 1 }, { kind: 'use', playerId: 2 }]);
+  hub.sendCommands(1, [{ kind: 'move', dir: 1 }]);
+  clock.advance(TICK + 50);
+  equal('H19 …disconnect освобождает оба места: ввод подключения 7 отброшен без счётчиков, места 1 и 2 — нейтрализация', `${hub.poll()}/${JSON.stringify(hub.stats) === JSON.stringify(before)}/${shape(packets[1].commands)}`, `1/true/0:move:1 ${shape(NEUTRAL(1))} ${shape(NEUTRAL(2))}`);
+  hub.connect(8, [1]);
+  hub.onInput(8, 2, [{ kind: 'move', dir: 1, playerId: 1 }]);
+  hub.sendCommands(2, [{ kind: 'move', dir: 1 }]);
+  clock.advance(TICK + 50);
+  equal('H19 …re-join другим подключением: место 1 снова вводится, место 2 (никто не занял) — нейтрализация', `${hub.poll()}/${shape(packets[2].commands)}`, `1/0:move:1 1:move:1 ${shape(NEUTRAL(2))}`);
 }
 
 // ============================================================================
@@ -616,6 +699,36 @@ console.log('\n== D. Драйвер тик-пакетов (фейк-sim) ==');
     reference.update(1000 / 60);
   }
   equal('D13 …снапшот за драйвером побайтно равен прямому прогону тех же команд', snapshotHash(sim.getSnapshot()) === snapshotHash(reference.getSnapshot()), true);
+}
+{
+  // Гейт 158 (MEDIUM-2): apply() валидировал только уровни; angleDelta NaN/±Inf,
+  // select вне 1..6 и чужой вид лежали в очереди, encodeInput отвергал сообщение
+  // ЦЕЛИКОМ — место теряло уровни и фронты тика, хост ждал дедлайн. Теперь очередь
+  // фильтруется isEncodableCommand до сборки, отброшенное считается.
+  const t = fakeTransport();
+  const driver = new LockstepDriver({ transport: t, sim: fakeSim() });
+  driver.apply({ kind: 'move', dir: 1 });
+  driver.apply({ kind: 'angleDelta', delta: Number.NaN });
+  driver.apply({ kind: 'angleDelta', delta: Number.POSITIVE_INFINITY });
+  driver.apply({ kind: 'select', slot: 0 });
+  driver.apply({ kind: 'select', slot: 7 });
+  driver.apply({ kind: 'reload' });
+  driver.apply({ kind: 'use' });
+  driver.start();
+  equal('D14 некодируемые фронты (NaN, +Inf, slot 0, slot 7, чужой вид) в apply → отброшены в droppedLocal', driver.stats.droppedLocal, 5);
+  equal('D14 …оба сообщения старта ушли и кодируются (encodeInput ≠ null), в первом — уровни, граница move и фронт use',
+    `${t.sent.length}/${encodeInput(t.sent[0].tick, t.sent[0].commands, 5) !== null}/${encodeInput(t.sent[1].tick, t.sent[1].commands, 5) !== null}/${shape(t.sent[0].commands)}`,
+    '2/true/true/0:move:1 0:turn:0 0:trigger:false 0:move:1 0:use');
+  driver.apply({ kind: 'turn', dir: -1 });
+  driver.apply({ kind: 'angleDelta', delta: Number.NaN });
+  t.deliver(0, []);
+  equal('D14 …после пакета: ввод тика 2 кодируется, уровень turn −1 и граница в нём, NaN отброшен и посчитан (6)',
+    `${driver.stats.droppedLocal}/${encodeInput(t.sent.at(-1).tick, t.sent.at(-1).commands, 5) !== null}/${shape(t.sent.at(-1).commands)}`,
+    '6/true/0:move:1 0:turn:-1 0:trigger:false 0:turn:-1');
+  // Грязный УРОВЕНЬ по-прежнему отбрасывается в apply, уровень не тронут (D9/D10).
+  driver.apply({ kind: 'move', dir: 7 });
+  t.deliver(1, []);
+  equal('D14 …грязный уровень (move 7) отброшен в apply, уровень места не тронут', `${driver.stats.droppedLocal}/${shape(t.sent.at(-1).commands.slice(0, 3))}`, '7/0:move:1 0:turn:-1 0:trigger:false');
 }
 
 // ============================================================================
@@ -757,6 +870,47 @@ console.log('\n== L. Контур: две вкладки на настоящем
     ['Отряд из одного — не комната', throws(() => new LocalRoomHost({ roomCode: 'ABCD', hub, seats: 1 })) instanceof Error],
     ['гость с пустым кодом', throws(() => new LocalRoomGuest({ roomCode: '' })) instanceof Error],
   ]);
+}
+{
+  // Гейт 158 (MEDIUM-1): reject от хоста ДРУГОЙ версии должен доходить до гостя —
+  // хост кладёт в отказ свою версию, поэтому гость разбирает reject ДО сверки
+  // версии. Раньше фильтр `v ≠ PROTOCOL_VERSION` съедал его молча, и старый
+  // клиент висел до таймаутов комнаты (SUMWOLF-160). Хоста здесь нет: «хост
+  // версии 99» — канал-самозванец на down (BroadcastChannel отправителя не
+  // аутентифицирует — LOW-4).
+  const roomCode = createRoomCode();
+  const guest = new LocalRoomGuest({ roomCode, nodeId: 'old-client' });
+  const control = [];
+  guest.onControl((msg) => control.push(msg));
+  guest.join();
+  await flush();
+  const host99 = new BroadcastChannel(ROOM_CHANNEL(roomCode));
+  host99.postMessage(JSON.stringify({ t: 'reject', v: 99, to: 'old-client', reason: 'protocol' }));
+  await flush();
+  equal('L8 reject{protocol} от хоста версии 99 дошёл гостю версии 1 (до правки — фильтр версии отбрасывал его, слушатель получал [])', JSON.stringify(control), JSON.stringify([{ t: 'reject', v: 99, to: 'old-client', reason: 'protocol' }]));
+  host99.postMessage(JSON.stringify({ t: 'welcome', v: 99, to: 'old-client', seat: 1, seats: 2 }));
+  host99.postMessage(JSON.stringify({ t: 'start', v: 99, seed: 1, raidId: 'r', squad: ['a', 'b'], inputDelayTicks: 2 }));
+  host99.postMessage(JSON.stringify({ t: 'reject', v: 99, to: 'someone-else', reason: 'full' }));
+  host99.postMessage(JSON.stringify({ t: 'reject', v: 1, to: 'old-client', reason: 'full' }));
+  await flush();
+  equal('L8 …фильтр версии на месте для остального: welcome/start чужой версии и reject чужому узлу не доставлены, место не занято; reject своей версии — доставлен',
+    `${control.length}/${guest.seat}/${JSON.stringify(control.at(-1))}`, `2/null/${JSON.stringify({ t: 'reject', v: 1, to: 'old-client', reason: 'full' })}`);
+  // Гейт 158 (MEDIUM-2, транспорт): ввод, который не кодируется, не теряется молча.
+  host99.postMessage(JSON.stringify({ t: 'welcome', v: 1, to: 'old-client', seat: 1, seats: 2 }));
+  await flush();
+  const up = new BroadcastChannel(`${ROOM_CHANNEL(roomCode)}:up:old-client`);
+  const wireUp = [];
+  up.onmessage = (event) => wireUp.push(event.data);
+  await flush();
+  guest.sendCommands(0, [{ kind: 'angleDelta', delta: Number.NaN, playerId: 1 }]); // не кодируется
+  guest.sendCommands(0, [{ kind: 'fire', playerId: 3 }]); // место вне Отряда из 2 — не кодируется
+  guest.sendCommands(1, [{ kind: 'use', playerId: 1 }]); // кодируется — уходит
+  await flush();
+  equal('L8 (MEDIUM-2) некодируемый ввод транспорта посчитан (2) и не ушёл; кодируемый — в up-канале один',
+    `${guest.stats.undecodableInputs}/${wireUp.length}/${wireUp[0] instanceof Uint8Array}/${decodeInput(wireUp[0], 2)?.tick}`, '2/1/true/1');
+  up.close();
+  host99.close();
+  guest.dispose();
 }
 
 process.exitCode = summary() ? 1 : 0;

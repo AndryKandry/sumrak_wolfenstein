@@ -30,6 +30,13 @@
  * seats этого клиента) — ошибка проводки: команда отброшена и посчитана, а не
  * ушла бы вести чужого оперативника (sink.ts).
  *
+ * СООБЩЕНИЕ ВСЕГДА КОДИРУЕТСЯ. Кодировщик строгий: одна некодируемая команда —
+ * и всё сообщение null (codec.ts), а с ним уровни и фронты тика: место молчит,
+ * хост ждёт дедлайн — рывок у всех (гейт SUMWOLF-158). Поэтому очередь проходит
+ * isEncodableCommand ДО сборки: некодируемая команда (delta NaN/±Inf, slot вне
+ * 1..6, чужой вид) отброшена и посчитана (droppedLocal), остальное уходит.
+ * Уровни проверяет ещё apply() — до очереди.
+ *
  * Проводка для точки сборки (SUMWOLF-155): `gate.open(driver)`,
  * `seatSinkOf(driver, k)`; кадр только читает `getSnapshot()`. Жизненный цикл
  * транспорта — здесь: dispose() отсоединяет и транспорт.
@@ -37,16 +44,15 @@
 import type { PlayerCommand } from '../sim/commands';
 import { TICK_HZ } from '../sim/tick';
 import { SQUAD_MAX, type PlayerId } from '../sim/types';
+import { isEncodableCommand } from './codec';
 import type { CommandSink } from './sink';
 import type { TickPacket, Transport } from './transport';
-import { COMMANDS_PER_SEAT_MAX, INPUT_DELAY_TICKS } from './protocol';
+import { COMMANDS_PER_SEAT_MAX, INPUT_DELAY_TICKS, INPUT_DELAY_TICKS_MAX } from './protocol';
 
 /** Длительность тика, мс — та же единица, что TICK_MS в sim.ts (из листового tick.ts). */
 const TICK_MS = 1000 / TICK_HZ;
 /** Уровней на место в каждом сообщении: move, turn, trigger. */
 const LEVELS_PER_SEAT = 3;
-/** Верхняя граница задержки ввода — та же, что в стартовом сообщении (protocol.ts). */
-const INPUT_DELAY_TICKS_MAX = 16;
 
 /** Sim с точки зрения драйвера: применить команду, продвинуть время. Настоящий Sim подходит. */
 export interface TickableSim {
@@ -71,7 +77,7 @@ export interface LockstepDriverOptions {
 export interface LockstepDriverStats {
   /** Пакеты с тиком ≤ применённого. */
   readonly droppedDuplicates: number;
-  /** Локальные отбраковки: сверх лимита на место, чужое место, до start, после dispose. */
+  /** Локальные отбраковки: сверх лимита на место, чужое место, некодируемая команда, до start, после dispose. */
   readonly droppedLocal: number;
 }
 
@@ -160,7 +166,7 @@ export class LockstepDriver implements CommandSink {
         this.levelsOf(seat).trigger = cmd.held;
         break;
       default:
-        break; // фронт (use, fire, switch, select, special, scheme, angleDelta) — только в очередь
+        break; // фронт (use, fire, switch, select, special, scheme, angleDelta) — только в очередь; кодируемость — в sendInput
     }
     this.pending.push(cmd);
   }
@@ -241,7 +247,13 @@ export class LockstepDriver implements CommandSink {
     return level;
   }
 
-  /** Собрать сообщение ввода тика: уровни мест ВПЕРЕДИ, затем очередь в порядке прихода; лимит на место. */
+  /**
+   * Собрать сообщение ввода тика: уровни мест ВПЕРЕДИ, затем очередь в порядке
+   * прихода; лимит на место. Некодируемая команда очереди отбрасывается и
+   * считается ДО сборки — иначе кодировщик отвергнул бы сообщение целиком, и
+   * место потеряло бы уровни тика (гейт SUMWOLF-158). Граница мест — SQUAD_MAX:
+   * свои места драйвер проверил в apply(), размер Отряда знает транспорт.
+   */
   private sendInput(tick: number): void {
     const counts = new Uint8Array(SQUAD_MAX);
     const message: PlayerCommand[] = [];
@@ -253,6 +265,10 @@ export class LockstepDriver implements CommandSink {
       counts[seat] = LEVELS_PER_SEAT;
     }
     for (const cmd of this.pending) {
+      if (!isEncodableCommand(cmd, SQUAD_MAX)) {
+        this.counters.droppedLocal++;
+        continue;
+      }
       const seat = cmd.playerId ?? 0;
       if ((counts[seat] ?? this.perSeatMax) >= this.perSeatMax) {
         this.counters.droppedLocal++;

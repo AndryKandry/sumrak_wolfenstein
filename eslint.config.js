@@ -19,6 +19,15 @@
  * проверено: `import('typescript')` экспортирует только version). TS-синтаксис
  * парсит @babel/eslint-parser с плагином transform-typescript — AST в ESTree,
  * для no-restricted-* этого достаточно.
+ *
+ * ОБХОД ЧЕРЕЗ globalThis (находка гейта SUMWOLF-158): `globalThis.performance.now()`
+ * не ловится ни no-restricted-properties (там object — Identifier, а здесь
+ * MemberExpression), ни no-restricted-globals. Поэтому во всех трёх гвардах
+ * (sim, engine, net) запрещено любое упоминание идентификатора `globalThis`:
+ * в этих слоях нет причин его писать — среда приходит инъекцией (Clock,
+ * снапшот). Селектор по Identifier покрывает и синоним `const g = globalThis`,
+ * который MemberExpression[object.name] пропустил бы. Проверяется негативной
+ * пробой (файл с globalThis.performance.now() → ошибка eslint).
  */
 import babelParser from '@babel/eslint-parser';
 
@@ -30,6 +39,22 @@ const tsParser = {
     plugins: [['@babel/plugin-transform-typescript', { isTSX: false, allExtensions: true }]],
   },
 };
+
+/**
+ * Запрет globalThis — для всех трёх гвардов (см. шапку): no-restricted-syntax по
+ * идентификатору. `adr` — ADR слоя, `hint` — что использовать вместо среды.
+ */
+function noGlobalThis(adr, hint) {
+  return {
+    'no-restricted-syntax': [
+      'error',
+      {
+        selector: 'Identifier[name="globalThis"]',
+        message: `${adr}: обращение globalThis запрещено — это обход гварда (globalThis.performance.now(), globalThis.Date.now()…). ${hint}`,
+      },
+    ],
+  };
+}
 
 /**
  * Правила гварда net-слоя (ADR): ADR-0002-совместимые запреты — случайность,
@@ -69,6 +94,7 @@ function netRules(allowPerformance) {
     globals.push({ name: 'performance', message: 'ADR-0007: часы среды в src/net — только src/net/clock.ts (wallClock); остальным время приходит Clock.' });
   }
   return {
+    ...noGlobalThis('ADR-0007', 'Время — Clock (src/net/clock.ts), случайность — crypto.getRandomValues (local-room.ts).'),
     'no-restricted-properties': ['error', ...restricted],
     'no-restricted-globals': ['error', ...globals],
   };
@@ -89,6 +115,7 @@ export default [
       },
     },
     rules: {
+      ...noGlobalThis('ADR-0002', 'Случайность — ГПСЧ src/sim/rng.ts, время — snap.tick.'),
       // Недетерминированный источник «случайности» — ломает lockstep-кооп
       // (ADR-0002): случайность только через seed-ГПСЧ src/sim/rng.ts.
       'no-restricted-properties': [
@@ -140,6 +167,7 @@ export default [
       },
     },
     rules: {
+      ...noGlobalThis('ADR-0001', 'Время кадра — snap.tick / NO_FRAME_TICK, случайность — src/render/engine/hash.ts.'),
       // Недетерминированный источник «случайности» и часов: кадр обязан быть
       // чистой функцией (снапшот, тик) — иначе тот же снапшот даёт другой кадр.
       'no-restricted-properties': [
