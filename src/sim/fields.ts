@@ -31,7 +31,7 @@
  *    пока не иссячет. Так «Заряд» поля и есть его уязвимость: стая из четырёх
  *    кукол разбирает поле за считанные секунды.
  *
- * ПОРЯДОК ПРОВЕРОК врага (ai.ts): взгляд — state.ts lineOfSightToPlayer (стены
+ * ПОРЯДОК ПРОВЕРОК врага (ai.ts): взгляд — state.ts lineOfSightToTarget (стены
  * и двери лучом, поля — отрезком); дальняя атака — луч обрывается о клетку
  * поля, как о стену, и тогда поле поглощает её здесь (absorbFieldAt); ближний
  * бой и удар без зрительного контакта — отрезком в combat.ts damagePlayer.
@@ -42,6 +42,8 @@
 import { BODY_RADIUS } from './collision';
 import { ENGINEER_DEVICE } from './data/stats';
 import { createFieldEntity, type EntityState } from './entities';
+import type { AiTarget } from './ai';
+import type { PlayerState } from './player';
 import type { VersionedBlocks } from './path';
 import type { MapSnapshot } from './types';
 import { isWallCell } from './world';
@@ -192,8 +194,7 @@ export function fieldPlaceable(s: SimState, cx: number, cy: number): boolean {
  * впереди стена, второе поле в ту же клетку либо в клетке стоит живой враг.
  * Ресурс при этом не тратится.
  */
-export function placeField(s: SimState): boolean {
-  const p = s.player;
+export function placeField(s: SimState, p: PlayerState): boolean {
   if (p.resource <= 0) return false;
   const cell = fieldCellAhead(p.x, p.y, p.angle);
   if (cell === null || !fieldPlaceable(s, cell.cx, cell.cy)) return false;
@@ -326,16 +327,18 @@ export function fieldBetween(s: SimState, x0: number, y0: number, x1: number, y1
 }
 
 /**
- * Первое поле на пути атаки от (fromX, fromY) до оперативника — поле её
- * поглощает. null — путь свободен.
+ * Первое поле на пути атаки от (fromX, fromY) до оперативника `target` — поле
+ * её поглощает. null — путь свободен. В Отряде поле бережёт любого: атака на
+ * цель за полем любого Инженера поглощается им (SQUAD.abilitiesSelfOnly — про
+ * способности на союзников; поле прозрачно оперативникам и непрозрачно атакам).
  */
-export function fieldAlongAttack(s: SimState, fromX: number, fromY: number): EntityState | null {
-  return firstFieldOnSegment(s, fromX, fromY, s.player.x, s.player.y, false);
+export function fieldAlongAttack(s: SimState, target: AiTarget, fromX: number, fromY: number): EntityState | null {
+  return firstFieldOnSegment(s, fromX, fromY, target.x, target.y, false);
 }
 
 /** Поглотить атаку первым полем на её пути. true — атака до оперативника не дошла. */
-export function absorbAttack(s: SimState, fromX: number, fromY: number): boolean {
-  const field = fieldAlongAttack(s, fromX, fromY);
+export function absorbAttack(s: SimState, target: AiTarget, fromX: number, fromY: number): boolean {
+  const field = fieldAlongAttack(s, target, fromX, fromY);
   if (field === null) return false;
   absorbField(s, field);
   return true;

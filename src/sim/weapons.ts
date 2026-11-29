@@ -47,9 +47,18 @@
  * перезарядка к следующему тику, после попытки огня текущего: ствол готов
  * с тика reloadEndTick, ход — PlayerSnapshot.reloadProgress.
  *
- * ПОРЯДОК ТИКА фиксирован: охлаждение «Персея» → попытка огня активного
- * ствола (она же начинает перезарядку) → завершение перезарядки к следующему
- * тику → снаряды «Шара».
+ * ОТРЯД (ADR-0007). Каждая функция получает оперативника аргументом (`p`):
+ * чей курок, чей ствол, чей выстрел. Оружие шагает у каждого живого по
+ * возрастанию номера (sim.ts: stepWeapons на оперативника, затем stepProjectiles
+ * один раз на тик — снаряды летят из общего списка). Огонь по своим выключен
+ * построением (SQUAD.friendlyFire): лучи, дробь, клинок и взрыв идут только по
+ * врагам — цели-оперативники в их списках нет.
+ *
+ * КАДР 'attack' (контракт PlayerSnapshot.anim): тот же тик, что событие
+ * playerShot, на один тик — дальше шаг выставляет walk/idle заново
+ * (player.ts). Идущий не дёргается: у сдвинувшегося на этом тике кадр
+ * остаётся 'walk' (в контракте 'walk' — «сдвинулся на этом тике» — идёт
+ * первым).
  *
  * СОБЫТИЯ (ADR-0004 п. 19): выстрел оперативника — playerShot — записывает
  * этот модуль: для стволов Арсенала в tryFire, для «Персея» в stepWeapons (до
@@ -70,10 +79,12 @@ import {
   type ArsenalState,
   type WeaponState,
 } from './arsenal';
-import { PLAYER_ID, damageEnemy, firstTargetAlongRay, isEnemyTarget, makeNoise, type HitOptions } from './combat';
+import { startAnim } from './anim';
+import { damageEnemy, firstTargetAlongRay, isEnemyTarget, makeNoise, type HitOptions } from './combat';
 import { ADRENALINE, COMBAT, type WeaponBalance, type WeaponId } from './data/stats';
+import type { PlayerState } from './player';
 import { lineClear } from './rays';
-import { coolPerseus, nextScheme, stepPerseus, stepProjectiles } from './perseus';
+import { coolPerseus, nextScheme, stepPerseus } from './perseus';
 import type { SimState } from './state';
 
 /** Градус в радиан. */
@@ -88,8 +99,8 @@ function hitOf(w: WeaponBalance): HitOptions {
  * TriggerCmd: курок зажат или отпущен. Переход «отпущен → зажат» — нажатие
  * этого тика; повтор «зажат» ничего не меняет (уровень, а не событие).
  */
-export function applyTrigger(s: SimState, held: boolean): void {
-  const a = s.player.arsenal;
+export function applyTrigger(s: SimState, p: PlayerState, held: boolean): void {
+  const a = p.arsenal;
   if (!held) {
     a.triggerHeld = false;
     return;
@@ -99,19 +110,19 @@ export function applyTrigger(s: SimState, held: boolean): void {
 }
 
 /** FireCmd — одно нажатие: пара «trigger зажат → отпущен» в одном тике (commands.ts). */
-export function applyFire(s: SimState): void {
-  applyTrigger(s, true);
-  applyTrigger(s, false);
+export function applyFire(s: SimState, p: PlayerState): void {
+  applyTrigger(s, p, true);
+  applyTrigger(s, p, false);
 }
 
 /** SwitchCmd: следующий имеющийся ствол по кругу (arsenal.ts). */
-export function applySwitch(s: SimState): void {
-  cycleWeapon(s.player.arsenal, s.tick);
+export function applySwitch(s: SimState, p: PlayerState): void {
+  cycleWeapon(p.arsenal, s.tick);
 }
 
 /** SelectCmd: прямой выбор слота Арсенала 1..6; слот вне 1..6 и пустой ничего не меняют (arsenal.ts). */
-export function applySelect(s: SimState, slot: number): void {
-  selectSlot(s.player.arsenal, slot, s.tick);
+export function applySelect(s: SimState, p: PlayerState, slot: number): void {
+  selectSlot(p.arsenal, slot, s.tick);
 }
 
 /**
@@ -119,41 +130,46 @@ export function applySelect(s: SimState, slot: number): void {
  * месту» (Персея нет, пересборка идёт) sim просто не применяет. Событие — в
  * тик пересборки: schemeId в снапшоте с этого же тика новый (контракт types.ts).
  */
-export function applyScheme(s: SimState): void {
-  const ps = s.player.arsenal.perseus;
+export function applyScheme(s: SimState, p: PlayerState): void {
+  const ps = p.arsenal.perseus;
   if (ps === null) return;
   const scheme = nextScheme(ps, s.tick);
-  if (scheme !== null) s.events.emit(s.tick + 1, { kind: 'schemeSwitched', playerId: PLAYER_ID, schemeId: scheme });
+  if (scheme !== null) s.events.emit(s.tick + 1, { kind: 'schemeSwitched', playerId: p.id, schemeId: scheme });
 }
 
-/** Тик оружия: идёт после шага оперативника — луч уходит из позиции и под углом этого тика. */
-export function stepWeapons(s: SimState): void {
-  const a = s.player.arsenal;
+/**
+ * Тик оружия ОДНОГО оперативника: идёт после его шага — луч уходит из позиции
+ * и под углом этого тика. Снаряды «Шара» летят потом, один раз на тик по общему
+ * списку Отряда (sim.ts зовёт stepProjectiles).
+ */
+export function stepWeapons(s: SimState, p: PlayerState): void {
+  const a = p.arsenal;
   const perseus = a.perseus;
   const tick = s.tick;
-  if (perseus !== null) coolPerseus(s, perseus);
+  if (perseus !== null) coolPerseus(p, perseus);
   const activePerseus = a.active === PERSEUS_ACTIVE;
   if (activePerseus) {
     if (perseus !== null) {
       // Событие выстрела записывается изнутри шага «Персея» — до fireScheme,
       // то есть прежде попаданий этого выстрела.
-      const shot = stepPerseus(s, perseus, true, (scheme) => {
-        s.events.emit(tick + 1, { kind: 'playerShot', playerId: PLAYER_ID, weaponId: PERSEUS_WEAPON_ID, schemeId: scheme });
+      const shot = stepPerseus(s, p, perseus, true, (scheme) => {
+        noteShot(p, tick);
+        s.events.emit(tick + 1, { kind: 'playerShot', playerId: p.id, weaponId: PERSEUS_WEAPON_ID, schemeId: scheme });
       });
       // Выстрел, которым «Персей» довёл Перегрев до Отказа, — тоже playerShot:
       // снаряд ушёл; в том же тике за ним идёт perseusFailed (контракт types.ts).
-      if (shot === 'failed') s.events.emit(tick + 1, { kind: 'perseusFailed', playerId: PLAYER_ID });
+      if (shot === 'failed') s.events.emit(tick + 1, { kind: 'perseusFailed', playerId: p.id });
     }
   } else {
     // «Персей» опущен: покой идёт, шкала остывает.
-    if (perseus !== null) stepPerseus(s, perseus, false);
+    if (perseus !== null) stepPerseus(s, p, perseus, false);
     const weapon = a.weapons[a.active];
     if (weapon !== undefined) {
       // Фронт курка или удержание: стреляет любой ствол, темпом cooldownTicks
       // (SUMWOLF-93). FireCmd зажимает и отпускает курок в одном тике — он
       // узнаётся по тику нажатия, а не по уровню.
       const pressed = a.triggerPressTick === tick;
-      if (pressed || a.triggerHeld) tryFire(s, a, weapon);
+      if (pressed || a.triggerHeld) tryFire(s, p, a, weapon);
       // Перезарядка завершается к СЛЕДУЮЩЕМУ тику и после попытки огня этого:
       // ствол готов с тика reloadEndTick, как и прежде, а на границе тика
       // состояние согласовано — перезарядки нет и обойма уже полная. Иначе
@@ -162,7 +178,15 @@ export function stepWeapons(s: SimState): void {
       finishReload(a, weapon, tick + 1);
     }
   }
-  stepProjectiles(s);
+}
+
+/**
+ * Кадр 'attack' выстрела (контракт PlayerSnapshot.anim): один тик — тот же,
+ * что событие playerShot. Идущему кадр не ставится: у сдвинувшегося на этом
+ * тике уже 'walk' (шаг был раньше оружия), и он остаётся.
+ */
+function noteShot(p: PlayerState, tick: number): void {
+  if (p.anim !== 'walk') startAnim(p, 'attack', tick, 1);
 }
 
 /**
@@ -170,8 +194,8 @@ export function stepWeapons(s: SimState): void {
  * Адреналина — темп ×4/3 (COMBAT.adrenalineRateNum / Den), но не ниже
  * ADRENALINE.minCooldownTicks.
  */
-function cooldownTicks(s: SimState, balance: WeaponBalance): number {
-  if (!adrenalineBurstActive(s.player, s.tick)) return balance.cooldownTicks;
+function cooldownTicks(s: SimState, p: PlayerState, balance: WeaponBalance): number {
+  if (!adrenalineBurstActive(p, s.tick)) return balance.cooldownTicks;
   const burst = Math.round((balance.cooldownTicks * COMBAT.adrenalineRateDen) / COMBAT.adrenalineRateNum);
   return Math.max(ADRENALINE.minCooldownTicks, burst);
 }
@@ -184,24 +208,24 @@ function cooldownTicks(s: SimState, balance: WeaponBalance): number {
  * Выстрел — событие playerShot (ADR-0004 п. 19), одно на выстрел; для ближнего
  * боя это взмах клинка. Записывается до огня: прежде попаданий этого выстрела.
  */
-function tryFire(s: SimState, a: ArsenalState, w: WeaponState): void {
+function tryFire(s: SimState, p: PlayerState, a: ArsenalState, w: WeaponState): void {
   const tick = s.tick;
   if (tick < a.readyTick || tick < w.cooldownUntil || w.reloadEndTick >= 0) return;
   if (w.ammo === 0) {
     startReload(a, w, tick);
     return;
   }
-  w.cooldownUntil = tick + cooldownTicks(s, w.balance);
+  w.cooldownUntil = tick + cooldownTicks(s, p, w.balance);
   if (w.ammo !== null) w.ammo--;
-  s.events.emit(tick + 1, { kind: 'playerShot', playerId: PLAYER_ID, weaponId: w.weaponId });
-  if (w.balance.fireMode === 'melee') swingMelee(s, w.balance);
-  else fireHitscan(s, w.weaponId, w.balance);
-  makeNoise(s, s.player.x, s.player.y, w.balance.noiseRadiusCells);
+  noteShot(p, tick);
+  s.events.emit(tick + 1, { kind: 'playerShot', playerId: p.id, weaponId: w.weaponId });
+  if (w.balance.fireMode === 'melee') swingMelee(s, p, w.balance);
+  else fireHitscan(s, p, w.weaponId, w.balance);
+  makeNoise(s, p.x, p.y, w.balance.noiseRadiusCells);
 }
 
 /** Выстрел дальнего ствола: по снаряду — свой бросок разброса и своя первая цель по лучу. */
-function fireHitscan(s: SimState, weaponId: WeaponId, w: WeaponBalance): void {
-  const p = s.player;
+function fireHitscan(s: SimState, p: PlayerState, weaponId: WeaponId, w: WeaponBalance): void {
   // Дальность — [К] rangeCells; «до стены» (null) бывает только у ближнего боя.
   const range = w.rangeCells ?? Math.hypot(s.map.width, s.map.height);
   for (let pellet = 0; pellet < w.pellets; pellet++) {
@@ -211,13 +235,12 @@ function fireHitscan(s: SimState, weaponId: WeaponId, w: WeaponBalance): void {
     const dirY = Math.sin(p.angle + theta);
     const crit = weaponId === 'judge' && Math.abs(u - 0.5) * 200 <= COMBAT.judgeCritPct;
     const target = firstTargetAlongRay(s, p.x, p.y, dirX, dirY, range);
-    if (target !== null) damageEnemy(s, target, crit ? w.damage * COMBAT.critMult : w.damage, hitOf(w));
+    if (target !== null) damageEnemy(s, p, target, crit ? w.damage * COMBAT.critMult : w.damage, hitOf(w));
   }
 }
 
 /** Удар ближнего боя: все враги в секторе meleeArcDeg до meleeRangeCells, стена закрывает. */
-function swingMelee(s: SimState, w: WeaponBalance): void {
-  const p = s.player;
+function swingMelee(s: SimState, p: PlayerState, w: WeaponBalance): void {
   const range = w.meleeRangeCells;
   if (range === null) return;
   const half = ((w.meleeArcDeg ?? 0) * DEG_TO_RAD) / 2;
@@ -230,6 +253,6 @@ function swingMelee(s: SimState, w: WeaponBalance): void {
     const turned = Math.atan2(Math.sin(diff), Math.cos(diff));
     if (Math.abs(turned) > half) continue;
     if (!lineClear(s.map, s.doors, p.x, p.y, e.x, e.y)) continue;
-    damageEnemy(s, e, w.damage, hitOf(w));
+    damageEnemy(s, p, e, w.damage, hitOf(w));
   }
 }

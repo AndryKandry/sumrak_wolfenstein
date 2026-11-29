@@ -2,6 +2,13 @@
  * Способности классов оперативников (SUMWOLF-6): состояние класса, SpecialCmd,
  * тик способностей и хуки боя.
  *
+ * ОТРЯД (ADR-0007; SQUAD.abilitiesSelfOnly). Способность и лечение — только на
+ * своего оперативника: каждая функция получает его аргументом, тик обходит
+ * Отряд по возрастанию номера (sim.ts зовёт stepAbilities один раз на тик).
+ * Областью на врагов Аура Храмовника остаётся и в Отряде (inAura — от любого
+ * живого Храмовника с включённой Аурой), Силовое поле Инженера прозрачно всем
+ * оперативникам. Союзного лечения и Ауры на союзников нет (О-24, v0.4+).
+ *
  * Класс входит в sim один раз — при создании Рейда (ADR-0006), поэтому и
  * способность одну выбирает classId: одна команда special, семь прочтений.
  * Числа — [К] из data/stats.ts (спека баланса §5.3), канон — Книга игрока
@@ -47,7 +54,7 @@
  * Ресурс Перегрева ведёт perseus.ts, ресурс Устройств — fields.ts: у каждого
  * числа один писатель.
  */
-import { PLAYER_ID, healPlayer } from './combat';
+import { healPlayer } from './combat';
 import { ADRENALINE, AURA, CLASSES, INJECTORS, SHIELD_OF_POWER, type ClassBalance, type ClassId, type ResourceKind } from './data/stats';
 import type { EntityState } from './entities';
 import { placeField, stepFields } from './fields';
@@ -110,12 +117,15 @@ export function adrenalineBurstActive(p: PlayerState, tick: number): boolean {
  * AURA.radiusCells от оперативника. Спрашивает ИИ врагов (state.ts).
  */
 export function inAura(s: SimState, x: number, y: number): boolean {
-  const p = s.player;
-  if (!p.abilities.auraActive) return false;
-  const dx = x - p.x;
-  const dy = y - p.y;
   const radius = AURA.radiusCells;
-  return dx * dx + dy * dy <= radius * radius;
+  // Погибший не действует: труп не цель и не тело.
+  for (const p of s.players) {
+    if (p.dead || !p.abilities.auraActive) continue;
+    const dx = x - p.x;
+    const dy = y - p.y;
+    if (dx * dx + dy * dy <= radius * radius) return true;
+  }
+  return false;
 }
 
 /**
@@ -124,9 +134,9 @@ export function inAura(s: SimState, x: number, y: number): boolean {
  * а строка вне словаря падает исключением — как неизвестный класс в createPlayer
  * (ошибка данных, а не «не к месту»).
  */
-export function applySpecial(s: SimState): void {
+export function applySpecial(s: SimState, p: PlayerState): void {
   // createPlayer уже отбраковал неизвестный id; '' — Рейд без класса (фикстуры смоуков).
-  const classId = s.player.classId as ClassId | '';
+  const classId = p.classId as ClassId | '';
   switch (classId) {
     case '':
       return;
@@ -134,23 +144,23 @@ export function applySpecial(s: SimState): void {
       // Щит Сил пассивен: поглощает урон и регенерирует сам (combat.ts, stepAbilities).
       return;
     case 'assault':
-      startAdrenalineBurst(s);
+      startAdrenalineBurst(s, p);
       return;
     case 'scout':
       // SUMWOLF-6-followup: активной способности Разведчика в срезе нет — скорость и
       // маскировка (половинная дальность обнаружения) пассивны.
       return;
     case 'engineer':
-      placeField(s);
+      placeField(s, p);
       return;
     case 'operator':
       // «Персей» пересобирается командой scheme (SchemeCmd); Особой способности нет.
       return;
     case 'templar':
-      toggleAura(s);
+      toggleAura(s, p);
       return;
     case 'medic':
-      useInjector(s);
+      useInjector(s, p);
       return;
     default: {
       const unhandled: never = classId;
@@ -164,8 +174,7 @@ export function applySpecial(s: SimState): void {
  * Пока всплеск идёт, новый не начинается и заряды не тратятся: запас в 6 зарядов
  * — это ровно два всплеска (И-5), продлевать один и тот же нечем.
  */
-function startAdrenalineBurst(s: SimState): void {
-  const p = s.player;
+function startAdrenalineBurst(s: SimState, p: PlayerState): void {
   const ab = p.abilities;
   if (s.tick < ab.adrenalineUntilTick || p.resource < ADRENALINE.cost) return;
   p.resource -= ADRENALINE.cost;
@@ -176,8 +185,7 @@ function startAdrenalineBurst(s: SimState): void {
  * Аура: включить при непустом ресурсе либо выключить досрочно — остаток
  * сохраняется и сразу начинает восстанавливаться.
  */
-function toggleAura(s: SimState): void {
-  const p = s.player;
+function toggleAura(s: SimState, p: PlayerState): void {
   const ab = p.abilities;
   if (ab.auraActive) {
     ab.auraActive = false;
@@ -195,8 +203,7 @@ function toggleAura(s: SimState): void {
  * идёт в момент нажатия с тем лечением, которое будет введено: запас до
  * максимума HP известен сразу, а плашка «Инъектор +30» не ждёт секунду.
  */
-function useInjector(s: SimState): void {
-  const p = s.player;
+function useInjector(s: SimState, p: PlayerState): void {
   const ab = p.abilities;
   if (p.resource <= 0 || s.tick < ab.injectorReadyTick || p.hp >= p.maxHp) return;
   const heal = Math.min(INJECTORS.heal, p.maxHp - p.hp);
@@ -204,15 +211,25 @@ function useInjector(s: SimState): void {
   ab.injectorReadyTick = s.tick + INJECTORS.cooldownTicks;
   ab.infuseLeft = heal;
   ab.infuseTick = s.tick + INJECTORS.healIntervalTicks;
-  s.events.emit(s.tick + 1, { kind: 'injectorUsed', playerId: PLAYER_ID, heal });
+  s.events.emit(s.tick + 1, { kind: 'injectorUsed', playerId: p.id, heal });
 }
 
-/** Тик способностей — после команд и до шага оперативника (порядок — sim.ts). */
+/**
+ * Тик способностей — после команд и до шага оперативника (порядок — sim.ts):
+ * поля Отряда распадаются, затем ресурс класса шагает у каждого живого по
+ * возрастанию номера.
+ */
 export function stepAbilities(s: SimState): void {
-  const p = s.player;
+  stepFields(s);
+  for (const p of s.players) {
+    if (!p.dead) stepClassResource(s, p);
+  }
+}
+
+/** Ресурс класса одного оперативника за тик: Щит Сил, Аура, ввод инъектора. */
+function stepClassResource(s: SimState, p: PlayerState): void {
   const ab = p.abilities;
   const tick = s.tick;
-  stepFields(s);
   switch (p.resourceKind) {
     case 'shield':
       // Регенерация: через regenDelayTicks после последнего удара, затем по единице
@@ -245,7 +262,7 @@ export function stepAbilities(s: SimState): void {
     case 'injectors': {
       // Ввод: по единице HP за healIntervalTicks, не выше maxHp (healPlayer).
       if (ab.infuseLeft > 0 && tick >= ab.infuseTick) {
-        if (healPlayer(s, 1) <= 0) {
+        if (healPlayer(s, p, 1) <= 0) {
           ab.infuseLeft = 0;
         } else {
           ab.infuseLeft -= 1;
@@ -276,8 +293,7 @@ export function stepAbilities(s: SimState): void {
  * Хук combat.ts (через state.ts): враг погиб — Заряд Адреналина за килл вблизи
  * (ст. 14: «на расстоянии 5 метров или меньше»), в пределах CLASSES.resourceMax.
  */
-export function gainAdrenalineOnKill(s: SimState, target: EntityState): void {
-  const p = s.player;
+export function gainAdrenalineOnKill(p: PlayerState, target: EntityState): void {
   if (p.resourceKind !== 'adrenaline' || p.resource >= p.resourceMax) return;
   const dx = target.x - p.x;
   const dy = target.y - p.y;

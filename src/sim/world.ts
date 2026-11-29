@@ -18,7 +18,7 @@
 import { WALL_STONE } from '../assets/texture-ids';
 import type { MapSnapshot } from './types';
 import type { EntitySpawn } from './entities';
-import type { RaidMapData } from './data/raid-map';
+import type { RaidMapData, RaidPlayerSpawn } from './data/raid-map';
 
 /**
  * Ячейки, закрытые дверями (doors.ts): дверь, пока не открыта, для всего —
@@ -116,6 +116,22 @@ export const PLAYER_SPAWN = {
 } as const;
 
 /**
+ * Точки входа Отряда — фикстура на все места (ADR-0007 п. 3; SUMWOLF-148):
+ * место 0 — прежняя PLAYER_SPAWN без изменения (сингл не сдвигается, ОТ-0),
+ * места 1–4 — соседние свободные клетки Тамбура фикстуры, по клетке друг от
+ * друга и не на Точке эвакуации (2.5; 1.5). Все смотрят на восток, как
+ * место 0. Смок отряда собирается прямо на STUB_RAID:
+ *   createSimState(seed, STUB_RAID, класс0, [класс1, класс2]).
+ */
+export const STUB_PLAYER_SPAWNS: readonly RaidPlayerSpawn[] = [
+  PLAYER_SPAWN,
+  { x: 1.5, y: 2.5, angle: 0 },
+  { x: 2.5, y: 2.5, angle: 0 },
+  { x: 1.5, y: 3.5, angle: 0 },
+  { x: 3.5, y: 2.5, angle: 0 },
+];
+
+/**
  * СПАВНЫ-ЗАГЛУШКИ к карте-заглушке: каждый вид сущности на карте, чтобы
  * движение, коллизии и спрайты проверялись на всём наборе. Куклы стоят при
  * Кукловоде (GLOSSARY). Ключи предметов — canonical из словаря src/assets
@@ -156,10 +172,10 @@ export const STUB_RAID: RaidMapData = {
   doors: [],
   spawns: STUB_SPAWNS,
   playerSpawn: PLAYER_SPAWN,
-  // Фикстура — сингл: Отряд из одного (ОТ-0), поле обязательное (RaidMapData).
-  // Состав отряда в sim читает с SUMWOLF-148 — там сверить с контрактной
-  // нормой «ровно SQUAD_MAX» авторской карты (createRaidMap, SUMWOLF-149).
-  playerSpawns: [PLAYER_SPAWN],
+  // Точки входа Отряда — все места (STUB_PLAYER_SPAWNS): сингл берёт [0] и есть
+  // прежняя PLAYER_SPAWN (ОТ-0); смок отряда ставит 2–5 оперативников тем же
+  // фикстуром. Авторская карта выдаёт ровно SQUAD_MAX записей (SUMWOLF-149).
+  playerSpawns: STUB_PLAYER_SPAWNS,
   // У Точки входа, клеткой восточнее: дальше радиуса достижения 0,6 — стоящий
   // на спавне оперативник не эвакуируется.
   evacPos: { x: 2.5, y: 1.5 },

@@ -31,6 +31,12 @@
  * boss.ts. Свой выстрел weapons.ts узнаёт через onShot — до попаданий этого
  * выстрела (порядок возникновения, контракт SimEvent).
  *
+ * ОТРЯД (ADR-0007): каждая функция получает оперативника аргументом (`p`) —
+ * чей «Персей», чей Перегрев, чей выстрел. Снаряд помнит стрелка (shooterId):
+ * взрыв через несколько тиков списывает врага тому, кто выстрелил, даже если
+ * тот уже погиб. Огонь по своим выключен построением (SQUAD.friendlyFire):
+ * лучи, цепочка «Дуги» и взрыв идут только по врагам.
+ *
  * СНАРЯД «Шара» В СНАПШОТЕ (ADR-0004 п. 18): Snapshot.projectiles собирает
  * toProjectileSnapshots — id, позиция на тике и ключ спрайта; направление,
  * скорость и урон — внутреннее состояние sim. Id снаряда выдаёт состояние
@@ -38,10 +44,11 @@
  */
 import { damageEnemy, firstTargetAlongRay, isEnemyTarget, makeNoise, targetsAlongRay, type HitOptions } from './combat';
 import type { EntityState } from './entities';
+import type { PlayerState } from './player';
 import { lineClear, rayDistance } from './rays';
 import type { SimState } from './state';
 import { TICK_SEC } from './tick';
-import type { ProjectileSnapshot } from './types';
+import type { PlayerId, ProjectileSnapshot } from './types';
 import { COMBAT, PERSEUS, PERSEUS_SCHEMES, PUPPETEER, type SchemeBalance, type SchemeId } from './data/stats';
 
 /** Градус в радиан. */
@@ -97,6 +104,8 @@ export interface ProjectileState {
    * Выдаёт состояние Рейда при запуске; с id сущностей не сравнивается.
    */
   readonly id: number;
+  /** Стрелок — номер оперативника в Отряде: «Убито» за взрыв растёт ему. */
+  readonly shooterId: PlayerId;
   x: number;
   y: number;
   readonly dirX: number;
@@ -151,12 +160,12 @@ export function nextScheme(ps: PerseusState, tick: number): SchemeId | null {
  * game-designer (balance-smoke, heatSim): остывший ниже порога ствол стреляет
  * в том же тике, не тиком позже.
  */
-export function coolPerseus(s: SimState, ps: PerseusState): void {
+export function coolPerseus(p: PlayerState, ps: PerseusState): void {
   const rest = ps.idleTicks - PERSEUS.coolDelayTicks;
   if (rest >= 0 && rest % PERSEUS.coolIntervalTicks === 0) {
-    s.player.resource = Math.max(0, s.player.resource - PERSEUS.coolUnits);
+    p.resource = Math.max(0, p.resource - PERSEUS.coolUnits);
   }
-  if (ps.jammed && s.player.resource < PERSEUS.heatReleaseUnits) ps.jammed = false;
+  if (ps.jammed && p.resource < PERSEUS.heatReleaseUnits) ps.jammed = false;
 }
 
 /** Что сделал активный «Персей» на тике. */
@@ -179,11 +188,12 @@ export type PerseusShot = 'none' | 'reload' | 'fired' | 'failed';
  */
 export function stepPerseus(
   s: SimState,
+  p: PlayerState,
   ps: PerseusState,
   active: boolean,
   onShot?: (scheme: SchemeId) => void,
 ): PerseusShot {
-  const a = s.player.arsenal;
+  const a = p.arsenal;
   const tick = s.tick;
   const balance = PERSEUS_SCHEMES[ps.scheme];
   let result: PerseusShot = 'none';
@@ -204,12 +214,12 @@ export function stepPerseus(
         ps.magazine[ps.scheme] = left - 1;
         ps.cooldownUntil = tick + balance.cooldownTicks;
         onShot?.(ps.scheme);
-        fireScheme(s, ps.scheme, balance);
-        makeNoise(s, s.player.x, s.player.y, PERSEUS.noiseRadiusCells);
+        fireScheme(s, p, ps.scheme, balance);
+        makeNoise(s, p.x, p.y, PERSEUS.noiseRadiusCells);
         // Перегрев — и за промах (канон, ст. 590).
-        s.player.resource += balance.heatUnits;
-        if (s.player.resource >= PERSEUS.heatMaxUnits) {
-          failPerseus(s);
+        p.resource += balance.heatUnits;
+        if (p.resource >= PERSEUS.heatMaxUnits) {
+          failPerseus(p);
           result = 'failed';
         } else {
           result = 'fired';
@@ -231,20 +241,19 @@ export function stepPerseus(
 }
 
 /** Отказ: «Персей» опущен до охлаждения; урон стрелку не смертелен — HP не ниже 1 (GLOSSARY «Перегрев»). */
-function failPerseus(s: SimState): void {
-  const ps = s.player.arsenal.perseus;
+function failPerseus(p: PlayerState): void {
+  const ps = p.arsenal.perseus;
   if (ps === null) return;
   ps.jammed = true;
-  s.player.hp = Math.max(1, s.player.hp - PERSEUS.failSelfDamage);
+  p.hp = Math.max(1, p.hp - PERSEUS.failSelfDamage);
 }
 
 /** Выстрел активной Схемы: лучи — мгновенные (спека §4.4 допускает модель луча с трассером), «Шар» — снаряд. */
-function fireScheme(s: SimState, scheme: SchemeId, balance: SchemeBalance): void {
-  const p = s.player;
+function fireScheme(s: SimState, p: PlayerState, scheme: SchemeId, balance: SchemeBalance): void {
   const damage = balance.damage[0] ?? 0;
   if (scheme === 'arc') {
     // «Дуга» захватывает цель конусом (spreadDeg — полуширина конуса), без разброса.
-    fireArc(s, balance);
+    fireArc(s, p, balance);
     return;
   }
   // Один вызов rng на снаряд (спека §3.3): число обращений зависит только от Схемы.
@@ -259,6 +268,7 @@ function fireScheme(s: SimState, scheme: SchemeId, balance: SchemeBalance): void
     const speed = balance.projectileSpeedPerSec * TICK_SEC;
     s.projectiles.push({
       id: s.nextProjectileId++,
+      shooterId: p.id,
       x: p.x,
       y: p.y,
       dirX,
@@ -277,12 +287,12 @@ function fireScheme(s: SimState, scheme: SchemeId, balance: SchemeBalance): void
   const range = Math.hypot(s.map.width, s.map.height);
   if (scheme === 'bolt') {
     for (const target of targetsAlongRay(s, p.x, p.y, dirX, dirY, range)) {
-      damageEnemy(s, target, damage, PERSEUS_HIT);
+      damageEnemy(s, p, target, damage, PERSEUS_HIT);
     }
     return;
   }
   const first = firstTargetAlongRay(s, p.x, p.y, dirX, dirY, range);
-  if (first !== null) damageEnemy(s, first, damage, PERSEUS_HIT);
+  if (first !== null) damageEnemy(s, p, first, damage, PERSEUS_HIT);
 }
 
 /**
@@ -291,8 +301,7 @@ function fireScheme(s: SimState, scheme: SchemeId, balance: SchemeBalance): void
  * звено chainCells от предыдущей — тоже по прямой видимости: стена рвёт цепочку.
  * Урон звеньев — damage[0..2] по порядку.
  */
-function fireArc(s: SimState, balance: SchemeBalance): void {
-  const p = s.player;
+function fireArc(s: SimState, p: PlayerState, balance: SchemeBalance): void {
   const half = balance.spreadDeg * DEG_TO_RAD;
   const reach = Math.hypot(s.map.width, s.map.height);
   const struck: EntityState[] = [];
@@ -319,7 +328,7 @@ function fireArc(s: SimState, balance: SchemeBalance): void {
     }
     if (target === null) break;
     struck.push(target);
-    damageEnemy(s, target, damage, PERSEUS_HIT);
+    damageEnemy(s, p, target, damage, PERSEUS_HIT);
     fromX = target.x;
     fromY = target.y;
   }
@@ -359,8 +368,10 @@ export function stepProjectiles(s: SimState): void {
       shot.travel = shot.speed;
       continue;
     }
-    if (target !== null) explode(s, target.x, target.y, shot);
-    else explode(s, shot.x + shot.dirX * reach, shot.y + shot.dirY * reach, shot);
+    const shooter = s.players[shot.shooterId];
+    if (shooter === undefined) continue;
+    if (target !== null) explode(s, shooter, target.x, target.y, shot);
+    else explode(s, shooter, shot.x + shot.dirX * reach, shot.y + shot.dirY * reach, shot);
     projectiles.splice(i, 1);
   }
 }
@@ -385,8 +396,8 @@ function segmentHitsCircle(x: number, y: number, dx: number, dy: number, len: nu
   return Math.max(0, enter);
 }
 
-/** Взрыв «Шара»: все враги в радиусе, стена закрывает, как от луча. */
-function explode(s: SimState, x: number, y: number, shot: ProjectileState): void {
+/** Взрыв «Шара»: все враги в радиусе, стена закрывает, как от луча. Союзников нет в списке целей — огонь по своим выключен. */
+function explode(s: SimState, shooter: PlayerState, x: number, y: number, shot: ProjectileState): void {
   for (const e of s.entities) {
     if (!isEnemyTarget(e)) continue;
     const dx = e.x - x;
@@ -394,7 +405,7 @@ function explode(s: SimState, x: number, y: number, shot: ProjectileState): void
     const distance = Math.sqrt(dx * dx + dy * dy);
     if (distance > shot.splashCells) continue;
     if (!lineClear(s.map, s.doors, x, y, e.x, e.y)) continue;
-    damageEnemy(s, e, splashDamage(shot.damage, shot.splashCells, shot.splashEdgePct, distance), PERSEUS_HIT);
+    damageEnemy(s, shooter, e, splashDamage(shot.damage, shot.splashCells, shot.splashEdgePct, distance), PERSEUS_HIT);
   }
 }
 

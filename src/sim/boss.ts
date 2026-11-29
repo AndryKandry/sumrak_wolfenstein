@@ -45,6 +45,14 @@
  * но держат его живым: альт-килл требует истребить и их. Волн у них нет: их
  * урон будит только Кукловода (В-5b).
  *
+ * ОТРЯД (ADR-0007 п. 3): целей несколько, и все решения логова — про ту, что
+ * видели. Кукла видит любого живого оперативника (ближайшего, при равенстве —
+ * меньший номер: nearestVisibleTarget); Кукловод глазами кукол узнаёт позицию
+ * ПОСЛЕДНЕЙ увиденной (спека §7А.1, п. 11) и ведёт на неё поводок, удар и
+ * приказ кукле без цели (В-18). Волна встаёт, когда её кукла увидела любого;
+ * для Разведчика — с половинной дальности (И-10: дальность — свойство цели).
+ * От ранения и гибели куклы Кукловод узнаёт того, кто бил (attacker).
+ *
  * После гибели Кукловода: приказов волн нет (PUPPETEER.wavesAfterDeath = 0,
  * ст. 1702), активные куклы возвращаются в ожидание и остаются опасными:
  * кукла боеспособна и без приказов (PUPPETEER.riseWithoutOrders, ст. 1700) —
@@ -55,7 +63,9 @@
  * лежащую куклу, поднимает её одну — без приказа волны и вне потолка активных.
  */
 import type { EntityState } from './entities';
-import { alertByPain, createAiState, seesPlayerHimself } from './ai';
+import { alertByPain, createAiState, nearestVisibleTarget, type AiTarget } from './ai';
+import type { PlayerState } from './player';
+import type { PlayerId } from './types';
 import { startDormant, startRise } from './anim';
 import { PUPPETEER, PUPPET_WAVES } from './data/stats';
 import { killEnemy, type PuppeteerDeathCause } from './combat';
@@ -105,11 +115,14 @@ function inLinkRadius(puppet: EntityState, boss: EntityState): boolean {
   return dx * dx + dy * dy <= link * link;
 }
 
-/** Кукла этой волны видит оперативника — «оперативник вошёл в зону волны». */
+/**
+ * Кукла этой волны видит оперативника — «оперативник вошёл в зону волны».
+ * В Отряде — любого живого (ближайшая видимая цель есть хоть у одной куклы).
+ */
 function seenByWave(s: SimState, wave: PuppetWaveId): boolean {
   for (const e of s.entities) {
     if (!isLivePuppet(e) || e.wave !== wave) continue;
-    if (seesPlayerHimself(e, s)) return true;
+    if (nearestVisibleTarget(e, s) !== null) return true;
   }
   return false;
 }
@@ -138,8 +151,12 @@ function waveTriggered(s: SimState, wave: PuppetWaveId): boolean {
   }
 }
 
-/** Начать подъём: телеграф, кукла насторожена и знает, куда идти. */
-function startPuppetRise(s: SimState, e: EntityState, knownX: number, knownY: number): void {
+/**
+ * Начать подъём: телеграф, кукла насторожена и знает, куда идти — к позиции
+ * цели `targetId` (null — позиция известна, а кто там был, кукла не видела:
+ * идёт и смотрит).
+ */
+function startPuppetRise(s: SimState, e: EntityState, knownX: number, knownY: number, targetId: PlayerId | null): void {
   e.puppetState = 'rising';
   e.alerted = true;
   startRise(e, s.tick, PUPPETEER.puppetRiseTicks);
@@ -147,6 +164,7 @@ function startPuppetRise(s: SimState, e: EntityState, knownX: number, knownY: nu
     e.ai.knowsPlayer = true;
     e.ai.knownX = knownX;
     e.ai.knownY = knownY;
+    e.ai.targetId = targetId;
   }
 }
 
@@ -162,11 +180,13 @@ function activatePuppet(s: SimState, e: EntityState): void {
     ai.knowsPlayer = true;
     ai.knownX = bossAi.knownX;
     ai.knownY = bossAi.knownY;
+    ai.targetId = bossAi.targetId;
   } else if (previous !== null && previous.knowsPlayer) {
     // Кукловода нет (или он ничего не видел): кукла идёт туда, где видела сама.
     ai.knowsPlayer = true;
     ai.knownX = previous.knownX;
     ai.knownY = previous.knownY;
+    ai.targetId = previous.targetId;
   }
   ai.mode = ai.knowsPlayer ? 'chase' : 'patrol';
   e.ai = ai;
@@ -197,14 +217,17 @@ export function stepPuppets(s: SimState): void {
     bossAi.linkedSight = false;
     for (const e of s.entities) {
       if (!isLivePuppet(e) || !inLinkRadius(e, boss)) continue;
-      if (!seesPlayerHimself(e, s)) continue;
+      const seen = nearestVisibleTarget(e, s);
+      if (seen === null) continue;
       // Увидел — значит, знает, где оперативник: приказ волны пойдёт уже с
-      // этой позицией, не дожидаясь собственного шага ИИ Кукловода.
+      // этой позицией, не дожидаясь собственного шага ИИ Кукловода. Целей
+      // несколько — берётся последняя увиденная (спека §7А.1, п. 11): куклы
+      // идут по id, каждое новое свидетельство сильнее прежнего.
       bossAi.linkedSight = true;
       bossAi.knowsPlayer = true;
-      bossAi.knownX = s.player.x;
-      bossAi.knownY = s.player.y;
-      break;
+      bossAi.targetId = seen.id;
+      bossAi.knownX = seen.x;
+      bossAi.knownY = seen.y;
     }
   }
 
@@ -227,6 +250,8 @@ export function stepPuppets(s: SimState): void {
       ai.knowsPlayer = true;
       ai.knownX = bossAi.knownX;
       ai.knownY = bossAi.knownY;
+      // Приказ идёт с той целью, которую видели (известная позиция — её).
+      ai.targetId = bossAi.targetId;
       ai.mode = 'chase';
       e.alerted = true;
     }
@@ -251,12 +276,13 @@ export function stepPuppets(s: SimState): void {
     const orders = boss.ai;
     const orderX = orders !== null && orders.knowsPlayer ? orders.knownX : boss.x;
     const orderY = orders !== null && orders.knowsPlayer ? orders.knownY : boss.y;
+    const orderTarget = orders !== null && orders.knowsPlayer ? orders.targetId : null;
     for (const wave of PUPPET_WAVES) {
       if (!s.wavesOrdered.has(wave.id)) continue;
       for (const e of s.entities) {
         if (!isLivePuppet(e) || e.wave !== wave.id || e.puppetState !== 'dormant') continue;
         if (activePuppetCount(s) >= PUPPETEER.maxActivePuppets) break;
-        startPuppetRise(s, e, orderX, orderY);
+        startPuppetRise(s, e, orderX, orderY, orderTarget);
       }
     }
   }
@@ -265,14 +291,25 @@ export function stepPuppets(s: SimState): void {
   //    «страхующая», и после гибели Кукловода — кукла опасна и без приказов
   //    (PUPPETEER.riseWithoutOrders, ст. 1700).
   const near = PUPPETEER.puppetRiseRadiusCells;
+  const near2 = near * near;
   for (const e of s.entities) {
     if (!isLivePuppet(e) || e.puppetState !== 'dormant') continue;
-    const dx = s.player.x - e.x;
-    const dy = s.player.y - e.y;
-    if (dx * dx + dy * dy > near * near) continue;
-    if (!s.lineOfSightToPlayer(e.x, e.y)) continue;
+    // Ближайший живой оперативник в радиусе, которого кукла видит; при
+    // равенстве — меньший номер. Кукла встаёт и идёт к НЕМУ.
+    let seen: AiTarget | null = null;
+    let bestDist = near2;
+    for (const target of s.targets) {
+      const dx = target.x - e.x;
+      const dy = target.y - e.y;
+      const dist = dx * dx + dy * dy;
+      if (dist > near2 || !s.lineOfSightToTarget(target, e.x, e.y)) continue;
+      if (seen !== null && dist >= bestDist) continue;
+      seen = target;
+      bestDist = dist;
+    }
+    if (seen === null) continue;
     if (activePuppetCount(s) >= PUPPETEER.maxActivePuppets) break;
-    startPuppetRise(s, e, s.player.x, s.player.y);
+    startPuppetRise(s, e, seen.x, seen.y, seen.id);
   }
 }
 
@@ -292,10 +329,16 @@ export function stepPuppets(s: SimState): void {
  * После гибели Кукловода — только пока кукла боеспособна без приказов
  * (PUPPETEER.riseWithoutOrders, ст. 1700), как подъём по близости и урону.
  */
-export function nudgePuppet(s: SimState, puppet: EntityState, knownX: number, knownY: number): void {
+export function nudgePuppet(
+  s: SimState,
+  puppet: EntityState,
+  knownX: number,
+  knownY: number,
+  targetId: PlayerId | null,
+): void {
   if (!isLivePuppet(puppet) || puppet.puppetState !== 'dormant') return;
   if (s.bossDead && !PUPPETEER.riseWithoutOrders) return;
-  startPuppetRise(s, puppet, knownX, knownY);
+  startPuppetRise(s, puppet, knownX, knownY, targetId);
 }
 
 /**
@@ -309,17 +352,17 @@ export function nudgePuppet(s: SimState, puppet: EntityState, knownX: number, kn
  * Приказ — только куклам волны: у «страхующей» волны нет, её урон будит только
  * Кукловода, и то лишь по [К] PUPPETEER.alertOnAnyPuppetHit (В-5b, ст. 1700:
  * Кукловод видит глазами каждой куклы — без ограничения расстояния). Кукловод
- * узнаёт позицию оперативника.
+ * узнаёт позицию оперативника — того, кто бил (`attacker`), и ведёт на него.
  *
  * Кукловод мёртв — реакции нет: приказов волн после его гибели не бывает
  * (ст. 1702).
  */
-function alertLairOnPuppetHit(s: SimState, target: EntityState): void {
+function alertLairOnPuppetHit(s: SimState, target: EntityState, attacker: PlayerState): void {
   const boss = s.boss;
   if (boss === null || boss.dead || s.bossDead || boss.ai === null) return;
   if (target.insurance && !PUPPETEER.alertOnAnyPuppetHit) return;
   if (target.wave !== null) s.wavesOrdered.add(target.wave);
-  alertByPain(boss, boss.ai, s.tick, s.player.x, s.player.y);
+  alertByPain(boss, boss.ai, s.tick, attacker.id, attacker.x, attacker.y);
 }
 
 /**
@@ -336,17 +379,19 @@ function alertLairOnPuppetHit(s: SimState, target: EntityState): void {
  *    Без приказов тоже: кукла боеспособна и после гибели Кукловода
  *    (PUPPETEER.riseWithoutOrders, ст. 1700) — тогда только она одна, без волны.
  */
-export function onEnemyDamaged(s: SimState, target: EntityState): void {
+export function onEnemyDamaged(s: SimState, target: EntityState, attacker: PlayerState): void {
   if (target === s.boss) {
     s.bossDamaged = true;
     const ai = target.ai;
-    if (ai !== null) alertByPain(target, ai, s.tick, s.player.x, s.player.y);
+    if (ai !== null) alertByPain(target, ai, s.tick, attacker.id, attacker.x, attacker.y);
     return;
   }
   if (target.kind !== 'puppet' || target.dead) return;
-  alertLairOnPuppetHit(s, target);
+  alertLairOnPuppetHit(s, target, attacker);
   if (target.puppetState === 'dormant') {
-    if (activePuppetCount(s) < PUPPETEER.maxActivePuppets) startPuppetRise(s, target, s.player.x, s.player.y);
+    if (activePuppetCount(s) < PUPPETEER.maxActivePuppets) {
+      startPuppetRise(s, target, attacker.x, attacker.y, attacker.id);
+    }
   }
 }
 
@@ -364,7 +409,7 @@ export function onEnemyDamaged(s: SimState, target: EntityState): void {
  *  - Последняя кукла: канон ст. 1703 — Кукловод умирает В ТОТ ЖЕ ТИК, если ещё
  *    жив. «Страхующие» считаются: все без исключения.
  */
-export function onEnemyKilled(s: SimState, target: EntityState, cause: PuppeteerDeathCause): void {
+export function onEnemyKilled(s: SimState, target: EntityState, cause: PuppeteerDeathCause, killer: PlayerState): void {
   if (target.kind === 'puppeteer') {
     s.bossDead = true;
     for (const e of s.entities) {
@@ -373,10 +418,11 @@ export function onEnemyKilled(s: SimState, target: EntityState, cause: Puppeteer
     s.events.emit(s.tick + 1, { kind: 'puppeteerKilled', cause });
     return;
   }
-  if (target.kind === 'puppet' && PUPPETEER.orderWaveOnPuppetDeath) alertLairOnPuppetHit(s, target);
+  if (target.kind === 'puppet' && PUPPETEER.orderWaveOnPuppetDeath) alertLairOnPuppetHit(s, target, killer);
   if (target.kind !== 'puppet' || !PUPPETEER.diesWhenAllPuppetsDead) return;
   const boss = s.boss;
   if (boss === null || boss.dead) return;
   for (const e of s.entities) if (isLivePuppet(e)) return;
-  killEnemy(s, boss, 'allPuppetsDead');
+  // «Убито» за Кукловода растёт тому, кто срезал последнюю куклу, — как за неё саму.
+  killEnemy(s, killer, boss, 'allPuppetsDead');
 }

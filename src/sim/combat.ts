@@ -9,8 +9,7 @@
  *    посчитанным уроном.
  *  - damagePlayer — урон оперативнику (спека §3.3, п. 4): Силовое поле
  *    Инженера, затем Броня класса, затем Аура Храмовника, затем Щит Сил Воина
- *    Ордена, остаток — HP; психический удар Кукловода Броню пропускает.
- *    Вызывает ИИ врагов (ai.ts).
+ *    Ордена, остаток — HP. Вызывает ИИ врагов (ai.ts).
  *  - healPlayer — лечение (аптечка, инъектор): не выше maxHp.
  *  - targetsAlongRay / firstTargetAlongRay — геометрия попадания по лучу
  *    (спека §3.3, п. 2) по списку врагов: кто стоит по лучу до первой стены.
@@ -24,9 +23,21 @@
  * урона). Броню и ресурс класса combat.ts спрашивает у состояния оперативника
  * (player.ts), Щит рабов — у boss.ts, Силовое поле — у fields.ts.
  *
- * Решения о смерти — не здесь: кто погиб (кукла, Кукловод), знает boss.ts.
- * combat.ts лишь сообщает об этом через хуки состояния (state.ts) — иначе
- * получился бы цикл модулей boss.ts ↔ combat.ts.
+ * ОТРЯД (ADR-0007 п. 3; SQUAD.friendlyFire). Урон, лечение и «Убито» — с
+ * оперативником-аргументом: чей выстрел, кого бьют. Огонь по своим выключен
+ * построением: цели оружия — только враги (targetsAlongRay /
+ * firstTargetAlongRay идут по списку врагов), оперативников в entities нет —
+ * «Шар», «Дуга», «Болт» и дробь «Марсельезы» союзника не задевают. Атака
+ * врага приходится на его цель (AiContext.hitPlayer), в союзника не переходит.
+ * События несут номер того, с кем они случились: enemyHit и playerShot —
+ * стрелка, playerHit — жертвы.
+ *
+ * Гибель одного оперативника — не исход: 'death' наступает, только когда не
+ * осталось живых (killOperative).
+ *
+ * Решения о смерти врага — не здесь: кто погиб (кукла, Кукловод), знает
+ * boss.ts. combat.ts лишь сообщает об этом через хуки состояния (state.ts) —
+ * иначе получился бы цикл модулей boss.ts ↔ combat.ts.
  *
  * СОБЫТИЯ БОЯ (ADR-0004 п. 19) — здесь единая точка их возникновения: одно
  * применение урона — одно событие, ничего не теряется и не считается дважды.
@@ -48,17 +59,8 @@ import { ALARM, AURA, COMBAT, SHIELD_OF_POWER } from './data/stats';
 import { alertByPain, scheduleWake } from './ai';
 import { absorbAttack } from './fields';
 import { lineClear, rayHitsCircle } from './rays';
+import type { PlayerState } from './player';
 import type { SimState } from './state';
-
-/**
- * Номер оперативника в событиях (SimEvent.playerId): в одиночном Рейде всегда
- * 0, в коопе — номер в отряде (ADR-0002).
- *
- * Живёт здесь, а не в player.ts: события боя записывает combat.ts, а player.ts
- * сам импортирует combat.ts (healPlayer) — константа в player.ts замкнула бы
- * цикл модулей. weapons.ts берёт её отсюда же.
- */
-export const PLAYER_ID = 0;
 
 /** Причина гибели Кукловода — та же пара, что у события puppeteerKilled. */
 export type PuppeteerDeathCause = 'damage' | 'allPuppetsDead';
@@ -125,8 +127,8 @@ export function firstTargetAlongRay(
 }
 
 /**
- * Урон врагу. Возвращает снятые HP (0 — попадание не было: цель уже мертва или
- * Рейд закончен).
+ * Урон врагу от выстрела оперативника `shooter`. Возвращает снятые HP
+ * (0 — попадание не было: цель уже мертва или Рейд закончен).
  *
  * Спека §3.3: dmg − max(0, armor − piercing), не менее 1; Кукловоду затем
  * × (100 − Щит рабов) / 100, кроме «Персея». Все доли — целые проценты, урон —
@@ -138,7 +140,7 @@ export function firstTargetAlongRay(
  * Событие enemyHit записывается сразу после снятия HP — до смерти и её
  * последствий (для Кукловода это puppeteerKilled): попадание произошло раньше.
  */
-export function damageEnemy(s: SimState, target: EntityState, damage: number, hit: HitOptions): number {
+export function damageEnemy(s: SimState, shooter: PlayerState, target: EntityState, damage: number, hit: HitOptions): number {
   if (target.enemy === null || target.dead || target.removed || s.outcome !== undefined) return 0;
   const armor = Math.max(0, target.enemy.armor - hit.piercing);
   let applied = Math.max(COMBAT.minDamage, damage - armor);
@@ -147,18 +149,18 @@ export function damageEnemy(s: SimState, target: EntityState, damage: number, hi
     applied = Math.max(COMBAT.minDamage, Math.floor((applied * (100 - s.slaveShieldPct())) / 100));
   }
   target.hp -= applied;
-  s.events.emit(s.tick + 1, { kind: 'enemyHit', playerId: PLAYER_ID, entityId: target.id, damage: applied });
+  s.events.emit(s.tick + 1, { kind: 'enemyHit', playerId: shooter.id, entityId: target.id, damage: applied });
   if (target.hp <= 0) {
     // Смертельный удар хук «получил урон и выжил» не вызывает: последствия
     // гибели — хук onEnemyKilled (boss.ts; для куклы — приказ волне и тревога
     // Кукловода, В-5c), лежащую куклу перед смертью не поднимают.
-    killEnemy(s, target, 'damage');
+    killEnemy(s, shooter, target, 'damage');
     return applied;
   }
-  s.onEnemyDamaged(target);
+  s.onEnemyDamaged(target, shooter);
   // Урон настораживает раненого рядового — без крика (крик только по зрению):
   // иначе любое бесшумное оружие бьёт патрульного в спину безответно.
-  if (ALARM.painAlertsWithoutShout) painAlert(s, target);
+  if (ALARM.painAlertsWithoutShout) painAlert(s, target, shooter);
   // Боль: с шансом painChancePct + painBonusPct враг замирает, замах сброшен.
   // Кукла в ожидании и в подъёме не флинчит: у неё нет замаха, а боль сбрасывала
   // бы телеграф подъёма — очередь «Шквала» держала бы встающую куклу вечно.
@@ -179,25 +181,25 @@ export function inflictPain(s: SimState, target: EntityState): void {
 /**
  * Тревога от урона (ALARM.painAlertsWithoutShout, спека §6.5, п. 3): рядовой
  * (рейдер, солдат), получивший урон и выживший, узнаёт позицию оперативника и
- * вступает в бой — крика нет. Куклы и Кукловод — не здесь: их тревожит boss.ts
- * (хуки onEnemyDamaged / onEnemyKilled) — от своего ранения и от урона кукле,
- * ранения или гибели.
+ * вступает в бой — крика нет. Стрелявший и есть его цель (AiState.targetId).
+ * Куклы и Кукловод — не здесь: их тревожит boss.ts (хуки onEnemyDamaged /
+ * onEnemyKilled) — от своего ранения и от урона кукле, ранения или гибели.
  */
-function painAlert(s: SimState, target: EntityState): void {
+function painAlert(s: SimState, target: EntityState, shooter: PlayerState): void {
   const ai = target.ai;
   if (ai === null || !isRankAndFile(target)) return;
-  alertByPain(target, ai, s.tick, s.player.x, s.player.y);
+  alertByPain(target, ai, s.tick, shooter.id, shooter.x, shooter.y);
 }
 
 /**
- * Убить врага. Смерть — сразу, на этом тике: dead + anim 'death' по
- * контракту, тело перестаёт быть твёрдым, «Убито» растёт. Сущность остаётся
- * в entities трупом до конца Рейда (кадр рисует её из снимка), а анимация
- * смерти идёт от этого тика: снимок отдаёт её прогресс 0..1 за
- * COMBAT.deathTicks (SUMWOLF-139). Последствия по виду (куклы, Кукловод) —
- * хук boss.ts.
+ * Убить врага от руки оперативника `killer`. Смерть — сразу, на этом тике:
+ * dead + anim 'death' по контракту, тело перестаёт быть твёрдым, «Убито»
+ * растёт стрелку. Сущность остаётся в entities трупом до конца Рейда (кадр
+ * рисует её из снимка), а анимация смерти идёт от этого тика: снимок отдаёт
+ * её прогресс 0..1 за COMBAT.deathTicks (SUMWOLF-139). Последствия по виду
+ * (куклы, Кукловод) — хук boss.ts.
  */
-export function killEnemy(s: SimState, target: EntityState, cause: PuppeteerDeathCause): void {
+export function killEnemy(s: SimState, killer: PlayerState, target: EntityState, cause: PuppeteerDeathCause): void {
   if (target.enemy === null || target.dead || target.removed) return;
   target.hp = 0;
   target.dead = true;
@@ -209,13 +211,13 @@ export function killEnemy(s: SimState, target: EntityState, cause: PuppeteerDeat
   target.alerted = false;
   if (target.ai !== null) target.ai.attack = null;
   startAnim(target, 'death', s.tick, COMBAT.deathTicks);
-  s.player.kills++;
-  s.onEnemyKilled(target, cause);
+  killer.kills++;
+  s.onEnemyKilled(target, cause, killer);
 }
 
 /**
- * Урон оперативнику. Возвращает снятые HP; 0 — Рейд уже закончен либо атаку
- * приняло Силовое поле или Щит Сил, до HP ничего не дошло.
+ * Урон оперативнику `p`. Возвращает снятые HP; 0 — Рейд уже закончен, оперативник
+ * погиб либо атаку приняло Силовое поле или Щит Сил, до HP ничего не дошло.
  *
  * Спека §3.3, п. 4 — шаги по порядку, все доли целые проценты, урон целые:
  *  1. Силовое поле Инженера на пути атаки поглощает её целиком (fields.ts).
@@ -227,7 +229,7 @@ export function killEnemy(s: SimState, target: EntityState, cause: PuppeteerDeat
  *     Броня, не даёт иммунитета.
  *  4. Щит Сил Воина Ордена поглощает первым, остаток снимается с HP. Удар
  *     отодвигает регенерацию Щита на SHIELD_OF_POWER.regenDelayTicks.
- * HP = 0 — исход Рейда 'death'.
+ * HP = 0 — оперативник погиб (killOperative); исход 'death' — когда погибли все.
  *
  * (fromX, fromY) — центр атакующего на тике удара: событие playerHit несёт
  * точку мира, откуда пришла атака (ADR-0004 п. 19), а не угол экрана. Одна
@@ -250,15 +252,15 @@ export function killEnemy(s: SimState, target: EntityState, cause: PuppeteerDeat
  */
 export function damagePlayer(
   s: SimState,
+  p: PlayerState,
   damage: number,
   ignoresArmor: boolean,
   fromX: number,
   fromY: number,
   psychic: boolean = false,
 ): number {
-  const p = s.player;
-  if (s.outcome !== undefined || p.hp <= 0) return 0;
-  if (absorbAttack(s, fromX, fromY)) return 0;
+  if (s.outcome !== undefined || p.dead) return 0;
+  if (absorbAttack(s, p, fromX, fromY)) return 0;
   const armorPct = ignoresArmor ? 0 : p.armorPct;
   let applied = Math.max(COMBAT.minDamage, Math.floor((damage * (100 - armorPct)) / 100));
   if (p.abilities.auraActive) {
@@ -273,19 +275,42 @@ export function damagePlayer(
     p.abilities.shieldRegenTick = s.tick + SHIELD_OF_POWER.regenDelayTicks;
   }
   if (lost > 0) p.hp = Math.max(0, p.hp - lost);
-  s.events.emit(s.tick + 1, { kind: 'playerHit', playerId: PLAYER_ID, damage: applied, hpLost: lost, fromX, fromY });
-  if (p.hp === 0) s.outcome = 'death';
+  s.events.emit(s.tick + 1, { kind: 'playerHit', playerId: p.id, damage: applied, hpLost: lost, fromX, fromY });
+  if (p.hp === 0) killOperative(s, p);
   return lost;
 }
 
 /**
- * Лечение оперативника (аптечка — PICKUPS.medkit; инъектор Медика вводит им
- * по единице — abilities.ts): не выше maxHp. Возвращает восстановленные HP;
- * 0 — здоровья не прибавилось или Рейд уже закончен.
+ * Гибель оперативника (ADR-0007 п. 3): dead с этого тика и навсегда —
+ * лечения мёртвого нет; кадр 'death' идёт от тика гибели (контракт
+ * PlayerSnapshot.dead/anim: та же пара, что у убитого врага, прогресс за
+ * COMBAT.deathTicks). Для самого оперативника всё кончилось сразу: команд не
+ * принимает, его шаг, способности и оружие не идут.
+ *
+ * Труп не цель и не тело — СО СЛЕДУЮЩЕГО тика. Тела и цели врагов (solids,
+ * targets) — состояние тика, собираемое в начале (sim.ts, syncSolids): враги,
+ * шагающие позже в тике гибели, дострагивают начатое по нему, а удар по
+ * трупу ничего не делает (damagePlayer выше). В сингле так и было — Отряд из
+ * одного (ОТ-0). Иначе списки чистятся сразу же, у врага (killEnemy): мёртвый
+ * до конца тика закрывал бы союзникам линию огня и держал место в очереди.
+ *
+ * Исход Рейда один на Отряд: 'death' — когда живых не осталось; в сингле
+ * Отряд из одного, его гибель — исход тем же тиком.
  */
-export function healPlayer(s: SimState, amount: number): number {
-  const p = s.player;
-  if (s.outcome !== undefined || p.hp <= 0) return 0;
+function killOperative(s: SimState, p: PlayerState): void {
+  p.dead = true;
+  p.deathTick = s.tick;
+  startAnim(p, 'death', s.tick, COMBAT.deathTicks);
+  if (s.players.every((mate) => mate.dead)) s.outcome = 'death';
+}
+
+/**
+ * Лечение оперативника (аптечка — PICKUPS.medkit; инъектор Медика вводит ему
+ * по единице — abilities.ts): не выше maxHp. Возвращает восстановленные HP;
+ * 0 — здоровья не прибавилось, оперативник погиб или Рейд уже закончен.
+ */
+export function healPlayer(s: SimState, p: PlayerState, amount: number): number {
+  if (s.outcome !== undefined || p.dead) return 0;
   const healed = Math.min(amount, p.maxHp - p.hp);
   if (healed > 0) p.hp += healed;
   return healed;

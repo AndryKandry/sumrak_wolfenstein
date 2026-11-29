@@ -12,55 +12,68 @@
  * ИГРА собирает Рейд из createRaidMap() (data/raid-map.ts). Та же форма данных
  * у фикстуры world.ts (STUB_RAID) — для смоуков без авторской карты.
  *
- * Детерминизм (ADR-0002): состояние — плоские данные и сид Рейда; ни времени,
- * ни DOM, ни Math.random. Порядок сборки фиксирован: игрок, затем сущности по
- * записям данных — id с единицы, rng отдаёт одно число на сущность, — затем
- * Точка эвакуации (ставит sim, rng не читает). Силовые поля Инженера —
- * единственные сущности, появляющиеся в бою: их id продолжает ряд (nextEntityId).
+ * ОТРЯД (ADR-0007 п. 2–3; SUMWOLF-148). В Рейде от одного до SQUAD_MAX
+ * оперативников — по местам (SimState.players). Сингл — Отряд из одного.
+ * Состав входит ОДИН раз, при создании Рейда: класс места 0 — третий аргумент
+ * createSimState, классы мест 1..N−1 — четвёртый (состав отряда из лобби);
+ * спавны — RaidMapData.playerSpawns[i]. Внутри Рейда состав не меняется:
+ * сеттера нет, как у класса (ADR-0006 п. 4). Вызовы с двумя-тремя аргументами
+ * — сингл и фикстуры смоуков — не меняются. Оперативники друг для друга не
+ * тела и не преграда (SQUAD.operativesBlockEachOther): для врагов каждый
+ * живой — тело (solids) и цель (targets), труп — нет (с тика после гибели:
+ * тела и цели — состояние тика, sim.ts).
  *
- * ДВА СПИСКА ПРЕГРАД. Оперативник и его оружие читают doors (двери); враги —
- * blockers (те же двери + Силовые поля Инженера, fields.ts). Поле непроходимо
- * и непрозрачно врагам и прозрачно своим (контракт вида, types.ts, A-5) —
- * один список на всех этого не выражает.
+ * Детерминизм (ADR-0002): состояние — плоские данные и сид Рейда; ни времени,
+ * ни DOM, ни Math.random. Порядок сборки фиксирован: Отряд (rng не читает),
+ * затем сущности по записям данных — id с единицы, rng отдаёт одно число на
+ * сущность, — затем Точка эвакуации (ставит sim, rng не читает). Силовые поля
+ * Инженера — единственные сущности, появляющиеся в бою: их id продолжает ряд
+ * (nextEntityId).
+ *
+ * ДВА СПИСКА ПРЕГРАД. Оперативник и его оружие читают doors (двери) и живых
+ * врагов (enemies); враги — blockers (те же двери + Силовые поля Инженера,
+ * fields.ts). Поле непроходимо и непрозрачно врагам и прозрачно своим (контракт
+ * вида, types.ts, A-5) — один список на всех этого не выражает.
  */
-import type { EntitySnapshot, MapSnapshot, PlayerSnapshot, RaidOutcome, Snapshot } from './types';
-import type { Body } from './collision';
-import { BODY_RADIUS, isFree } from './collision';
-import { makeRng, type Rng } from './rng';
-import { RaidDoors } from './doors';
-import { EventLog } from './events';
-import { PathFields, type Occupancy } from './path';
-import { lineClear } from './rays';
-import {
-  createEvacPoint,
-  isSolidBody,
-  spawnEntities,
-  toEntitySnapshot,
-  type EntityState,
-  type PuppetWaveId,
-} from './entities';
-import { AURA, TIMER } from './data/stats';
-import { createRaidMap, type RaidMapData } from './data/raid-map';
-import { gainAdrenalineOnKill, inAura } from './abilities';
-import { EnemyBlocks, absorbFieldAt, fieldBetween } from './fields';
-import { TICK_HZ } from './tick';
+import { animPhaseCore } from './anim';
 import type { AiContext } from './ai';
-import { PLAYER_ID, raiseAlarm, damagePlayer, type PuppeteerDeathCause } from './combat';
+import { gainAdrenalineOnKill, inAura } from './abilities';
+import { arsenalSnapshot, PERSEUS_ACTIVE } from './arsenal';
 import {
   nudgePuppet as puppetNudged,
   onEnemyDamaged as puppetOnDamaged,
   onEnemyKilled as puppetOnKilled,
   slaveShieldPct,
 } from './boss';
-import { arsenalSnapshot, PERSEUS_ACTIVE } from './arsenal';
-import { perseusSnapshotFields, toProjectileSnapshots, type ProjectileState } from './perseus';
+import type { Body } from './collision';
+import { BODY_RADIUS, isFree } from './collision';
+import { raiseAlarm, damagePlayer, type PuppeteerDeathCause } from './combat';
+import { createRaidMap, type RaidMapData, type RaidPlayerSpawn } from './data/raid-map';
+import { AURA, SQUAD, TIMER } from './data/stats';
+import { RaidDoors } from './doors';
+import { EnemyBlocks, absorbFieldAt, fieldBetween } from './fields';
+import { createEvacPoint, isSolidBody, spawnEntities, toEntitySnapshot, type EntityState, type PuppetWaveId } from './entities';
+import { EventLog } from './events';
+import { PathFields, type Occupancy } from './path';
 import {
-  classDetectionPct,
   createPlayer,
   evacPointSpriteKey,
   EVAC_POINT_CLOSED_KEY,
   type PlayerState,
 } from './player';
+import { perseusSnapshotFields, toProjectileSnapshots, type ProjectileState } from './perseus';
+import { lineClear } from './rays';
+import { makeRng, type Rng } from './rng';
+import { TICK_HZ } from './tick';
+import {
+  SQUAD_MAX,
+  type EntitySnapshot,
+  type MapSnapshot,
+  type PlayerId,
+  type PlayerSnapshot,
+  type RaidOutcome,
+  type Snapshot,
+} from './types';
 
 /**
  * Состояние Рейда. Расширяет AiContext: враги спрашивают мир через те же
@@ -79,7 +92,23 @@ export interface SimState extends AiContext {
    * Поля пути (path.ts) считаются по версии этого списка.
    */
   readonly blockers: EnemyBlocks;
-  readonly player: PlayerState;
+  /**
+   * ОТРЯД — все оперативники Рейда по местам: players[i].id === i (место 0 —
+   * клавиатура и мышь Игрока 1, места 1–4 — геймпады). От одного до SQUAD_MAX;
+   * состав входит один раз при создании Рейда и не меняется. Погибший остаётся
+   * на своём месте (dead = true) до конца Рейда. Один оперативник — сингл.
+   */
+  readonly players: readonly PlayerState[];
+  /**
+   * Живые оперативники тика — ЦЕЛИ врагов (AiContext.targets), те же объекты,
+   * что players, по возрастанию номера. Погибший покидает список следующей
+   * сборкой (sim.ts, syncSolids): труп не цель, но враги, шагающие позже
+   * в тике гибели, дострагивают начатое — как в сингле (ОТ-0; combat.ts,
+   * killOperative). Читает ИИ и подборы.
+   *
+   * Массив переиспользуется: собирается раз в тик. Читать только синхронно.
+   */
+  readonly targets: PlayerState[];
   /**
    * Все сущности Рейда по возрастанию id; порядок не меняется за Рейд.
    * Силовое поле Инженера ставится в бой (fields.ts) — в конец списка.
@@ -94,7 +123,7 @@ export interface SimState extends AiContext {
   /**
    * Снаряды в полёте («Шар» Персея, perseus.ts). В снапшот попадают списком
    * Snapshot.projectiles (контракт types.ts, ADR-0004 п. 18): id, позиция и
-   * ключ спрайта (toProjectileSnapshots); скорость и урон — внутреннее
+   * ключ спрайта (toProjectileSnapshots); скорость, урон и стрелок — внутреннее
    * состояние sim. Порядок — по возрастанию id.
    */
   readonly projectiles: ProjectileState[];
@@ -105,12 +134,16 @@ export interface SimState extends AiContext {
    * сравнивается.
    */
   nextProjectileId: number;
-  /** Твёрдые тела текущего тика: оперативник и живые враги. Массив переиспользуется. */
+  /**
+   * Твёрдые тела текущего тика ГЛАЗАМИ ВРАГА: живые оперативники (по местам),
+   * затем живые враги. Массив переиспользуется (sim.ts, syncSolids).
+   * Оперативник друг для друга здесь не тело: его шаг читает enemies.
+   */
   readonly solids: Body[];
   /**
-   * Живые враги — те же тела, что в solids, без оперативника, по возрастанию
+   * Живые враги — те же тела, что в solids, без оперативников, по возрастанию
    * id. Читает ИИ (ai.ts: союзник на линии огня, очередь стрелков, тела
-   * союзников).
+   * союзников) и шаг оперативника (player.ts: препятствия).
    *
    * Массив переиспользуется — без аллокации на каждый вопрос ИИ: собирается раз
    * в тик вместе с твёрдыми телами (sim.ts, syncSolids). Но, в отличие от solids
@@ -149,7 +182,7 @@ export interface SimState extends AiContext {
   /**
    * Исход Рейда (A-4): появляется, когда Рейд закончен, и держится до конца
    * снапшотов. undefined — Рейд идёт. С этого тика мир замерает: команды не
-   * принимаются, время не идёт — финальный снимок стабилен.
+   * принимаются, время не идёт — финальный снимок стабилен. Один на Отряд.
    */
   outcome: RaidOutcome | undefined;
   /**
@@ -172,17 +205,18 @@ export interface SimState extends AiContext {
   bossDead: boolean;
   /** Щит рабов, % (boss.ts) — читает combat.ts при уроне Кукловоду. */
   slaveShieldPct(): number;
-  /** Хук combat.ts: враг получил урон и выжил. */
-  onEnemyDamaged(target: EntityState): void;
+  /** Хук combat.ts: враг получил урон от `attacker` и выжил. */
+  onEnemyDamaged(target: EntityState, attacker: PlayerState): void;
   /**
-   * Хук combat.ts: враг погиб; cause — путь гибели Кукловода. Последствия —
-   * логово (boss.ts) и Заряд Адреналина Штурмовика за килл вблизи (abilities.ts).
+   * Хук combat.ts: враг погиб от руки `killer`; cause — путь гибели Кукловода.
+   * Последствия — логово (boss.ts) и Заряд Адреналина Штурмовика за килл
+   * вблизи (abilities.ts).
    */
-  onEnemyKilled(target: EntityState, cause: PuppeteerDeathCause): void;
+  onEnemyKilled(target: EntityState, cause: PuppeteerDeathCause, killer: PlayerState): void;
 }
 
 /**
- * Собрать Рейд: мир из данных, оперативник в Точке входа, сущности по записям.
+ * Собрать Рейд: мир из данных, Отряд на Точках входа, сущности по записям.
  * Ошибка данных роняет старт исключением (spawnEntities, RaidDoors), а не
  * подменяется: повторяемость важнее «тихо починить».
  *
@@ -191,21 +225,27 @@ export interface SimState extends AiContext {
  *    фикстур смоуков (boss = null, этап 'evacuate' недостижим);
  *  - Точка эвакуации есть, и её позиция проходима (placeEvacPoint).
  *
- * Класс оперативника — третий аргумент (ADR-0006): входит один раз, при
- * создании Рейда; '' — Рейд без класса. Неизвестный id роняет старт
- * (createPlayer), а не подменяется.
+ * СОСТАВ ОТРЯДА входит здесь и один раз (ADR-0007 п. 3): `classId` — класс
+ * оперативника места 0, `squad` — классы оперативников мест 1..N−1 по
+ * возрастанию места. Отряд — места 0..N−1 без пропусков: номер в Отряде и есть
+ * позиция (Snapshot.players), пустого места в контракте нет. Дубликаты классов
+ * разрешены (SQUAD.allowDuplicateClasses). '' — Рейд без класса (фикстуры
+ * смоуков). Неизвестный id роняет старт (createPlayer), а не подменяется;
+ * каждому месту нужна его Точка входа — RaidMapData.playerSpawns[место].
  */
-export function createSimState(seed: number, raid: RaidMapData = createRaidMap(), classId: string = ''): SimState {
+export function createSimState(
+  seed: number,
+  raid: RaidMapData = createRaidMap(),
+  classId: string = '',
+  squad: readonly string[] = [],
+): SimState {
   const map = raid.map;
   const doors = new RaidDoors(raid.doors, map);
   const blockers = new EnemyBlocks(map, doors);
   const rng = makeRng(seed);
   const paths = new PathFields(map, blockers);
-  const player = createPlayer(raid.playerSpawn, classId);
-  if (!isFree(map, player.x, player.y, player.radius, [], null, doors)) {
-    throw new Error(`Точка входа оперативника занята стеной или дверью: (${player.x}, ${player.y})`);
-  }
-  const solids: Body[] = [player];
+  const players = activateSquad(raid, classId, squad, map, doors);
+  const solids: Body[] = [...players];
   const entities = spawnEntities(raid.spawns, map, solids, rng, doors);
   const puppeteers = entities.filter((e) => e.kind === 'puppeteer');
   if (puppeteers.length > 1) {
@@ -220,7 +260,9 @@ export function createSimState(seed: number, raid: RaidMapData = createRaidMap()
     map,
     doors,
     blockers,
-    player,
+    players,
+    // Живые оперативники на момент сборки — весь Отряд; тот же список соберёт syncSolids.
+    targets: [...players],
     entities,
     // Точка эвакуации уже в списке: её id — последний из данных.
     nextEntityId: entities.length + 1,
@@ -240,26 +282,23 @@ export function createSimState(seed: number, raid: RaidMapData = createRaidMap()
     wavesOrdered: new Set<PuppetWaveId>(),
     bossDamaged: false,
     bossDead: false,
-    get playerX(): number {
-      return player.x;
-    },
-    get playerY(): number {
-      return player.y;
-    },
-    playerDetectionPct: classDetectionPct(player.classId),
-    // Стены и закрытые двери — лучом; Силовое поле МЕЖДУ врагом и оперативником
-    // закрывает взгляд (fields.ts). Клетка под оперативником взгляд не закрывает.
-    lineOfSightToPlayer: (x, y) => lineClear(map, doors, x, y, player.x, player.y) && !fieldBetween(state, x, y, player.x, player.y),
+    // Стены и закрытые двери — лучом; Силовое поле МЕЖДУ врагом и целью
+    // закрывает взгляд (fields.ts). Клетка под целью взгляд не закрывает:
+    // иначе любой луч к цели кончался бы в её же клетке.
+    lineOfSightToTarget: (target, x, y) =>
+      lineClear(map, doors, x, y, target.x, target.y) && !fieldBetween(state, x, y, target.x, target.y),
     nextStep: (cx, cy, tx, ty) => paths.nextStep(cx, cy, tx, ty),
     cellOccupied: (cx, cy) =>
       cx >= 0 && cy >= 0 && cx < map.width && cy < map.height && state.occupied[cy * map.width + cx] === 1,
     nextStepAroundAllies: (cx, cy, tx, ty) => paths.nextStepAroundAllies(cx, cy, tx, ty, state.occupied, state.occupancyPass),
     // Лежащую куклу будит союзник, подпёрший её (ai.ts): без приказа волны и вне потолка активных.
-    nudgePuppet: (puppet, knownX, knownY) => {
-      puppetNudged(state, puppet, knownX, knownY);
+    nudgePuppet: (puppet, knownX, knownY, targetId) => {
+      puppetNudged(state, puppet, knownX, knownY, targetId);
     },
-    hitPlayer: (damage, ignoresArmor, fromX, fromY, psychic) => {
-      damagePlayer(state, damage, ignoresArmor, fromX, fromY, psychic);
+    hitPlayer: (target, damage, ignoresArmor, fromX, fromY, psychic) => {
+      // Цель врага — оперативник того же номера (targets и есть Отряд из живых).
+      const p = state.players[target.id];
+      if (p !== undefined) damagePlayer(state, p, damage, ignoresArmor, fromX, fromY, psychic);
     },
     absorbByFieldCell: (cx, cy) => absorbFieldAt(state, cx, cy),
     // Аура Храмовника замедляет врагов в радиусе и тянет их замах (abilities.ts).
@@ -269,15 +308,78 @@ export function createSimState(seed: number, raid: RaidMapData = createRaidMap()
       raiseAlarm(state, source);
     },
     slaveShieldPct: () => slaveShieldPct(state),
-    onEnemyDamaged: (target) => {
-      puppetOnDamaged(state, target);
+    onEnemyDamaged: (target, attacker) => {
+      puppetOnDamaged(state, target, attacker);
     },
-    onEnemyKilled: (target, cause) => {
-      puppetOnKilled(state, target, cause);
-      gainAdrenalineOnKill(state, target);
+    onEnemyKilled: (target, cause, killer) => {
+      puppetOnKilled(state, target, cause, killer);
+      gainAdrenalineOnKill(killer, target);
     },
   };
   return state;
+}
+
+/**
+ * Точки входа отряда из данных (RaidMapData.playerSpawns, SUMWOLF-149): по
+ * записи на место. Поле обязательное, но данные могут прийти и без типов
+ * (JSON, чужая сборка): честная ошибка данных вместо TypeError на undefined —
+ * как у evacPos (placeEvacPoint).
+ */
+function squadSpawnsOf(raid: RaidMapData): readonly RaidPlayerSpawn[] {
+  const spawns = raid.playerSpawns;
+  if (!Array.isArray(spawns) || spawns.length === 0) {
+    throw new Error(
+      'В данных Рейда нет Точек входа отряда: поле playerSpawns — записи по местам, хотя бы для места 0 (ADR-0007 п. 3)',
+    );
+  }
+  return spawns;
+}
+
+/**
+ * Собрать Отряд при создании Рейда: места 0..N−1 без пропусков, каждый — на
+ * своей Точке входа. Второй и дальше идут классами из `squad` (по местам).
+ * Ошибки данных роняют старт: мест больше SQUAD_MAX, у места нет Точки входа,
+ * она занята стеной или дверью, класс неизвестен (createPlayer).
+ */
+function activateSquad(
+  raid: RaidMapData,
+  classId: string,
+  squad: readonly string[],
+  map: MapSnapshot,
+  doors: RaidDoors,
+): PlayerState[] {
+  const count = 1 + squad.length;
+  if (count > SQUAD_MAX) {
+    throw new Error(`В Отряде ${count} оперативников — мест не больше SQUAD_MAX = ${SQUAD_MAX} (types.ts, ADR-0007 п. 2)`);
+  }
+  const spawns = squadSpawnsOf(raid);
+  const players: PlayerState[] = [];
+  for (let seat = 0; seat < count; seat++) {
+    const spawn = spawns[seat];
+    if (spawn === undefined) {
+      throw new Error(
+        `В данных Рейда нет Точки входа для места ${seat}: playerSpawns содержит ${spawns.length} записей (ADR-0007 п. 3)`,
+      );
+    }
+    const player = createPlayer(seat as PlayerId, spawn, seat === 0 ? classId : (squad[seat - 1] ?? ''));
+    // Союзники — не тела: место проверяется против стен и дверей, не против Отряда.
+    if (!isFree(map, player.x, player.y, player.radius, [], null, doors)) {
+      const whose = seat === 0 ? '' : ` (место ${seat})`;
+      throw new Error(`Точка входа оперативника занята стеной или дверью${whose}: (${player.x}, ${player.y})`);
+    }
+    players.push(player);
+  }
+  // [К] ОТ-2: дубликаты классов разрешены; запрет — данными (SQUAD), не кодом.
+  if (!SQUAD.allowDuplicateClasses) {
+    const seen = new Set<string>();
+    for (const p of players) {
+      if (seen.has(p.classId)) {
+        throw new Error(`Класс «${p.classId}» в Отряде повторяется: SQUAD.allowDuplicateClasses = false (data/stats.ts)`);
+      }
+      seen.add(p.classId);
+    }
+  }
+  return players;
 }
 
 /**
@@ -305,7 +407,8 @@ export function syncOccupancy(s: SimState): void {
  * состояние.
  *
  * Ошибка данных роняет старт, как у прочих спавнов: evacPos отсутствует (данные
- * пришли без поля), вне карты, в стене, в ячейке двери или на другом теле.
+ * пришли без поля), вне карты, в стене, в ячейке двери или на другом теле —
+ * в том числе на оперативнике Отряда.
  */
 function placeEvacPoint(
   raid: RaidMapData,
@@ -338,7 +441,7 @@ export function remainMsAt(tick: number): number {
 /**
  * Свежий иммутабельный снапшот для render/audio/ui (контракт — types.ts).
  *
- * Всё, что меняется, копируется: сущности, игрок, двери, события. Единственное
+ * Всё, что меняется, копируется: сущности, Отряд, двери, события. Единственное
  * общее место — карта: она неизменяема за Рейд, и адаптер движка опознаёт её
  * по ссылочному равенству, чтобы не пересобирать мир на каждом кадре.
  *
@@ -346,6 +449,12 @@ export function remainMsAt(tick: number): number {
  * порядок стабилен от кадра к кадру. Убитые остаются в списке трупом
  * (dead = true, анимация смерти от тика гибели — entities.ts,
  * toEntitySnapshot): для sim их уже нет, для кадра — есть.
+ *
+ * ОТРЯД (ADR-0007 п. 2, 4): Snapshot.players — все оперативники по номерам,
+ * погибший список не покидает; Snapshot.player — тот же объект, что players[0]
+ * (сокращение сингла на время перевода потребителей, SUMWOLF-163);
+ * Snapshot.leadPlayerId — Ведущий, первый ЖИВОЙ по номеру. Ведущий —
+ * производное состояния Отряда (leadPlayerOf), второго хранимого поля нет.
  *
  * Этап Рейда и ключ спрайта Точки эвакуации — ОДНА производная от гибели
  * Кукловода (bossDead; ADR-0004 п. 14): в одном снапшоте stage = 'evacuate'
@@ -355,7 +464,11 @@ export function snapshotOf(s: SimState): Snapshot {
   const tick = s.tick;
   const bossDead = s.bossDead;
   const evacPoint = s.evacPoint;
-  const player = playerSnapshotOf(s, tick);
+  const players: PlayerSnapshot[] = [];
+  for (const p of s.players) players.push(playerSnapshotOf(p, tick));
+  const player = players[0];
+  // Отряд не бывает пуст: createSimState всегда ставит оперативника места 0.
+  if (player === undefined) throw new Error('Отряд пуст: в Рейде нет ни одного оперативника');
   const entities: EntitySnapshot[] = [];
   for (const e of s.entities) {
     if (e.removed) continue;
@@ -369,11 +482,9 @@ export function snapshotOf(s: SimState): Snapshot {
     doors: s.doors.toSnapshots(tick),
     entities,
     projectiles: toProjectileSnapshots(s.projectiles),
-    // Отряд (ADR-0007): пока в sim один оперативник, отряд — он сам, и он же
-    // ведущий. Заглушка снимается задачей отряда (SUMWOLF-148).
     player,
-    players: [player],
-    leadPlayerId: PLAYER_ID,
+    players,
+    leadPlayerId: leadPlayerOf(s),
     events: s.events.inWindow(tick),
     secretsFound: 0, // секреты — SUMWOLF-9
     secretsTotal: 0,
@@ -386,28 +497,50 @@ export function snapshotOf(s: SimState): Snapshot {
 }
 
 /**
+ * ВЕДУЩИЙ [game] (ADR-0007 п. 4; SQUAD.leadRule 'firstAlive'): первый ЖИВОЙ по
+ * номеру — тот, чьими глазами рисуется кадр общего экрана. Ведущий погиб —
+ * кадр переходит следующему живому тем же тиком (никакого переключения нет:
+ * каждый тик поле выводится заново).
+ *
+ * Погибли все — остаётся последний Ведущий: погибший последним (в тот же тик
+ * или раньше наступает исход 'death'). Погибшие одним тиком — младший номер:
+ * общее правило Отряда «при равенстве — меньший номер».
+ */
+function leadPlayerOf(s: SimState): PlayerId {
+  let latest = s.players[0];
+  if (latest === undefined) throw new Error('Отряд пуст: в Рейде нет ни одного оперативника');
+  for (const p of s.players) {
+    if (!p.dead) return p.id;
+    if (p.deathTick > latest.deathTick) latest = p;
+  }
+  return latest.id;
+}
+
+/**
  * Оперативник в снапшоте. Активный ствол, патроны, весь Арсенал, ход
  * перезарядки ствола в руках и ход его смены (SUMWOLF-66) — из arsenal.ts
  * (weaponId первичен, слот — производное). Блок Оператора (Схема, Отказ, ход
  * пересборки) выдаётся ТОЛЬКО у Оператора и всегда вместе — контракт types.ts;
- * у остальных класса-поля в снимке нет. Ход перезарядки «Персея» — тот же ход,
+ * у остальных класса-полей в снимке нет. Ход перезарядки «Персея» — тот же ход,
  * что у стволов, и виден, только когда «Персей» в руках (ADR-0004 п. 20).
+ *
+ * Поля Отряда (контракт): id — место в Отряде; dead — с тика гибели до конца
+ * Рейда; anim / animPhase — кадр для смотрящих со стороны (anim.ts): 'walk',
+ * если сдвинулся на этом тике, 'attack' в тик выстрела, 'death' с тика гибели,
+ * иначе 'idle'. Погибшему — все поля, как живому: hp при этом 0.
  */
-function playerSnapshotOf(s: SimState, tick: number): PlayerSnapshot {
-  const p = s.player;
+function playerSnapshotOf(p: PlayerState, tick: number): PlayerSnapshot {
   const player: { -readonly [K in keyof PlayerSnapshot]: PlayerSnapshot[K] } = {
-    id: PLAYER_ID,
+    id: p.id,
     x: p.x,
     y: p.y,
     angle: p.angle,
     classId: p.classId,
     hp: p.hp,
     maxHp: p.maxHp,
-    // Отряд (ADR-0007): до многопользовательского отряда оперативник один —
-    // он же оперативник 0; заглушки полей отряда снимает SUMWOLF-148.
-    dead: p.hp <= 0,
-    anim: 'idle',
-    animPhase: 0,
+    dead: p.dead,
+    anim: p.anim,
+    animPhase: animPhaseCore(p, tick),
     resource: p.resource,
     resourceMax: p.resourceMax,
     ...arsenalSnapshot(p.arsenal, tick),
@@ -427,4 +560,3 @@ function playerSnapshotOf(s: SimState, tick: number): PlayerSnapshot {
   }
   return player;
 }
-

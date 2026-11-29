@@ -1,16 +1,27 @@
 /**
  * Оперативник МИСП: состояние, шаг, двери, подборы и Точка эвакуации
  * (SUMWOLF-10 — движение по карте Рейда; арсенал, огонь и подборы груза —
- * SUMWOLF-5; классы — скорость, ресурс и способности — SUMWOLF-6).
+ * SUMWOLF-5; классы — скорость, ресурс и способности — SUMWOLF-6; Отряд —
+ * ADR-0007, SUMWOLF-148).
+ *
+ * ОТРЯД (ADR-0007 п. 2–3). Оперативников в Рейде от одного до SQUAD_MAX — по
+ * одному на место (место 0 — клавиатура и мышь Игрока 1, места 1–4 — геймпады).
+ * Здесь — ОДИН оперативник: каждая функция получает его аргументом (`p`);
+ * обход Отряда по возрастанию номера — в sim.ts. Сингл — Отряд из одного, и
+ * все его правила одиночному Рейду дают прежнее (ОТ-0).
  *
  * Оперативник ходит по той же геометрии, что и враги (collision.ts): скользит
  * вдоль стен и не проходит сквозь живых врагов и закрытые двери. Силовому полю
  * Инженера он не мешает: оперативник проходит сквозь поле (fields.ts).
- * Здоровье, Броня, скорость и ресурс — класса (CLASSES, data/stats.ts); без
- * класса — база: 100 HP, без Брони, скорость PLAYER.moveSpeedPerSec, 0 / 0.
- * Поворот — общий (PLAYER.turnSpeedRadPerSec). На всплеске Адреналина Штурмовик
- * быстрее в COMBAT.adrenalineRateNum / Den раз (abilities.ts).
-
+ * Оперативники друг для друга НЕ тела (SQUAD.operativesBlockEachOther):
+ * проходят друг сквозь друга — общий экран не запирает Отряд в горловинах
+ * (В-16: в проём проходит один). Для врагов каждый живой оперативник — тело
+ * (SimState.solids), труп — нет. Здоровье, Броня, скорость и ресурс — класса
+ * (CLASSES, data/stats.ts); без класса — база: 100 HP, без Брони, скорость
+ * PLAYER.moveSpeedPerSec, 0 / 0. Поворот — общий (PLAYER.turnSpeedRadPerSec).
+ * На всплеске Адреналина Штурмовик быстрее в COMBAT.adrenalineRateNum / Den
+ * раз (abilities.ts).
+ *
  * КЛАСС входит в sim один раз — при создании Рейда (ADR-0006): classId
  * приходит в createPlayer, сеттера нет. Неизвестный id — ошибка данных Рейда,
  * старт падает исключением. '' — Рейд без класса (фикстуры смоуков).
@@ -21,11 +32,15 @@
  * только то, что даёт эффект: аптечка на полном HP и ящик без конечных
  * патронов остаются на полу. Ствол идёт в свой слот и в руки (Э-10b), а если
  * слот занят — меняется со стоявшим в нём местами (Э-10c, dropSwappedWeapon).
+ * В Отряде предмет достаётся первому прошедшему по номеру (ADR-0007 п. 3:
+ * спорящих решает меньший номер): обход оперативников — по возрастанию.
  *
  * ТОЧКА ЭВАКУАЦИИ — сущность Рейда, одна на Рейд (SimState.evacPoint; ставит
  * sim при сборке — state.ts). Её ключ спрайта называет Этап Рейда
  * (evacPointSpriteKey): закрытая не светится, открытая — светится знаком.
- * Подбора у неё нет: полезной нагрузки (itemId) сцена не несёт.
+ * Подбора у неё нет: полезной нагрузки (itemId) сцена не несёт. Исход
+ * 'evacuation' — любой живой оперативник в радиусе (SQUAD.evacuation
+ * 'anyLiving', ОТ-5).
  *
  * РЕСУРС КЛАССА (resource / resourceMax в снапшоте) — одно число на класс, и у
  * каждого класса оно своё: Щит Сил, Заряды Адреналина, Устройства, Перегрев,
@@ -34,18 +49,25 @@
  * abilities.ts решено, ЧТО хранит это число; пишут его abilities.ts, fields.ts
  * и perseus.ts, а Щит снимает combat.ts.
  *
+ * КАДР ОПЕРАТИВА (PlayerSnapshot.anim / animPhase, контракт types.ts) — для
+ * тех, кто смотрит на него со стороны (общий экран: спрайты союзников).
+ * Правило выставляет шаг (walk ⇔ сдвинулся, иначе idle), выстрел (attack, тот
+ * же тик, что playerShot — weapons.ts) и гибель (death, combat.ts).
+ *
  * ЧТО ЗДЕСЬ ЕЩЁ НЕ ПОСТРОЕНО (заглушки, не выдумывать): секреты (SUMWOLF-9).
  */
 import { applyAmmoCrate, createArsenal, pickWeapon, type ArsenalState, type WeaponState } from './arsenal';
 import { adrenalineBurstActive, classResource, createAbilities, type AbilityState } from './abilities';
+import { startAnim, type AnimCore } from './anim';
 import type { IntentDir } from './commands';
 import type { Body } from './collision';
-import { BODY_RADIUS, slide } from './collision';
-import { PLAYER_ID, healPlayer } from './combat';
+import { BODY_RADIUS, MOVED_NONE, slide } from './collision';
+import { healPlayer } from './combat';
 import { CLASSES, COMBAT, INJECTORS, PICKUPS, PLAYER, SCOUT, type ClassBalance, type ResourceKind } from './data/stats';
 import type { RaidPlayerSpawn } from './data/raid-map';
 import { ITEM_KEY_PREFIX, type EntityState } from './entities';
 import { TICK_SEC } from './tick';
+import { SQUAD_MAX, type PlayerId } from './types';
 import type { SimState } from './state';
 
 /**
@@ -89,14 +111,29 @@ export function classSpeedPerSec(classId: string): number {
  * Разведчика замечают с половины (И-10: SCOUT.detectionPct), остальных — 100.
  * Особенность Разведчика пассивна: действует на взгляды всех врагов, включая
  * кукол — «вход в зону волны» читается глазами куклы волны (boss.ts), поэтому
- * волны включаются для Разведчика позже.
+ * волны включаются для Разведчика позже. В Отряде дальность — свойство ЦЕЛИ
+ * (ADR-0007 п. 3): Разведчика замечают с половины, стоящего рядом Воина
+ * Ордена — с полной.
  */
 export function classDetectionPct(classId: string): number {
   return classId === 'scout' ? SCOUT.detectionPct : 100;
 }
 
-/** Оперативник МИСП — внутреннее состояние. Мутирует только sim. */
-export interface PlayerState extends Body {
+/** Число — номер оперативника в Отряде (PlayerId, types.ts): целое 0..SQUAD_MAX−1. Границу sim проверяет сам. */
+function isPlayerId(value: unknown): value is PlayerId {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < SQUAD_MAX;
+}
+
+/**
+ * Оперативник МИСП — внутреннее состояние. Мутирует только sim.
+ *
+ * Структурно содержит всё, что врагу нужно знать о цели (AiTarget, ai.ts):
+ * номер, позицию и дальность обнаружения — поэтому живые оперативники и есть
+ * список целей ИИ (SimState.targets), без копий.
+ */
+export interface PlayerState extends Body, AnimCore {
+  /** Номер в Отряде (ADR-0007): место 0..SQUAD_MAX−1, он же playerId событий. */
+  readonly id: PlayerId;
   angle: number;
   moveIntent: IntentDir;
   turnIntent: IntentDir;
@@ -109,6 +146,11 @@ export interface PlayerState extends Body {
   readonly armorPct: number;
   /** Скорость класса, клеток/с (CLASSES.speedPerSec); без класса — PLAYER.moveSpeedPerSec. */
   readonly speedPerSec: number;
+  /**
+   * Дальность обнаружения этого оперативника врагами, % от их дальности
+   * зрения (classDetectionPct): свойство ЦЕЛИ — Разведчика замечают с половины.
+   */
+  readonly detectionPct: number;
   /** Ресурс класса и его максимум: Щит Сил, Заряды Адреналина, Устройства, Перегрев, Аура, Инъекторы (шапка). */
   resource: number;
   readonly resourceMax: number;
@@ -126,16 +168,30 @@ export interface PlayerState extends Body {
    */
   readonly passTiers: number[];
   kills: number;
+  /**
+   * Погиб (ADR-0007; контракт PlayerSnapshot.dead): с тика, когда здоровье
+   * дошло до нуля, до конца Рейда; назад не возвращается — лечения мёртвого
+   * нет, hp при этом 0. Для sim погибшего уже нет: не принимает команды, не
+   * цель, не тело; его способности и оружие не шагают. Ставит combat.ts
+   * (killOperative) — единственная точка гибели.
+   */
+  dead: boolean;
+  /** Тик гибели; -1, пока жив. */
+  deathTick: number;
 }
 
 /**
- * Оперативник в Точке входа: позицию и направление взгляда задаёт playerSpawn
- * из данных Рейда, класс — третий аргумент конструктора Рейда (ADR-0006).
- * Активен «Судья» (стартовый пистолет), у Оператора — «Персей» (arsenal.ts).
- * Ресурс на старте — CLASSES.resourceStart: Щит Сил и Аура полны, три Устройства
- * и три Инъектора при себе, Заряды Адреналина и Перегрев — с нуля.
+ * Оперативник на Точке входа своего места: позицию и направление взгляда
+ * задаёт spawn из данных Рейда (RaidMapData.playerSpawns[id]), класс — состав
+ * Отряда при создании Рейда (state.ts). Активен «Судья» (стартовый пистолет),
+ * у Оператора — «Персей» (arsenal.ts). Ресурс на старте —
+ * CLASSES.resourceStart: Щит Сил и Аура полны, три Устройства и три Инъектора
+ * при себе, Заряды Адреналина и Перегрев — с нуля. rng не читается.
  */
-export function createPlayer(spawn: RaidPlayerSpawn, classId: string = ''): PlayerState {
+export function createPlayer(id: PlayerId, spawn: RaidPlayerSpawn, classId: string = ''): PlayerState {
+  if (!isPlayerId(id)) {
+    throw new Error(`Номер оперативника в Отряде ${String(id)}: ожидается целое 0..${SQUAD_MAX - 1} (SQUAD_MAX, types.ts)`);
+  }
   const balance = classId === '' ? undefined : CLASSES_BY_ID[classId];
   if (balance === undefined && classId !== '') {
     throw new Error(`Неизвестный класс оперативника «${classId}»: его нет в CLASSES (data/stats.ts)`);
@@ -143,6 +199,7 @@ export function createPlayer(spawn: RaidPlayerSpawn, classId: string = ''): Play
   const maxHp = balance?.maxHp ?? NO_CLASS_MAX_HP;
   const arsenal = createArsenal(classId);
   return {
+    id,
     x: spawn.x,
     y: spawn.y,
     radius: BODY_RADIUS,
@@ -155,6 +212,7 @@ export function createPlayer(spawn: RaidPlayerSpawn, classId: string = ''): Play
     maxHp,
     armorPct: classArmorPct(classId),
     speedPerSec: classSpeedPerSec(classId),
+    detectionPct: classDetectionPct(classId),
     resource: balance?.resourceStart ?? 0,
     resourceMax: balance?.resourceMax ?? 0,
     resourceKind: classResource(classId),
@@ -163,54 +221,65 @@ export function createPlayer(spawn: RaidPlayerSpawn, classId: string = ''): Play
     passIds: [],
     passTiers: [],
     kills: 0,
+    dead: false,
+    deathTick: -1,
+    // Кадр простоя с начала Рейда — как у сущностей (entities.ts).
+    anim: 'idle',
+    animTick: 0,
+    animTicks: 0,
   };
 }
 
 /**
- * Тик оперативника: поворот (клавиши и mouse-look одним шагом), движение,
- * подборы, Точка эвакуации. Скорость шага за тик меньше радиуса тела (И-3b) —
- * и на Адреналине, — поэтому slide() проверяет только цель шага.
+ * Тик оперативника: поворот (клавиши и mouse-look одним шагом) и движение.
+ * Скорость шага за тик меньше радиуса тела (И-3b) — и на Адреналине, —
+ * поэтому slide() проверяет только цель шага. Возвращает, сдвинулся ли.
  *
- * Силовое поле Инженера оперативнику прозрачно: его геометрия читает только
+ * Препятствия шага — живые враги (SimState.enemies) и закрытые двери; стены и
+ * Силовое поле Инженера оперативнику прозрачны: его геометрия читает только
  * двери (s.doors), поля врагам показывает иной список (SimState.blockers).
+ * Союзники — не тела (SQUAD.operativesBlockEachOther).
+ *
+ * Кадр (PlayerSnapshot.anim): сдвинулся — 'walk', иначе 'idle' — с этого тика;
+ * 'attack' выстрела тем же тиком ставит weapons.ts, 'death' — combat.ts.
  */
-export function stepPlayer(s: SimState): void {
-  const p = s.player;
+export function stepPlayer(s: SimState, p: PlayerState): void {
   p.angle += p.turnIntent * PLAYER.turnSpeedRadPerSec * TICK_SEC + p.angleDelta;
   p.angleDelta = 0;
+  let moved = false;
   if (p.moveIntent !== 0) {
     // Всплеск Адреналина: скорость ×4/3 (+1 Действие из 3, спека §3.3).
     const rate = adrenalineBurstActive(p, s.tick) ? COMBAT.adrenalineRateNum / COMBAT.adrenalineRateDen : 1;
     const dist = p.moveIntent * p.speedPerSec * rate * TICK_SEC;
-    slide(p, Math.cos(p.angle) * dist, Math.sin(p.angle) * dist, s.map, s.solids, s.doors);
+    moved = slide(p, Math.cos(p.angle) * dist, Math.sin(p.angle) * dist, s.map, s.enemies, s.doors) !== MOVED_NONE;
   }
-  unlockDroppedItems(s);
-  collectItems(s);
-  checkEvacuation(s);
+  startAnim(p, moved ? 'walk' : 'idle', s.tick);
 }
 
 /**
- * USE: ближайшая дверь в радиусе PLAYER.useRangeCells. Заперта и пропуска нет —
- * событие doorLocked (плашка «Заперто — нужен пропуск»); иначе — открытие.
+ * USE: ближайшая дверь в радиусе PLAYER.useRangeCells. Заперта и пропуска нет
+ * — событие doorLocked (плашка «Заперто — нужен пропуск»); иначе — открытие.
+ * Пропуск проверяется у того, кто нажал USE: в Отряде дверь открывает любой
+ * с ярусом в кармане.
  */
-export function useDoor(s: SimState): void {
-  const p = s.player;
+export function useDoor(s: SimState, p: PlayerState): void {
   const door = s.doors.nearestWithin(p.x, p.y, PLAYER.useRangeCells);
   if (door === null || door.state !== 'closed') return;
   if (door.lockTier > 0 && !p.passTiers.includes(door.lockTier)) {
-    s.events.emit(s.tick + 1, { kind: 'doorLocked', playerId: PLAYER_ID, x: door.x, y: door.y, tier: door.lockTier });
+    s.events.emit(s.tick + 1, { kind: 'doorLocked', playerId: p.id, x: door.x, y: door.y, tier: door.lockTier });
     return;
   }
   s.doors.open(door, s.tick);
 }
 
 /**
- * Предметы под ногами (PLAYER.pickupRadius, центр — центр): эффект по itemId, в
- * порядке id сущностей. Предмет с закрытым подбором (pickupLocked — ствол,
- * вытесненный обменом, пока оперативник не отошёл) пропускается.
+ * Предметы под ногами оперативника (PLAYER.pickupRadius, центр — центр):
+ * эффект по itemId, в порядке id сущностей. Предмет с закрытым подбором
+ * (pickupLocked — ствол, вытесненный обменом, пока от него не отошли)
+ * пропускается. Взятый первым оперативником второму уже не достанется
+ * (e.removed): у одного предмета спорящих решает меньший номер.
  */
-function collectItems(s: SimState): void {
-  const p = s.player;
+export function collectItems(s: SimState, p: PlayerState): void {
   const radius = PLAYER.pickupRadius;
   for (const e of s.entities) {
     if (e.removed || e.kind !== 'item' || e.itemId === null || e.pickupLocked) continue;
@@ -219,24 +288,23 @@ function collectItems(s: SimState): void {
     if (dx * dx + dy * dy > radius * radius) continue;
     switch (e.itemId) {
       case 'pass':
-        collectPass(s, e);
+        collectPass(s, p, e);
         break;
       case 'medkit':
-        collectMedkit(s, e);
+        collectMedkit(s, p, e);
         break;
       case 'ammoCrate':
-        collectAmmoCrate(s, e);
+        collectAmmoCrate(s, p, e);
         break;
       default:
-        collectWeapon(s, e);
+        collectWeapon(s, p, e);
         break;
     }
   }
 }
 
 /** Пропуск МИСП: ярус в карман, событие passPicked. */
-function collectPass(s: SimState, e: EntityState): void {
-  const p = s.player;
+function collectPass(s: SimState, p: PlayerState, e: EntityState): void {
   const tier = e.passTier;
   if (tier === null) return;
   e.removed = true;
@@ -245,7 +313,7 @@ function collectPass(s: SimState, e: EntityState): void {
   let at = 0;
   while (at < p.passTiers.length && (p.passTiers[at] ?? 0) < tier) at++;
   p.passTiers.splice(at, 0, tier);
-  s.events.emit(s.tick + 1, { kind: 'passPicked', playerId: PLAYER_ID, tier });
+  s.events.emit(s.tick + 1, { kind: 'passPicked', playerId: p.id, tier });
 }
 
 /**
@@ -253,21 +321,20 @@ function collectPass(s: SimState, e: EntityState): void {
  * подбирается — остаётся на потом. Медика она лечит сильнее — на
  * INJECTORS.medkitBonus («Полевой медик»; событие несёт фактически данных HP).
  */
-function collectMedkit(s: SimState, e: EntityState): void {
-  const p = s.player;
+function collectMedkit(s: SimState, p: PlayerState, e: EntityState): void {
   if (!PICKUPS.medkit.pickedAtFullHp && p.hp >= p.maxHp) return;
   const bonus = p.resourceKind === 'injectors' ? INJECTORS.medkitBonus : 0;
-  const heal = healPlayer(s, PICKUPS.medkit.heal + bonus);
+  const heal = healPlayer(s, p, PICKUPS.medkit.heal + bonus);
   if (heal <= 0) return;
   e.removed = true;
-  s.events.emit(s.tick + 1, { kind: 'medkitPicked', playerId: PLAYER_ID, heal });
+  s.events.emit(s.tick + 1, { kind: 'medkitPicked', playerId: p.id, heal });
 }
 
 /** Ящик патронов (PICKUPS.ammoCrate): пополняет имеющиеся конечные типы (arsenal.ts). */
-function collectAmmoCrate(s: SimState, e: EntityState): void {
-  if (!applyAmmoCrate(s.player.arsenal)) return;
+function collectAmmoCrate(s: SimState, p: PlayerState, e: EntityState): void {
+  if (!applyAmmoCrate(p.arsenal)) return;
   e.removed = true;
-  s.events.emit(s.tick + 1, { kind: 'ammoPicked', playerId: PLAYER_ID });
+  s.events.emit(s.tick + 1, { kind: 'ammoPicked', playerId: p.id });
 }
 
 /**
@@ -278,14 +345,14 @@ function collectAmmoCrate(s: SimState, e: EntityState): void {
  * Занятый слот — обмен (WEAPON_PICKUP.swapOnOccupiedSlot, Э-10c): предмет на
  * полу становится прежним стволом слота (dropSwappedWeapon), а не исчезает.
  */
-function collectWeapon(s: SimState, e: EntityState): void {
+function collectWeapon(s: SimState, p: PlayerState, e: EntityState): void {
   const weaponId = e.itemId;
   if (weaponId === null) return;
-  const pick = pickWeapon(s.player.arsenal, weaponId, e.itemAmmo, s.tick);
+  const pick = pickWeapon(p.arsenal, weaponId, e.itemAmmo, s.tick);
   if (pick === null) return;
   if (pick.kind === 'swapped') dropSwappedWeapon(e, pick.dropped);
   else e.removed = true;
-  s.events.emit(s.tick + 1, { kind: 'weaponPicked', playerId: PLAYER_ID, weaponId });
+  s.events.emit(s.tick + 1, { kind: 'weaponPicked', playerId: p.id, weaponId });
 }
 
 /**
@@ -312,19 +379,22 @@ function dropSwappedWeapon(e: EntityState, dropped: WeaponState): void {
 }
 
 /**
- * Открыть подбор вытесненных стволов, от которых оперативник отошёл дальше
+ * Открыть подбор вытесненных стволов, от которых Отряд отошёл дальше
  * PLAYER.pickupRadius (Э-10c). Границы не пересекаются: открытие — строго за
  * радиусом, подбор (collectItems) — внутри него, поэтому в одном тике ствол не
  * открывается и не берётся.
+ *
+ * В Отряде предмет открывается, когда из радиуса вышли ВСЕ живые: пока рядом
+ * стоит кто-то хоть один, обмена по кругу между оперативниками не будет
+ * (ствол — общий, SQUAD.pickups.weapon 'common').
  */
-function unlockDroppedItems(s: SimState): void {
-  const p = s.player;
+export function unlockDroppedItems(s: SimState): void {
   const radius = PLAYER.pickupRadius;
   for (const e of s.entities) {
     if (!e.pickupLocked || e.removed) continue;
-    const dx = e.x - p.x;
-    const dy = e.y - p.y;
-    if (dx * dx + dy * dy > radius * radius) e.pickupLocked = false;
+    if (s.targets.every((p) => (e.x - p.x) * (e.x - p.x) + (e.y - p.y) * (e.y - p.y) > radius * radius)) {
+      e.pickupLocked = false;
+    }
   }
 }
 
@@ -335,12 +405,15 @@ function unlockDroppedItems(s: SimState): void {
  * проходом, но поле отдельное — калибровка подбора не меняет условие победы.
  * Позиция Точки — позиция её сущности (SimState.evacPoint): второй копии
  * координат в состоянии нет.
+ *
+ * В Отряде (SQUAD.evacuation 'anyLiving', ОТ-5): Рейд заканчивается, когда в
+ * радиус дошёл ЛЮБОЙ живой — вышедший один заканчивает Рейд для всех.
  */
-function checkEvacuation(s: SimState): void {
+export function checkEvacuation(s: SimState, p: PlayerState): void {
   const point = s.evacPoint;
   if (!s.bossDead || s.outcome !== undefined) return;
-  const dx = point.x - s.player.x;
-  const dy = point.y - s.player.y;
+  const dx = point.x - p.x;
+  const dy = point.y - p.y;
   const radius = PLAYER.evacRadiusCells;
   if (dx * dx + dy * dy <= radius * radius) s.outcome = 'evacuation';
 }

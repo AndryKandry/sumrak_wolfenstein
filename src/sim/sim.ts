@@ -6,19 +6,35 @@
  *
  * Команды входят через интерфейс CommandSink (контракт net): Sim — терминальное
  * звено, apply() кладёт команду в очередь, применение — на границе тика в
- * порядке прибытия. Это гранулярность детерминизма: в коопе время прихода
- * команды по сети не влияет на результат — важен только тик.
+ * порядке (номер места, прибытие). Это гранулярность детерминизма: в коопе
+ * время прихода команды по сети на результат не влияет — важен только тик.
+ *
+ * ОТРЯД (ADR-0007; SUMWOLF-148). В Рейде от одного до SQUAD_MAX оперативников
+ * — Отряд; сингл — Отряд из одного, и порядок тика для него прежний.
+ *  - СОСТАВ входит один раз, при создании Рейда: `new Sim(сид, рейд, класс
+ *    места 0, [классы мест 1..N−1])`. Вызовы с двумя-тремя аргументами — сингл
+ *    и фикстуры смоуков — не меняются.
+ *  - КОМАНДЫ С АДРЕСАТОМ (PlayerCommand, commands.ts): `playerId` — номер
+ *    места; нет поля — место 0. Команда не по адресу отбрасывается без
+ *    исключения: номер вне Отряда (вне 0..SQUAD_MAX−1) или погибшему — как
+ *    slot вне 1..6.
+ *  - ПОРЯДОК ТИКА. Каждый этап обходит Отряд по возрастанию номера. Команды
+ *    применяются по (номер места, прибытие): кто бы что ни нажал раньше в
+ *    пределах тика, у двери, у аптечки и в очереди патронов спорящих решает
+ *    меньший номер (ADR-0007 п. 3). Шаги всех — раньше выстрелов всех.
+ *  - RNG один на Рейд; порядок его чтения следует из того же обхода.
  *
  * Порядок тика фиксирован, от него зависит детерминизм (stepSim):
- *  1. команды → намерения и разовые действия оперативника, в том числе
- *     способность класса (special, abilities.ts);
+ *  1. команды → намерения и разовые действия оперативников, в том числе
+ *     способность класса (special, abilities.ts), — по (номер, прибытие);
  *  2. способности: распад Силовых полей, регенерация Щита Сил, расход и
  *     восстановление Ауры, ввод инъектора (abilities.ts) — до шага и до
  *     ударов этого тика: включённая Аура уже действует на врагов;
- *  3. оперативник: поворот, шаг, подборы, Точка эвакуации;
- *  4. оружие: выстрел и начало перезарядки, завершение перезарядки, снаряды
- *     (weapons.ts) — луч уходит из позиции и под углом этого тика, раньше
- *     шага врагов;
+ *  3. оперативники (по номеру): поворот, шаг, кадр — затем подборы под ногами
+ *     и Точка эвакуации каждого;
+ *  4. оружие (по номеру): выстрел и начало перезарядки, завершение
+ *     перезарядки (weapons.ts) — луч уходит из позиции и под углом этого тика,
+ *     раньше шага врагов; затем снаряды «Шара» (perseus.ts) — один раз на тик;
  *  5. двери, логово (куклы и Кукловод — boss.ts);
  *  6. сущности по возрастанию id: решение ИИ (ai.ts), шаг, атака, анимация;
  *  7. счёт тика, окно событий, исход Рейда.
@@ -30,23 +46,25 @@
  *
  * Исход Рейда (A-4) замораживает мир: с тика, когда он наступил, команды не
  * принимаются и время не идёт — финальный снимок побайтно стабилен, Таймер
- * необратимости на экране итогов не уходит.
+ * необратимости на экране итогов не уходит. Исход один на Отряд: 'death' —
+ * когда погибли все, 'evacuation' — когда любой живой дошёл до Точки.
  *
  * Наружу — только getSnapshot(): свежие объекты без ссылок на состояние sim.
  */
-import type { Command } from './commands';
+import type { PlayerCommand } from './commands';
 import type { CommandSink } from '../net/sink';
-import type { Snapshot } from './types';
-import { TICK_HZ } from './tick';
 import { createRaidMap, type RaidMapData } from './data/raid-map';
 import { TIMER } from './data/stats';
 import { isSolidBody } from './entities';
 import { stepEnemy } from './ai';
 import { stepPuppets } from './boss';
 import { applySpecial, stepAbilities } from './abilities';
-import { stepPlayer, useDoor } from './player';
+import { checkEvacuation, collectItems, stepPlayer, unlockDroppedItems, useDoor, type PlayerState } from './player';
 import { applyFire, applyScheme, applySelect, applySwitch, applyTrigger, stepWeapons } from './weapons';
+import { stepProjectiles } from './perseus';
 import { createSimState, snapshotOf, syncOccupancy, type SimState } from './state';
+import { TICK_HZ } from './tick';
+import type { Snapshot } from './types';
 
 /** Частота тиков симуляции — из листового модуля tick.ts (A-7); здесь только переэкспорт. */
 export { TICK_HZ } from './tick';
@@ -57,17 +75,35 @@ export const TICK_MS = 1000 / TICK_HZ;
  * Один тик Рейда: применить команды и продвинуть мир. Сердце симуляции —
  * функция, а не метод: смоуки зовут её на состоянии из createSimState().
  *
+ * Команды — с адресатом или без (PlayerCommand): команда без playerId и команда
+ * с playerId 0 — одно и то же, ведёт оперативника места 0.
+ *
  * Рейд с наступившим исходом не шагает — мир замер.
  */
-export function stepSim(s: SimState, commands: readonly Command[]): void {
+export function stepSim(s: SimState, commands: readonly PlayerCommand[]): void {
   if (s.outcome !== undefined) return;
 
-  for (const cmd of commands) applyCommand(s, cmd);
+  applyCommands(s, commands);
 
   stepAbilities(s);
   syncSolids(s);
-  stepPlayer(s);
-  stepWeapons(s);
+  // Этапы тика — по Отряду по возрастанию номера: шаги всех раньше выстрелов
+  // всех (ADR-0007 п. 3). Живые на момент syncSolids; погибает оперативник
+  // только в шаге врагов — позже этих этапов.
+  for (const p of s.players) {
+    if (!p.dead) stepPlayer(s, p);
+  }
+  unlockDroppedItems(s);
+  for (const p of s.players) {
+    if (!p.dead) collectItems(s, p);
+  }
+  for (const p of s.players) {
+    if (!p.dead) checkEvacuation(s, p);
+  }
+  for (const p of s.players) {
+    if (!p.dead) stepWeapons(s, p);
+  }
+  stepProjectiles(s);
   s.doors.step(s.tick);
   stepPuppets(s);
   for (const e of s.entities) {
@@ -84,47 +120,70 @@ export function stepSim(s: SimState, commands: readonly Command[]): void {
 }
 
 /**
- * Команда → намерение или разовое действие. «Не к месту» (Схема не у
- * Оператора, пустой слот, способность не готова) sim не применяет;
+ * Команды тика → оперативники, по (номер места, прибытие) (ADR-0007 п. 3):
+ * отряд обходится по местам, внутри места команды идут в порядке прихода.
+ * Кто именно нажал раньше в пределах тика, на результат не влияет — у двери,
+ * предмета и в очереди патронов спорящих решает меньший номер.
+ *
+ * Адресат — поле playerId (нет поля — место 0). Команда с адресатом вне
+ * Отряда — номер не число или вне 0..SQUAD_MAX−1, места нет в этом Рейде,
+ * оперативник погиб — отбрасывается без исключения, как slot вне 1..6
+ * (commands.ts): ввод — внешнее событие, один сбойный пакет не должен ронять
+ * симуляцию у всех клиентов lockstep. Строгое равенство с номером живого места
+ * — вся проверка: '1', 1.5, null и прочее ни одному месту не равны.
+ */
+function applyCommands(s: SimState, commands: readonly PlayerCommand[]): void {
+  for (let seat = 0; seat < s.players.length; seat++) {
+    const p = s.players[seat];
+    if (p === undefined || p.dead) continue;
+    for (const cmd of commands) {
+      if ((cmd.playerId ?? 0) === seat) applyCommand(s, p, cmd);
+    }
+  }
+}
+
+/**
+ * Команда → намерение или разовое действие оперативника `p`. «Не к месту»
+ * (Схема не у Оператора, пустой слот, способность не готова) sim не применяет;
  * недопустимые данные (slot вне 1..6 — номер слота Арсенала, delta не конечное
  * число) отбрасывает без исключения — ввод внешнее событие, а не данные Рейда
  * (commands.ts).
  *
  * Переключатель исчерпывающий: вид команды без ветки не компилируется (never).
  */
-function applyCommand(s: SimState, cmd: Command): void {
+function applyCommand(s: SimState, p: PlayerState, cmd: PlayerCommand): void {
   switch (cmd.kind) {
     case 'move':
-      s.player.moveIntent = cmd.dir;
+      p.moveIntent = cmd.dir;
       break;
     case 'turn':
-      s.player.turnIntent = cmd.dir;
+      p.turnIntent = cmd.dir;
       break;
     case 'use':
-      useDoor(s);
+      useDoor(s, p);
       break;
     case 'switch':
-      applySwitch(s);
+      applySwitch(s, p);
       break;
     case 'select':
-      applySelect(s, cmd.slot);
+      applySelect(s, p, cmd.slot);
       break;
     case 'trigger':
-      applyTrigger(s, cmd.held === true);
+      applyTrigger(s, p, cmd.held === true);
       break;
     case 'fire':
-      applyFire(s);
+      applyFire(s, p);
       break;
     case 'scheme':
-      applyScheme(s);
+      applyScheme(s, p);
       break;
     case 'angleDelta':
       // Mouse-look складывается с поворотом клавишами на том же тике (player.ts).
-      if (Number.isFinite(cmd.delta)) s.player.angleDelta += cmd.delta;
+      if (Number.isFinite(cmd.delta)) p.angleDelta += cmd.delta;
       break;
     case 'special':
       // Способность класса — по classId (abilities.ts).
-      applySpecial(s);
+      applySpecial(s, p);
       break;
     default: {
       // Исчерпывающе: вид команды без ветки не компилируется (never) — так
@@ -139,18 +198,28 @@ function applyCommand(s: SimState, cmd: Command): void {
 }
 
 /**
- * Твёрдые тела тика: оперативник и живые враги. Предметы и убитые не мешают.
- * Тем же проходом по entities — список живых врагов для ИИ (SimState.enemies):
- * оба массива переиспользуются, нового на каждый вопрос ИИ не появляется.
- * Вместе с ними — карта занятия клеток (state.ts, syncOccupancy): по ней враги
- * обходят союзников полем пути (SUMWOLF-47).
+ * Тела и цели тика: живые оперативники (по местам) и живые враги. Предметы,
+ * убитые и погибшие оперативники не мешают. Тем же проходом по entities —
+ * список живых врагов для ИИ (SimState.enemies); все три массива
+ * переиспользуются, нового на каждый вопрос ИИ не появляется. Вместе с ними —
+ * карта занятия клеток (state.ts, syncOccupancy): по ней враги обходят
+ * союзников полем пути (SUMWOLF-47).
+ *
+ * Для врага каждый живой оперативник — тело (solids), каким был один;
+ * оперативники друг для друга не тела — их шаг читает только enemies.
  */
 function syncSolids(s: SimState): void {
   const solids = s.solids;
   const enemies = s.enemies;
+  const targets = s.targets;
   solids.length = 0;
   enemies.length = 0;
-  solids.push(s.player);
+  targets.length = 0;
+  for (const p of s.players) {
+    if (p.dead) continue;
+    solids.push(p);
+    targets.push(p);
+  }
   for (const e of s.entities) {
     if (!isSolidBody(e)) continue;
     solids.push(e);
@@ -165,21 +234,23 @@ export class Sim implements CommandSink {
 
   private readonly s: SimState;
   private accMs = 0;
-  private readonly pending: Command[] = [];
+  private readonly pending: PlayerCommand[] = [];
 
   /**
    * Рейд из данных карты (createRaidMap — авторская карта среза). Вторым
    * аргументом передаётся иной Рейд той же формы — фикстура смоуков
-   * (world.ts, STUB_RAID). Третий — класс оперативника (ADR-0006): входит
-   * один раз, при создании Рейда; '' — Рейд без класса.
+   * (world.ts, STUB_RAID). Третий — класс оперативника места 0 (ADR-0006):
+   * входит один раз, при создании Рейда; '' — Рейд без класса. Четвёртый —
+   * состав Отряда: классы оперативников мест 1..N−1 по возрастанию места
+   * (ADR-0007 п. 3); пуст (по умолчанию) — Отряд из одного, сингл.
    */
-  constructor(seed: number, raid: RaidMapData = createRaidMap(), classId: string = '') {
+  constructor(seed: number, raid: RaidMapData = createRaidMap(), classId: string = '', squad: readonly string[] = []) {
     this.seed = seed;
-    this.s = createSimState(seed, raid, classId);
+    this.s = createSimState(seed, raid, classId, squad);
   }
 
-  /** CommandSink: точка входа команд. Немедленный приём, применение — на тике. */
-  apply(cmd: Command): void {
+  /** CommandSink: точка входа команд — с адресатом (playerId) или без него (место 0). Немедленный приём, применение — на тике. */
+  apply(cmd: PlayerCommand): void {
     // Рейд закончен: ввод больше ничего не меняет (и не копится в очереди).
     if (this.s.outcome !== undefined) return;
     this.pending.push(cmd);

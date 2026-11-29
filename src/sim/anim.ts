@@ -19,15 +19,24 @@ export const IDLE_PERIOD_TICKS = 90;
 export const WALK_PERIOD_TICKS = 20;
 
 /**
- * Часть состояния сущности, по которой считается анимация. EntityState
- * (entities.ts) расширяет её.
+ * Ядро состояния анимации — то, что пишет вход в анимацию и что читает фаза.
+ * Расширяют его EntityState (entities.ts; AnimState) и оперативник
+ * (PlayerState, player.ts): кадр оперативника считается той же конвенцией,
+ * что у сущностей (контракт PlayerSnapshot.anim/animPhase, ADR-0007).
  */
-export interface AnimState {
+export interface AnimCore {
   anim: EntityAnim;
   /** Тик входа в текущую анимацию. */
   animTick: number;
   /** Длительность разовой анимации (attack/pain/death), тиков. */
   animTicks: number;
+}
+
+/**
+ * Часть состояния сущности, по которой считается анимация. EntityState
+ * (entities.ts) расширяет её.
+ */
+export interface AnimState extends AnimCore {
   /** Сдвиг циклической анимации 0..1 из сида Рейда: сущности не двигаются в ногу. */
   readonly phaseOffset: number;
   /** Состояние куклы (GLOSSARY «Кукла»); null — не кукла. */
@@ -41,9 +50,10 @@ export interface AnimState {
  *
  * `durationTicks` — длительность разовой анимации; задаёт система, которая её
  * запускает: у врага — замах атаки, COMBAT.painTicks и COMBAT.deathTicks
- * (data/stats.ts).
+ * (data/stats.ts); у оперативника — тот же COMBAT.deathTicks и один тик
+ * кадра атаки (weapons.ts).
  */
-export function startAnim(e: AnimState, anim: EntityAnim, tick: number, durationTicks = 0): void {
+export function startAnim(e: AnimCore, anim: EntityAnim, tick: number, durationTicks = 0): void {
   const looping = anim === 'idle' || anim === 'walk';
   if (looping && e.anim === anim) return;
   e.anim = anim;
@@ -57,14 +67,14 @@ export function startAnim(e: AnimState, anim: EntityAnim, tick: number, duration
  * простоя перезапускается с тика подъёма, поэтому поля ставятся напрямую:
  * startAnim циклическую анимацию не перезапускает.
  */
-export function startRise(e: AnimState, tick: number, riseTicks: number): void {
+export function startRise(e: AnimCore, tick: number, riseTicks: number): void {
   e.anim = 'idle';
   e.animTick = tick;
   e.animTicks = riseTicks;
 }
 
 /** Возврат в ожидание (puppetState 'dormant'): цикл простоя начинается заново. */
-export function startDormant(e: AnimState, tick: number): void {
+export function startDormant(e: AnimCore, tick: number): void {
   e.anim = 'idle';
   e.animTick = tick;
   e.animTicks = 0;
@@ -73,6 +83,17 @@ export function startDormant(e: AnimState, tick: number): void {
 /** Фаза циклической анимации 0..1: прошло `ticks` с её начала. */
 function loopPhase(ticks: number, period: number, offset: number): number {
   return (ticks / period + offset) % 1;
+}
+
+/**
+ * Фаза без исключения куклы: циклические идут по кругу со сдвигом `offset`,
+ * разовая доходит до 1 и замирает, пока тело не выйдет из состояния.
+ */
+function corePhase(e: AnimCore, tick: number, offset: number): number {
+  const t = tick - e.animTick;
+  if (e.anim === 'idle') return loopPhase(t, IDLE_PERIOD_TICKS, offset);
+  if (e.anim === 'walk') return loopPhase(t, WALK_PERIOD_TICKS, offset);
+  return e.animTicks > 0 ? Math.min(1, t / e.animTicks) : 1;
 }
 
 /**
@@ -90,11 +111,19 @@ function loopPhase(ticks: number, period: number, offset: number): number {
  * циклическая, как у всех.
  */
 export function animPhaseAt(e: AnimState, tick: number): number {
-  const t = tick - e.animTick;
-  if (e.anim === 'idle') {
-    if (e.puppetState === 'rising' && e.animTicks > 0) return Math.min(1, t / e.animTicks);
-    return loopPhase(t, IDLE_PERIOD_TICKS, e.phaseOffset);
+  if (e.anim === 'idle' && e.puppetState === 'rising' && e.animTicks > 0) {
+    return Math.min(1, (tick - e.animTick) / e.animTicks);
   }
-  if (e.anim === 'walk') return loopPhase(t, WALK_PERIOD_TICKS, e.phaseOffset);
-  return e.animTicks > 0 ? Math.min(1, t / e.animTicks) : 1;
+  return corePhase(e, tick, e.phaseOffset);
+}
+
+/**
+ * Прогресс кадра оперативника 0..1 (PlayerSnapshot.animPhase): та же конвенция,
+ * что у сущностей, без состояния куклы. Сдвиг фазы 0: оперативники не читают
+ * rng при сборке Рейда — случайная последовательность остаётся
+ * последовательностью данных (ОТ-0). Кто чем занят (шаг, выстрел, гибель)
+ * выставляет player.ts и weapons.ts.
+ */
+export function animPhaseCore(e: AnimCore, tick: number): number {
+  return corePhase(e, tick, 0);
 }

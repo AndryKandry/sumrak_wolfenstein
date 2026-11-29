@@ -13,6 +13,16 @@
  *    контакте (укрытие защищает), пока [К] PUPPETEER.psychicNeedsLineOfSight;
  *    без контакта надвигается.
  *
+ * ОТРЯД (ADR-0007 п. 3): целей несколько. Враг замечает ЛЮБОГО живого
+ * оперативника в поле зрения; его цель (AiState.targetId) — ближайшая
+ * видимая, при равенстве — меньший номер. Дальностью обнаружения владеет
+ * ЦЕЛЬ, а не враг: Разведчика замечают с половины (И-10). Известная позиция,
+ * крик и шум — про цель, которую видели; удар врага приходится на его цель.
+ * Кукловод: поводок и психический удар — по любой цели при зрительном
+ * контакте, глазами кукол (boss.ts) он видит любого. Потолок стрелков
+ * (maxShooters) остаётся общим на вид — масштаб под отряд это вопрос
+ * баланса (SQUAD.fireCeilingPerTarget — SUMWOLF-164), не контракта.
+ *
  * СОСТОЯНИЯ (AiMode): patrol — патруль/ожидание, не насторожен; chase —
  * насторожен и знает, где оперативник; search — потерял из виду и ищет
  * COMBAT.enemySearchTicks у последней известной позиции, затем патруль.
@@ -34,7 +44,7 @@
  * МИР ГЛАЗАМИ ВРАГА (ctx.blockers — SimState.blockers, fields.ts): закрытые
  * двери и Силовые поля Инженера. Для движения, взгляда и лучей врага поле —
  * стена: он его не обходит телом, не видит сквозь него и бьёт в него. Сам
- * взгляд подаёт state.ts (lineOfSightToPlayer). Удар в поле не пропадает
+ * взгляд подаёт state.ts (lineOfSightToTarget). Удар в поле не пропадает
  * бесследно: поле его поглощает (absorbByFieldCell, combat.ts damagePlayer).
  *
  * АУРА ХРАМОВНИКА (ctx.enemySpeedPct / enemyWindupPct, abilities.ts): в её
@@ -93,7 +103,8 @@
  *    суммарно PUPPETEER.wakeByNudgeTicks тиков, поднимает её
  *    (AiContext.nudgePuppet, boss.ts) — той идти к цели первой и освободить
  *    проход.
- * Оперативник телом не уступает никому: в него упёршийся ждёт.
+ * Оперативник телом не уступает никому: в него упёршийся ждёт. В Отряде
+ * каждый живой оперативник — такое же тело (ctx.solids), труп — нет.
  *
  * ПУТИ НЕТ (STEP_NONE): враг идёт напрямую, пока не упрётся в стену — и стоит:
  * скольжение вбок превращало это в дрожь на углу (цель поводка в стене).
@@ -102,7 +113,7 @@
  * смена состояния → фазы атаки → новый замах (начав, враг стоит) → шаг →
  * анимация. Число обращений к rng зависит только от состояния врага.
  */
-import type { MapSnapshot } from './types';
+import type { MapSnapshot, PlayerId } from './types';
 import type { Body } from './collision';
 import { BODY_RADIUS, isFree, isWalkableLine, slide } from './collision';
 import type { Rng } from './rng';
@@ -183,6 +194,15 @@ export interface AiState {
   knowsPlayer: boolean;
   knownX: number;
   knownY: number;
+  /**
+   * Цель врага — номер оперативника в Отряде (ADR-0007): ближайшая видимая,
+   * при равенстве — меньший номер; от ранения и от глаз кукол (boss.ts) — тот,
+   * кто ударил или кого видели. null — цели нет: патруль, либо цель была, но
+   * поиск её позиции истёк. Погибшая цель номера не снимает: враг идёт к её
+   * последней позиции, пока не увидит другую. Читает очередь стрелков
+   * (fireTurn): дистанция мерится до цели врага.
+   */
+  targetId: PlayerId | null;
   /** Тик настороженности: с него отсчитывается реакция (до первого замаха). */
   alertTick: number;
   /** Поиск: до этого тика, затем патруль. */
@@ -242,6 +262,7 @@ export function createAiState(): AiState {
     knowsPlayer: false,
     knownX: 0,
     knownY: 0,
+    targetId: null,
     alertTick: 0,
     searchUntilTick: 0,
     wakeTick: -1,
@@ -260,6 +281,20 @@ export function createAiState(): AiState {
     pushTicks: 0,
     detour: false,
   };
+}
+
+/**
+ * Живая цель врага — оперативник Отряда, каким его видит ИИ (ADR-0007 п. 3).
+ * Структурно это сам PlayerState (player.ts): список целей — живые
+ * оперативники, без копий; ai.ts об оперативнике не знает ничего сверх этого.
+ */
+export interface AiTarget {
+  /** Номер в Отряде — тот же, что SimEvent.playerId и AiState.targetId. */
+  readonly id: PlayerId;
+  readonly x: number;
+  readonly y: number;
+  /** Дальность обнаружения этой цели, % от дальности зрения врага (И-10: Разведчик — 50). */
+  readonly detectionPct: number;
 }
 
 /**
@@ -292,19 +327,28 @@ export interface AiContext {
    * бы соседа.
    */
   readonly enemies: readonly EntityState[];
-  readonly playerX: number;
-  readonly playerY: number;
+  /**
+   * ЖИВЫЕ оперативники — цели врагов, по возрастанию номера (ADR-0007 п. 3).
+   * Погибший выпадает следующей сборкой (sim.ts, syncSolids): труп не цель;
+   * враги, шагающие позже в тике гибели, его ещё видят, но удар по трупу
+   * ничего не делает (combat.ts).
+   *
+   * Массив общий и переиспользуется (SimState.targets): читать только синхронно,
+   * ссылки не хранить, список не менять.
+   */
+  readonly targets: readonly AiTarget[];
   /** ЕДИНСТВЕННЫЙ источник случайности Рейда (ADR-0002). */
   readonly rng: Rng;
-  /** Дальность обнаружения оперативника, % от дальности зрения врага (И-10: Разведчик — 50). */
-  readonly playerDetectionPct: number;
   /**
    * Пост Кукловода — точка его спавна: от неё считается поводок
    * (PUPPETEER.leashRadiusCells). null — Кукловода в Рейде нет.
    */
   readonly puppeteerPost: { readonly x: number; readonly y: number } | null;
-  /** Луч от (x, y) до оперативника свободен: ни стены, ни закрытой двери. */
-  lineOfSightToPlayer(x: number, y: number): boolean;
+  /**
+   * Луч от (x, y) до цели `target` свободен: ни стены, ни закрытой двери;
+   * Силовое поле МЕЖДУ врагом и этой целью закрывает взгляд (fields.ts).
+   */
+  lineOfSightToTarget(target: AiTarget, x: number, y: number): boolean;
   /** Направление шага из клетки (cx, cy) к клетке цели (tx, ty): 0..3 из path.ts; STEP_NONE — пути нет. */
   nextStep(cx: number, cy: number, tx: number, ty: number): number;
   /**
@@ -321,16 +365,18 @@ export interface AiContext {
   /**
    * Союзник подпирал лежащую куклу суммарно PUPPETEER.wakeByNudgeTicks тиков — поднять её
    * (boss.ts): вне очереди волн и потолка активных кукол. Кукла пойдёт к
-   * (knownX, knownY) — цели подпиравшего. Зовёт ai.ts (onBodyBlock).
+   * (knownX, knownY) — цели подпиравшего — и примет её номер (targetId).
+   * Зовёт ai.ts (onBodyBlock).
    */
-  nudgePuppet(puppet: EntityState, knownX: number, knownY: number): void;
+  nudgePuppet(puppet: EntityState, knownX: number, knownY: number, targetId: PlayerId | null): void;
   /**
-   * Атака врага достала оперативника — урон (combat.ts). (fromX, fromY) —
+   * Атака врага достала оперативника `target` — урон (combat.ts): удар
+   * приходится на цель врага, в союзника не переходит. (fromX, fromY) —
    * центр атакующего на тике удара: событие playerHit несёт точку мира,
    * откуда пришла атака (ADR-0004 п. 19). `psychic` — психический удар
    * Кукловода: его Аура Храмовника принимает иначе, чем удар клинка или пули.
    */
-  hitPlayer(damage: number, ignoresArmor: boolean, fromX: number, fromY: number, psychic: boolean): void;
+  hitPlayer(target: AiTarget, damage: number, ignoresArmor: boolean, fromX: number, fromY: number, psychic: boolean): void;
   /**
    * Луч атаки упёрся в препятствие в клетке (cx, cy). Если там Силовое поле —
    * оно поглощает атаку (true); стена атаку не считает (false).
@@ -395,22 +441,25 @@ function wakeUp(e: EntityState, ai: AiState, ctx: AiContext, x: number, y: numbe
  * поэтому бесшумное оружие снимает одиночку, а не группу.
  *
  * Вызывают combat.ts (рядовые) и boss.ts (Кукловод — от своего ранения, от
- * ранения и от гибели куклы: alertLairOnPuppetHit).
+ * ранения и от гибели куклы: alertLairOnPuppetHit) — всегда с оперативником,
+ * чей это урон и чья позиция (targetId, x, y).
  */
-export function alertByPain(e: EntityState, ai: AiState, tick: number, x: number, y: number): void {
+export function alertByPain(e: EntityState, ai: AiState, tick: number, targetId: PlayerId, x: number, y: number): void {
   ai.wakeTick = -1;
   ai.knownX = x;
   ai.knownY = y;
   ai.knowsPlayer = true;
+  // Раненый знает, ОТКОЛЬ ударили: цель — тот, кто бил.
+  ai.targetId = targetId;
   if (ai.mode === 'patrol') ai.alertTick = tick;
   ai.mode = 'chase';
   e.alerted = true;
 }
 
 /**
- * Видит ли враг оперативника СВОИМИ глазами: дальность (с поправкой класса
- * оперативника), свободный луч и поле зрения. Чужие глаза (linkedSight) здесь
- * не учитываются — их прибавляет восприятие в stepEnemy и boss.ts.
+ * Видит ли враг цель СВОИМИ глазами: дальность (по классу ЦЕЛИ), свободный
+ * луч и поле зрения. Чужие глаза (linkedSight) здесь не учитываются — их
+ * прибавляет восприятие в stepEnemy и boss.ts.
  *
  * Поле зрения зависит от состояния (спека §6.5, п. 4): в патруле — fovDeg
  * (первое обнаружение), в погоне и поиске — alertFovDeg. Настороженный видит
@@ -423,12 +472,12 @@ export function alertByPain(e: EntityState, ai: AiState, tick: number, x: number
  * следует известной позиции» (moveByMode, stepSoldier): читай враг истинную
  * позицию оперативника для поворота — он «видел» бы и за спиной.
  */
-export function seesPlayerHimself(e: EntityState, ctx: AiContext, alerted = false): boolean {
+export function seesTargetHimself(e: EntityState, ctx: AiContext, target: AiTarget, alerted = false): boolean {
   if (e.enemy === null) return false;
-  const dx = ctx.playerX - e.x;
-  const dy = ctx.playerY - e.y;
-  // И-10: Разведчика замечают с половины дальности (SCOUT.detectionPct).
-  const range = (e.enemy.sightRangeCells * ctx.playerDetectionPct) / 100;
+  const dx = target.x - e.x;
+  const dy = target.y - e.y;
+  // И-10: Разведчика замечают с половины дальности (SCOUT.detectionPct) — свойство ЦЕЛИ.
+  const range = (e.enemy.sightRangeCells * target.detectionPct) / 100;
   if (dx * dx + dy * dy > range * range) return false;
   const fovDeg = alerted ? e.enemy.alertFovDeg : e.enemy.fovDeg;
   if (fovDeg < FULL_FOV_DEG) {
@@ -437,12 +486,59 @@ export function seesPlayerHimself(e: EntityState, ctx: AiContext, alerted = fals
     const turned = Math.atan2(Math.sin(diff), Math.cos(diff));
     if (turned > half || turned < -half) return false;
   }
-  return ctx.lineOfSightToPlayer(e.x, e.y);
+  return ctx.lineOfSightToTarget(target, e.x, e.y);
+}
+
+/**
+ * Цель врага из живых — по номеру в его состоянии ИИ (AiState.targetId).
+ * null — цели нет либо она уже погибла.
+ */
+function targetOf(ai: AiState, ctx: AiContext): AiTarget | null {
+  const id = ai.targetId;
+  if (id === null) return null;
+  for (const target of ctx.targets) {
+    if (target.id === id) return target;
+  }
+  return null;
+}
+
+/**
+ * Ближайшая видимая врагом цель (ADR-0007 п. 3) — живой оперативник в поле
+ * зрения с наименьшей дистанцией; при равенстве — меньший номер (обход идёт
+ * по номеру, равная дистанция прежнюю цель не вытесняет). null — враг не
+ * видит никого. В Отряде враг замечает любого живого; в сингле цель одна.
+ * Единственный источник «вижу своими глазами» для stepEnemy и boss.ts.
+ */
+export function nearestVisibleTarget(e: EntityState, ctx: AiContext, alerted = false): AiTarget | null {
+  let best: AiTarget | null = null;
+  let bestDist = Infinity;
+  for (const target of ctx.targets) {
+    const dx = target.x - e.x;
+    const dy = target.y - e.y;
+    const dist = dx * dx + dy * dy;
+    if (dist >= bestDist) continue;
+    if (!seesTargetHimself(e, ctx, target, alerted)) continue;
+    best = target;
+    bestDist = dist;
+  }
+  return best;
+}
+
+/**
+ * Первая по номеру живая цель, до которой врагу открыт взгляд, — когда
+ * собственной цели у врага нет (узнал позицию шумом или криком, но никого не
+ * видел): «по любой цели при зрительном контакте». null — контакта нет.
+ */
+function anyTargetInSight(e: EntityState, ctx: AiContext): AiTarget | null {
+  for (const target of ctx.targets) {
+    if (ctx.lineOfSightToTarget(target, e.x, e.y)) return target;
+  }
+  return null;
 }
 
 /** Восприятие тика: свои глаза или чужие (Кукловод видит глазами кукол). */
-function perceive(ai: AiState, seesHimself: boolean): void {
-  ai.seesPlayer = ai.linkedSight || seesHimself;
+function perceive(ai: AiState, seesHimself: AiTarget | null): void {
+  ai.seesPlayer = ai.linkedSight || seesHimself !== null;
 }
 
 /**
@@ -458,9 +554,9 @@ function rangedNeedsLineOfSight(e: EntityState): boolean {
   return e.kind !== 'puppeteer' || PUPPETEER.psychicNeedsLineOfSight;
 }
 
-/** Путь дальней атаки до оперативника свободен от МИРА: видимость есть либо удару не нужна. */
-function rangedSightClear(e: EntityState, ctx: AiContext): boolean {
-  return !rangedNeedsLineOfSight(e) || ctx.lineOfSightToPlayer(e.x, e.y);
+/** Путь дальней атаки до цели `target` свободен от МИРА: видимость есть либо удару не нужна. */
+function rangedSightClear(e: EntityState, ctx: AiContext, target: AiTarget): boolean {
+  return !rangedNeedsLineOfSight(e) || ctx.lineOfSightToTarget(target, e.x, e.y);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -479,9 +575,9 @@ function isGunner(e: EntityState): boolean {
  * что ловят пули оперативника: выстрели навстречу — попал бы в своего. Лежащая
  * кукла (ожидание) луч не перехватывает.
  */
-function allyOnAimLine(e: EntityState, ctx: AiContext): boolean {
-  const vx = ctx.playerX - e.x;
-  const vy = ctx.playerY - e.y;
+function allyOnAimLine(e: EntityState, ctx: AiContext, target: AiTarget): boolean {
+  const vx = target.x - e.x;
+  const vy = target.y - e.y;
   const len = Math.sqrt(vx * vx + vy * vy);
   if (len === 0) return false;
   const dx = vx / len;
@@ -499,18 +595,18 @@ function allyOnAimLine(e: EntityState, ctx: AiContext): boolean {
  * [К] ENEMY_FIRE.allyBlocksLineOfFire — союзники на линии огня. Все проверки
  * дальней атаки рядовых (начало замаха, срыв, выстрел) идут через неё.
  */
-function rangedLaneClear(e: EntityState, ctx: AiContext): boolean {
-  if (ENEMY_FIRE.allyBlocksLineOfFire && isGunner(e) && allyOnAimLine(e, ctx)) return false;
-  return rangedSightClear(e, ctx);
+function rangedLaneClear(e: EntityState, ctx: AiContext, target: AiTarget): boolean {
+  if (ENEMY_FIRE.allyBlocksLineOfFire && isGunner(e) && allyOnAimLine(e, ctx, target)) return false;
+  return rangedSightClear(e, ctx, target);
 }
 
 /** Может ли рядовой сейчас начать дальнюю атаку: видит оперативника, тот в дальности, линия огня свободна. */
-function rangedAble(e: EntityState, ctx: AiContext): boolean {
+function rangedAble(e: EntityState, ctx: AiContext, target: AiTarget): boolean {
   const ai = e.ai;
   const ranged = e.enemy === null ? null : e.enemy.ranged;
   return (
     ranged !== null && ai !== null && ai.seesPlayer &&
-    distance(e.x, e.y, ctx.playerX, ctx.playerY) <= ranged.rangeCells && rangedLaneClear(e, ctx)
+    distance(e.x, e.y, target.x, target.y) <= ranged.rangeCells && rangedLaneClear(e, ctx, target)
   );
 }
 
@@ -528,17 +624,27 @@ function holdsFireTurn(e: EntityState): boolean {
  * очередь не прерывает. Решение читает состояние тика и не пишет в него;
  * сущности шагают по возрастанию id, так что тот же сид и те же команды дают
  * ту же очередь (ADR-0002).
+ *
+ * Дистанция мерится до ЦЕЛИ каждого стрелка (AiState.targetId), не до
+ * «оперативника»: в Отряде цели у стрелков разные. Очередь пока общая на вид
+ * (умолчание ADR-0007 п. 3); очередь на цель — SQUAD.fireCeilingPerTarget,
+ * SUMWOLF-164. Стрелок без живой цели места в очереди не занимает.
  */
 function fireTurn(e: EntityState, ctx: AiContext): boolean {
   const cap = e.enemy === null ? 0 : e.enemy.maxShooters;
   if (cap <= 0 || !isGunner(e)) return true;
-  const mine = distance(e.x, e.y, ctx.playerX, ctx.playerY);
+  const ai = e.ai;
+  const own = ai === null ? null : targetOf(ai, ctx);
+  const mine = own === null ? Infinity : distance(e.x, e.y, own.x, own.y);
   let ahead = 0;
   for (const other of ctx.enemies) {
     if (other === e || other.kind !== e.kind) continue;
+    const otherAi = other.ai;
+    const theirs = otherAi === null ? null : targetOf(otherAi, ctx);
+    if (theirs === null) continue;
     const firing = holdsFireTurn(other);
-    if (!firing && !rangedAble(other, ctx)) continue;
-    const d = distance(other.x, other.y, ctx.playerX, ctx.playerY);
+    if (!firing && !rangedAble(other, ctx, theirs)) continue;
+    const d = distance(other.x, other.y, theirs.x, theirs.y);
     if (firing || d < mine || (d === mine && other.id < e.id)) ahead++;
   }
   return ahead < cap;
@@ -631,11 +737,20 @@ function touchesBody(qx: number, qy: number, bx: number, by: number, rb: number)
 function findBlockingBodies(e: EntityState, ctx: AiContext, x0: number, y0: number, dx: number, dy: number): boolean {
   blocking.length = 0;
   blockingDormant = null;
-  const playerR = e.radius + BODY_RADIUS;
-  const player =
-    touchesBody(x0 + dx, y0, ctx.playerX, ctx.playerY, playerR) ||
-    touchesBody(x0, y0 + dy, ctx.playerX, ctx.playerY, playerR) ||
-    touchesBody(x0 + dx, y0 + dy, ctx.playerX, ctx.playerY, playerR);
+  const contact = e.radius + BODY_RADIUS;
+  // Каждый живой оперативник — тело (ADR-0007); труп выпадает из целей следующей сборкой.
+  let operative = false;
+  for (const target of ctx.targets) {
+    if (
+      !touchesBody(x0 + dx, y0, target.x, target.y, contact) &&
+      !touchesBody(x0, y0 + dy, target.x, target.y, contact) &&
+      !touchesBody(x0 + dx, y0 + dy, target.x, target.y, contact)
+    ) {
+      continue;
+    }
+    operative = true;
+    break;
+  }
   for (const other of ctx.enemies) {
     if (other === e) continue;
     const rr = e.radius + other.radius;
@@ -649,7 +764,7 @@ function findBlockingBodies(e: EntityState, ctx: AiContext, x0: number, y0: numb
     blocking.push(other);
     if (blockingDormant === null && other.puppetState === 'dormant') blockingDormant = other;
   }
-  return player || blocking.length > 0;
+  return operative || blocking.length > 0;
 }
 
 /**
@@ -950,7 +1065,7 @@ function onBodyBlock(e: EntityState, ai: AiState, ctx: AiContext, aimX: number, 
   } else if (blockingDormant !== null) {
     ai.pushTicks++;
     if (ai.pushTicks >= PUPPETEER.wakeByNudgeTicks) {
-      ctx.nudgePuppet(blockingDormant, ai.goalX, ai.goalY);
+      ctx.nudgePuppet(blockingDormant, ai.goalX, ai.goalY, ai.targetId);
       ai.pushTicks = 0;
     }
   }
@@ -1252,7 +1367,10 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
     // видимости (укрытие при PUPPETEER.psychicNeedsLineOfSight) — надвигается.
     const ranged = balance.ranged;
     const reach = distance(e.x, e.y, ai.knownX, ai.knownY);
-    if (ranged !== null && reach <= ranged.rangeCells && rangedSightClear(e, ctx)) return false;
+    // Зрительный контакт — с ЦЕЛЬЮ Кукловода; своей цели нет (узнал позицию
+    // шумом) — с любой живой, какой открыт взгляд.
+    const sight = targetOf(ai, ctx) ?? anyTargetInSight(e, ctx);
+    if (ranged !== null && reach <= ranged.rangeCells && sight !== null && rangedSightClear(e, ctx, sight)) return false;
     return approach(e, ai, ctx, target.x, target.y);
   }
   if (ai.mode === 'search') return approach(e, ai, ctx, ai.knownX, ai.knownY);
@@ -1267,8 +1385,8 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   return approach(e, ai, ctx, ai.knownX, ai.knownY);
 }
 
-/** Выстрел врага по оперативнику: луч с разбросом, модель спеки §3.3. */
-function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, dx: number, dy: number): void {
+/** Выстрел врага по его цели: луч с разбросом, модель спеки §3.3. */
+function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, target: AiTarget, dx: number, dy: number): void {
   const base = Math.atan2(dy, dx);
   // Разброса нет — и вызова rng нет: число обращений зависит только от состояния.
   const theta = atk.spreadDeg > 0 ? (ctx.rng() - 0.5) * 2 * atk.spreadDeg * DEG_TO_RAD : 0;
@@ -1287,11 +1405,11 @@ function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, dx: number
         dirX,
         dirY,
         atk.rangeCells,
-        ctx.playerX,
-        ctx.playerY,
+        target.x,
+        target.y,
         PLAYER.hitRadius,
       )
-    : circleAlongRay(e.x, e.y, dirX, dirY, atk.rangeCells, ctx.playerX, ctx.playerY, PLAYER.hitRadius);
+    : circleAlongRay(e.x, e.y, dirX, dirY, atk.rangeCells, target.x, target.y, PLAYER.hitRadius);
   if (along < 0) {
     // Луч не дошёл: промах, стена — или Силовое поле Инженера, которое для врага
     // та же стена. Поле её поглощает (fields.ts). Удар без
@@ -1302,7 +1420,7 @@ function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, dx: number
   }
   // Психический удар Кукловода Броню пропускает (ст. 1467), Щит Сил и Ауру — нет.
   const psychic = e.kind === 'puppeteer';
-  ctx.hitPlayer(atk.damage, psychic && PUPPETEER.psychicIgnoresArmor, e.x, e.y, psychic);
+  ctx.hitPlayer(target, atk.damage, psychic && PUPPETEER.psychicIgnoresArmor, e.x, e.y, psychic);
 }
 
 /** Конец атаки: восстановление, солдату — смещение вбок после очереди. */
@@ -1355,22 +1473,28 @@ function stepAttack(e: EntityState, ai: AiState, ctx: AiContext): boolean {
     if (e.anim === 'attack') e.animTicks = windup + attack.atk.burstIntervalTicks * (attack.atk.burst - 1);
   }
   if (ctx.tick < attack.nextShotTick) return true;
-  const dx = ctx.playerX - e.x;
-  const dy = ctx.playerY - e.y;
-  const dist = distance(e.x, e.y, ctx.playerX, ctx.playerY);
+  const target = targetOf(ai, ctx);
+  // Цели нет среди живых — атаковать некого: замах впустую уходит в восстановление.
+  if (target === null) {
+    beginRecovery(e, ai, ctx, 0, 0);
+    return false;
+  }
+  const dx = target.x - e.x;
+  const dy = target.y - e.y;
+  const dist = distance(e.x, e.y, target.x, target.y);
   if (attack.kind === 'melee') {
     // Телеграф 0,3 с: оперативник успевает отойти — удар мимо.
-    if (dist <= attack.atk.rangeCells) ctx.hitPlayer(attack.atk.damage, false, e.x, e.y, false);
+    if (dist <= attack.atk.rangeCells) ctx.hitPlayer(target, attack.atk.damage, false, e.x, e.y, false);
     beginRecovery(e, ai, ctx, dx, dy);
     return false;
   }
   // Дальняя атака: выход из дальности, укрытие (нужное удару) или союзник на
   // линии огня срывает замах.
-  if (dist > attack.atk.rangeCells || !rangedLaneClear(e, ctx)) {
+  if (dist > attack.atk.rangeCells || !rangedLaneClear(e, ctx, target)) {
     beginRecovery(e, ai, ctx, dx, dy);
     return false;
   }
-  fireShot(e, attack.atk, ctx, dx, dy);
+  fireShot(e, attack.atk, ctx, target, dx, dy);
   attack.shotsLeft--;
   if (attack.shotsLeft > 0) {
     attack.nextShotTick += attack.atk.burstIntervalTicks;
@@ -1384,11 +1508,12 @@ function stepAttack(e: EntityState, ai: AiState, ctx: AiContext): boolean {
 function tryStartAttack(e: EntityState, ai: AiState, ctx: AiContext): void {
   if (ai.attack !== null || !ai.seesPlayer) return;
   const balance = e.enemy;
-  if (balance === null) return;
+  const target = targetOf(ai, ctx);
+  if (balance === null || target === null) return;
   if (ctx.tick - ai.alertTick < balance.reactionTicks) return;
-  const dx = ctx.playerX - e.x;
-  const dy = ctx.playerY - e.y;
-  const dist = distance(e.x, e.y, ctx.playerX, ctx.playerY);
+  const dx = target.x - e.x;
+  const dy = target.y - e.y;
+  const dist = distance(e.x, e.y, target.x, target.y);
   const melee = balance.melee;
   let kind: 'melee' | 'ranged' = 'melee';
   let atk: AttackBalance | null = null;
@@ -1398,7 +1523,7 @@ function tryStartAttack(e: EntityState, ai: AiState, ctx: AiContext): void {
     const ranged = balance.ranged;
     // Дальняя атака рядового: линия огня свободна и очередь подошла (огневая
     // дисциплина). Не подошла — враг не стоит на замахе, а идёт сближаться.
-    if (ranged !== null && dist <= ranged.rangeCells && rangedLaneClear(e, ctx) && fireTurn(e, ctx)) {
+    if (ranged !== null && dist <= ranged.rangeCells && rangedLaneClear(e, ctx, target) && fireTurn(e, ctx)) {
       atk = ranged;
       kind = 'ranged';
     }
@@ -1438,10 +1563,15 @@ export function stepEnemy(e: EntityState, ctx: AiContext): void {
     wakeUp(e, ai, ctx, ai.wakeX, ai.wakeY, false);
   }
 
-  const seesHimself = seesPlayerHimself(e, ctx, ai.mode !== 'patrol');
-  perceive(ai, seesHimself);
-  if (ai.seesPlayer) {
-    wakeUp(e, ai, ctx, ctx.playerX, ctx.playerY, seesHimself);
+  // Ближайшая видимая цель — своя; при равенстве — меньший номер (ADR-0007 п. 3).
+  const seen = nearestVisibleTarget(e, ctx, ai.mode !== 'patrol');
+  perceive(ai, seen);
+  if (seen !== null) ai.targetId = seen.id;
+  // Видит только чужими глазами (Кукловод — глазами кукол): номер и позицию
+  // этой цели принёс boss.ts тем же тиком (stepPuppets идёт до шага врагов).
+  const target = seen ?? targetOf(ai, ctx);
+  if (ai.seesPlayer && target !== null) {
+    wakeUp(e, ai, ctx, target.x, target.y, seen !== null);
   } else if (ai.mode === 'chase') {
     // Потерял из виду: поиск у последней известной позиции.
     ai.mode = 'search';
@@ -1450,6 +1580,7 @@ export function stepEnemy(e: EntityState, ctx: AiContext): void {
   if (ai.mode === 'search' && tick >= ai.searchUntilTick) {
     ai.mode = 'patrol';
     ai.knowsPlayer = false;
+    ai.targetId = null;
   }
   e.alerted = ai.mode !== 'patrol';
 
