@@ -9,16 +9,20 @@
  *      u8 тип · u32le тик · u32le число команд · команды
  *  - команда: u8 playerId · u8 kind · payload
  *      move/turn — i8 dir (−1..1); trigger — u8 held (0|1); select — u8 slot (1..6);
- *      angleDelta — f64le delta (конечное); use/fire/switch/special/scheme — 0 байт.
+ *      angleDelta — f64le delta (конечное, |delta| ≤ ANGLE_DELTA_MAX); use/fire/
+ *      switch/special/scheme — 0 байт.
  *
  * ИНВАРИАНТЫ (смоук C проверяет):
  *  - ВХОД НЕДОВЕРЕННЫЙ: ПАКЕТ ОТВЕРГНУТ ЦЕЛИКОМ, БЕЗ ИСКЛЮЧЕНИЯ. Любое нарушение —
  *    длина, тип, чужое число мест, лимит 64 команды на место, playerId ≥ мест,
- *    dir вне −1..1, held вне 0..1, slot вне 1..6, delta не конечное, неизвестный
- *    kind, лишний байт в хвосте — даёт null. Проверка границы — ДО чтения:
- *    DataView вне пределов бросил бы RangeError, а декодер не бросает никогда.
+ *    dir вне −1..1, held вне 0..1, slot вне 1..6, delta не конечное или вне
+ *    ±ANGLE_DELTA_MAX, неизвестный kind, лишний байт в хвосте — даёт null.
+ *    Проверка границы — ДО чтения: DataView вне пределов бросил бы RangeError,
+ *    а декодер не бросает никогда.
  *  - КОДИРОВЩИК СТОЛЬ ЖЕ СТРОГИЙ: то, что он не закодирует (null), декодер и не
- *    принял бы. Хост не выпускает пакет, который сам же отверг бы.
+ *    принял бы. Хост не выпускает пакет, который сам же отверг бы. Сим по обеим
+ *    сторонам (ввод через hub, пакет через драйвер) видит только то, что прошло
+ *    isEncodableCommand — граница delta здесь, а не в sim (ADR-0007 п. 7.1).
  *  - ЧИСЛА ПЕРЕНОСЯТСЯ КАК ЕСТЬ: delta — 8 байт IEEE-754, без квантования и
  *    округления (ADR-0007 п. 7); encode(decode(x)) побайтно равен x.
  *  - Адресат команды при кодировании — `playerId ?? 0` (PlayerCommand без поля
@@ -29,7 +33,7 @@
 import type { Command, PlayerCommand } from '../sim/commands';
 import { SQUAD_MAX, type ArsenalSlot, type PlayerId } from '../sim/types';
 import type { TickPacket } from './transport';
-import { COMMAND_KIND_BY_CODE, COMMAND_KIND_CODES, COMMANDS_PER_SEAT_MAX, MSG_INPUT, MSG_TICK, isSquadSize } from './protocol';
+import { ANGLE_DELTA_MAX, COMMAND_KIND_BY_CODE, COMMAND_KIND_CODES, COMMANDS_PER_SEAT_MAX, MSG_INPUT, MSG_TICK, isSquadSize } from './protocol';
 
 /** Заголовок тик-пакета: тип + тик + мест + число команд. */
 const TICK_HEADER = 1 + 4 + 1 + 4;
@@ -67,6 +71,11 @@ function isBytes(value: unknown): value is Uint8Array {
   return value instanceof Uint8Array;
 }
 
+/** Приращение угла за тик: конечное и в пределах ±ANGLE_DELTA_MAX (rad) — одна проверка для кодировщика и декодера. */
+function isAngleDelta(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= ANGLE_DELTA_MAX;
+}
+
 /** Размер payload команды по её виду; неизвестный вид (из сети без типов) — null. */
 function payloadSize(kind: Command['kind']): number | null {
   switch (kind) {
@@ -93,8 +102,10 @@ function payloadSize(kind: Command['kind']): number | null {
 
 /**
  * Команда пригодна к кодированию для Отряда из `seats` мест: адресат в Отряде,
- * данные в границах (dir −1..1, held — boolean, slot 1..6, delta конечное),
- * вид — из контракта. Эту же проверку проходит хост (hub.ts) ДО сборки пакета.
+ * данные в границах (dir −1..1, held — boolean, slot 1..6, delta конечное и
+ * |delta| ≤ ANGLE_DELTA_MAX), вид — из контракта. Эту же проверку проходит хост
+ * (hub.ts) ДО сборки пакета и драйвер (driver.ts) ДО отправки ввода; декодер
+ * пакетов применяет те же границы — sim доверяет только прошедшему её.
  */
 export function isEncodableCommand(cmd: PlayerCommand, seats: number): boolean {
   if (cmd === null || typeof cmd !== 'object') return false;
@@ -108,7 +119,7 @@ export function isEncodableCommand(cmd: PlayerCommand, seats: number): boolean {
     case 'select':
       return isArsenalSlot(cmd.slot);
     case 'angleDelta':
-      return typeof cmd.delta === 'number' && Number.isFinite(cmd.delta);
+      return isAngleDelta(cmd.delta);
     case 'use':
     case 'fire':
     case 'switch':
@@ -206,7 +217,7 @@ function readCommand(
     case 'angleDelta': {
       if (o + 8 > bytes.byteLength) return null;
       const delta = view.getFloat64(o, true);
-      if (!Number.isFinite(delta)) return null;
+      if (!isAngleDelta(delta)) return null; // не конечное или вне ±ANGLE_DELTA_MAX — пакет отвергнут
       return { cmd: { kind, delta, playerId }, next: o + 8 };
     }
     default:

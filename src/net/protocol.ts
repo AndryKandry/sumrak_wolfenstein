@@ -23,6 +23,9 @@
  *
  * Вход из сети недоверенный (ADR-0007 п. 7): decodeControl строгий — не
  * объект, чужой набор полей, неверный тип или границы — null, без исключения.
+ * ДО JSON.parse текст длиннее CONTROL_TEXT_MAX отбрасывается, сразу после —
+ * объект с числом ключей больше CONTROL_KEYS_MAX: иначе 8 МБ мусора — 26 мс
+ * main thread, 2 М лишних ключей — 1.1 с (security-аудит SUMWOLF-158, F3/F4).
  * Версия протокола (PROTOCOL_VERSION) меняется при любом изменении схемы —
  * потоковой или управляющей; политика версий — у комнаты (local-room.ts:
  * join с чужой версией → reject{protocol}), декодер пропускает любую целую
@@ -54,6 +57,26 @@ export const INPUT_DELAY_TICKS = 2;
  * п. 7.1): `maxAheadTicks` концентратора ≥ D — иначе ввод гостя отбрасывается.
  */
 export const INPUT_DELAY_TICKS_MAX = 16;
+
+/**
+ * |angleDelta| за тик, рад — граница net (codec.ts: isEncodableCommand и декодер).
+ * Физика поворота на порядки меньше; без границы delta = MAX_VALUE два раза за
+ * тик даёт angle = Infinity навсегда (security-аудит SUMWOLF-158, A). Договорённость:
+ * sim доверяет только isEncodableCommand-валидному; clamp на стороне sim —
+ * отдельное решение (ADR-0007 п. 7.1).
+ */
+export const ANGLE_DELTA_MAX = 100;
+
+/** Длина управляющего сообщения в знаках: больше — null ДО JSON.parse (самое большое легитимное — start, ~300 Б). */
+export const CONTROL_TEXT_MAX = 4096;
+/** Число ключей объекта управляющего сообщения: больше — null сразу после parse (максимум — start: 6). */
+export const CONTROL_KEYS_MAX = 6;
+/** Максимальная длина идентификатора узла (вкладки): часть имени канала, не данные. */
+export const NODE_ID_MAX = 64;
+/** Максимальная длина id Рейда — данные content, не свободный текст. */
+export const RAID_ID_MAX = 64;
+/** Сид Рейда — u32: makeRng делает `seed >>> 0` (sim/rng.ts), большее всё равно обрезалось бы молча. */
+export const SEED_MAX = 0xffff_ffff;
 
 /** Виды команд — в порядке объединения Command (sim/commands.ts); индекс = код в потоке. */
 export const COMMAND_KINDS = [
@@ -122,7 +145,9 @@ export type ControlMsg =
   | {
       readonly t: 'start';
       readonly v: number;
+      /** Сид Рейда, u32 (0..SEED_MAX). */
       readonly seed: number;
+      /** Id Рейда: 1..RAID_ID_MAX знаков. */
       readonly raidId: string;
       /**
        * Классы оперативников ВСЕХ мест по номеру (место 0 первым): размер Отряда
@@ -136,13 +161,18 @@ export type ControlMsg =
   | { readonly t: 'seat'; readonly v: number; readonly seat: PlayerId; readonly state: SeatNetState }
   | { readonly t: 'leave'; readonly v: number; readonly from: NodeId };
 
-/** Максимальная длина идентификатора узла: это часть имени канала, а не данные. */
-const NODE_ID_MAX = 64;
 type RejectReason = Extract<ControlMsg, { readonly t: 'reject' }>['reason'];
 const REJECT_REASONS: readonly RejectReason[] = ['protocol', 'full', 'started'];
 const SEAT_STATES: readonly SeatNetState[] = ['active', 'lagging', 'disconnected'];
 /** Максимальное число знаков в id класса — это данные content, не свободный текст. */
 const CLASS_ID_MAX = 32;
+/**
+ * Идентификатор узла: 1..NODE_ID_MAX знаков [A-Za-z0-9_-]. Имя up-канала склеено
+ * из кода комнаты и nodeId разделителями «:» и «:up:» — любые другие знаки (в
+ * частности «:», NUL, LF, TAB) дали бы коллизию имён каналов (security-аудит
+ * SUMWOLF-158, C5/F5). Та же проверка — в конструкторах local-room.ts.
+ */
+const NODE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 function isPlayerId(value: unknown): value is PlayerId {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < SQUAD_MAX;
@@ -153,8 +183,14 @@ export function isSquadSize(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= SQUAD_MAX;
 }
 
-function isNodeId(value: unknown): value is NodeId {
-  return typeof value === 'string' && value.length > 0 && value.length <= NODE_ID_MAX;
+/** Идентификатор узла: 1..NODE_ID_MAX знаков [A-Za-z0-9_-]. */
+export function isNodeId(value: unknown): value is NodeId {
+  return typeof value === 'string' && NODE_ID_PATTERN.test(value);
+}
+
+/** Сид Рейда: целое 0..SEED_MAX (u32). */
+function isSeed(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= SEED_MAX;
 }
 
 function isVersion(value: unknown): value is number {
@@ -163,6 +199,11 @@ function isVersion(value: unknown): value is number {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
+}
+
+/** Строка ограниченной длины: 1..max знаков. */
+function isBoundedString(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= max;
 }
 
 function isOneOf<T extends string>(value: unknown, allowed: readonly T[]): value is T {
@@ -182,16 +223,20 @@ export function encodeControl(msg: ControlMsg): string {
 }
 
 /**
- * JSON-текст → управляющее сообщение или null, без исключения. Строго: объект
- * (не массив), ровно поля своего типа, `t` известен, `v` — целое неотрицательное
- * (любая версия: отказ по версии отправляет комната, см. шапку), границы
- * места/размера Отряда/причины/состояния проверены, `inputDelayTicks` — 1..
- * INPUT_DELAY_TICKS_MAX (декодер и драйвер держат одну константу: сообщение,
- * которое драйвер не соберёт, до сборки не доходит). Лишнее поле — null:
- * расширение схемы требует новой версии протокола.
+ * JSON-текст → управляющее сообщение или null, без исключения. Строго: текст не
+ * длиннее CONTROL_TEXT_MAX (проверка ДО parse), объект (не массив) не больше
+ * чем с CONTROL_KEYS_MAX ключами (сразу после parse, ДО сортировки ключей —
+ * иначе 2 М лишних ключей блокируют main thread на секунду), ровно поля своего
+ * типа, `t` известен, `v` — целое неотрицательное (любая версия: отказ по
+ * версии отправляет комната, см. шапку), границы места/размера Отряда/причины/
+ * состояния проверены, `raidId` ≤ RAID_ID_MAX, `seed` — u32, `inputDelayTicks`
+ * — 1..INPUT_DELAY_TICKS_MAX (декодер и драйвер держат одну константу:
+ * сообщение, которое драйвер не соберёт, до сборки не доходит), `from`/`to` —
+ * charset isNodeId. Лишнее поле — null: расширение схемы требует новой версии
+ * протокола.
  */
 export function decodeControl(text: string): ControlMsg | null {
-  if (typeof text !== 'string') return null;
+  if (typeof text !== 'string' || text.length > CONTROL_TEXT_MAX) return null;
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -200,9 +245,9 @@ export function decodeControl(text: string): ControlMsg | null {
   }
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
-  const shape = Object.keys(rec)
-    .sort()
-    .join(',');
+  const keys = Object.keys(rec);
+  if (keys.length > CONTROL_KEYS_MAX) return null;
+  const shape = keys.sort().join(',');
   const v = rec['v'];
   if (!isVersion(v)) return null;
   switch (rec['t']) {
@@ -227,10 +272,8 @@ export function decodeControl(text: string): ControlMsg | null {
       const squad = rec['squad'];
       const inputDelayTicks = rec['inputDelayTicks'];
       return shape === 'inputDelayTicks,raidId,seed,squad,t,v' &&
-        typeof seed === 'number' &&
-        Number.isSafeInteger(seed) &&
-        seed >= 0 &&
-        isNonEmptyString(raidId) &&
+        isSeed(seed) &&
+        isBoundedString(raidId, RAID_ID_MAX) &&
         isSquadList(squad) &&
         typeof inputDelayTicks === 'number' &&
         Number.isInteger(inputDelayTicks) &&

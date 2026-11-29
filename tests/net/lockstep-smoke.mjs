@@ -19,6 +19,11 @@
  *    дедлайн (LOW-3); H19 — повторный connect без дубля места (NIT-4);
  *    L8 — reject от хоста чужой версии доходит гостю (MEDIUM-1) и транспорт
  *    не теряет некодируемый ввод молча (MEDIUM-2).
+ *  - Security-аудит SUMWOLF-158 (харднинг): C9 — лимиты control-сообщений
+ *    (текст 4096, ключи 6, raidId 64, seed u32, charset nodeId) и граница
+ *    angleDelta ±100 в кодировщике/декодере; D15 — драйвер отбрасывает
+ *    angleDelta вне границы до отправки; L9 — charset кода комнаты/nodeId в
+ *    конструкторах, двойной welcome/start (автомат гостя).
  *
  * Детерминизм: время — ManualClock, случайность — LCG (lib.mjs).
  */
@@ -28,17 +33,25 @@ const { net, sim: simMod, raidmap } = await bundle();
 const { Sim } = simMod;
 const { createRaidMap } = raidmap;
 const {
+  ANGLE_DELTA_MAX,
   COMMAND_KINDS,
   COMMAND_KIND_CODES,
   COMMANDS_PER_SEAT_MAX,
+  CONTROL_KEYS_MAX,
+  CONTROL_TEXT_MAX,
   INPUT_DELAY_TICKS_MAX,
+  NODE_ID_MAX,
   PROTOCOL_VERSION,
+  RAID_ID_MAX,
+  SEED_MAX,
   decodeControl,
   decodeInput,
   decodeTickPacket,
   encodeControl,
   encodeInput,
   encodeTickPacket,
+  isEncodableCommand,
+  isNodeId,
   HostHub,
   LockstepDriver,
   LocalRoomGuest,
@@ -130,10 +143,11 @@ console.log('\n== C. Кодек: protocol + codec ==');
   buf.set(bytes, 3);
   const view = new Uint8Array(buf.buffer, 3, bytes.length);
   isTrue('C2 …декод из подсмотра (byteOffset 3) — тот же пакет', deepEqual(decodeTickPacket(view, 3), back));
-  // Числа как есть: типичные приращения мыши, −0, денормал, большое.
-  const deltas = [0.0031, -0.0175, 123.456789012345, 5e-324, 1e300, -0];
+  // Числа как есть: типичные приращения мыши, −0, денормал, граница ±ANGLE_DELTA_MAX.
+  // Вне границы (1e300, 123 и т. п.) — C9: с харденинга аудита 158 это не данные.
+  const deltas = [0.0031, -0.0175, 99.456789012345, 5e-324, ANGLE_DELTA_MAX, -ANGLE_DELTA_MAX, -0];
   const rt = decodeTickPacket(encodeTickPacket({ tick: 1, commands: deltas.map((delta) => ({ kind: 'angleDelta', delta, playerId: 0 })) }, 1), 1);
-  isTrue('C3 angleDelta переносится как есть (f64le, без квантования): 0.0031, −0.0175, 12 знаков, денормал, 1e300, −0',
+  isTrue('C3 angleDelta переносится как есть (f64le, без квантования): 0.0031, −0.0175, 12 знаков, денормал, ±100, −0',
     rt !== null && rt.commands.every((c, i) => Object.is(c.delta, deltas[i])),
     rt ? rt.commands.map((c) => String(c.delta)).join(',') : 'null');
   equal('C3 …−0 сохраняет знак (байты f64le −0)', hex(encodeTickPacket({ tick: 0, commands: [{ kind: 'angleDelta', delta: -0 }] }, 1).subarray(12)), '00 00 00 00 00 00 00 80');
@@ -359,6 +373,63 @@ console.log('\n== C. Кодек: protocol + codec ==');
     return decoded === built;
   });
   isTrue('C8 …для каждого D 0..17 декодер принимает ровно то, что собирает драйвер', agree);
+}
+{
+  // Security-аудит 158 (F3/F4/B): decodeControl — DoS через JSON. 8 МБ мусора —
+  // 26 мс main thread, 2 М лишних ключей — 1.1 с (Object.keys + sort). Лимиты:
+  // текст ≤ CONTROL_TEXT_MAX ДО parse; ≤ CONTROL_KEYS_MAX ключей сразу после;
+  // raidId ≤ RAID_ID_MAX; seed — u32 (makeRng делает >>> 0).
+  const startObj = (over = {}) => ({ t: 'start', v: 1, seed: 1, raidId: 'r', squad: ['a'], inputDelayTicks: 2, ...over });
+  const joinText = encodeControl({ t: 'join', v: 1, from: 'x' });
+  /** Валидный join, добитый пробелами внутри объекта до длины total знаков. */
+  const padded = (total) => `${joinText.slice(0, -1)}${' '.repeat(total - joinText.length)}}`;
+  const msOf = (fn) => { const t0 = process.hrtime.bigint(); const r = fn(); return [r, Number(process.hrtime.bigint() - t0) / 1e6]; };
+  equal('C9 …константы лимитов control-сообщений: текст 4096, ключи 6, raidId 64, seed u32, nodeId 64, angleDelta 100',
+    `${CONTROL_TEXT_MAX}/${CONTROL_KEYS_MAX}/${RAID_ID_MAX}/${SEED_MAX}/${NODE_ID_MAX}/${ANGLE_DELTA_MAX}`, '4096/6/64/4294967295/64/100');
+  equal('C9 …текст ровно CONTROL_TEXT_MAX знаков (join, добит пробелами в JSON) — принят', decodeControl(padded(CONTROL_TEXT_MAX))?.t, 'join');
+  const big = msOf(() => decodeControl('x'.repeat(8 * 1024 * 1024)));
+  allOf('C9 …текст длиннее CONTROL_TEXT_MAX → null ДО JSON.parse (8 МБ мусора не парсится)', [
+    ['4097 знаков (добито пробелами)', decodeControl(padded(CONTROL_TEXT_MAX + 1)) === null],
+    [`8 МБ мусора — null без исключения за ${big[1].toFixed(3)} мс (до правки JSON.parse брал ~26 мс)`, big[0] === null && big[1] < 50],
+  ]);
+  isTrue('C9 …7 ключей → null сразу после parse (до sort), 6 — норма', decodeControl('{"t":"join","v":1,"from":"x","a":1,"b":2,"c":3}') === null && decodeControl(encodeControl(startObj())) !== null);
+  const manyKeys = `{"t":"join","v":1,"from":"x",${Array.from({ length: 200_000 }, (_, i) => `"k${i}":1`).join(',')}}`;
+  const many = msOf(() => decodeControl(manyKeys));
+  isTrue(`C9 …200k лишних ключей (2.4 МБ) — null за ${many[1].toFixed(3)} мс: лимит текста/ключей до Object.keys + sort`, many[0] === null && many[1] < 50);
+  allOf('C9 …поля start в границах: raidId ≤ 64, seed — u32', [
+    ['raidId 64 знака — принят', decodeControl(encodeControl(startObj({ raidId: 'r'.repeat(RAID_ID_MAX) }))) !== null],
+    ['raidId 65 знаков → null', decodeControl(encodeControl(startObj({ raidId: 'r'.repeat(RAID_ID_MAX + 1) }))) === null],
+    ['seed 0 — принят', decodeControl(encodeControl(startObj({ seed: 0 })))?.seed === 0],
+    ['seed 2^32−1 — принят', decodeControl(encodeControl(startObj({ seed: SEED_MAX })))?.seed === SEED_MAX],
+    ['seed 2^32 → null', decodeControl(encodeControl(startObj({ seed: SEED_MAX + 1 }))) === null],
+    ['seed −1 → null', decodeControl(encodeControl(startObj({ seed: -1 }))) === null],
+    ['seed 1.5 → null', decodeControl(encodeControl(startObj({ seed: 1.5 }))) === null],
+  ]);
+  allOf('C9 …charset идентификаторов (C5/F5): nodeId — 1..64 знака [A-Za-z0-9_-], иначе join/leave/welcome/reject → null', [
+    ['join с LF в from → null', decodeControl('{"t":"join","v":1,"from":"a\\nb"}') === null],
+    ['join с TAB в from → null', decodeControl('{"t":"join","v":1,"from":"a\\tb"}') === null],
+    ['join с NUL в from → null', decodeControl('{"t":"join","v":1,"from":"a\\u0000b"}') === null],
+    ['join с «:» в from → null', decodeControl('{"t":"join","v":1,"from":"ABCD:up:victim"}') === null],
+    ['join с пробелом в from → null', decodeControl('{"t":"join","v":1,"from":"a b"}') === null],
+    ['from 65 знаков → null', decodeControl(encodeControl({ t: 'join', v: 1, from: 'a'.repeat(NODE_ID_MAX + 1) })) === null],
+    ['welcome с «:» в to → null', decodeControl('{"t":"welcome","v":1,"to":"a:b","seat":1,"seats":2}') === null],
+    ['reject с LF в to → null', decodeControl('{"t":"reject","v":99,"to":"a\\nb","reason":"full"}') === null],
+    ['leave с «:» в from → null', decodeControl('{"t":"leave","v":1,"from":"a:b"}') === null],
+    ['isNodeId: hex-16, «host-tab», «a_b-9» — да; «», «:», LF — нет', isNodeId('0123456789abcdef') && isNodeId('host-tab') && isNodeId('a_b-9') && !isNodeId('') && !isNodeId('a:b') && !isNodeId('a\nb')],
+    ['from 64 знака — принят', decodeControl(encodeControl({ t: 'join', v: 1, from: 'a'.repeat(NODE_ID_MAX) }))?.from?.length === NODE_ID_MAX],
+  ]);
+  allOf('C9 …angleDelta вне ±ANGLE_DELTA_MAX (A): кодировщик — null, isEncodableCommand — false, декодер — null', [
+    ['1e300: encodeTickPacket null', encodeTickPacket({ tick: 1, commands: [{ kind: 'angleDelta', delta: 1e300, playerId: 0 }] }, 1) === null],
+    ['Number.MAX_VALUE: encodeInput null', encodeInput(1, [{ kind: 'angleDelta', delta: Number.MAX_VALUE, playerId: 0 }], 1) === null],
+    ['100.5: encodeTickPacket null', encodeTickPacket({ tick: 1, commands: [{ kind: 'angleDelta', delta: 100.5, playerId: 0 }] }, 1) === null],
+    ['−101: encodeInput null', encodeInput(1, [{ kind: 'angleDelta', delta: -101, playerId: 0 }], 1) === null],
+    ['NaN / ±Inf: isEncodableCommand false', !isEncodableCommand({ kind: 'angleDelta', delta: Number.NaN }, 1) && !isEncodableCommand({ kind: 'angleDelta', delta: Number.POSITIVE_INFINITY }, 1) && !isEncodableCommand({ kind: 'angleDelta', delta: Number.NEGATIVE_INFINITY }, 1)],
+    ['1e300 / 100.5 / −101: isEncodableCommand false', !isEncodableCommand({ kind: 'angleDelta', delta: 1e300 }, 1) && !isEncodableCommand({ kind: 'angleDelta', delta: 100.5 }, 1) && !isEncodableCommand({ kind: 'angleDelta', delta: -101 }, 1)],
+    ['±100: isEncodableCommand true', isEncodableCommand({ kind: 'angleDelta', delta: ANGLE_DELTA_MAX }, 1) && isEncodableCommand({ kind: 'angleDelta', delta: -ANGLE_DELTA_MAX }, 1)],
+    ['декодер: delta 1e300 в байтах → пакет null', (() => { const b = encodeTickPacket({ tick: 1, commands: [{ kind: 'angleDelta', delta: 1, playerId: 0 }] }, 1); new DataView(b.buffer).setFloat64(12, 1e300, true); return decodeTickPacket(b, 1) === null; })()],
+    ['декодер: delta −101 в байтах → сообщение null', (() => { const b = encodeInput(1, [{ kind: 'angleDelta', delta: 1, playerId: 0 }], 1); new DataView(b.buffer).setFloat64(11, -101, true); return decodeInput(b, 1) === null; })()],
+    ['декодер: delta ровно 100 — принят', (() => { const b = encodeTickPacket({ tick: 1, commands: [{ kind: 'angleDelta', delta: 1, playerId: 0 }] }, 1); new DataView(b.buffer).setFloat64(12, 100, true); return decodeTickPacket(b, 1)?.commands[0]?.delta === 100; })()],
+  ]);
 }
 
 // ============================================================================
@@ -730,6 +801,21 @@ console.log('\n== D. Драйвер тик-пакетов (фейк-sim) ==');
   t.deliver(1, []);
   equal('D14 …грязный уровень (move 7) отброшен в apply, уровень места не тронут', `${driver.stats.droppedLocal}/${shape(t.sent.at(-1).commands.slice(0, 3))}`, '7/0:move:1 0:turn:-1 0:trigger:false');
 }
+{
+  // Security-аудит 158 (A): angleDelta был безграничен — delta = MAX_VALUE дважды
+  // за тик давали angle = Infinity навсегда. Граница ±ANGLE_DELTA_MAX — в
+  // isEncodableCommand: драйвер отбрасывает такое до отправки, сообщение уходит.
+  const t = fakeTransport();
+  const driver = new LockstepDriver({ transport: t, sim: fakeSim() });
+  driver.apply({ kind: 'angleDelta', delta: Number.NaN });
+  driver.apply({ kind: 'angleDelta', delta: 1e300 });
+  driver.apply({ kind: 'angleDelta', delta: Number.MAX_VALUE });
+  driver.apply({ kind: 'angleDelta', delta: -101 });
+  driver.apply({ kind: 'angleDelta', delta: 0.05 }); // в границах
+  driver.start();
+  equal('D15 angleDelta вне границы (NaN, 1e300, MAX_VALUE, −101) → droppedLocal 4; 0.05 — в очереди', `${driver.stats.droppedLocal}/${shape(t.sent[0].commands)}`, '4/0:move:0 0:turn:0 0:trigger:false 0:angleDelta');
+  isTrue('D15 …сообщение кодируется и уходит (encodeInput ≠ null), в нём только валидная delta 0.05', encodeInput(0, t.sent[0].commands, 5) !== null && t.sent[0].commands.at(-1).delta === 0.05);
+}
 
 // ============================================================================
 console.log('\n== L. Контур: две вкладки на настоящем BroadcastChannel ==');
@@ -911,6 +997,61 @@ console.log('\n== L. Контур: две вкладки на настоящем
   up.close();
   host99.close();
   guest.dispose();
+}
+{
+  // Security-аудит 158 (C5/F5): код «ABCD:up:victim» склеивал down-канал с чужим
+  // up-каналом, nodeId с NUL/LF/TAB проходил. Теперь код — ровно 4 знака алфавита
+  // createRoomCode, nodeId — [A-Za-z0-9_-]; неверное — исключение в конструкторе,
+  // канал не открывается. (C3/C4): welcome — только до назначения места, start —
+  // один раз за жизнь гостя.
+  const roomCode = createRoomCode();
+  const hubFor = () => new HostHub({ seats: 2, clock: new ManualClock() });
+  allOf('L9 код комнаты — ровно 4 знака алфавита, nodeId — [A-Za-z0-9_-]: иначе конструктор бросает, канал не открывается', [
+    ['host: код «ABCD:up:victim» (склейка с чужим up-каналом)', throws(() => new LocalRoomHost({ roomCode: 'ABCD:up:victim', hub: hubFor(), seats: 2 })) instanceof Error],
+    ['guest: код «ABCD:up:victim»', throws(() => new LocalRoomGuest({ roomCode: 'ABCD:up:victim' })) instanceof Error],
+    ['guest: код из 3 знаков', throws(() => new LocalRoomGuest({ roomCode: 'ABC' })) instanceof Error],
+    ['guest: код из 5 знаков', throws(() => new LocalRoomGuest({ roomCode: 'ABCDE' })) instanceof Error],
+    ['guest: строчные буквы', throws(() => new LocalRoomGuest({ roomCode: 'abcd' })) instanceof Error],
+    ['guest: «0OI1» — вне алфавита', throws(() => new LocalRoomGuest({ roomCode: '0OI1' })) instanceof Error],
+    ['guest: nodeId с LF', throws(() => new LocalRoomGuest({ roomCode, nodeId: 'a\nb' })) instanceof Error],
+    ['guest: nodeId с «:»', throws(() => new LocalRoomGuest({ roomCode, nodeId: 'ABCD:up:victim' })) instanceof Error],
+    ['host: nodeId с TAB', throws(() => new LocalRoomHost({ roomCode, nodeId: 'a\tb', hub: hubFor(), seats: 2 })) instanceof Error],
+    ['guest: nodeId 65 знаков', throws(() => new LocalRoomGuest({ roomCode, nodeId: 'a'.repeat(65) })) instanceof Error],
+    ['guest: nodeId пустой', throws(() => new LocalRoomGuest({ roomCode, nodeId: '' })) instanceof Error],
+    ['host: код «ABCD» — норма', throws(() => new LocalRoomHost({ roomCode: 'ABCD', hub: hubFor(), seats: 2 })) === null],
+    ['guest: nodeId «a_b-9» и hex-16 — норма', throws(() => new LocalRoomGuest({ roomCode, nodeId: 'a_b-9' })) === null && throws(() => new LocalRoomGuest({ roomCode, nodeId: '0123456789abcdef' })) === null],
+    ['createRoomCode всегда проходит шаблон: 50 кодов', Array.from({ length: 50 }, () => createRoomCode()).every((c) => /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/.test(c))],
+  ]);
+  // Автомат гостя (C3/C4).
+  const guest = new LocalRoomGuest({ roomCode, nodeId: 'guest-tab' });
+  const control = [];
+  guest.onControl((msg) => control.push(msg));
+  guest.join();
+  await flush();
+  const host = new BroadcastChannel(ROOM_CHANNEL(roomCode));
+  const welcome = (seat, seats) => JSON.stringify({ t: 'welcome', v: 1, to: 'guest-tab', seat, seats });
+  host.postMessage(welcome(1, 2));
+  await flush();
+  host.postMessage(welcome(0, 5)); // поддельный или повторный
+  await flush();
+  equal('L9 двойной welcome: второй (seat 0, seats 5) проигнорирован — место и состав не изменились, слушателю не ушёл', `${guest.seat}/${guest.seats}/${control.filter((m) => m.t === 'welcome').length}`, '1/2/1');
+  const start = JSON.stringify({ t: 'start', v: 1, seed: 7, raidId: 'r', squad: ['a', 'b'], inputDelayTicks: 2 });
+  host.postMessage(start);
+  await flush();
+  host.postMessage(start);
+  await flush();
+  equal('L9 двойной start: до слушателя дошёл один — вторая подписка драйвера исключена', control.filter((m) => m.t === 'start').length, 1);
+  const late = new LocalRoomGuest({ roomCode, nodeId: 'late-tab' });
+  const lateControl = [];
+  late.onControl((msg) => lateControl.push(msg));
+  late.join();
+  await flush();
+  host.postMessage(start);
+  await flush();
+  equal('L9 …start раньше welcome не доставляется (гость без места не подписывается); у первого гостя по-прежнему один', `${lateControl.length}/${late.seat}/${control.filter((m) => m.t === 'start').length}`, '0/null/1');
+  host.close();
+  guest.dispose();
+  late.dispose();
 }
 
 process.exitCode = summary() ? 1 : 0;

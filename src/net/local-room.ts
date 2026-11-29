@@ -27,6 +27,12 @@
  * join известного узла — welcome с тем же местом. leave (или disconnect
  * узла) → место свободно, hub.disconnect(conn).
  *
+ * АВТОМАТ ГОСТЯ: welcome действует, пока место не назначено; start — один раз
+ * за жизнь гостя; повторные до слушателей не доходят (security-аудит 158,
+ * C3/C4). Код комнаты и nodeId — только алфавит/charset (isRoomCode, isNodeId):
+ * оба входят в имена каналов с разделителем «:», иные знаки давали бы
+ * коллизию каналов (C5/F5).
+ *
  * Вход недоверенный: `string` → decodeControl (null — игнор), `Uint8Array` →
  * декод пакетов/ввода (null — игнор, битый ввод не роняет комнату), прочее
  * игнорируется. Свои сообщения вкладка не получает — это свойство
@@ -40,15 +46,21 @@ import type { PlayerCommand } from '../sim/commands';
 import { SQUAD_MAX, type PlayerId } from '../sim/types';
 import { decodeInput, decodeTickPacket, encodeInput, encodeTickPacket } from './codec';
 import type { HostHub } from './hub';
-import { PROTOCOL_VERSION, decodeControl, encodeControl, type ControlMsg, type NodeId } from './protocol';
+import { PROTOCOL_VERSION, decodeControl, encodeControl, isNodeId, type ControlMsg, type NodeId } from './protocol';
 import type { TickPacket, Transport } from './transport';
 
 /** Алфавит кода комнаты: 32 знака без 0/O/1/I — код диктуют голосом. */
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 /** Длина кода комнаты, знаков. */
 const ROOM_CODE_LENGTH = 4;
-/** Максимальная длина кода комнаты: часть имени канала. */
-const ROOM_CODE_MAX = 32;
+/**
+ * Код комнаты — РОВНО ROOM_CODE_LENGTH знаков алфавита, без исключений: код —
+ * часть имён каналов с разделителями «:» и «:up:», и любой другой знак («:»,
+ * NUL, LF, TAB) склеил бы down-канал одной комнаты с up-каналом гостя другой
+ * (security-аудит SUMWOLF-158, C5/F5: код «ABCD:up:victim»). Валидация та же,
+ * что выдаёт createRoomCode; nodeId — isNodeId (protocol.ts), по той же причине.
+ */
+const ROOM_CODE_PATTERN = new RegExp(`^[${ROOM_CODE_ALPHABET}]{${ROOM_CODE_LENGTH}}$`);
 const CHANNEL_PREFIX = 'sumwolf:room:';
 
 /** Код комнаты: 4 знака, crypto.getRandomValues — без Math.random (гвард src/net). */
@@ -60,7 +72,7 @@ export function createRoomCode(): string {
   return code;
 }
 
-/** Идентификатор узла (вкладки): 16 hex-знаков; часть имени up-канала. */
+/** Идентификатор узла (вкладки): 16 hex-знаков (проходит isNodeId); часть имени up-канала. */
 function createNodeId(): NodeId {
   const bytes = new Uint8Array(8);
   crypto.getRandomValues(bytes);
@@ -70,8 +82,16 @@ function createNodeId(): NodeId {
 const downName = (code: string): string => `${CHANNEL_PREFIX}${code}`;
 const upName = (code: string, node: NodeId): string => `${CHANNEL_PREFIX}${code}:up:${node}`;
 
+/** Код комнаты: ровно 4 знака алфавита (ROOM_CODE_PATTERN). */
 function isRoomCode(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= ROOM_CODE_MAX;
+  return typeof value === 'string' && ROOM_CODE_PATTERN.test(value);
+}
+
+/** Идентификатор узла из опций — иначе случайный; неверный — ошибка сборки, исключение. */
+function nodeIdOf(value: NodeId | undefined): NodeId {
+  const nodeId = value ?? createNodeId();
+  if (!isNodeId(nodeId)) throw new Error('LocalRoom: nodeId — 1..64 знака [A-Za-z0-9_-] (часть имени канала)');
+  return nodeId;
 }
 
 /** Байты из structured clone: Uint8Array как есть, ArrayBuffer — view поверх. */
@@ -84,7 +104,7 @@ function bytesOf(data: unknown): Uint8Array | null {
 export interface LocalRoomOptions {
   /** Код комнаты — тот же у хоста и гостей; создаёт хост (createRoomCode). */
   readonly roomCode: string;
-  /** Идентификатор этой вкладки; по умолчанию случайный. */
+  /** Идентификатор этой вкладки; по умолчанию случайный. Должен проходить isNodeId (1..64 знака [A-Za-z0-9_-]) — иначе исключение. */
   readonly nodeId?: NodeId;
 }
 
@@ -108,10 +128,10 @@ export class LocalRoomHost {
   private nextConn = 1;
 
   constructor(opts: LocalRoomOptions & { readonly hub: HostHub; readonly seats: number }) {
-    if (!isRoomCode(opts.roomCode)) throw new Error('LocalRoomHost: код комнаты — непустая строка до 32 знаков');
+    if (!isRoomCode(opts.roomCode)) throw new Error(`LocalRoomHost: код комнаты — ${ROOM_CODE_LENGTH} знака алфавита ${ROOM_CODE_ALPHABET}`);
     if (opts.seats < 2 || opts.seats > SQUAD_MAX) throw new Error('LocalRoomHost: комната двух вкладок — Отряд из 2..SQUAD_MAX мест');
     this.code = opts.roomCode;
-    this.nodeId = opts.nodeId ?? createNodeId();
+    this.nodeId = nodeIdOf(opts.nodeId);
     this.hub = opts.hub;
     this.seats = opts.seats;
     // Ретрансляция пакетов: слушатель один на всю жизнь комнаты, действует пока open().
@@ -252,13 +272,15 @@ export class LocalRoomGuest implements Transport {
   private up: BroadcastChannel | null = null;
   private joinedSeat: PlayerId | null = null;
   private squadSize = 0;
+  /** start обработан — один раз за жизнь гостя; повтор до слушателей не доходит. */
+  private started = false;
   private disposed = false;
   private undecodableInputs = 0;
 
   constructor(opts: LocalRoomOptions) {
-    if (!isRoomCode(opts.roomCode)) throw new Error('LocalRoomGuest: код комнаты — непустая строка до 32 знаков');
+    if (!isRoomCode(opts.roomCode)) throw new Error(`LocalRoomGuest: код комнаты — ${ROOM_CODE_LENGTH} знака алфавита ${ROOM_CODE_ALPHABET}`);
     this.code = opts.roomCode;
-    this.nodeId = opts.nodeId ?? createNodeId();
+    this.nodeId = nodeIdOf(opts.nodeId);
   }
 
   /** Идентификатор вкладки — адрес up-канала. */
@@ -339,9 +361,16 @@ export class LocalRoomGuest implements Transport {
       // и это единственное сообщение, которое старый клиент обязан увидеть; всё
       // прочее с чужой версией — не для этого протокола (гейт SUMWOLF-158).
       if (msg.t !== 'reject' && msg.v !== PROTOCOL_VERSION) return;
+      // АВТОМАТ ГОСТЯ (security-аудит SUMWOLF-158, C3/C4). Кто пишет на down — тот
+      // «хост» (bearer-модель BroadcastChannel), подменить welcome/start локально
+      // нельзя; но окно сужено дёшево: место назначается ОДИН раз, start — один
+      // раз за жизнь гостя. Повторные и «после назначения» welcome/start до
+      // слушателей не доходят — иначе поддельный welcome{seat:0, seats:5} менял
+      // состав, настоящие пакеты отвергались, а двойной start подписывал драйвер
+      // дважды. Аутентификация хоста — требование к relay (SUMWOLF-160).
       switch (msg.t) {
         case 'welcome':
-          if (msg.to !== this.nodeId) return;
+          if (msg.to !== this.nodeId || this.joinedSeat !== null) return;
           this.joinedSeat = msg.seat;
           this.squadSize = msg.seats;
           break;
@@ -349,6 +378,9 @@ export class LocalRoomGuest implements Transport {
           if (msg.to !== this.nodeId) return;
           break;
         case 'start':
+          if (this.joinedSeat === null || this.started) return;
+          this.started = true;
+          break;
         case 'seat':
           if (this.joinedSeat === null) return;
           break;
