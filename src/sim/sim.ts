@@ -125,19 +125,22 @@ export function stepSim(s: SimState, commands: readonly PlayerCommand[]): void {
  * Кто именно нажал раньше в пределах тика, на результат не влияет — у двери,
  * предмета и в очереди патронов спорящих решает меньший номер.
  *
- * Адресат — поле playerId (нет поля — место 0). Команда с адресатом вне
+ * Адресат — поле playerId: нет поля (undefined) — место 0, сингл. Явный null —
+ * не «нет поля», а мусор транспорта: отбрасывается, как и любой адресат вне
  * Отряда — номер не число или вне 0..SQUAD_MAX−1, места нет в этом Рейде,
- * оперативник погиб — отбрасывается без исключения, как slot вне 1..6
- * (commands.ts): ввод — внешнее событие, один сбойный пакет не должен ронять
- * симуляцию у всех клиентов lockstep. Строгое равенство с номером живого места
- * — вся проверка: '1', 1.5, null и прочее ни одному месту не равны.
+ * оперативник погиб — без исключения, как slot вне 1..6 (commands.ts): ввод —
+ * внешнее событие, один сбойный пакет не должен ронять симуляцию у всех
+ * клиентов lockstep. Строгое равенство с номером живого места — вся проверка:
+ * '1', 1.5, null и прочее ни одному месту не равны.
  */
 function applyCommands(s: SimState, commands: readonly PlayerCommand[]): void {
   for (let seat = 0; seat < s.players.length; seat++) {
     const p = s.players[seat];
     if (p === undefined || p.dead) continue;
     for (const cmd of commands) {
-      if ((cmd.playerId ?? 0) === seat) applyCommand(s, p, cmd);
+      // Место 0 — только когда поля нет; `?? 0` тащил бы на место 0 и null.
+      const addressee = cmd.playerId === undefined ? 0 : cmd.playerId;
+      if (addressee === seat) applyCommand(s, p, cmd);
     }
   }
 }

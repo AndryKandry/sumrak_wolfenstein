@@ -368,8 +368,15 @@ export function stepProjectiles(s: SimState): void {
       shot.travel = shot.speed;
       continue;
     }
+    // Стрелок всегда на месте (shooterId = p.id, players[i].id === i, состав не
+    // меняется, погибший остаётся — state.ts); guard нужен только tsc
+    // (noUncheckedIndexedAccess). Но и здесь снаряд вырезается: иначе он висел
+    // бы в полёте вечно — призрак «Шара» в каждом снапшоте. Без взрыва и урона.
     const shooter = s.players[shot.shooterId];
-    if (shooter === undefined) continue;
+    if (shooter === undefined) {
+      projectiles.splice(i, 1);
+      continue;
+    }
     if (target !== null) explode(s, shooter, target.x, target.y, shot);
     else explode(s, shooter, shot.x + shot.dirX * reach, shot.y + shot.dirY * reach, shot);
     projectiles.splice(i, 1);
