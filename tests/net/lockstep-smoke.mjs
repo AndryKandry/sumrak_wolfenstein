@@ -30,7 +30,9 @@ const {
   encodeControl,
   encodeInput,
   encodeTickPacket,
+  HostHub,
 } = net;
+const TICK = 1000 / 60;
 
 /** Все 10 видов команд, адресат — место 1; порядок — как в commands.ts. */
 const ALL_KINDS = [
@@ -286,6 +288,175 @@ console.log('\n== C. Кодек: protocol + codec ==');
   const badChecks = bad.map((text) => [text.slice(0, 60), throws(() => decodeControl(text)) === null && decodeControl(text) === null]);
   allOf(`C7 decodeControl строгий: ${bad.length} сломов → null без исключения`, badChecks);
   isTrue('C7 …не-строка на входе → null', decodeControl(null) === null && decodeControl(undefined) === null && decodeControl(7) === null);
+}
+
+// ============================================================================
+console.log('\n== H. Концентратор хоста (ManualClock) ==');
+{
+  const clock = new ManualClock();
+  const hub = new HostHub({ seats: 3, clock, lateGraceMs: 50, disconnectMs: 5000 });
+  const packets = [];
+  const events = [];
+  hub.onTickPacket((p) => packets.push(p));
+  hub.onSeatState((seat, state) => events.push(`${seat}:${state}`));
+  /** Продвинуть часы на ms и опросить концентратор: сколько пакетов выпущено. */
+  const step = (ms = TICK) => {
+    clock.advance(ms);
+    return hub.poll();
+  };
+  /** Команда места — для читаемости потока. */
+  const cmd = (playerId, kind, extra = {}) => ({ kind, playerId, ...extra });
+  /** Строка команд пакета: «место:вид[:значение]» по порядку. */
+  const shape = (packet) => packet.commands.map((c) => `${c.playerId ?? 0}:${c.kind}${c.dir !== undefined ? `:${c.dir}` : c.held !== undefined ? `:${c.held}` : ''}`).join(' ');
+  const NEUTRAL = (seat) => [cmd(seat, 'move', { dir: 0 }), cmd(seat, 'turn', { dir: 0 }), cmd(seat, 'trigger', { held: false })];
+  clock.set(1000);
+  hub.connect(1, [1]);
+  hub.connect(2, [2]);
+  hub.start();
+
+  equal('H1 сразу после start: пакетов нет, emittedTick = −1', `${hub.poll()}/${hub.emittedTick}`, '0/-1');
+  hub.sendCommands(0, [{ kind: 'move', dir: 1 }]); // место 0 — хост (playerId нет → 0)
+  hub.onInput(1, 0, [cmd(1, 'turn', { dir: 1 })]);
+  hub.onInput(2, 0, [cmd(2, 'trigger', { held: true })]);
+  equal('H1 …все места прислали ввод, но TICK_MS не прошёл — пакет не выпущен', hub.poll(), 0);
+  equal('H2 все места готовы и время пришло — ровно один пакет', step(), 1);
+  equal('H2 …emittedTick = 0', hub.emittedTick, 0);
+  equal('H2 …пакет тика 0: команды по возрастанию места (0, 1, 2)', JSON.stringify(packets[0]),
+    JSON.stringify({ tick: 0, commands: [{ kind: 'move', dir: 1 }, cmd(1, 'turn', { dir: 1 }), cmd(2, 'trigger', { held: true })] }));
+  isTrue('H2 …журнал: packetBytesAt(0) — код того же пакета', sameBytes(hub.packetBytesAt(0), encodeTickPacket(packets[0], 3)) && deepEqual(decodeTickPacket(hub.packetBytesAt(0), 3), decodeTickPacket(encodeTickPacket(packets[0], 3), 3)));
+  equal('H2 …повторный poll в то же время — ничего (расписание 60 Гц)', hub.poll(), 0);
+
+  // Порядок: хост вводит ПОСЛЕ гостей — всё равно место 0 первым; внутри места — порядок прихода.
+  hub.onInput(2, 1, [cmd(2, 'use')]);
+  hub.onInput(1, 1, [cmd(1, 'fire')]);
+  hub.onInput(1, 1, [cmd(1, 'switch')]);
+  step();
+  hub.sendCommands(1, [{ kind: 'select', slot: 2 }]);
+  equal('H3 пакет выпущен в срок, хотя хост ввёл последним', hub.poll(), 1);
+  equal('H3 …место 0 первым; внутри места — порядок прихода', packets[1].commands.map((c) => `${c.playerId ?? 0}:${c.kind}`).join(' '), '0:select 1:fire 1:switch 2:use');
+  equal('H3 …слушатель пакета вызван один раз на пакет', packets.length, 2);
+  equal('H3 …состояния мест до пропусков — все active, событий нет', `${hub.seatState(0)}${hub.seatState(1)}${hub.seatState(2)} / ${events.join(',')}`, 'activeactiveactive / ');
+
+  // Отсутствующее место: нейтрализация — только по дедлайну, не сразу.
+  hub.sendCommands(2, [{ kind: 'move', dir: 1 }]);
+  hub.onInput(1, 2, [cmd(1, 'move', { dir: -1 })]); // место 2 молчит
+  equal('H4 месту нет ввода: в срок и за 49 мс grace пакет не выпущен (ждём всех)', `${step()}/${step(49)}`, '0/0');
+  equal('H4 …по дедлайну (TICK_MS + 50 мс) пакет выпущен', step(1), 1);
+  equal('H4 …месту 2 подставлена нейтрализация (move 0, turn 0, trigger false)', shape({ commands: packets[2].commands.filter((c) => c.playerId === 2) }), shape({ commands: NEUTRAL(2) }));
+  equal('H4 …место 2 — lagging, событие ушло один раз', `${hub.seatState(2)} / ${events.join(',')}`, 'lagging / 2:lagging');
+  hub.sendCommands(3, [{ kind: 'move', dir: 1 }]);
+  hub.onInput(1, 3, [cmd(1, 'move', { dir: -1 })]);
+  equal('H4 …второй тик подряд без ввода: полный цикл «срок → дедлайн», пакет один', `${step()}/${step(50)}`, '0/1');
+  equal('H4 …событие lagging не дублируется', events.join(','), '2:lagging');
+  hub.onInput(2, 4, [cmd(2, 'move', { dir: 1 })]);
+  equal('H5 ввод от подтормаживающего места — сразу active + событие', `${hub.seatState(2)} / ${events.join(',')}`, 'active / 2:lagging,2:active');
+  hub.sendCommands(4, [{ kind: 'move', dir: 1 }]);
+  hub.onInput(1, 4, [cmd(1, 'move', { dir: -1 })]);
+  equal('H5 …все места снова вводят — пакет в срок (после дедлайна у места было полное окно grace)', step(), 1);
+
+  // Отбраковка входа.
+  const before = { ...hub.stats };
+  hub.onInput(1, 1, [cmd(1, 'use')]); // тик 1 ≤ выпущенного
+  hub.sendCommands(3, [{ kind: 'use' }]); // хост тоже опоздал
+  equal('H6 опоздавший ввод (tick ≤ emittedTick) — целиком, посчитан по сообщению', hub.stats.lateInputs - before.lateInputs, 2);
+  equal('H6 …выпущено 5 тиков (0..4)', hub.emittedTick, 4);
+  hub.onInput(1, hub.emittedTick + 8, [cmd(1, 'use'), cmd(1, 'fire')]); // край окна — принято
+  hub.onInput(1, hub.emittedTick + 9, [cmd(1, 'use'), cmd(1, 'fire')]); // дальше maxAhead — всё сообщение
+  equal('H6 …за maxAheadTicks (8): сообщение отброшено, его команды посчитаны', hub.stats.droppedOverflow - before.droppedOverflow, 2);
+  hub.onInput(2, 5, Array.from({ length: 65 }, () => cmd(2, 'fire')));
+  hub.sendCommands(5, [{ kind: 'move', dir: 1 }]);
+  hub.onInput(1, 5, [cmd(1, 'move', { dir: -1 })]);
+  equal('H7 65 команд места за тик: пакет в срок', step(), 1);
+  equal('H7 …принято 64 команды места 2, хвост отброшен (по команде)', `${packets[5].commands.filter((c) => c.playerId === 2).length} / ${hub.stats.droppedOverflow - before.droppedOverflow - 2}`, '64 / 1');
+  hub.onInput(1, 6, [cmd(0, 'use'), cmd(2, 'use')]); // чужие места
+  hub.sendCommands(6, [{ kind: 'move', dir: 7 }, { kind: 'angleDelta', delta: Number.NaN }, { kind: 'reload' }, null, { kind: 'move', dir: 1 }]);
+  hub.onInput(99, 6, [cmd(1, 'use')]); // незарегистрированное подключение — всё отброшено
+  hub.onInput(2, 6, [cmd(2, 'move', { dir: 1 })]);
+  equal('H8 чужие места (playerId ∉ мест подключения) — отброшены командой, посчитаны', hub.stats.droppedForeignSeat - before.droppedForeignSeat, 2);
+  equal('H8 …некодируемые команды (dir 7, NaN, чужой вид, null) — отброшены, посчитаны', hub.stats.droppedInvalid - before.droppedInvalid, 4);
+  equal('H8 …место 1 без единой команды: дедлайн, нейтрализация, lagging', `${step()}/${step(50)}`, '0/1');
+  equal('H8 …в пакете у хоста только верная команда, у места 1 — нейтрализация, у места 2 — своя', shape(packets[6]), `0:move:1 ${shape({ commands: NEUTRAL(1) })} 2:move:1`);
+
+  // disconnect(conn): ввод игнорируется, место остаётся в Отряде с нейтрализацией.
+  hub.disconnect(1);
+  const statsBefore = { ...hub.stats };
+  hub.onInput(1, 7, [cmd(1, 'use')]);
+  hub.sendCommands(7, [{ kind: 'move', dir: 1 }]);
+  hub.onInput(2, 7, [cmd(2, 'move', { dir: 1 })]);
+  equal('H9 disconnect(conn): ввод подключения отброшен без счётчиков; место 1 — дедлайн и нейтрализация', `${step()}/${step(50)} / ${JSON.stringify(hub.stats) === JSON.stringify(statsBefore)} / ${shape({ commands: packets[7].commands.filter((c) => c.playerId === 1) })}`, `0/1 / true / ${shape({ commands: NEUTRAL(1) })}`);
+  equal('H9 …место 1 — lagging (тишина меньше disconnectMs — ещё не «отключён»)', hub.seatState(1), 'lagging');
+
+  // Re-join: новое подключение занимает то же место.
+  hub.connect(3, [1]);
+  hub.onInput(3, 8, [cmd(1, 'move', { dir: -1 })]);
+  hub.sendCommands(8, [{ kind: 'move', dir: 1 }]);
+  hub.onInput(2, 8, [cmd(2, 'move', { dir: 1 })]);
+  equal('H10 re-join: подключение 3 ведёт место 1, пакет в срок, место снова active', `${step()} / ${shape(packets[8])} / ${events.at(-1)}`, `1 / ${`0:move:1 1:move:-1 2:move:1`} / 1:active`);
+
+  // Тишина > disconnectMs → disconnected: место перестают ждать; расписание переякоривается.
+  clock.advance(5001);
+  hub.sendCommands(9, [{ kind: 'move', dir: 1 }]);
+  hub.onInput(2, 9, [cmd(2, 'move', { dir: 1 })]);
+  events.length = 0;
+  equal('H11 после заморозки > disconnectMs: один poll — один пакет (переякорение, нет fast-forward)', `${hub.poll()}/${hub.poll()}`, '1/0');
+  equal('H11 …место 1 — disconnected, событие; места 0 и 2 (ввели только что) — active', `${hub.seatState(1)} / ${events.join(',')}`, 'disconnected / 1:disconnected');
+  equal('H11 …место 1 в пакете — нейтрализация', shape({ commands: packets[9].commands.filter((c) => c.playerId === 1) }), shape({ commands: NEUTRAL(1) }));
+  hub.onInput(3, 11, [cmd(1, 'move', { dir: 1 })]);
+  equal('H11 …ввод от отключённого места в окне возвращает active', `${hub.seatState(1)} / ${events.join(',')}`, 'active / 1:disconnected,1:active');
+
+  // Журнал.
+  const journal = hub.journal();
+  equal('H12 журнал: по пакету на тик 0..9, каждый декодится в свой пакет', `${journal.length} / ${journal.every((b, i) => deepEqual(decodeTickPacket(b, 3), decodeTickPacket(encodeTickPacket(packets[i], 3), 3)))} / ${deepEqual(hub.packetBytesAt(9), journal[9])}`, '10 / true / true');
+  equal('H12 …packetBytesAt невыпущенного тика — undefined', hub.packetBytesAt(10), undefined);
+  equal('H12 …stats — снимок (копия): мутация не влияет', (() => { const st = hub.stats; st.lateInputs = 999; return hub.stats.lateInputs !== 999; })(), true);
+  const countBeforeDispose = packets.length;
+  hub.dispose();
+  equal('H13 dispose: poll ничего не выпускает', hub.poll(), 0);
+  hub.onInput(2, 12, [cmd(2, 'move', { dir: 1 })]);
+  step(50);
+  equal('H13 …ввод и poll после dispose игнорируются, слушатели не зовутся', packets.length, countBeforeDispose);
+  isTrue('H13 …счётчики не растут после dispose', hub.stats.lateInputs === statsBefore.lateInputs && hub.stats.droppedOverflow === statsBefore.droppedOverflow);
+  allOf('H14 ошибки сборки — исключение (не молчаливое «разруливание»)', [
+    ['seats 0', throws(() => new HostHub({ seats: 0, clock })) instanceof Error],
+    ['seats 6', throws(() => new HostHub({ seats: 6, clock })) instanceof Error],
+    ['hostSeats вне Отряда', throws(() => new HostHub({ seats: 2, clock, hostSeats: [2] })) instanceof Error],
+    ['connect(0) — номер хоста зарезервирован', throws(() => new HostHub({ seats: 2, clock }).connect(0, [1])) instanceof Error],
+    ['connect с местом вне Отряда', throws(() => new HostHub({ seats: 2, clock }).connect(1, [2])) instanceof Error],
+    ['connect с повтором места', throws(() => new HostHub({ seats: 3, clock }).connect(1, [1, 1])) instanceof Error],
+    ['seatState вне Отряда', throws(() => new HostHub({ seats: 2, clock }).seatState(2)) instanceof Error],
+  ]);
+}
+{
+  // До start: ввод принимается, но ничего не выпускается; наверстывание ≤ 4 тиков.
+  const clock = new ManualClock();
+  const hub = new HostHub({ seats: 1, clock });
+  const packets = [];
+  hub.onTickPacket((p) => packets.push(p));
+  hub.sendCommands(0, [{ kind: 'move', dir: 1 }]);
+  clock.advance(100);
+  equal('H15 до start: poll ничего не выпускает, ввод тика 0 не потерян (счётчики нули)', `${hub.poll()} / ${JSON.stringify(hub.stats)}`, `0 / ${JSON.stringify({ lateInputs: 0, droppedOverflow: 0, droppedForeignSeat: 0, droppedInvalid: 0 })}`);
+  hub.start();
+  clock.advance(TICK);
+  equal('H15 …после start + TICK_MS: пакет тика 0 с принятым до старта вводом', `${hub.poll()} / ${packets[0]?.commands[0]?.dir}`, '1 / 1');
+  for (let t = 1; t <= 3; t++) hub.sendCommands(t, [{ kind: 'move', dir: 1 }]);
+  clock.advance(3 * TICK);
+  equal('H16 poll не звали 3 тика, все готовы: наверстаны 3 пакета (тики 1, 2, 3) за один вызов', hub.poll(), 3);
+  clock.advance(1000);
+  hub.sendCommands(4, [{ kind: 'move', dir: 1 }]);
+  equal('H16 …после заморозки > 4 тиков — один пакет за вызов, не 60', `${hub.poll()} / ${hub.poll()}`, '1 / 0');
+  equal('H16 …hostSeats [0] по умолчанию: ввод хоста прошёл местом 0 (в проводе — playerId 0)', `${packets[0].commands[0].playerId ?? 0}/${decodeTickPacket(hub.packetBytesAt(0), 1).commands[0].playerId}`, '0/0');
+}
+{
+  // Глубина журнала: последние N пакетов, старые недоступны.
+  const clock = new ManualClock();
+  const hub = new HostHub({ seats: 1, clock, journalDepth: 2 });
+  hub.start();
+  for (let t = 0; t < 3; t++) {
+    hub.sendCommands(t, [{ kind: 'move', dir: 1 }]);
+    clock.advance(TICK);
+    hub.poll();
+  }
+  equal('H17 journalDepth 2: журнал хранит 2 последних пакета, тик 0 вытеснен', `${hub.journal().length} / ${hub.packetBytesAt(0)} / ${deepEqual(hub.packetBytesAt(1), hub.journal()[0])} / ${deepEqual(hub.packetBytesAt(2), hub.journal()[1])}`, '2 / undefined / true / true');
 }
 
 process.exitCode = summary() ? 1 : 0;
