@@ -564,6 +564,29 @@ eq('N2 «Начать Рейд» → выбор класса', state(), 'sw-scre
 // не Node, capture-гард экранов в браузере падает с TypeError).
 document.body.dispatchEvent(key('keydown', 'KeyW'));
 eq('N3 вентиль закрыт вне Рейда: транспорт не получал команд', log.commands.length, 0);
+// Регрессия SUMWOLF-92: keydown прилетает и с target = window — синтетический
+// dispatchEvent прямо на window (фокус мимо DOM, пробники). target — не Node,
+// и capture-гард экранов обязан отсечь его по nodeType ДО contains: мини-DOM
+// повторяет контракт Node.contains (TypeError на не-Node), так что потеря
+// гарда роняет смоук тем же TypeError-ом, что и браузер.
+const windowTargetErrors = [];
+const beforeWindowKey = log.commands.length;
+const windowKey = key('keydown', 'KeyW');
+try {
+  window.dispatchEvent(windowKey);
+} catch (error) {
+  windowTargetErrors.push(error); // в браузере такое ушло бы в консоль как TypeError
+}
+check(
+  'N3b keydown с target = window: capture-гард экранов без TypeError (SUMWOLF-92)',
+  windowTargetErrors.length === 0,
+  windowTargetErrors.length === 0 ? '0 TypeError за блок' : windowTargetErrors.map(String).join(' | '),
+);
+check(
+  'N3c GAME_KEYS глушится на window-цели: preventDefault, транспорт молчит',
+  windowKey.defaultPrevented === true && log.commands.length === beforeWindowKey,
+  `defaultPrevented=${windowKey.defaultPrevented}, команд +${log.commands.length - beforeWindowKey}`,
+);
 keydown(document.activeElement, 'ArrowDown');
 const cards = all((el) => el.classList.contains('sw-card'));
 eq('N4 ↑/↓ рейла: выбрана вторая карточка (aria-selected)', cards[1]?.getAttribute('aria-selected'), 'true');
