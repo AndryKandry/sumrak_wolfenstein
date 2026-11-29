@@ -92,20 +92,23 @@ export function makeTools(m) {
   const boss = (s) => s.boss;
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
+  /** Место 0 — сингл в смоках (ОТ-0); оперативник-аргумент систем с отряда. */
+  const p0 = (s) => s.players[0];
+
   /** Тестовая постановка: поставить оперативника в точку (в обход маршрута). */
   const teleport = (s, x, y, angle = 0) => {
-    s.player.x = x;
-    s.player.y = y;
-    s.player.angle = angle;
+    p0(s).x = x;
+    p0(s).y = y;
+    p0(s).angle = angle;
   };
 
   /** Тестовая постановка: зачистить рядовых, чтобы не мешали сценарию. */
   const clearRankAndFile = (s) => {
-    for (const e of s.entities) if (e.kind === 'raider' || e.kind === 'soldier') killEnemy(s, e, 'damage');
+    for (const e of s.entities) if (e.kind === 'raider' || e.kind === 'soldier') killEnemy(s, p0(s), e, 'damage');
   };
 
-  const kill = (s, e) => killEnemy(s, e, 'damage');
-  const hit = (s, e, damage, opts = {}) => damageEnemy(s, e, damage, { ...NO_HIT, ...opts });
+  const kill = (s, e) => killEnemy(s, p0(s), e, 'damage');
+  const hit = (s, e, damage, opts = {}) => damageEnemy(s, p0(s), e, damage, { ...NO_HIT, ...opts });
 
   // ── инварианты кадра ────────────────────────────────────────────────────
   function newAcc() {
@@ -130,9 +133,9 @@ export function makeTools(m) {
   function checkFrame(s, acc) {
     const map = s.map;
     const doors = s.doors;
-    // dead-правило — общее (frame-invariants.mjs): живой враг — единственное
-    // твёрдое тело; field и item — сущности, но не тела.
-    const bodies = [s.player, ...s.entities.filter(isEnemyBody)];
+    // dead-правило — общее (frame-invariants.mjs): живой оперативник и живой
+    // враг — твёрдые тела; field и item — сущности, но не тела.
+    const bodies = [...s.players, ...s.entities.filter(isEnemyBody)];
     for (const b of bodies) {
       if (!isFree(map, b.x, b.y, BODY_RADIUS - 1e-6, [], null, doors)) acc.inWall++;
       for (const cx of [Math.floor(b.x - 0.2), Math.floor(b.x + 0.2)]) {
@@ -260,7 +263,7 @@ export function makeTools(m) {
 
   /** Бот: ведёт оперативника к цели клетки; закрытую дверь впереди открывает USE-ом. */
   function makeBot(s, target, maxTicks = 6000) {
-    const path = bfs(s, [Math.floor(s.player.x), Math.floor(s.player.y)], target);
+    const path = bfs(s, [Math.floor(p0(s).x), Math.floor(p0(s).y)], target);
     const state = { path, next: 1, used: 0, ticks: 0, done: false, stuck: 0 };
     if (path === null) return state;
     const STOP = [{ kind: 'move', dir: 0 }, { kind: 'turn', dir: 0 }];
@@ -273,7 +276,7 @@ export function makeTools(m) {
       }
       if (state.ticks >= maxTicks) return STOP;
       state.ticks++;
-      const p = s.player;
+      const p = p0(s);
       const [wx, wy] = path[state.next];
       const door = s.doors.at(wx, wy);
       const cmds = [];
@@ -311,7 +314,7 @@ export function makeTools(m) {
     Sim, stepSim, SIM_TICK_MS, createSimState, snapshotOf, isFree, BODY_RADIUS,
     ENEMY_WALK_SPEED, IDLE_PERIOD_TICKS, WALK_PERIOD_TICKS, PLAYER, TIMER, COMBAT, ENEMIES, PUPPETEER,
     killEnemy, damageEnemy, slaveShieldPct, activePuppetCount, NO_HIT,
-    step, snap, byId, ofKind, boss, dist, teleport, clearRankAndFile, kill, hit,
+    step, snap, byId, ofKind, boss, dist, p0, teleport, clearRankAndFile, kill, hit,
     newAcc, checkFrame, checkEntities, checkRaid, reportAcc, bfs, makeBot, wrap,
   };
 }

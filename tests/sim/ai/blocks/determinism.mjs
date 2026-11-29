@@ -56,7 +56,7 @@ export async function runDeterminism(R, m, T) {
    * заморозку проверяет блок исходов.
    */
   const godMode = (script) => (t, s) => {
-    s.player.hp = s.player.maxHp;
+    s.players[0].hp = s.players[0].maxHp;
     return script(t);
   };
   const scriptA = godMode(staticScript);
@@ -64,7 +64,7 @@ export async function runDeterminism(R, m, T) {
   /** Бот до цели: команды бота + «бессмертие» (тестовая постановка). */
   const botCmds = (target) => (t, s) => {
     if (!s.__bot) s.__bot = T.makeBot(s, target);
-    s.player.hp = s.player.maxHp;
+    s.players[0].hp = s.players[0].maxHp;
     return s.__bot.tickCmds();
   };
 
@@ -87,7 +87,7 @@ export async function runDeterminism(R, m, T) {
     const s0 = snap(createSimState(REID));
     R.ok('мир — из createRaidMap(): 32×32, сетка та же, что в данных', s0.map.width === 32 && s0.map.height === 32 && JSON.stringify([...s0.map.cells]) === JSON.stringify([...raid.map.cells]));
     R.ok('дверей 6, все закрыты; замки: ярус 1 — склад, ярус 2 — логово', s0.doors.length === 6 && s0.doors.every((d) => d.state === 'closed' && d.openness === 0) && s0.doors.filter((d) => d.lockTier === 1).length === 1 && s0.doors.filter((d) => d.lockTier === 2).length === 1);
-    R.ok('оперативник в playerSpawn данных Рейда', s0.player.x === raid.playerSpawn.x && s0.player.y === raid.playerSpawn.y && s0.player.angle === raid.playerSpawn.angle, `(${s0.player.x}, ${s0.player.y})`);
+    R.ok('оперативник в Точке входа данных Рейда (место 0)', s0.players[0].x === raid.playerSpawns[0].x && s0.players[0].y === raid.playerSpawns[0].y && s0.players[0].angle === raid.playerSpawns[0].angle, `(${s0.players[0].x}, ${s0.players[0].y})`);
     const enemies = s0.entities.filter((e) => e.kind !== 'item');
     // SUMWOLF-67/5/103: 65 записей спавна (30 врагов + 35 предметов, ствол
     // «Сулейман» заменил ящик, +9 лор-декора без itemId) + Точка из evacPos →

@@ -15,7 +15,7 @@ export function makeLib(m) {
   const { createRaidMap } = m.raidmap;
   const { killEnemy, damageEnemy, makeNoise, raiseAlarm } = m.combat;
   const { lineClear } = m.rays;
-  const { seesPlayerHimself } = m.ai;
+  const { seesTargetHimself } = m.ai;
 
   const NO_HIT = { piercing: 0, piercesSlaveShield: false, painBonusPct: 0 };
   /** Кинжал: 18 урона, пробитие 2, шум 0 (WEAPONS.knife). */
@@ -31,13 +31,13 @@ export function makeLib(m) {
   };
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const teleport = (s, x, y, angle = 0) => {
-    s.player.x = x;
-    s.player.y = y;
-    s.player.angle = angle;
+    s.players[0].x = x;
+    s.players[0].y = y;
+    s.players[0].angle = angle;
   };
   const ofKind = (s, kind) => s.entities.filter((e) => e.kind === kind);
-  const hit = (s, e, damage, opts = NO_HIT) => damageEnemy(s, e, damage, opts);
-  const kill = (s, e) => killEnemy(s, e, 'damage');
+  const hit = (s, e, damage, opts = NO_HIT) => damageEnemy(s, s.players[0], e, damage, opts);
+  const kill = (s, e) => killEnemy(s, s.players[0], e, 'damage');
   /** Тестовая постановка: убрать всех врагов, кроме перечисленных сущностей. */
   const keepOnly = (s, kept) => {
     for (const e of s.entities) if (e.enemy !== null && !kept.includes(e)) kill(s, e);
@@ -62,7 +62,7 @@ export function makeLib(m) {
   };
   /** Оперативник неуязвим: hp восстанавливается до максимума (сценарии погонь). */
   const god = (s) => {
-    s.player.hp = s.player.maxHp;
+    s.players[0].hp = s.players[0].maxHp;
   };
 
   /**
@@ -95,6 +95,7 @@ export function makeLib(m) {
       doors: [],
       spawns,
       playerSpawn: { x: px + 0.5, y: py + 0.5, angle: 0 },
+      playerSpawns: [{ x: px + 0.5, y: py + 0.5, angle: 0 }],
       passTiers: {},
       secrets: [],
       // Точка эвакуации — юго-восточный угол арены либо явная (тесные арены).
@@ -105,7 +106,7 @@ export function makeLib(m) {
   };
 
   return {
-    S, state, snapshotOf, stepSim, step, createRaidMap, makeNoise, raiseAlarm, lineClear, seesPlayerHimself,
+    S, state, snapshotOf, stepSim, step, createRaidMap, makeNoise, raiseAlarm, lineClear, seesTargetHimself,
     REID, NO_HIT, KNIFE, dist, teleport, ofKind, hit, kill, keepOnly, solo, f2, f3, quant, god, arena, arenaOf,
   };
 }

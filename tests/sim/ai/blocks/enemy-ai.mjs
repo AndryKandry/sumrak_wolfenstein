@@ -44,12 +44,12 @@ export async function runEnemyAi(R, m, T) {
   /** Следить за уроном оперативника: [тик снапшота, урон]; HP восстанавливается, чтобы не умереть. */
   const tracker = (s) => {
     const hits = [];
-    let hp = s.player.hp;
+    let hp = s.players[0].hp;
     return () => {
-      if (s.player.hp < hp) {
-        hits.push([s.tick, hp - s.player.hp]);
-        s.player.hp = s.player.maxHp;
-        hp = s.player.hp;
+      if (s.players[0].hp < hp) {
+        hits.push([s.tick, hp - s.players[0].hp]);
+        s.players[0].hp = s.players[0].maxHp;
+        hp = s.players[0].hp;
       }
       return hits;
     };
@@ -117,7 +117,7 @@ export async function runEnemyAi(R, m, T) {
     const w = bare('raider');
     const wr = place(w, 'raider', 5.5, 6.5, 5.5, 8.5, 0); // простенок (5..6, 7) между ними
     step(w, 120);
-    R.ok('за стеной рейдер оперативника не видит и не стреляет', !wr.alerted && w.player.hp === w.player.maxHp);
+    R.ok('за стеной рейдер оперативника не видит и не стреляет', !wr.alerted && w.players[0].hp === w.players[0].maxHp);
   }
 
   // ── 3. Солдат: очередь 3 × 9 с интервалом 6 т, цикл 2,2 с ──
@@ -158,7 +158,7 @@ export async function runEnemyAi(R, m, T) {
         const q = bare('soldier', seed);
         place(q, 'soldier', 22.5, 12.5, 22.5, 12.5 - cells, 0);
         step(q, burstTicks);
-        total += q.player.maxHp - q.player.hp;
+        total += q.players[0].maxHp - q.players[0].hp;
       }
       return total / seeds;
     };
@@ -211,7 +211,7 @@ export async function runEnemyAi(R, m, T) {
     R.ok('Разведчика замечают с 50 % дальности (SCOUT.detectionPct), остальных — со 100 %; Броня класса — по CLASSES', classDetectionPct('scout') === SCOUT.detectionPct && classDetectionPct('warrior') === 100 && classDetectionPct('') === 100 && classArmorPct('warrior') === CLASSES.warrior.armorPct && classArmorPct('') === 0);
     const far = solo('raider', 5.5, 1.5, 12.5, 1.5); // 7 кл: дальше 6 (12 × 50 %), ближе 12
     far.e.speed = 0; // патруль не подойдёт ближе: проверяем именно дальность
-    far.s.playerDetectionPct = classDetectionPct('scout'); // тестовая постановка класса
+    far.s.players[0].detectionPct = classDetectionPct('scout'); // тестовая постановка класса
     step(far.s, 120);
     R.ok('Разведчик в 7 кл от рейдера (зрение 12 кл): не замечен — с 6 кл дальше', !far.e.alerted);
     const near = solo('raider', 5.5, 1.5, 12.5, 1.5);
@@ -330,11 +330,11 @@ export async function runEnemyAi(R, m, T) {
     // удар виден кадром позже: 1 + windupTicks + 1 шагов от кадра 59.
     step(s, 2 + atk.windupTicks, hit);
     R.ok(`после боли замах начинается заново: удар через ${atk.windupTicks} т`, hit().length === 1 && hit()[0][1] === atk.damage, `удар на тике ${hit()[0] && hit()[0][0]}, tick ${s.tick}`);
-    const k = s.player.kills;
+    const k = s.players[0].kills;
     const alive = isSolidBody(e);
     T.kill(s, e);
     const sn = T.snap(s).entities.find((q) => q.id === e.id);
-    R.ok('смерть: dead + anim death + фаза 0 в тик гибели, тело перестаёт быть твёрдым, «Убито» +1', alive && e.dead && !isSolidBody(e) && sn.anim === 'death' && sn.animPhase === 0 && sn.hp === undefined && s.player.kills === k + 1);
+    R.ok('смерть: dead + anim death + фаза 0 в тик гибели, тело перестаёт быть твёрдым, «Убито» +1', alive && e.dead && !isSolidBody(e) && sn.anim === 'death' && sn.animPhase === 0 && sn.hp === undefined && s.players[0].kills === k + 1);
     step(s, 1);
     R.near('смерть: через тик фаза 1/deathTicks — отсчёт от гибели', T.snap(s).entities.find((q) => q.id === e.id).animPhase, 1 / COMBAT.deathTicks);
     step(s, COMBAT.deathTicks - 1);

@@ -23,7 +23,7 @@ export async function runOutcomes(R, m, T) {
     }
     const final = JSON.stringify(snap(s));
     const sn = JSON.parse(final);
-    R.ok('HP дошло до 0 → исход death тем же тиком; до того исхода не было', deathTick > 0 && s.outcome === 'death' && s.player.hp === 0 && seenAlive === deathTick - 1, `смерть на тике ${deathTick}`);
+    R.ok('HP дошло до 0 → исход death тем же тиком; до того исхода не было', deathTick > 0 && s.outcome === 'death' && s.players[0].hp === 0 && seenAlive === deathTick - 1, `смерть на тике ${deathTick}`);
     R.ok('остаток Таймера в момент смерти больше нуля (не путать с провалом)', sn.timerRemainMs > 0 && sn.outcome === 'death', `${sn.timerRemainMs} мс`);
     step(s, 600);
     R.ok('Рейд закончен: мир замер — через 600 тиков снапшот побайтно тот же', JSON.stringify(snap(s)) === final);
@@ -47,7 +47,7 @@ export async function runOutcomes(R, m, T) {
     R.ok(`за тик до конца (тик ${TIMER.totalTicks - 1}): остаток round(1000 / 60) = 17, исхода нет`, s.tick === TIMER.totalTicks - 1 && last.timerRemainMs === Math.round(1000 / 60) && last.outcome === undefined);
     step(s, 1);
     const end = snap(s);
-    R.ok(`тик ${TIMER.totalTicks}: остаток ровно 0, исход fail (Таймер необратимости истёк)`, end.tick === TIMER.totalTicks && end.timerRemainMs === 0 && end.outcome === 'fail' && s.player.hp === s.player.maxHp, `остаток ${end.timerRemainMs}`);
+    R.ok(`тик ${TIMER.totalTicks}: остаток ровно 0, исход fail (Таймер необратимости истёк)`, end.tick === TIMER.totalTicks && end.timerRemainMs === 0 && end.outcome === 'fail' && s.players[0].hp === s.players[0].maxHp, `остаток ${end.timerRemainMs}`);
     R.ok('timerTotalMs = TIMER.totalMs = 720 000; остаток на тике 0 = total', end.timerTotalMs === TIMER.totalMs && TIMER.totalMs === 720000 && Math.round(TIMER.totalTicks * 1000 / 60) === TIMER.totalMs);
     const frozen = JSON.stringify(end);
     step(s, 120);
@@ -63,7 +63,7 @@ export async function runOutcomes(R, m, T) {
     R.ok('пока Кукловод жив, Точка эвакуации закрыта: стоять на ней бессмысленно', s.outcome === undefined);
     T.kill(s, boss(s));
     step(s, 1);
-    R.ok('Кукловод погиб → Точка эвакуации открыта: оперативник в ней → исход evacuation', s.outcome === 'evacuation' && s.player.hp === s.player.maxHp);
+    R.ok('Кукловод погиб → Точка эвакуации открыта: оперативник в ней → исход evacuation', s.outcome === 'evacuation' && s.players[0].hp === s.players[0].maxHp);
     const f = createSimState(REID);
     T.clearRankAndFile(f);
     T.kill(f, boss(f));
@@ -94,7 +94,7 @@ export async function runOutcomes(R, m, T) {
     step(s, t0);
     m.combat.makeNoise(s, 6.5, 1.5, 10);
     step(s, TIMER.totalTicks - 1 - 200 - s.tick);
-    s.player.hp = 1; // тест: последний удар должен стать смертельным
+    s.players[0].hp = 1; // тест: последний удар должен стать смертельным
     step(s, TIMER.totalTicks - s.tick);
     const sn = snap(s);
     R.ok('смерть и истечение Таймера на одном тике: исход death (Таймер — только если оперативник жив)', sn.outcome === 'death' && sn.player.hp === 0 && sn.timerRemainMs === 0 && sn.tick === TIMER.totalTicks, `исход ${sn.outcome}, остаток ${sn.timerRemainMs}, тик ${sn.tick}`);

@@ -201,14 +201,14 @@ section('C. Ядро: труп не тело, не цель, не слышит, 
   const at = s.entities.indexOf(raider);
   const ids = s.entities.map((e) => e.id);
   /** Проба хода на 2,5 клетки на восток — телом оперативника, по твёрдым телам тика. */
-  const probe = () => walk({ x: s.player.x, y: s.player.y, radius: s.player.radius }, 2.5, s.map, s.solids.filter((b) => b !== s.player), s.doors);
+  const probe = () => walk({ x: s.players[0].x, y: s.players[0].y, radius: s.players[0].radius }, 2.5, s.map, s.solids.filter((b) => b !== s.players[0]), s.doors);
   ok('C1 живой рейдер — тело: в solids, в enemies, клетка занятия отмечена, он цель', s.solids.includes(raider) && s.enemies.includes(raider) && s.occupied[1 * s.map.width + 3] === 1 && isEnemyTarget(raider));
   {
     const stop = probe();
     ok('C2 живой блокирует ход: оперативник останавлен перед телом (0,2 + 0,3 от центра, шаг 0,05)', stop < raider.x - 0.45 && stop > raider.x - 0.6, `остановлен на ${stop.toFixed(3)}, тело в ${raider.x.toFixed(3)}`);
   }
   const killTick = s.tick;
-  killEnemy(s, raider, 'damage');
+  killEnemy(s, s.players[0], raider, 'damage');
   const sameTick = byId(snapshotOf(s), raider.id);
   ok('C3 смерть тем же вызовом: dead, hp 0, не тело, не цель, вышел из enemies', raider.dead && raider.hp === 0 && !isSolidBody(raider) && !isEnemyTarget(raider) && !s.enemies.includes(raider));
   ok('C4 труп остаётся в entities на том же месте списка', s.entities.indexOf(raider) === at && JSON.stringify(s.entities.map((e) => e.id)) === JSON.stringify(ids));
@@ -218,7 +218,7 @@ section('C. Ядро: труп не тело, не цель, не слышит, 
   near(`C7 фаза = 1/${DEATH} через тик после гибели`, byId(snapshotOf(s), raider.id).animPhase, 1 / DEATH);
   {
     const stop = probe();
-    ok('C8 труп не блокирует: та же проба проходит центр трупа насквозь до конца (солдат дальше длины пробы)', stop > raider.x + 0.2 && Math.abs(stop - (s.player.x + 2.5)) < 1e-6, `прошла до ${stop.toFixed(3)}, труп в ${raider.x.toFixed(3)}, солдат в ${soldier.x.toFixed(3)}`);
+    ok('C8 труп не блокирует: та же проба проходит центр трупа насквозь до конца (солдат дальше длины пробы)', stop > raider.x + 0.2 && Math.abs(stop - (s.players[0].x + 2.5)) < 1e-6, `прошла до ${stop.toFixed(3)}, труп в ${raider.x.toFixed(3)}, солдат в ${soldier.x.toFixed(3)}`);
   }
   // Выстрел «Судьёй» сквозь труп: цель — солдат за ним. Новые события — по seq.
   const seqBefore = s.events.inWindow(s.tick).reduce((max, ev) => Math.max(max, ev.seq), 0);
@@ -231,15 +231,15 @@ section('C. Ядро: труп не тело, не цель, не слышит, 
   makeNoise(s, raider.x, raider.y, 20);
   ok('C10 труп не слышит шум (тревога ему не назначается)', raider.ai.wakeTick === wakeBefore && raider.alerted === false);
   // Ход сквозь труп: солдат тоже убит — оперативник проходит оба тела до стены.
-  killEnemy(s, soldier, 'damage');
+  killEnemy(s, s.players[0], soldier, 'damage');
   let passedBodies = false;
   for (let i = 0; i < 200; i++) {
     stepSim(s, [{ kind: 'move', dir: 1 }]);
-    if (s.player.x > raider.x + 0.2 && s.player.x > soldier.x + 0.2) passedBodies = true;
+    if (s.players[0].x > raider.x + 0.2 && s.players[0].x > soldier.x + 0.2) passedBodies = true;
   }
-  ok('C11 оперативник ПРОХОДИТ сквозь трупы (оба центра позади) и доходит до стены', passedBodies && s.player.x <= wallX + 1e-6 && s.player.x > wallX - 0.1, `x ${s.player.x.toFixed(3)}, стена на ${wallX}`);
+  ok('C11 оперативник ПРОХОДИТ сквозь трупы (оба центра позади) и доходит до стены', passedBodies && s.players[0].x <= wallX + 1e-6 && s.players[0].x > wallX - 0.1, `x ${s.players[0].x.toFixed(3)}, стена на ${wallX}`);
   const snap = snapshotOf(s);
-  ok('C12 оба трупа в снапшоте, фаза 1, «Убито» = 2', [raider, soldier].every((e) => { const q = byId(snap, e.id); return q !== undefined && q.dead && q.anim === 'death' && q.animPhase === 1; }) && s.player.kills === 2);
+  ok('C12 оба трупа в снапшоте, фаза 1, «Убито» = 2', [raider, soldier].every((e) => { const q = byId(snap, e.id); return q !== undefined && q.dead && q.anim === 'death' && q.animPhase === 1; }) && s.players[0].kills === 2);
 }
 
 // ============================================================================
@@ -249,11 +249,11 @@ section('D. Исход Рейда замораживает мир: недоле�
   const raider = s.entities.find((e) => e.kind === 'raider');
   const soldier = s.entities.find((e) => e.kind === 'soldier');
   stepSim(s, []);
-  killEnemy(s, raider, 'damage');
+  killEnemy(s, s.players[0], raider, 'damage');
   for (let i = 1; i < DEATH; i++) stepSim(s, []);
   const midPhase = byId(snapshotOf(s), raider.id).animPhase;
   ok('D1 до исхода труп ещё падает (фаза < 1)', midPhase > 0 && midPhase < 1, `${midPhase}`);
-  damagePlayer(s, 1e9, true, soldier.x, soldier.y);
+  damagePlayer(s, s.players[0], 1e9, true, soldier.x, soldier.y);
   ok('D2 исход Рейда наступил', s.outcome === 'death', String(s.outcome));
   const frozen = JSON.stringify(snapshotOf(s));
   const tick = s.tick;
@@ -264,10 +264,10 @@ section('D. Исход Рейда замораживает мир: недоле�
   const t = createSimState(20261128, raid([RAIDER]), 'scout');
   const r = t.entities.find((e) => e.kind === 'raider');
   stepSim(t, []);
-  killEnemy(t, r, 'damage');
+  killEnemy(t, t.players[0], r, 'damage');
   for (let i = 0; i < DEATH + 5; i++) stepSim(t, []);
   const done = byId(snapshotOf(t), r.id).animPhase;
-  damagePlayer(t, 1e9, true, r.x, r.y);
+  damagePlayer(t, t.players[0], 1e9, true, r.x, r.y);
   ok('D5 труп, долетевший до 1 до исхода, остаётся на 1', done === 1 && t.outcome === 'death' && byId(snapshotOf(t), r.id).animPhase === 1);
 }
 
@@ -285,18 +285,18 @@ section('E. Все виды — одна фаза смерти; убитой к�
   const s = createSimState(20261128, stub(spawns), 'scout');
   const kinds = ['raider', 'soldier', 'puppet', 'puppeteer'];
   stepSim(s, []);
-  for (const e of s.entities) killEnemy(s, e, 'damage');
+  for (const e of s.entities) killEnemy(s, s.players[0], e, 'damage');
   const all = snapshotOf(s).entities.filter((e) => kinds.includes(e.kind));
   ok('E1 все виды убиты и остались в снапшоте: dead + anim death + фаза 0 тем же тиком', all.length === 5 && all.every((e) => e.dead && e.anim === 'death' && e.animPhase === 0), all.map((e) => `${e.kind}:${e.animPhase}`).join(' '));
-  ok('E2 «Убито» = 5 (по одному на гибель)', s.player.kills === 5, String(s.player.kills));
+  ok('E2 «Убито» = 5 (по одному на гибель)', s.players[0].kills === 5, String(s.players[0].kills));
   ok('E3 убитым куклам puppetState не выдаётся; hp/maxHp/alerted — никому из убитых', all.every((e) => !('puppetState' in e) && !('hp' in e) && !('alerted' in e)));
   // Альт-килл: последняя кукла -> Кукловод гибнет ТЕМ ЖЕ ВЫЗОВОМ -> одна фаза.
   const k = createSimState(20261128, stub(spawns.slice(2)), 'scout');
   stepSim(k, []);
   const puppets = k.entities.filter((e) => e.kind === 'puppet');
   const ktick = k.tick;
-  killEnemy(k, puppets[0], 'damage');
-  killEnemy(k, puppets[1], 'damage');
+  killEnemy(k, k.players[0], puppets[0], 'damage');
+  killEnemy(k, k.players[0], puppets[1], 'damage');
   const boss = k.boss;
   ok('E4 альт-килл: Кукловод погиб тем же вызовом (тот же тик), bossDead', boss.dead && k.bossDead && k.tick === ktick);
   const phases = [];
@@ -347,14 +347,14 @@ section('G. Данные стадий урона: живому — пара hp/m
   const raider = s.entities.find((e) => e.kind === 'raider');
   const maxHp = raider.maxHp;
   const PIERCE = { piercing: 1e9, piercesSlaveShield: true, painBonusPct: 0 };
-  const applied = damageEnemy(s, raider, 1, PIERCE);
+  const applied = damageEnemy(s, s.players[0], raider, 1, PIERCE);
   const wounded = byId(snapshotOf(s), raider.id);
   ok(`G3 ранение: hp упал ровно на applied (${applied}), враг жив — пара hp/maxHp осталась для стадии урона`,
     applied > 0 && wounded.hp === maxHp - applied && wounded.maxHp === maxHp && wounded.dead === false && wounded.anim !== 'death',
     `hp ${wounded.hp}/${wounded.maxHp}, dead ${wounded.dead}, anim ${wounded.anim}`);
   // Добивание тем же вызовом: dead = true уже в СЛЕДУЮЩЕМ снапшоте (кадр смерти).
   const killTick = s.tick;
-  damageEnemy(s, raider, maxHp, PIERCE);
+  damageEnemy(s, s.players[0], raider, maxHp, PIERCE);
   const corpse = byId(snapshotOf(s), raider.id);
   ok('G4 смертельный удар: dead = true в снапшоте того же тика, anim death, фаза 0 — отсчёт падения от гибели',
     corpse.dead === true && corpse.anim === 'death' && corpse.animPhase === 0 && s.tick === killTick,

@@ -167,9 +167,9 @@ const hitEvent = (entityId, tick = 0, seq = 1) => ({ kind: 'enemyHit', tick, seq
 function duel(dist, hp) {
   const st = createSimState(20261126, createRaidMap(), 'assault');
   const raider = st.entities.find((e) => e.kind === 'raider');
-  st.player.x = LINE_POSE.x;
-  st.player.y = LINE_POSE.y;
-  st.player.angle = LINE_POSE.angle;
+  st.players[0].x = LINE_POSE.x;
+  st.players[0].y = LINE_POSE.y;
+  st.players[0].angle = LINE_POSE.angle;
   const at = onLine(dist);
   raider.x = at.x;
   raider.y = at.y;
@@ -558,9 +558,9 @@ let rate = null;
   // Настоящий огонь: «Шквал» Разведчика (автомат, 10 выстрелов/с) по рейдеру в 3 клетках; hp цели поднят.
   const d = createSimState(20261126, createRaidMap(), 'scout');
   const target = d.entities.find((e) => e.kind === 'raider');
-  d.player.x = LINE_POSE.x;
-  d.player.y = LINE_POSE.y;
-  d.player.angle = LINE_POSE.angle;
+  d.players[0].x = LINE_POSE.x;
+  d.players[0].y = LINE_POSE.y;
+  d.players[0].angle = LINE_POSE.angle;
   const at = onLine(3);
   target.x = at.x;
   target.y = at.y;

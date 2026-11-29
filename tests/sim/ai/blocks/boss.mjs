@@ -57,11 +57,11 @@ export async function runBoss(R, m, T) {
   R.ok('«страхующие» в Щит не входят и держат хозяина: одна погибла — щит прежний, хозяин жив', T.slaveShieldPct(s) === 0 && !b.dead);
 
   // ── 2. Альт-килл: последняя кукла убивает хозяина в ту же секунду ──
-  const killsBefore = s.player.kills;
+  const killsBefore = s.players[0].kills;
   const tickKill = s.tick;
   T.kill(s, insurance[1]);
   R.ok('истрачена последняя («страхующая») — Кукловод гибнет ТЕМ ЖЕ ВЫЗОВОМ, без шага симуляции', b.dead && s.bossDead && s.tick === tickKill, `dead = ${b.dead}, тик ${s.tick} = ${tickKill}`);
-  R.ok('«Убито»: +1 за куклу и +1 за Кукловода', s.player.kills === killsBefore + 2, `${killsBefore} → ${s.player.kills}`);
+  R.ok('«Убито»: +1 за куклу и +1 за Кукловода', s.players[0].kills === killsBefore + 2, `${killsBefore} → ${s.players[0].kills}`);
   stepSim(s, []);
   const ev = snap(s).events.filter((e) => e.kind === 'puppeteerKilled');
   R.ok('событие puppeteerKilled { cause: allPuppetsDead } на следующем тике', ev.length === 1 && ev[0].cause === 'allPuppetsDead' && ev[0].tick === tickKill + 1, JSON.stringify(ev[0]));
@@ -85,9 +85,9 @@ export async function runBoss(R, m, T) {
   // ── 3. Гибель от урона; после неё — ноль приказов волнам (В-5) ──
   {
     const q = createSimState(REID);
-    const k = q.player.kills;
+    const k = q.players[0].kills;
     hit(q, boss(q), 5000, { piercesSlaveShield: true });
-    R.ok('урон, превышающий HP, убивает Кукловода тем же вызовом; «Убито» +1', boss(q).dead && q.bossDead && q.player.kills === k + 1);
+    R.ok('урон, превышающий HP, убивает Кукловода тем же вызовом; «Убито» +1', boss(q).dead && q.bossDead && q.players[0].kills === k + 1);
     stepSim(q, []);
     const killed = snap(q).events.filter((e) => e.kind === 'puppeteerKilled');
     R.ok('событие puppeteerKilled { cause: damage }', killed.length === 1 && killed[0].cause === 'damage');
@@ -107,25 +107,25 @@ export async function runBoss(R, m, T) {
     boss(q).x = 5.5;
     boss(q).y = 1.5;
     boss(q).angle = 0;
-    q.player.armorPct = 30; // тестовая постановка: как у класса с Броней 30 %
+    q.players[0].armorPct = 30; // тестовая постановка: как у класса с Броней 30 %
     const bo = boss(q);
     const WIND = ENEMIES.puppeteer.ranged.windupTicks;
     const CYCLE = WIND + ENEMIES.puppeteer.ranged.recoveryTicks;
     stepSim(q, []);
     R.ok('зрительный контакт (15 кл ≤ 18): насторожен, reaction 0 — замах начат первым тиком; стоит', bo.alerted && bo.ai.attack !== null && bo.ai.attack.phase === 'windup' && bo.anim === 'attack' && bo.x === 5.5);
     const hits = [];
-    let hp = q.player.hp;
+    let hp = q.players[0].hp;
     const track = (ticks) => {
       for (let t = 0; t < ticks; t++) {
         stepSim(q, []);
-        if (q.player.hp < hp) {
-          hits.push([q.tick, hp - q.player.hp]);
-          hp = q.player.hp;
+        if (q.players[0].hp < hp) {
+          hits.push([q.tick, hp - q.players[0].hp]);
+          hp = q.players[0].hp;
         }
       }
     };
     track(WIND);
-    R.ok(`телеграф 0,8 с (${WIND} тиков): удар на тике ${WIND + 1}, 18 урона — Броню (30 %) пропускает`, hits.length === 1 && hits[0][0] === WIND + 1 && hits[0][1] === 18 && q.player.armorPct === 30, JSON.stringify(hits));
+    R.ok(`телеграф 0,8 с (${WIND} тиков): удар на тике ${WIND + 1}, 18 урона — Броню (30 %) пропускает`, hits.length === 1 && hits[0][0] === WIND + 1 && hits[0][1] === 18 && q.players[0].armorPct === 30, JSON.stringify(hits));
     track(CYCLE - WIND + 2 * CYCLE);
     R.ok(`цикл 3,2 с (${CYCLE} тиков): удары ровно через цикл, стоя на месте`, hits.length === 3 && hits[1][0] === hits[0][0] + CYCLE && hits[2][0] === hits[1][0] + CYCLE && bo.x === 5.5, hits.map((h) => `${h[0]}:${h[1]}`).join(' '));
     // Укрытие: в середине телеграфа оперативник заходит в нишу Точки входа.
@@ -134,7 +134,7 @@ export async function runBoss(R, m, T) {
     T.teleport(q, 11.5, 3.5);
     const hitsBefore = hits.length;
     track(WIND + 10);
-    R.ok('укрытие: контакт прерван в телеграфе — удара нет, замах сорван', hits.length === hitsBefore && q.lineOfSightToPlayer(bo.x, bo.y) === false, `${q.tick}: ударов ${hits.length}`);
+    R.ok('укрытие: контакт прерван в телеграфе — удара нет, замах сорван', hits.length === hitsBefore && q.lineOfSightToTarget(q.players[0], bo.x, bo.y) === false, `${q.tick}: ударов ${hits.length}`);
     const x0 = bo.x;
     const y0 = bo.y;
     const dPost0 = Math.hypot(x0 - q.puppeteerPost.x, y0 - q.puppeteerPost.y);

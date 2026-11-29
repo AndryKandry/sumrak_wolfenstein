@@ -36,7 +36,7 @@ export async function runMapIntegration(R, m, T) {
     let guard = 0;
     while (!bot.done && guard++ < max) {
       stepSim(s, bot.tickCmds());
-      s.player.hp = s.player.maxHp;
+      s.players[0].hp = s.players[0].maxHp;
       const sn = observe();
       if (onStep) onStep(sn);
     }
@@ -57,7 +57,7 @@ export async function runMapIntegration(R, m, T) {
 
   // ── 1. Замок без пропуска: склад, ярус 1 ──
   let bot = drive([15, 8]);
-  R.ok('бот дошёл по Тамбуру и коридору к двери склада (16,8)', bot.done && Math.hypot(s.player.x - 15.5, s.player.y - 8.5) < 0.35, `(${s.player.x.toFixed(2)}, ${s.player.y.toFixed(2)}), ${bot.ticks} тиков`);
+  R.ok('бот дошёл по Тамбуру и коридору к двери склада (16,8)', bot.done && Math.hypot(s.players[0].x - 15.5, s.players[0].y - 8.5) < 0.35, `(${s.players[0].x.toFixed(2)}, ${s.players[0].y.toFixed(2)}), ${bot.ticks} тиков`);
   const lockedBefore = lockedEvents().length;
   for (let i = 0; i < 5; i++) {
     stepSim(s, [{ kind: 'use' }]);
@@ -66,7 +66,7 @@ export async function runMapIntegration(R, m, T) {
   const locked = lockedEvents().slice(lockedBefore);
   R.ok('USE у запертой двери: событие doorLocked на каждое нажатие (x, y, tier 1, playerId 0)', locked.length === 5 && locked.every((e) => e.x === 16 && e.y === 8 && e.tier === 1 && e.playerId === 0), JSON.stringify(locked[0]));
   R.ok('seq растёт на единицу; tick — тик, когда событие впервые видно', locked.every((e, i) => i === 0 || (e.seq === locked[i - 1].seq + 1 && e.tick === locked[i - 1].tick + 1)), locked.map((e) => `${e.seq}@${e.tick}`).join(' '));
-  R.ok('запертая дверь не поддалась: closed, openness 0; пропусков нет', door(16, 8).state === 'closed' && door(16, 8).openTick === 0 && s.player.passTiers.length === 0);
+  R.ok('запертая дверь не поддалась: closed, openness 0; пропусков нет', door(16, 8).state === 'closed' && door(16, 8).openTick === 0 && s.players[0].passTiers.length === 0);
 
   // ── 2. Дверь казарм (9,5): открытие по кадрам ──
   const frames = [];
@@ -84,7 +84,7 @@ export async function runMapIntegration(R, m, T) {
 
   // ── 3. Пропуск яруса 1 ──
   const passPicked = allEvents.filter((e) => e.kind === 'passPicked');
-  R.ok('пропуск яруса 1 поднят проходом: passTiers [1], событие passPicked { tier: 1 }', s.player.passTiers.join() === '1' && passPicked.length === 1 && passPicked[0].tier === 1 && passPicked[0].playerId === 0, JSON.stringify(passPicked[0]));
+  R.ok('пропуск яруса 1 поднят проходом: passTiers [1], событие passPicked { tier: 1 }', s.players[0].passTiers.join() === '1' && passPicked.length === 1 && passPicked[0].tier === 1 && passPicked[0].playerId === 0, JSON.stringify(passPicked[0]));
   R.ok('подобранный пропуск исчезает из списка сущностей', !snap(s).entities.some((e) => e.kind === 'item' && e.itemId === 'pass' && e.passTier === 1));
 
   // ── 4. Склад: замок яруса 1 открыт пропуском ──
@@ -95,11 +95,11 @@ export async function runMapIntegration(R, m, T) {
 
   // ── 5. Пропуск яруса 2 и логово ──
   bot = drive([27, 12]);
-  R.ok('через склад к пропуску яруса 2: passTiers [1, 2] по возрастанию, без повторов', bot.done && s.player.passTiers.join() === '1,2', `[${s.player.passTiers}]`);
+  R.ok('через склад к пропуску яруса 2: passTiers [1, 2] по возрастанию, без повторов', bot.done && s.players[0].passTiers.join() === '1,2', `[${s.players[0].passTiers}]`);
   // Клетка (15,21) — диагональная соседняя к двери (16,22): USE обязан
   // сработать и от её края (дальность — до полотна, doors.ts).
   bot = drive([15, 21]);
-  R.ok('бот встал у двери логова в диагональной соседней клетке', bot.done && Math.floor(s.player.x) === 15 && Math.floor(s.player.y) === 21, `(${s.player.x.toFixed(2)}, ${s.player.y.toFixed(2)})`);
+  R.ok('бот встал у двери логова в диагональной соседней клетке', bot.done && Math.floor(s.players[0].x) === 15 && Math.floor(s.players[0].y) === 21, `(${s.players[0].x.toFixed(2)}, ${s.players[0].y.toFixed(2)})`);
   waits = useUntilOpen(16, 22);
   R.ok('дверь логова (16,22), замок яруса 2, открылась', door(16, 22).state === 'open' && !lockedEvents().some((e) => e.x === 16 && e.y === 22), `${waits} тиков до open`);
 
@@ -110,7 +110,7 @@ export async function runMapIntegration(R, m, T) {
   const sn = snap(s);
   const wave1 = s.entities.filter((e) => e.wave === 'wave-1');
   const bossSnap = sn.entities.find((e) => e.kind === 'puppeteer');
-  R.ok('вход в зал: волна wave-1 приказана — кукла волны увидела оперативника', s.wavesOrdered.has('wave-1') && s.player.x > 17, `волн: ${[...s.wavesOrdered].join(',')}, оперативник (${s.player.x.toFixed(1)}, ${s.player.y.toFixed(1)})`);
+  R.ok('вход в зал: волна wave-1 приказана — кукла волны увидела оперативника', s.wavesOrdered.has('wave-1') && s.players[0].x > 17, `волн: ${[...s.wavesOrdered].join(',')}, оперативник (${s.players[0].x.toFixed(1)}, ${s.players[0].y.toFixed(1)})`);
   R.ok('куклы wave-1 подняты (rising/active); активных не больше PUPPETEER.maxActivePuppets', wave1.length === 3 && wave1.every((e) => e.puppetState !== 'dormant') && T.activePuppetCount(s) <= T.PUPPETEER.maxActivePuppets, wave1.map((e) => e.puppetState).join(','));
   R.ok('Кукловод насторожен глазами кукол (alerted в снапшоте)', bossSnap.alerted === true);
   R.ok('весь маршрут пройден одними командами; Рейд идёт (исхода нет)', s.outcome === undefined, `тик ${s.tick}, открыто дверей ${sn.doors.filter((d) => d.state === 'open').length}`);

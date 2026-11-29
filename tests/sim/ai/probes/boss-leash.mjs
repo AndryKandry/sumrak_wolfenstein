@@ -11,7 +11,7 @@ export function runBossLeashProbe(R, L) {
   /** Рейд с открытым пропуском яруса 2 (дверь логова открывается USE-ом или прямо). */
   const mk = (seed) => {
     const s = state(seed);
-    s.player.passTiers.push(2);
+    s.players[0].passTiers.push(2);
     return s;
   };
   const POST = (s) => s.puppeteerPost;
@@ -24,17 +24,17 @@ export function runBossLeashProbe(R, L) {
     return () => {
       if (i >= pts.length) return true;
       const [tx, ty] = pts[i];
-      const dx = tx - s.player.x;
-      const dy = ty - s.player.y;
+      const dx = tx - s.players[0].x;
+      const dy = ty - s.players[0].y;
       const d = Math.hypot(dx, dy);
       if (d <= speed) {
-        s.player.x = tx;
-        s.player.y = ty;
+        s.players[0].x = tx;
+        s.players[0].y = ty;
         i++;
         return i >= pts.length;
       }
-      s.player.x += (dx / d) * speed;
-      s.player.y += (dy / d) * speed;
+      s.players[0].x += (dx / d) * speed;
+      s.players[0].y += (dy / d) * speed;
       return false;
     };
   };
@@ -94,7 +94,7 @@ export function runBossLeashProbe(R, L) {
       for (let t = 0; t < 60 * 8; t++) {
         stepSim(q, []);
         god(q);
-        if (bo.ai.mode === 'chase' && !q.lineOfSightToPlayer(bo.x, bo.y)) {
+        if (bo.ai.mode === 'chase' && !q.lineOfSightToTarget(q.players[0], bo.x, bo.y)) {
           chaseTicks++;
           max = Math.max(max, dPost(bo, q));
         }
@@ -212,8 +212,8 @@ export function runBossLeashProbe(R, L) {
       for (let t = 0; t < 60 * 180; t++) {
         if (t > 70) w();
         if (s.tick >= nextShot) {
-          const p = active().filter((e) => dist(e, s.player) <= 6 && s.lineOfSightToPlayer(e.x, e.y)).sort((x, y) => dist(x, s.player) - dist(y, s.player))[0];
-          const target = p ?? (s.lineOfSightToPlayer(b.x, b.y) ? b : null);
+          const p = active().filter((e) => dist(e, s.players[0]) <= 6 && s.lineOfSightToTarget(s.players[0], e.x, e.y)).sort((x, y) => dist(x, s.players[0]) - dist(y, s.players[0]))[0];
+          const target = p ?? (s.lineOfSightToTarget(s.players[0], b.x, b.y) ? b : null);
           if (target) {
             hit(s, target, WEAPONS.judge.damage, judge);
             nextShot = s.tick + WEAPONS.judge.cooldownTicks;
@@ -221,7 +221,7 @@ export function runBossLeashProbe(R, L) {
         }
         stepSim(s, []);
         god(s);
-        if (s.lineOfSightToPlayer(b.x, b.y)) losTicks++;
+        if (s.lineOfSightToTarget(s.players[0], b.x, b.y)) losTicks++;
         maxD = Math.max(maxD, dPost(b, s));
         if (b.dead || s.outcome !== undefined) break;
       }

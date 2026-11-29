@@ -42,7 +42,7 @@ export function runPuppetOrderProbe(R, L, m) {
    */
   const lair = (seed, extra = () => []) => {
     const s = createSimState(seed, createRaidMap(), 'scout');
-    s.player.passTiers.push(1, 2);
+    s.players[0].passTiers.push(1, 2);
     for (const d of s.doors.records) s.doors.open(d, 1);
     const p = s.entities.find((e) => e.kind === 'puppet' && e.wave === 'wave-3' && Math.floor(e.x) === 19);
     keepOnly(s, [s.boss, p, ...extra(s)]);
@@ -110,13 +110,13 @@ export function runPuppetOrderProbe(R, L, m) {
     let hits = 0;
     const snapshots = [];
     const origHit = s.hitPlayer;
-    s.hitPlayer = (d, ia, fx, fy, ps) => {
+    s.hitPlayer = (tg, d, ia, fx, fy, ps) => {
       // Удар — внутри шага: s.tick ещё не увеличен, это номер играемого тика.
       if (!ps) {
         hits++;
         if (firstHit === null) firstHit = s.tick - t0;
       }
-      return origHit(d, ia, fx, fy, ps);
+      return origHit(tg, d, ia, fx, fy, ps);
     };
     for (let t = 0; t < C_TICKS; t++) {
       const x0 = p.x;
@@ -281,7 +281,7 @@ export function runPuppetOrderProbe(R, L, m) {
     for (let seed = 1; seed <= WALK_SEEDS; seed++) {
       const s = createSimState(seed, createRaidMap());
       const b = s.boss;
-      s.player.passTiers.push(2);
+      s.players[0].passTiers.push(2);
       s.doors.open(s.doors.at(16, 22), 1);
       teleport(s, 15.3, 21.5);
       // Петля зала один раз (3 кл/с), затем оперативник стоит — как в пробе поводка.
@@ -290,17 +290,17 @@ export function runPuppetOrderProbe(R, L, m) {
       const walk = () => {
         if (i >= LOOP.length) return;
         const [tx, ty] = LOOP[i];
-        const dx = tx - s.player.x;
-        const dy = ty - s.player.y;
+        const dx = tx - s.players[0].x;
+        const dy = ty - s.players[0].y;
         const d = Math.hypot(dx, dy);
         if (d <= speed) {
-          s.player.x = tx;
-          s.player.y = ty;
+          s.players[0].x = tx;
+          s.players[0].y = ty;
           i++;
           return;
         }
-        s.player.x += (dx / d) * speed;
-        s.player.y += (dy / d) * speed;
+        s.players[0].x += (dx / d) * speed;
+        s.players[0].y += (dy / d) * speed;
       };
       const active = () => s.entities.filter((e) => e.kind === 'puppet' && !e.dead && e.puppetState !== 'dormant');
       let nextShot = 0;
@@ -310,8 +310,8 @@ export function runPuppetOrderProbe(R, L, m) {
       for (let t = 0; t < 60 * 180; t++) {
         if (t > 70) walk();
         if (s.tick >= nextShot) {
-          const p = active().filter((e) => dist(e, s.player) <= 6 && s.lineOfSightToPlayer(e.x, e.y)).sort((x, y) => dist(x, s.player) - dist(y, s.player))[0];
-          const target = p ?? (s.lineOfSightToPlayer(b.x, b.y) ? b : null);
+          const p = active().filter((e) => dist(e, s.players[0]) <= 6 && s.lineOfSightToTarget(s.players[0], e.x, e.y)).sort((x, y) => dist(x, s.players[0]) - dist(y, s.players[0]))[0];
+          const target = p ?? (s.lineOfSightToTarget(s.players[0], b.x, b.y) ? b : null);
           if (target) {
             hit(s, target, WEAPONS.judge.damage, judge);
             nextShot = s.tick + WEAPONS.judge.cooldownTicks;

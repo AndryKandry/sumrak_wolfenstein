@@ -4,14 +4,14 @@
 // открытые площадки с рамкой стен. (Перенос пробы sim-dev
 // tmp/sim-dev-ai/probe-fov.mjs без изменений проверок.)
 export function runFovProbe(R, L) {
-  const { S, stepSim, makeNoise, seesPlayerHimself, teleport, arena, snapshotOf, god, REID } = L;
+  const { S, stepSim, makeNoise, seesTargetHimself, teleport, arena, snapshotOf, god, REID } = L;
   const { ENEMIES, COMBAT } = S;
   const DEG = 180 / Math.PI;
   const HEAR = COMBAT.hearingDelayTicks;
   R.section(`Регрессия ИИ: поле зрения — alertFovDeg ${ENEMIES.raider.alertFovDeg}/${ENEMIES.soldier.alertFovDeg}/${ENEMIES.puppet.alertFovDeg}/${ENEMIES.puppeteer.alertFovDeg} (SUMWOLF-45)`);
 
   /** Угол (градусы, 0..180) между взглядом врага и направлением на оперативника. */
-  const offDeg = (s, e) => Math.abs(Math.atan2(Math.sin(Math.atan2(s.player.y - e.y, s.player.x - e.x) - e.angle), Math.cos(Math.atan2(s.player.y - e.y, s.player.x - e.x) - e.angle))) * DEG;
+  const offDeg = (s, e) => Math.abs(Math.atan2(Math.sin(Math.atan2(s.players[0].y - e.y, s.players[0].x - e.x) - e.angle), Math.cos(Math.atan2(s.players[0].y - e.y, s.players[0].x - e.x) - e.angle))) * DEG;
 
   // ── 1. Сектор настороженного: сзади слеп, сбоку и до 110° — видит ──
   {
@@ -40,12 +40,12 @@ export function runFovProbe(R, L) {
       ]) {
         const { s, e } = woke(px, py, kind);
         const deg = offDeg(s, e);
-        const seen = e.ai.knownX === s.player.x && e.ai.knownY === s.player.y;
+        const seen = e.ai.knownX === s.players[0].x && e.ai.knownY === s.players[0].y;
         // Ожидание — по фактическому углу и сектору: видит ⟺ угол ≤ alertFovDeg / 2.
         const must = deg <= fov / 2;
         R.ok(`${kind}: оперативник под ${deg.toFixed(0)}° от взгляда настороженного — ${must ? 'виден' : 'не виден'} (сектор ${fov}°, слепой сектор сзади ${360 - fov}°)`,
           seen === must && e.alerted,
-          `${e.ai.mode}, известная позиция (${e.ai.knownX}; ${e.ai.knownY}), оперативник (${s.player.x}; ${s.player.y})`);
+          `${e.ai.mode}, известная позиция (${e.ai.knownX}; ${e.ai.knownY}), оперативник (${s.players[0].x}; ${s.players[0].y})`);
       }
     }
     // Кукла и Кукловод видят на все 360° — в том числе ровно сзади.
@@ -55,7 +55,7 @@ export function runFovProbe(R, L) {
       // Угол от взгляда ДО пробуждения (спавн — на восток): увидев, враг уже повернулся к оперативнику.
       const before = Math.abs(Math.atan2(Math.sin(Math.atan2(5.5 - 5.5, 12.5 - 14.5) - 0), Math.cos(Math.atan2(5.5 - 5.5, 12.5 - 14.5) - 0))) * DEG;
       R.ok(`${kind}: сектор ${ENEMIES[kind].alertFovDeg}° — видит и ровно сзади (${before.toFixed(0)}° от взгляда до пробуждения)`,
-        seen && before > 170, `${e.ai.mode}, видит своими глазами: ${seesPlayerHimself(e, s, true)}`);
+        seen && before > 170, `${e.ai.mode}, видит своими глазами: ${seesTargetHimself(e, s, s.players[0], true)}`);
     }
     // Контроль поля патруля: до тревоги сзади не видит и с тем же сектором fovDeg.
     const { s: p, e: pe } = arena(34, 12, [], 'soldier', 14, 5, 0, 14, 8); // 90° сбоку: вне патрульных 110°
@@ -86,7 +86,7 @@ export function runFovProbe(R, L) {
         stepSim(s, []);
         god(s);
         // «Увидел» — известная позиция совпала с истинной: так бывает только по зрению.
-        if (e.ai.knownX === s.player.x && e.ai.knownY === s.player.y && wasSeen < 0) wasSeen = s.tick;
+        if (e.ai.knownX === s.players[0].x && e.ai.knownY === s.players[0].y && wasSeen < 0) wasSeen = s.tick;
         if (e.ai.mode === 'search') searchTicks++;
       }
       // Незамечен — если ни разу не увидел; поиск при этом шёл (иначе проверка пуста).
@@ -134,18 +134,18 @@ export function runFovProbe(R, L) {
       let prevPhase = null;
       let minD = Infinity;
       for (let t = 0; t < 60 * 20; t++) {
-        move(s.player, t);
-        const hp = s.player.hp;
+        move(s.players[0], t);
+        const hp = s.players[0].hp;
         stepSim(s, []);
-        if (s.player.hp < hp) {
-          dmg += hp - s.player.hp;
-          s.player.hp = s.player.maxHp;
+        if (s.players[0].hp < hp) {
+          dmg += hp - s.players[0].hp;
+          s.players[0].hp = s.players[0].maxHp;
         }
         if (prevMode === 'chase' && e.ai.mode === 'search') flips++;
         prevMode = e.ai.mode;
         if (e.ai.attack !== null && e.ai.attack.phase === 'windup' && prevPhase !== 'windup') bursts++;
         prevPhase = e.ai.attack === null ? null : e.ai.attack.phase;
-        minD = Math.min(minD, Math.hypot(e.x - s.player.x, e.y - s.player.y));
+        minD = Math.min(minD, Math.hypot(e.x - s.players[0].x, e.y - s.players[0].y));
       }
       R.ok(`удержание цели, ${name.padEnd(14)}: потерь цели за 20 с — ${flips} (без условий взгляда при 220° — до 193)`,
         flips === 0, `очередей ${bursts}, урон до брони ${dmg}, мин. дистанция ${minD.toFixed(2)}`);
@@ -206,7 +206,7 @@ export function runFovProbe(R, L) {
           }
           stepSim(s, []);
           god(s);
-          if (wasSeen < 0 && e.ai.knownX === s.player.x && e.ai.knownY === s.player.y) wasSeen = s.tick;
+          if (wasSeen < 0 && e.ai.knownX === s.players[0].x && e.ai.knownY === s.players[0].y) wasSeen = s.tick;
         }
         if (wasSeen < 0) unseen++;
       }
@@ -217,7 +217,7 @@ export function runFovProbe(R, L) {
       const a = arena(44, 18, [], 'soldier', 22, 8, Math.PI, 16, 8, seed);
       const log = [];
       for (let t = 0; t < 600; t++) {
-        a.s.player.y = 8.5 + 2 * Math.sin((t / 60) * Math.PI);
+        a.s.players[0].y = 8.5 + 2 * Math.sin((t / 60) * Math.PI);
         stepSim(a.s, []);
         god(a.s);
         log.push(JSON.stringify(snapshotOf(a.s)));

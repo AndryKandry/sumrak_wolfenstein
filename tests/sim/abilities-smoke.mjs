@@ -32,12 +32,12 @@ const section = (name) => console.log(`\n== ${name} ==`);
 // ── фикстуры ──────────────────────────────────────────────────────────────
 const ITEMS = STUB_RAID.spawns.filter((sp) => sp.kind === 'item');
 const SPAWN0 = { x: 1.5, y: 1.5, angle: 0 };
-const raid = (spawns = ITEMS, playerSpawn = SPAWN0) => ({ ...STUB_RAID, spawns, playerSpawn });
+const raid = (spawns = ITEMS, playerSpawn = SPAWN0) => ({ ...STUB_RAID, spawns, playerSpawn, playerSpawns: [playerSpawn] });
 /** Коридор в одну клетку: 8×3, свободна только строка y = 1 (x = 1..6). Точка эвакуации — в нём же, на востоке. */
 const WALL = STUB_MAP.cells[0];
 const corridor = (spawns = [], playerSpawn = SPAWN0) => ({
   map: { width: 8, height: 3, cells: [WALL,WALL,WALL,WALL,WALL,WALL,WALL,WALL, WALL,0,0,0,0,0,0,WALL, WALL,WALL,WALL,WALL,WALL,WALL,WALL,WALL] },
-  doors: [], spawns, playerSpawn, evacPos: { x: 6.5, y: 1.5 }, passTiers: {}, secrets: [],
+  doors: [], spawns, playerSpawn, playerSpawns: [playerSpawn], evacPos: { x: 6.5, y: 1.5 }, passTiers: {}, secrets: [],
 });
 const raider = (x, y, angle = Math.PI) => ({ kind: 'raider', x, y, angle });
 const NO_HIT = { piercing: 0, piercesSlaveShield: false, painBonusPct: 0 };
@@ -67,7 +67,7 @@ function runLog(seed, classId, rd, script, ticks) {
 section('1. Старт Рейда: статы и ресурс класса — CLASSES (data/stats.ts)');
 for (const [id, c] of Object.entries(C.CLASSES)) {
   const s = createSimState(REID, raid(), id);
-  const p = s.player;
+  const p = s.players[0];
   const snap = snapshotOf(s).player;
   ok(`${id}: HP ${c.maxHp}, Броня ${c.armorPct} %, скорость ${c.speedPerSec}, ресурс ${c.resourceStart}/${c.resourceMax} (${c.resource}) — в состоянии и в снапшоте`,
     p.hp === c.maxHp && p.maxHp === c.maxHp && p.armorPct === c.armorPct && p.speedPerSec === c.speedPerSec
@@ -78,7 +78,7 @@ for (const [id, c] of Object.entries(C.CLASSES)) {
 {
   const s = createSimState(REID, raid());
   ok('без класса (\'\'): 100 HP, без Брони, базовая скорость PLAYER.moveSpeedPerSec, ресурс 0/0 — фикстуры смоуков не изменились',
-    s.player.hp === 100 && s.player.armorPct === 0 && s.player.speedPerSec === C.PLAYER.moveSpeedPerSec && s.player.resource === 0 && s.player.resourceMax === 0);
+    s.players[0].hp === 100 && s.players[0].armorPct === 0 && s.players[0].speedPerSec === C.PLAYER.moveSpeedPerSec && s.players[0].resource === 0 && s.players[0].resourceMax === 0);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -87,37 +87,37 @@ section('2. Воин Ордена — Щит Сил (И-4)');
   const D = C.SHIELD_OF_POWER.regenDelayTicks;
   const I = C.SHIELD_OF_POWER.regenIntervalTicks;
   const s = createSimState(REID, raid(), 'warrior');
-  const hp0 = s.player.hp;
-  damagePlayer(s, 18, true, 6.5, 1.5, true); // тик 0
-  near('психический удар 18: Щит 50 → 32 (Броню пропускает, Щит поглощает первым), HP не тронуты', s.player.resource, 32);
-  near('HP после удара в Щит', s.player.hp, hp0);
+  const hp0 = s.players[0].hp;
+  damagePlayer(s, s.players[0], 18, true, 6.5, 1.5, true); // тик 0
+  near('психический удар 18: Щит 50 → 32 (Броню пропускает, Щит поглощает первым), HP не тронуты', s.players[0].resource, 32);
+  near('HP после удара в Щит', s.players[0].hp, hp0);
   const hit1 = events(s, 'playerHit').at(-1);
   ok('playerHit вышел: удар дошёл до оперативника, damage = урон после Брони/Ауры (18)', hit1?.damage === 18 && hit1?.tick === 1, JSON.stringify(hit1));
-  damagePlayer(s, 10, false, 6.5, 1.5, false); // тик 0
-  near('пуля 10: Броня 30 % → 7, Щит 32 → 25', s.player.resource, 25);
+  damagePlayer(s, s.players[0], 10, false, 6.5, 1.5, false); // тик 0
+  near('пуля 10: Броня 30 % → 7, Щит 32 → 25', s.players[0].resource, 25);
   stepTo(s, D);
-  ok(`регенерации нет ${D} тиков после удара (тики 0..${D - 1})`, s.player.resource === 25 && s.tick === D, `${s.player.resource} на тике ${s.tick}`);
+  ok(`регенерации нет ${D} тиков после удара (тики 0..${D - 1})`, s.players[0].resource === 25 && s.tick === D, `${s.players[0].resource} на тике ${s.tick}`);
   stepTo(s, D + 1);
-  near(`первая единица Щита — на тике ${D} (2,0 с после удара)`, s.player.resource, 26);
+  near(`первая единица Щита — на тике ${D} (2,0 с после удара)`, s.players[0].resource, 26);
   stepTo(s, D + I);
-  near('между шагами регенерации Щит стоит', s.player.resource, 26);
+  near('между шагами регенерации Щит стоит', s.players[0].resource, 26);
   stepTo(s, D + I + 1);
-  near(`вторая единица — на тике ${D + I}`, s.player.resource, 27);
+  near(`вторая единица — на тике ${D + I}`, s.players[0].resource, 27);
   const t1 = s.tick + 5; // новый удар на тике D+I+6
   stepTo(s, t1);
-  damagePlayer(s, 3, true, 6.5, 1.5, true);
-  near('удар 3: Щит 27 → 24', s.player.resource, 24);
+  damagePlayer(s, s.players[0], 3, true, 6.5, 1.5, true);
+  near('удар 3: Щит 27 → 24', s.players[0].resource, 24);
   stepTo(s, t1 + D);
-  ok('после нового удара отсчёт начинается заново: регенерации нет', s.player.resource === 24 && s.tick === t1 + D, `${s.player.resource} на тике ${s.tick}`);
+  ok('после нового удара отсчёт начинается заново: регенерации нет', s.players[0].resource === 24 && s.tick === t1 + D, `${s.players[0].resource} на тике ${s.tick}`);
   stepTo(s, t1 + D + 1);
-  near('…и первая единица — снова ровно через 2 с', s.player.resource, 25);
-  s.player.resource = s.player.resourceMax - 1;
-  s.player.abilities.shieldRegenTick = s.tick;
+  near('…и первая единица — снова ровно через 2 с', s.players[0].resource, 25);
+  s.players[0].resource = s.players[0].resourceMax - 1;
+  s.players[0].abilities.shieldRegenTick = s.tick;
   step(s, I * 4);
-  near('полный Щит не растёт выше максимума', s.player.resource, C.CLASSES.warrior.resourceMax);
-  s.player.resource = 5;
-  const lost = damagePlayer(s, 18, true, 6.5, 1.5, true);
-  ok('Щит 5 против удара 18: Щит 0, HP −13; damagePlayer возвращает потерю HP', s.player.resource === 0 && s.player.hp === hp0 - 13 && lost === 13, `щит ${s.player.resource}, hp ${s.player.hp}, потеря ${lost}`);
+  near('полный Щит не растёт выше максимума', s.players[0].resource, C.CLASSES.warrior.resourceMax);
+  s.players[0].resource = 5;
+  const lost = damagePlayer(s, s.players[0], 18, true, 6.5, 1.5, true);
+  ok('Щит 5 против удара 18: Щит 0, HP −13; damagePlayer возвращает потерю HP', s.players[0].resource === 0 && s.players[0].hp === hp0 - 13 && lost === 13, `щит ${s.players[0].resource}, hp ${s.players[0].hp}, потеря ${lost}`);
 }
 {
   // Модель game-designer (balance-smoke, И-4): Кукловод бьёт каждые 192 тика с тика 48, регенерация — до удара того же тика.
@@ -129,8 +129,8 @@ section('2. Воин Ордена — Щит Сил (И-4)');
     // Регенерация тика t — шаг способностей ДО удара.
     m.abilities.stepAbilities(s);
     if (t >= B.windupTicks && (t - B.windupTicks) % cycle === 0) {
-      damagePlayer(s, B.damage, true, 6.5, 1.5, true);
-      if (s.player.hp === 0) deathTick = t;
+      damagePlayer(s, s.players[0], B.damage, true, 6.5, 1.5, true);
+      if (s.players[0].hp === 0) deathTick = t;
     }
     s.tick = t + 1;
   }
@@ -150,34 +150,34 @@ section('3. Штурмовик — Заряд Адреналина (И-5, И-5b)
   // Ссылки берутся до первого шага: живые рейдеры ходят уже с первого тика.
   const far = at(12.5, 2.5); const a = at(1.5, 3.5); const b = at(4.0, 1.5);
   const rest = s.entities.filter((e) => e.kind === 'raider' && e !== far && e !== a && e !== b);
-  killEnemy(s, far, 'damage');
-  ok('килл дальше 2,5 кл — Заряда нет', s.player.resource === 0, `${s.player.resource}`);
-  killEnemy(s, a, 'damage');
-  near('килл в 2,0 кл → +1 Заряд', s.player.resource, 1);
-  killEnemy(s, b, 'damage');
-  near('килл ровно в 2,5 кл (5 м, ст. 14) → +1 Заряд', s.player.resource, 2);
+  killEnemy(s, s.players[0], far, 'damage');
+  ok('килл дальше 2,5 кл — Заряда нет', s.players[0].resource === 0, `${s.players[0].resource}`);
+  killEnemy(s, s.players[0], a, 'damage');
+  near('килл в 2,0 кл → +1 Заряд', s.players[0].resource, 1);
+  killEnemy(s, s.players[0], b, 'damage');
+  near('килл ровно в 2,5 кл (5 м, ст. 14) → +1 Заряд', s.players[0].resource, 2);
   special(s);
-  ok('SpecialCmd с 2 Зарядами (< ADRENALINE.cost = 3): не применён, Заряды целы', s.player.resource === 2 && s.player.abilities.adrenalineUntilTick === 0, `${s.player.resource}`);
-  for (const e of rest) killEnemy(s, e, 'damage');
-  near('семь ближних киллов: максимум 6 (CLASSES.assault.resourceMax)', s.player.resource, 6);
+  ok('SpecialCmd с 2 Зарядами (< ADRENALINE.cost = 3): не применён, Заряды целы', s.players[0].resource === 2 && s.players[0].abilities.adrenalineUntilTick === 0, `${s.players[0].resource}`);
+  for (const e of rest) killEnemy(s, s.players[0], e, 'damage');
+  near('семь ближних киллов: максимум 6 (CLASSES.assault.resourceMax)', s.players[0].resource, 6);
   const T = special(s);
-  const until = s.player.abilities.adrenalineUntilTick;
-  ok('3 Заряда → всплеск: ресурс 6 → 3, длительность ADRENALINE.durationTicks (4 с)', s.player.resource === 3 && until === T + C.ADRENALINE.durationTicks, `${s.player.resource}, тики ${T}..${until - 1}`);
+  const until = s.players[0].abilities.adrenalineUntilTick;
+  ok('3 Заряда → всплеск: ресурс 6 → 3, длительность ADRENALINE.durationTicks (4 с)', s.players[0].resource === 3 && until === T + C.ADRENALINE.durationTicks, `${s.players[0].resource}, тики ${T}..${until - 1}`);
   // Один тик хода с намерением вперёд и один с остановкой: намерение — уровень.
   const speedTick = () => {
-    const x0 = s.player.x;
+    const x0 = s.players[0].x;
     step(s, 1, () => [{ kind: 'move', dir: 1 }]);
-    const v = (s.player.x - x0) * 60;
+    const v = (s.players[0].x - x0) * 60;
     step(s, 1, () => [{ kind: 'move', dir: 0 }]);
     return v;
   };
   near('скорость на всплеске: 3,3 × 4/3 = 4,4 кл/с', speedTick(), 4.4, 1e-9);
   stepTo(s, until - 2);
   near('всплеск не спадает к концу: тот же темп', speedTick(), 4.4, 1e-9);
-  ok(`граница: тик ${until - 1} — ещё всплеск, тик ${until} — уже нет`, s.tick === until && m.abilities.adrenalineBurstActive(s.player, until - 1) === true && m.abilities.adrenalineBurstActive(s.player, until) === false);
+  ok(`граница: тик ${until - 1} — ещё всплеск, тик ${until} — уже нет`, s.tick === until && m.abilities.adrenalineBurstActive(s.players[0], until - 1) === true && m.abilities.adrenalineBurstActive(s.players[0], until) === false);
   near('первый тик после всплеска — обычная скорость 3,3', speedTick(), 3.3, 1e-9);
   // Темп стволов: И-5b.
-  const judge = s.player.arsenal.weapons.find((w) => w.weaponId === 'judge');
+  const judge = s.players[0].arsenal.weapons.find((w) => w.weaponId === 'judge');
   const cd = C.WEAPONS.judge.cooldownTicks;
   const rate = C.COMBAT.adrenalineRateDen / C.COMBAT.adrenalineRateNum; // 3/4
   const burstCd = Math.max(2, Math.round(cd * rate));
@@ -192,7 +192,7 @@ section('3. Штурмовик — Заряд Адреналина (И-5, И-5b)
   ok('…на 24-м — выстрел', shotThisTick());
   step(s, cd); // прежняя пауза истекла: дальше меряем только темп всплеска
   const T2 = special(s);
-  ok('второй всплеск за Рейд: 6 зарядов = 2 всплеска (И-5)', s.player.resource === 0 && s.player.abilities.adrenalineUntilTick === T2 + C.ADRENALINE.durationTicks);
+  ok('второй всплеск за Рейд: 6 зарядов = 2 всплеска (И-5)', s.players[0].resource === 0 && s.players[0].abilities.adrenalineUntilTick === T2 + C.ADRENALINE.durationTicks);
   const tB = s.tick;
   step(s, 1, () => [{ kind: 'fire' }]);
   near('на всплеске интервал «Судьи» 24 → 18 (round(cd · 3/4))', judge.cooldownUntil - tB, burstCd);
@@ -207,32 +207,32 @@ section('3. Штурмовик — Заряд Адреналина (И-5, И-5b)
 {
   // SpecialCmd во время всплеска: заряды не тратятся, всплеск не копится.
   const s = createSimState(REID, raid([raider(3.5, 1.5), raider(2.5, 2.5), raider(3.5, 2.5)]), 'assault');
-  for (const e of s.entities.filter((q) => q.kind === 'raider')) killEnemy(s, e, 'damage');
+  for (const e of s.entities.filter((q) => q.kind === 'raider')) killEnemy(s, s.players[0], e, 'damage');
   const T = special(s);
-  const until = s.player.abilities.adrenalineUntilTick;
-  s.player.resource = 6;
+  const until = s.players[0].abilities.adrenalineUntilTick;
+  s.players[0].resource = 6;
   step(s, 100);
   special(s);
-  ok('SpecialCmd во время всплеска: новый не начинается, Заряды не тратятся', s.player.abilities.adrenalineUntilTick === until && s.player.resource === 6, `${s.player.resource}, до тика ${until}`);
+  ok('SpecialCmd во время всплеска: новый не начинается, Заряды не тратятся', s.players[0].abilities.adrenalineUntilTick === until && s.players[0].resource === 6, `${s.players[0].resource}, до тика ${until}`);
   ok('длительность всегда ADRENALINE.durationTicks', until === T + C.ADRENALINE.durationTicks);
 }
 {
   const s = createSimState(REID, raid([raider(3.5, 1.5)]), 'scout');
-  killEnemy(s, s.entities.find((e) => e.kind === 'raider'), 'damage');
-  ok('килл в упор не Штурмовиком: ресурс 0/0', s.player.resource === 0 && s.player.resourceMax === 0);
+  killEnemy(s, s.players[0], s.entities.find((e) => e.kind === 'raider'), 'damage');
+  ok('килл в упор не Штурмовиком: ресурс 0/0', s.players[0].resource === 0 && s.players[0].resourceMax === 0);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
 section('4. Разведчик — скорость и маскировка (И-10); SpecialCmd — no-op');
 {
   const s = createSimState(REID, raid(), 'scout');
-  const x0 = s.player.x;
+  const x0 = s.players[0].x;
   step(s, 60, () => [{ kind: 'move', dir: 1 }]);
-  near('скорость Разведчика 3,6 кл/с (быстрее куклы 3,3)', s.player.x - x0, 3.6, 1e-9);
+  near('скорость Разведчика 3,6 кл/с (быстрее куклы 3,3)', s.players[0].x - x0, 3.6, 1e-9);
   const w = createSimState(REID, raid(), 'warrior');
-  const x1 = w.player.x;
+  const x1 = w.players[0].x;
   step(w, 60, () => [{ kind: 'move', dir: 1 }]);
-  near('Воин Ордена — 2,7 кл/с: скорость больше не одна на всех', w.player.x - x1, 2.7, 1e-9);
+  near('Воин Ордена — 2,7 кл/с: скорость больше не одна на всех', w.players[0].x - x1, 2.7, 1e-9);
   const sees = (classId, ex) => {
     const q = createSimState(REID, raid([raider(ex, 4.5)], { x: 4.5, y: 4.5, angle: 0 }), classId);
     step(q, 1);
@@ -261,7 +261,7 @@ section('5. Инженер — Силовое поле (И-8, A-5)');
   const lastId = Math.max(...s.entities.map((e) => e.id));
   special(s);
   const f = fieldsOf(s)[0];
-  ok('SpecialCmd: поле в клетке перед оперативником (placeCells = 1), ресурс 3 → 2', f !== undefined && f.x === 2.5 && f.y === 1.5 && s.player.resource === 2, f ? `${f.x};${f.y}` : 'нет');
+  ok('SpecialCmd: поле в клетке перед оперативником (placeCells = 1), ресурс 3 → 2', f !== undefined && f.x === 2.5 && f.y === 1.5 && s.players[0].resource === 2, f ? `${f.x};${f.y}` : 'нет');
   ok(`id поля — следующий за последней сущностью данных (#${lastId}), в конце списка`, f?.id === lastId + 1 && s.entities.at(-1) === f && s.nextEntityId === lastId + 2);
   ok('поле — не тело (solid = false, вне solids), без ИИ, не враг', f?.solid === false && f?.ai === null && f?.enemy === null && !s.solids.includes(f));
   const snap = snapshotOf(s);
@@ -273,28 +273,28 @@ section('5. Инженер — Силовое поле (И-8, A-5)');
   info('ключ спрайта «field» в словаре src/assets (объявляет visuals)', m.assets.createSpriteTable().has('field') ? 'есть' : 'НЕТ — кадр уйдёт заглушкой-ошибкой (хвост visuals)');
   ok('врагу клетка непроходима (SimState.blockers), оперативнику — нет (doors)', s.blockers.hasField(2, 1) && s.blockers.blocks(2, 1) && !s.doors.blocks(2, 1));
   step(s, 20, () => [{ kind: 'move', dir: 1 }]);
-  ok('оперативник проходит сквозь поле: встал в его клетке', Math.floor(s.player.x) === 2 && s.player.x > 2.3, `x = ${s.player.x.toFixed(3)}`);
-  s.player.x = 1.5; s.player.y = 1.5;
-  ok('поле между врагом и оперативником закрывает взгляд', s.lineOfSightToPlayer(5.5, 1.5) === false);
-  s.player.x = 2.5;
-  ok('оперативник в самой клетке поля — виден: взгляд не закрыт', s.lineOfSightToPlayer(5.5, 1.5) === true);
-  s.player.x = 1.5;
+  ok('оперативник проходит сквозь поле: встал в его клетке', Math.floor(s.players[0].x) === 2 && s.players[0].x > 2.3, `x = ${s.players[0].x.toFixed(3)}`);
+  s.players[0].x = 1.5; s.players[0].y = 1.5;
+  ok('поле между врагом и оперативником закрывает взгляд', s.lineOfSightToTarget(s.players[0], 5.5, 1.5) === false);
+  s.players[0].x = 2.5;
+  ok('оперативник в самой клетке поля — виден: взгляд не закрыт', s.lineOfSightToTarget(s.players[0], 5.5, 1.5) === true);
+  s.players[0].x = 1.5;
   ok('свой взгляд и выстрелы — doors: поле прозрачно', m.rays.lineClear(s.map, s.doors, 1.5, 1.5, 5.5, 1.5) === true && m.rays.rayDistance(s.map, s.doors, 1.5, 1.5, 1, 0, 10) === 5.5);
   ok('врагу луч обрывается о поле как о стене: rayDistance = 0,5, клетка препятствия — (2, 1)',
     m.rays.rayDistance(s.map, s.blockers, 1.5, 1.5, 1, 0, 10) === 0.5 && JSON.stringify(m.rays.rayHitCell(s.map, s.blockers, 5.5, 1.5, -1, 0, 10)) === JSON.stringify({ dist: 2.5, cx: 2, cy: 1 }));
   // Поглощение атак — точка урона combat.ts.
-  const hp0 = s.player.hp;
-  for (let i = 1; i < C.ENGINEER_DEVICE.absorbMax; i++) s.hitPlayer(7, false, 5.5, 1.5, false);
-  ok(`${C.ENGINEER_DEVICE.absorbMax - 1} атак в поле: поле живо, запас 1, HP без изменений, playerHit нет`, fieldsOf(s).length === 1 && f.field.absorbLeft === 1 && s.player.hp === hp0 && events(s, 'playerHit').length === 0, `запас ${f.field?.absorbLeft}`);
-  s.hitPlayer(18, true, 5.5, 1.5, true);
-  ok('шестая (психический удар Кукловода) исчерпывает поле: снято с карты, тот же тик', fieldsOf(s).length === 0 && f.removed === true && s.player.hp === hp0 && !s.blockers.hasField(2, 1));
+  const hp0 = s.players[0].hp;
+  for (let i = 1; i < C.ENGINEER_DEVICE.absorbMax; i++) s.hitPlayer(s.players[0], 7, false, 5.5, 1.5, false);
+  ok(`${C.ENGINEER_DEVICE.absorbMax - 1} атак в поле: поле живо, запас 1, HP без изменений, playerHit нет`, fieldsOf(s).length === 1 && f.field.absorbLeft === 1 && s.players[0].hp === hp0 && events(s, 'playerHit').length === 0, `запас ${f.field?.absorbLeft}`);
+  s.hitPlayer(s.players[0], 18, true, 5.5, 1.5, true);
+  ok('шестая (психический удар Кукловода) исчерпывает поле: снято с карты, тот же тик', fieldsOf(s).length === 0 && f.removed === true && s.players[0].hp === hp0 && !s.blockers.hasField(2, 1));
   ok('снятого поля в снапшоте нет, dead = true не бывает', !snapshotOf(s).entities.some((e) => e.kind === 'field'));
-  const lost = damagePlayer(s, 7, false, 5.5, 1.5, false);
-  ok('без поля та же пуля 7 доходит: Броня 20 % → 5', lost === 5 && s.player.hp === hp0 - 5, `потеря ${lost}`);
+  const lost = damagePlayer(s, s.players[0], 7, false, 5.5, 1.5, false);
+  ok('без поля та же пуля 7 доходит: Броня 20 % → 5', lost === 5 && s.players[0].hp === hp0 - 5, `потеря ${lost}`);
   special(s);
-  s.player.x = 2.5;
-  s.hitPlayer(10, false, 0.8, 1.5, false);
-  ok('удар в упор по оперативнику В поле поглощён (ближний бой через грань поля); ресурс 2 → 1', s.player.hp === hp0 - 5 && fieldsOf(s)[0]?.field.absorbLeft === C.ENGINEER_DEVICE.absorbMax - 1 && s.player.resource === 1);
+  s.players[0].x = 2.5;
+  s.hitPlayer(s.players[0], 10, false, 0.8, 1.5, false);
+  ok('удар в упор по оперативнику В поле поглощён (ближний бой через грань поля); ресурс 2 → 1', s.players[0].hp === hp0 - 5 && fieldsOf(s)[0]?.field.absorbLeft === C.ENGINEER_DEVICE.absorbMax - 1 && s.players[0].resource === 1);
 }
 {
   // Стрельба врага по оперативнику в поле: каждая атака — минус заряд.
@@ -304,23 +304,23 @@ section('5. Инженер — Силовое поле (И-8, A-5)');
   step(s, 1, () => [{ kind: 'move', dir: 0 }]);
   const f = fieldsOf(s)[0];
   const e = s.entities.find((q) => q.kind === 'raider');
-  ok('оперативник вошёл в клетку поля: рейдер его видит', Math.floor(s.player.x) === 2 && s.lineOfSightToPlayer(e.x, e.y) && e.alerted, `x = ${s.player.x.toFixed(3)}`);
-  const hp0 = s.player.hp;
+  ok('оперативник вошёл в клетку поля: рейдер его видит', Math.floor(s.players[0].x) === 2 && s.lineOfSightToTarget(s.players[0], e.x, e.y) && e.alerted, `x = ${s.players[0].x.toFixed(3)}`);
+  const hp0 = s.players[0].hp;
   let firstHitTick = -1;
   let removedTick = -1;
   let hpBeforeRemoval = hp0;
   for (let t = 0; t < 1500 && removedTick < 0; t++) {
     stepSim(s, []);
     if (firstHitTick < 0 && f.field.absorbLeft < C.ENGINEER_DEVICE.absorbMax) firstHitTick = s.tick - 1;
-    if (f.removed) { removedTick = s.tick - 1; hpBeforeRemoval = s.player.hp; }
-    else if (s.player.hp !== hp0) break;
+    if (f.removed) { removedTick = s.tick - 1; hpBeforeRemoval = s.players[0].hp; }
+    else if (s.players[0].hp !== hp0) break;
   }
   const R_ = C.ENEMIES.raider;
   ok('первая атака врага поглощена: заряд 6 → 5, HP целы, playerHit нет', firstHitTick > 0 && f.field.absorbLeft === 0 && hpBeforeRemoval === hp0, `первая на тике ${firstHitTick} (реакция ${R_.reactionTicks} + замах ${R_.ranged.windupTicks} = ${R_.reactionTicks + R_.ranged.windupTicks})`);
   ok('пока поле стоит, ни одна атака до HP не доходит', hpBeforeRemoval === hp0);
   ok('шестая атака исчерпывает поле: оно снято', removedTick > firstHitTick, `снято на тике ${removedTick}, спустя ${(removedTick - firstHitTick)} тиков после первой атаки`);
   step(s, 400);
-  ok('без поля рейдер попадает: HP падает', s.player.hp < hp0, `HP ${s.player.hp}`);
+  ok('без поля рейдер попадает: HP падает', s.players[0].hp < hp0, `HP ${s.players[0].hp}`);
 }
 {
   // Кукловод без зрительного контакта не бьёт (ст. 1699).
@@ -328,7 +328,7 @@ section('5. Инженер — Силовое поле (И-8, A-5)');
   special(s);
   const f = fieldsOf(s)[0];
   step(s, 400);
-  ok('Кукловод за полем: взгляда нет, замаха нет, ударов нет, заряд поля цел', !s.lineOfSightToPlayer(5.5, 1.5) && s.boss.ai.attack === null && s.player.hp === s.player.maxHp && f.field.absorbLeft === C.ENGINEER_DEVICE.absorbMax);
+  ok('Кукловод за полем: взгляда нет, замаха нет, ударов нет, заряд поля цел', !s.lineOfSightToTarget(s.players[0], 5.5, 1.5) && s.boss.ai.attack === null && s.players[0].hp === s.players[0].maxHp && f.field.absorbLeft === C.ENGINEER_DEVICE.absorbMax);
 }
 {
   // Настигающий враг упирается в поле, если обхода нет (коридор в одну клетку).
@@ -336,12 +336,12 @@ section('5. Инженер — Силовое поле (И-8, A-5)');
   special(s);
   const f = fieldsOf(s)[0];
   const e = s.entities.find((q) => q.kind === 'raider');
-  e.ai.knowsPlayer = true; e.ai.knownX = s.player.x; e.ai.knownY = s.player.y; e.ai.mode = 'chase'; e.ai.alertTick = s.tick - 1000;
+  e.ai.knowsPlayer = true; e.ai.knownX = s.players[0].x; e.ai.knownY = s.players[0].y; e.ai.mode = 'chase'; e.ai.alertTick = s.tick - 1000;
   let minX = Infinity;
   for (let t = 0; t < 300; t++) { stepSim(s, []); minX = Math.min(minX, e.x); }
   ok('настигающий враг упирается в поле: к его грани ближе 0,2 кл не подходит', minX >= 3.2 - EPS && e.x >= 3.2 - EPS, `мин. x = ${minX.toFixed(4)}`);
   ok('он не входит в клетку поля и не бьёт через неё: взгляда нет, замаха нет, HP целы, заряд цел',
-    e.x >= 3.2 - EPS && !s.lineOfSightToPlayer(e.x, e.y) && e.ai.attack === null && s.player.hp === s.player.maxHp && f.field.absorbLeft === C.ENGINEER_DEVICE.absorbMax);
+    e.x >= 3.2 - EPS && !s.lineOfSightToTarget(s.players[0], e.x, e.y) && e.ai.attack === null && s.players[0].hp === s.players[0].maxHp && f.field.absorbLeft === C.ENGINEER_DEVICE.absorbMax);
   const expire = f.field.expireTick;
   stepTo(s, expire);
   ok('за тик до срока поле ещё стоит', fieldsOf(s).length === 1);
@@ -351,20 +351,20 @@ section('5. Инженер — Силовое поле (И-8, A-5)');
 {
   // «Не к месту»: ресурс не тратится.
   const s = createSimState(REID, corridor(), 'engineer');
-  s.player.angle = Math.PI;
+  s.players[0].angle = Math.PI;
   special(s);
-  ok('впереди стена — поле не ставится, ресурс цел (3)', fieldsOf(s).length === 0 && s.player.resource === 3);
-  s.player.angle = 0;
+  ok('впереди стена — поле не ставится, ресурс цел (3)', fieldsOf(s).length === 0 && s.players[0].resource === 3);
+  s.players[0].angle = 0;
   special(s);
   special(s);
-  ok('второе поле в ту же клетку не ставляется, ресурс 2 (одно списание)', fieldsOf(s).length === 1 && s.player.resource === 2);
+  ok('второе поле в ту же клетку не ставляется, ресурс 2 (одно списание)', fieldsOf(s).length === 1 && s.players[0].resource === 2);
   const t = createSimState(REID, corridor([raider(2.5, 1.5)]), 'engineer');
   special(t);
-  ok('в клетке стоит живой враг — поле не ставится (оно возникло бы в теле), ресурс цел', fieldsOf(t).length === 0 && t.player.resource === 3);
+  ok('в клетке стоит живой враг — поле не ставится (оно возникло бы в теле), ресурс цел', fieldsOf(t).length === 0 && t.players[0].resource === 3);
   const n = createSimState(REID, raid(), 'engineer');
-  n.player.resource = 0;
+  n.players[0].resource = 0;
   special(n);
-  ok('без устройств SpecialCmd не к месту', fieldsOf(n).length === 0 && n.player.resource === 0);
+  ok('без устройств SpecialCmd не к месту', fieldsOf(n).length === 0 && n.players[0].resource === 0);
   const d = createSimState(REID, raid([], { x: 1.25, y: 1.25, angle: Math.PI / 4 }), 'engineer');
   special(d);
   const fd = fieldsOf(d)[0];
@@ -375,12 +375,12 @@ section('5. Инженер — Силовое поле (И-8, A-5)');
   const s = createSimState(REID, raid([raider(6.5, 1.5)], { x: 1.5, y: 1.5, angle: 0 }), 'engineer');
   special(s);
   const e = s.entities.find((q) => q.kind === 'raider');
-  damageEnemy(s, e, 1, NO_HIT);
-  ok('раненый враг знает позицию оперативника и в погоне, но поля не видит', e.ai.mode === 'chase' && s.lineOfSightToPlayer(e.x, e.y) === false);
+  damageEnemy(s, s.players[0], e, 1, NO_HIT);
+  ok('раненый враг знает позицию оперативника и в погоне, но поля не видит', e.ai.mode === 'chase' && s.lineOfSightToTarget(s.players[0], e.x, e.y) === false);
   let reached = -1;
   for (let t = 0; t < 900 && reached < 0; t++) {
     stepSim(s, []);
-    if (Math.hypot(e.x - s.player.x, e.y - s.player.y) <= 1.3) reached = s.tick;
+    if (Math.hypot(e.x - s.players[0].x, e.y - s.players[0].y) <= 1.3) reached = s.tick;
   }
   ok('путь вокруг поля есть (строка южнее) — враг обошёл и дошёл до оперативника', reached > 0, reached > 0 ? `через ${reached} тиков = ${(reached / 60).toFixed(1)} с` : 'не дошёл');
   ok('поле при этом цело: движение врага заряд не тратит', fieldsOf(s).length === 1 && fieldsOf(s)[0].field.absorbLeft === C.ENGINEER_DEVICE.absorbMax);
@@ -394,31 +394,31 @@ section('6. Храмовник — Аура (И-6)');
   const MAX = C.CLASSES.templar.resourceMax;
   const s = createSimState(REID, corridor(), 'templar');
   const T = special(s);
-  ok(`SpecialCmd: Аура включена, первый расход — на тике T + ${D}`, s.player.abilities.auraActive && s.player.resource === MAX && s.player.abilities.auraTick === T + D);
-  ok('Аура без Брони: урон 10 → 7 (damageTakenPct 70)', damagePlayer(s, 10, false, 5.5, 1.5, false) === 7 && s.player.hp === 93);
-  ok('психический удар Кукловода 18 → 9 (puppeteerDamageTakenPct 50)', damagePlayer(s, 18, true, 5.5, 1.5, true) === 9 && s.player.hp === 84);
-  ok('малый урон Аура не гасит в ноль: 1 → 1', damagePlayer(s, 1, false, 5.5, 1.5, false) === 1 && s.player.hp === 83);
+  ok(`SpecialCmd: Аура включена, первый расход — на тике T + ${D}`, s.players[0].abilities.auraActive && s.players[0].resource === MAX && s.players[0].abilities.auraTick === T + D);
+  ok('Аура без Брони: урон 10 → 7 (damageTakenPct 70)', damagePlayer(s, s.players[0], 10, false, 5.5, 1.5, false) === 7 && s.players[0].hp === 93);
+  ok('психический удар Кукловода 18 → 9 (puppeteerDamageTakenPct 50)', damagePlayer(s, s.players[0], 18, true, 5.5, 1.5, true) === 9 && s.players[0].hp === 84);
+  ok('малый урон Аура не гасит в ноль: 1 → 1', damagePlayer(s, s.players[0], 1, false, 5.5, 1.5, false) === 1 && s.players[0].hp === 83);
   stepTo(s, T + D);
-  near('расхода до drainIntervalTicks нет', s.player.resource, MAX);
+  near('расхода до drainIntervalTicks нет', s.players[0].resource, MAX);
   stepTo(s, T + D + 1);
-  near('первая единица — на тике T + drainIntervalTicks', s.player.resource, MAX - 1);
+  near('первая единица — на тике T + drainIntervalTicks', s.players[0].resource, MAX - 1);
   stepTo(s, T + D * MAX);
-  ok('за тик до конца ещё активна и на исходе', s.player.abilities.auraActive && s.player.resource === 1 && s.tick === T + D * MAX, `${s.player.resource}`);
+  ok('за тик до конца ещё активна и на исходе', s.players[0].abilities.auraActive && s.players[0].resource === 1 && s.tick === T + D * MAX, `${s.players[0].resource}`);
   stepTo(s, T + D * MAX + 1);
   ok(`${MAX} единиц за ${D * MAX} тиков (20 с): Аура истощена и выключилась; восстановление — через regenIntervalTicks`,
-    !s.player.abilities.auraActive && s.player.resource === 0 && s.player.abilities.auraTick === T + D * MAX + R, `ресурс ${s.player.resource}, auraTick ${s.player.abilities.auraTick}`);
+    !s.players[0].abilities.auraActive && s.players[0].resource === 0 && s.players[0].abilities.auraTick === T + D * MAX + R, `ресурс ${s.players[0].resource}, auraTick ${s.players[0].abilities.auraTick}`);
   special(s);
-  ok('SpecialCmd при пустой Ауре — не к месту', !s.player.abilities.auraActive && s.player.resource === 0);
+  ok('SpecialCmd при пустой Ауре — не к месту', !s.players[0].abilities.auraActive && s.players[0].resource === 0);
   stepTo(s, T + D * MAX + R + 1);
-  near('восстановление в покое: +1 за regenIntervalTicks', s.player.resource, 1);
+  near('восстановление в покое: +1 за regenIntervalTicks', s.players[0].resource, 1);
   stepTo(s, T + D * MAX + R * MAX + 1);
-  ok(`полная шкала — за ${R * MAX} тиков (25 с) после истощения, дальше не растёт`, s.player.resource === MAX, `${s.player.resource} на тике ${s.tick}`);
+  ok(`полная шкала — за ${R * MAX} тиков (25 с) после истощения, дальше не растёт`, s.players[0].resource === MAX, `${s.players[0].resource} на тике ${s.tick}`);
   special(s);
   stepTo(s, s.tick + D * 10);
-  near('вторая Аура: минус 10 единиц за 10 шагов', s.player.resource, MAX - 10);
+  near('вторая Аура: минус 10 единиц за 10 шагов', s.players[0].resource, MAX - 10);
   const t2 = special(s);
-  ok('SpecialCmd выключает Ауру досрочно: остаток сохранён, восстановление — через regenIntervalTicks', !s.player.abilities.auraActive && s.player.resource === MAX - 10 && s.player.abilities.auraTick === t2 + R);
-  ok('без Ауры урон полный: 10 → 10', damagePlayer(s, 10, false, 5.5, 1.5, false) === 10 && s.player.hp === 73);
+  ok('SpecialCmd выключает Ауру досрочно: остаток сохранён, восстановление — через regenIntervalTicks', !s.players[0].abilities.auraActive && s.players[0].resource === MAX - 10 && s.players[0].abilities.auraTick === t2 + R);
+  ok('без Ауры урон полный: 10 → 10', damagePlayer(s, s.players[0], 10, false, 5.5, 1.5, false) === 10 && s.players[0].hp === 73);
 }
 {
   // Аура замедляет врагов в радиусе и тянет их замах.
@@ -467,41 +467,41 @@ section('7. Медик — Инъекторы (И-7, решение О-3)');
   const H = C.INJECTORS.heal * C.INJECTORS.healIntervalTicks; // ввод одного инъектора, тиков
   const K = C.INJECTORS.cooldownTicks;
   const s = createSimState(REID, raid([MEDKIT, { kind: 'item', x: 6.5, y: 13.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' }]), 'medic');
-  const used = () => C.CLASSES.medic.resourceMax - s.player.resource; // окно событий — 60 тиков: считаем по ресурсу
+  const used = () => C.CLASSES.medic.resourceMax - s.players[0].resource; // окно событий — 60 тиков: считаем по ресурсу
   special(s);
-  ok('на полном HP инъектор не тратится', s.player.resource === 3 && s.player.hp === s.player.maxHp && events(s, 'injectorUsed').length === 0);
-  s.player.hp = 30;
+  ok('на полном HP инъектор не тратится', s.players[0].resource === 3 && s.players[0].hp === s.players[0].maxHp && events(s, 'injectorUsed').length === 0);
+  s.players[0].hp = 30;
   const T = special(s);
   const ev = events(s, 'injectorUsed').at(-1);
-  ok('SpecialCmd: инъектор введён — ресурс 3 → 2, событие injectorUsed (+30) видно с тика T+1', s.player.resource === 2 && ev?.heal === 30 && ev?.tick === T + 1 && ev?.playerId === 0, JSON.stringify(ev));
+  ok('SpecialCmd: инъектор введён — ресурс 3 → 2, событие injectorUsed (+30) видно с тика T+1', s.players[0].resource === 2 && ev?.heal === 30 && ev?.tick === T + 1 && ev?.playerId === 0, JSON.stringify(ev));
   stepTo(s, T + 1);
-  ok('ввод не мгновенный: через тик HP ещё 30', s.player.hp === 30);
+  ok('ввод не мгновенный: через тик HP ещё 30', s.players[0].hp === 30);
   stepTo(s, T + 3);
-  ok('первая точка — через healIntervalTicks (2 тика): HP 31', s.player.hp === 31);
+  ok('первая точка — через healIntervalTicks (2 тика): HP 31', s.players[0].hp === 31);
   stepTo(s, T + H + 1);
-  ok(`30 HP за 30 × 2 тиков = 1 с: HP 60`, s.player.hp === 60 && s.tick === T + H + 1, `HP ${s.player.hp}, тик ${s.tick}`);
+  ok(`30 HP за 30 × 2 тиков = 1 с: HP 60`, s.players[0].hp === 60 && s.tick === T + H + 1, `HP ${s.players[0].hp}, тик ${s.tick}`);
   stepTo(s, T + K - 1);
   special(s);
-  ok('кулдаун: последняя попытка до срока — инъектор не вводится, ресурс цел', s.player.resource === 2 && used() === 1);
+  ok('кулдаун: последняя попытка до срока — инъектор не вводится, ресурс цел', s.players[0].resource === 2 && used() === 1);
   const T2 = special(s);
-  ok(`ровно через cooldownTicks (20 с) — второй инъектор (тики ${T} → ${T2})`, T2 === T + K && s.player.resource === 1 && used() === 2);
+  ok(`ровно через cooldownTicks (20 с) — второй инъектор (тики ${T} → ${T2})`, T2 === T + K && s.players[0].resource === 1 && used() === 2);
   stepTo(s, T2 + H + 1);
-  ok('второй ввёл ещё 30: HP 90', s.player.hp === 90);
-  s.player.hp = 80;
+  ok('второй ввёл ещё 30: HP 90', s.players[0].hp === 90);
+  s.players[0].hp = 80;
   stepTo(s, T2 + K);
   special(s);
-  ok('третий при недостаче 10 HP: событие «+10», ресурс 0', events(s, 'injectorUsed').at(-1)?.heal === 10 && s.player.resource === 0 && used() === 3, JSON.stringify(events(s, 'injectorUsed').at(-1)));
+  ok('третий при недостаче 10 HP: событие «+10», ресурс 0', events(s, 'injectorUsed').at(-1)?.heal === 10 && s.players[0].resource === 0 && used() === 3, JSON.stringify(events(s, 'injectorUsed').at(-1)));
   stepTo(s, s.tick + H + 1);
   special(s);
-  ok('инъекторы кончились (3 за Рейд = 90 HP): SpecialCmd не к месту, HP не выше максимума, ввода нет', s.player.resource === 0 && s.player.hp === s.player.maxHp && used() === 3 && s.player.abilities.infuseLeft === 0, `HP ${s.player.hp}`);
+  ok('инъекторы кончились (3 за Рейд = 90 HP): SpecialCmd не к месту, HP не выше максимума, ввода нет', s.players[0].resource === 0 && s.players[0].hp === s.players[0].maxHp && used() === 3 && s.players[0].abilities.infuseLeft === 0, `HP ${s.players[0].hp}`);
 }
 {
   // Аптечка Медика: +40 (PICKUPS.medkit.heal + INJECTORS.medkitBonus).
   const pick = (classId) => {
     const s = createSimState(REID, raid([MEDKIT]), classId);
-    s.player.x = 9.5; s.player.y = 1.5; s.player.hp = 20;
+    s.players[0].x = 9.5; s.players[0].y = 1.5; s.players[0].hp = 20;
     step(s, 1);
-    return [s.player.hp, events(s, 'medkitPicked').at(-1)?.heal];
+    return [s.players[0].hp, events(s, 'medkitPicked').at(-1)?.heal];
   };
   const [mh, me] = pick('medic');
   ok(`Медик: аптечка даёт ${C.PICKUPS.medkit.heal + C.INJECTORS.medkitBonus} (${C.PICKUPS.medkit.heal} + ${C.INJECTORS.medkitBonus})`, mh === 60 && me === 40, `${mh}, ${me}`);
@@ -514,10 +514,10 @@ section('8. Оператор и Рейд без класса — SpecialCmd не
 {
   const a = runLog(REID, 'operator', raid(), (t) => (t % 53 === 0 ? [{ kind: 'special' }] : []), 400);
   const b = runLog(REID, 'operator', raid(), () => [], 400);
-  ok('Оператор: SpecialCmd (Схемы — команда scheme) побайтно совпадает с прогоном без команды; ресурс 0/200', sha(a.log.join('\n')) === sha(b.log.join('\n')) && a.s.player.resourceMax === C.PERSEUS.heatMaxUnits);
+  ok('Оператор: SpecialCmd (Схемы — команда scheme) побайтно совпадает с прогоном без команды; ресурс 0/200', sha(a.log.join('\n')) === sha(b.log.join('\n')) && a.s.players[0].resourceMax === C.PERSEUS.heatMaxUnits);
   const s = createSimState(REID, raid(), 'operator');
   step(s, 1, () => [{ kind: 'fire' }]);
-  ok('Перегрев по-прежнему в resource: выстрел «Болта» несёт heatUnits', s.player.resource === C.PERSEUS_SCHEMES.bolt.heatUnits, `${s.player.resource}/${s.player.resourceMax}`);
+  ok('Перегрев по-прежнему в resource: выстрел «Болта» несёт heatUnits', s.players[0].resource === C.PERSEUS_SCHEMES.bolt.heatUnits, `${s.players[0].resource}/${s.players[0].resourceMax}`);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

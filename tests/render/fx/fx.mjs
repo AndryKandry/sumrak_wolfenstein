@@ -156,16 +156,16 @@ let shieldFrames = null;
   // тот же удар доходит до здоровья (hpLost ≥ 1). Кайму выбирает потеря HP удара.
   const core = () => {
     const st = createSimState(20261126, createRaidMap(), 'warrior');
-    killEnemy(st, st.boss, { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 });
+    killEnemy(st, st.players[0], st.boss, { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 });
     let raider = null;
     for (const e of st.entities) {
       if (e.enemy === null) continue;
       if (e.kind === 'raider' && raider === null) raider = e;
-      else killEnemy(st, e, 'damage');
+      else killEnemy(st, st.players[0], e, 'damage');
     }
-    raider.x = st.player.x + Math.cos(st.player.angle);
-    raider.y = st.player.y + Math.sin(st.player.angle); // перед взглядом: удар «спереди» при любом ракурсе Точки входа (SUMWOLF-91)
-    raider.angle = st.player.angle + Math.PI;
+    raider.x = st.players[0].x + Math.cos(st.players[0].angle);
+    raider.y = st.players[0].y + Math.sin(st.players[0].angle); // перед взглядом: удар «спереди» при любом ракурсе Точки входа (SUMWOLF-91)
+    raider.angle = st.players[0].angle + Math.PI;
     raider.speed = 0;
     raider.ai.wander.ticksLeft = 10 ** 6;
     return st;

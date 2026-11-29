@@ -27,14 +27,14 @@ export function runPathBodiesProbe(R, L, m) {
   /** Рейд с пропуском яруса 2 и открытой дверью логова. */
   const lair = (seed) => {
     const s = state(seed);
-    s.player.passTiers.push(2);
+    s.players[0].passTiers.push(2);
     s.doors.open(s.doors.at(16, 22), 1);
     return s;
   };
   const livePuppets = (s) => ofKind(s, 'puppet').filter((e) => !e.dead);
   const active = (s) => livePuppets(s).filter((e) => e.puppetState === 'active');
   const inWedge = (e) => e.x >= WEDGE.x0 && e.x <= WEDGE.x1 && e.y >= WEDGE.y0 && e.y <= WEDGE.y1;
-  const inReach = (s, e) => dist(e, s.player) <= range + 0.01;
+  const inReach = (s, e) => dist(e, s.players[0]) <= range + 0.01;
   /** Идти со скоростью 3 кл/с через точки маршрута (как проба поводка). */
   const walkerTo = (s, pts) => {
     const speed = 3 / 60;
@@ -42,17 +42,17 @@ export function runPathBodiesProbe(R, L, m) {
     return () => {
       if (i >= pts.length) return true;
       const [tx, ty] = pts[i];
-      const dx = tx - s.player.x;
-      const dy = ty - s.player.y;
+      const dx = tx - s.players[0].x;
+      const dy = ty - s.players[0].y;
       const d = hyp(dx, dy);
       if (d <= speed) {
-        s.player.x = tx;
-        s.player.y = ty;
+        s.players[0].x = tx;
+        s.players[0].y = ty;
         i++;
         return i >= pts.length;
       }
-      s.player.x += (dx / d) * speed;
-      s.player.y += (dy / d) * speed;
+      s.players[0].x += (dx / d) * speed;
+      s.players[0].y += (dy / d) * speed;
       return false;
     };
   };
@@ -174,7 +174,7 @@ export function runPathBodiesProbe(R, L, m) {
         const wedged = act.filter(inWedge).length;
         maxInWedge = Math.max(maxInWedge, wedged);
         // Клин: кто-то в рамке, и никто ещё не подошёл к оперативнику ближе 2 кл.
-        if (wedged > 0 && !act.some((e) => dist(e, s.player) < 2)) streak++;
+        if (wedged > 0 && !act.some((e) => dist(e, s.players[0]) < 2)) streak++;
         else streak = 0;
         worstStreak = Math.max(worstStreak, streak);
         if (firstMelee !== null && t > firstMelee + 120) break;
@@ -259,8 +259,8 @@ export function runPathBodiesProbe(R, L, m) {
     }
     chaser.ai.mode = 'chase';
     chaser.ai.knowsPlayer = true;
-    chaser.ai.knownX = s.player.x;
-    chaser.ai.knownY = s.player.y;
+    chaser.ai.knownX = s.players[0].x;
+    chaser.ai.knownY = s.players[0].y;
     return { s, lying, chaser };
   };
   const runPlugged = (s, lying, chaser, ticks) => {
@@ -287,8 +287,8 @@ export function runPathBodiesProbe(R, L, m) {
   {
     const { s, lying, chaser } = plugged(REID);
     const cap = PUPPETEER.maxActivePuppets;
-    R.ok(`потолок активных занят: ${m.boss.activePuppetCount(s)} из ${cap} — по близости лежащую куклу не поднять (она в ${dist(lying, s.player).toFixed(1)} кл: дальше радиуса подъёма ${PUPPETEER.puppetRiseRadiusCells})`,
-      m.boss.activePuppetCount(s) === cap && lying.puppetState === 'dormant' && dist(lying, s.player) > PUPPETEER.puppetRiseRadiusCells, '');
+    R.ok(`потолок активных занят: ${m.boss.activePuppetCount(s)} из ${cap} — по близости лежащую куклу не поднять (она в ${dist(lying, s.players[0]).toFixed(1)} кл: дальше радиуса подъёма ${PUPPETEER.puppetRiseRadiusCells})`,
+      m.boss.activePuppetCount(s) === cap && lying.puppetState === 'dormant' && dist(lying, s.players[0]) > PUPPETEER.puppetRiseRadiusCells, '');
     const early = runPlugged(s, lying, chaser, 60);
     R.ok(`первое время упора лежащая кукла лежит (сразу не поднимают): контакт идущей на тике ${early.contact}`, early.rise === null && early.contact !== null && early.contact < 45, `подъём на тике ${early.rise}`);
     const r = runPlugged(s, lying, chaser, 60 * 10);
@@ -327,9 +327,9 @@ export function runPathBodiesProbe(R, L, m) {
       if (t >= 60 * 4) pts.push({ x: follow.x, y: follow.y, walk: follow.anim === 'walk' ? 1 : 0 });
       if (s.outcome !== undefined) break;
     }
-    R.ok(`очередь в коридоре: передний бьёт в ближнем (${dist(lead, s.player).toFixed(2)} кл), задний ждёт на месте — рамка ${bbox(pts).toFixed(3)} кл, ходьба ${pts.filter((p) => p.walk).length} из ${pts.length} (до правки — топтание: walk каждый тик)`,
+    R.ok(`очередь в коридоре: передний бьёт в ближнем (${dist(lead, s.players[0]).toFixed(2)} кл), задний ждёт на месте — рамка ${bbox(pts).toFixed(3)} кл, ходьба ${pts.filter((p) => p.walk).length} из ${pts.length} (до правки — топтание: walk каждый тик)`,
       inReach(s, lead) && pts.length >= 240 && bbox(pts) <= 0.03 && pts.filter((p) => p.walk).length <= pts.length * 0.02, '');
-    R.ok(`задний не отступает и не лезет вперёд: в ${dist(follow, s.player).toFixed(2)} кл от оперативника, в ${dist(follow, lead).toFixed(2)} от переднего (контакт 0,6)`, dist(follow, lead) >= 0.59 && dist(follow, lead) <= 0.75 && dist(follow, s.player) < 3, '');
+    R.ok(`задний не отступает и не лезет вперёд: в ${dist(follow, s.players[0]).toFixed(2)} кл от оперативника, в ${dist(follow, lead).toFixed(2)} от переднего (контакт 0,6)`, dist(follow, lead) >= 0.59 && dist(follow, lead) <= 0.75 && dist(follow, s.players[0]) < 3, '');
   }
 
   // ── 6. Взаимоуступ у горловины: двое с разных сторон прохода не запирают друг друга ──
@@ -342,19 +342,19 @@ export function runPathBodiesProbe(R, L, m) {
       const at = (x, y) => ({ kind: 'raider', x, y, angle: 0 });
       const { s } = arenaOf(13, 9, [[6, 1, 1, 3], [6, 5, 1, 3]], [at(9.5, 3.5), at(9.5, 5.5)], 2, 4, seed, '', { x: 10.5, y: 7.5 });
       const pair = ofKind(s, 'raider');
-      makeNoise(s, s.player.x, s.player.y, 40);
+      makeNoise(s, s.players[0].x, s.players[0].y, 40);
       let first = null;
       const log = pair.map(() => []);
       for (let t = 0; t < 60 * 10; t++) {
         stepSim(s, []);
         god(s);
         pair.forEach((e, i) => log[i].push({ x: e.x, y: e.y }));
-        if (first === null && pair.some((e) => dist(e, s.player) <= ENEMIES.raider.melee.rangeCells + 0.9)) first = t;
+        if (first === null && pair.some((e) => dist(e, s.players[0]) <= ENEMIES.raider.melee.rangeCells + 0.9)) first = t;
         if (s.outcome !== undefined) break;
       }
       passed.push(first);
       // Оба стоят неподвижно (рамка 0,05 за 3 с) и оба не дошли до оперативника — взаимная блокировка.
-      const stuck = log.every((pts) => bbox(pts.slice(-180)) <= 0.05) && pair.every((e) => dist(e, s.player) > 4);
+      const stuck = log.every((pts) => bbox(pts.slice(-180)) <= 0.05) && pair.every((e) => dist(e, s.players[0]) > 4);
       if (stuck) deadlocked++;
     }
     const worst = Math.max(...passed.map((t) => t ?? Infinity));
@@ -373,7 +373,7 @@ export function runPathBodiesProbe(R, L, m) {
         stepSim(s, []);
         god(s);
       }
-      return JSON.stringify(s.entities.filter((e) => e.enemy !== null).map((e) => [e.id, e.x, e.y, e.angle, e.anim, e.puppetState, e.hp])) + JSON.stringify([s.player.x, s.player.y, s.tick, [...s.wavesOrdered]]);
+      return JSON.stringify(s.entities.filter((e) => e.enemy !== null).map((e) => [e.id, e.x, e.y, e.angle, e.anim, e.puppetState, e.hp])) + JSON.stringify([s.players[0].x, s.players[0].y, s.tick, [...s.wavesOrdered]]);
     };
     const a = run();
     const b = run();

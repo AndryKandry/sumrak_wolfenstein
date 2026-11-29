@@ -104,7 +104,7 @@ export function runTriggerHoldProbe(R, L, m) {
     const run = () => {
       const s = quiet('assault');
       const shots = fireTicks(s, 60 * 5, (t) => t % 97 < 70);
-      return JSON.stringify(shots) + JSON.stringify([s.player.x, s.player.y, s.tick, s.player.arsenal.weapons.map((w) => [w.weaponId, w.ammo, w.cooldownUntil])]);
+      return JSON.stringify(shots) + JSON.stringify([s.players[0].x, s.players[0].y, s.tick, s.players[0].arsenal.weapons.map((w) => [w.weaponId, w.ammo, w.cooldownUntil])]);
     };
     R.ok('детерминизм: два прогона удержания дают те же тики выстрелов и состояние Арсенала', run() === run(), '');
   }

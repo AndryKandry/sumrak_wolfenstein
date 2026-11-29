@@ -55,7 +55,7 @@ export function runPainProbe(R, L) {
       else {
         if (e.alerted) alerted++;
         if (Math.cos(e.angle) < 0) faced++;
-        if (e.ai.knownX === s.player.x && e.ai.knownY === s.player.y) knowPos++;
+        if (e.ai.knownX === s.players[0].x && e.ai.knownY === s.players[0].y) knowPos++;
       }
       if (rest[0].alerted) neighboursAlerted++;
     }
@@ -108,7 +108,7 @@ export function runPainProbe(R, L) {
       let first = -1;
       for (let t = 0; t < 150 && first < 0; t++) {
         stepSim(s, []);
-        if (s.player.hp < s.player.maxHp) first = s.tick;
+        if (s.players[0].hp < s.players[0].maxHp) first = s.tick;
         god(s);
       }
       if (first < 0) noHit++;

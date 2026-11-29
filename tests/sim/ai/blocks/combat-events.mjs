@@ -21,15 +21,15 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
   const snap = (s) => snapshotOf(s);
   const ev = (s, kind) => snap(s).events.filter((e) => e.kind === kind);
   const tele = (s, x, y, angle = 0) => {
-    s.player.x = x;
-    s.player.y = y;
-    s.player.angle = angle;
+    s.players[0].x = x;
+    s.players[0].y = y;
+    s.players[0].angle = angle;
   };
   /** Урон по броне цели — combat.ts damageEnemy: max(min, dmg − max(0, armor − piercing)). */
   const afterArmor = (dmg, armor, piercing) => Math.max(COMBAT.minDamage, dmg - Math.max(0, armor - piercing));
   /** Урон оперативнику — combat.ts damagePlayer: после Брони класса, целое ≥ 1. */
   const afterPlayerArmor = (dmg, armorPct) => Math.max(COMBAT.minDamage, Math.floor((dmg * (100 - armorPct)) / 100));
-  const judge = (s) => s.player.arsenal.weapons.find((w) => w.weaponId === 'judge');
+  const judge = (s) => s.players[0].arsenal.weapons.find((w) => w.weaponId === 'judge');
   const click = (s) => stepSim(s, [{ kind: 'fire' }]);
   const wait = (s, n) => {
     for (let t = 0; t < n; t++) stepSim(s, []);
@@ -37,9 +37,9 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
   /** Тихий Рейд: Кукловод мёртв (волны не приказываются), живы только враги вида keep. */
   const quiet = (seed = REID, keep = 'puppet', classId = null) => {
     const s = createSimState(seed);
-    killEnemy(s, s.boss, { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 });
-    for (const e of s.entities) if (e.enemy !== null && e.kind !== keep) killEnemy(s, e, 'damage');
-    if (classId) s.player.arsenal = createArsenal(classId);
+    killEnemy(s, s.players[0], s.boss, { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 });
+    for (const e of s.entities) if (e.enemy !== null && e.kind !== keep) killEnemy(s, s.players[0], e, 'damage');
+    if (classId) s.players[0].arsenal = createArsenal(classId);
     return s;
   };
 
@@ -78,7 +78,7 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
     target.ai.wander.ticksLeft = 10 ** 6;
     tele(s, 10.5, 1.5, 0);
     const before = target.hp;
-    damageEnemy(s, target, before, { piercing: 0, piercesSlaveShield: false, painBonusPct: 0 }); // добили мимо выстрела
+    damageEnemy(s, s.players[0], target, before, { piercing: 0, piercesSlaveShield: false, painBonusPct: 0 }); // добили мимо выстрела
     const deadId = target.id;
     R.ok('добивание — тоже enemyHit (смертельное попадание — событие)', ev(s, 'enemyHit').some((h) => h.entityId === deadId && h.damage === before), '');
     wait(s, m.events.EVENT_WINDOW_TICKS + 1); // окно событий пустое: дальше читаем только новый выстрел
@@ -91,7 +91,7 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
   {
     // «Марсельеза»: 5 дробин — до пяти enemyHit за выстрел; потребитель группирует по entityId.
     const s = quiet(REID, 'puppet', 'assault');
-    const arsenal = s.player.arsenal;
+    const arsenal = s.players[0].arsenal;
     arsenal.active = arsenal.weapons.findIndex((w) => w.weaponId === 'marseleza');
     const target = s.entities.find((e) => e.kind === 'puppet' && !e.dead);
     target.x = 11.2;
@@ -120,12 +120,12 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
     raider.speed = 0;
     raider.ai.wander.ticksLeft = 10 ** 6;
     tele(s, 10.5, 1.5, 0);
-    s.player.armorPct = 30; // тестовая постановка класса (Броня — SUMWOLF-6)
-    const hp = s.player.hp;
+    s.players[0].armorPct = 30; // тестовая постановка класса (Броня — SUMWOLF-6)
+    const hp = s.players[0].hp;
     for (let t = 0; t < 300 && ev(s, 'playerHit').length === 0; t++) stepSim(s, []);
     const hits = ev(s, 'playerHit');
-    R.ok('враг попал: playerHit с уроном после Брони класса', hits.length === 1 && hits[0].damage === afterPlayerArmor(ENEMIES.raider.melee.damage, 30) && s.player.hp === hp - hits[0].damage,
-      `−${hits[0].damage} (ожидалось −${afterPlayerArmor(ENEMIES.raider.melee.damage, 30)}), hp ${hp} → ${s.player.hp}`);
+    R.ok('враг попал: playerHit с уроном после Брони класса', hits.length === 1 && hits[0].damage === afterPlayerArmor(ENEMIES.raider.melee.damage, 30) && s.players[0].hp === hp - hits[0].damage,
+      `−${hits[0].damage} (ожидалось −${afterPlayerArmor(ENEMIES.raider.melee.damage, 30)}), hp ${hp} → ${s.players[0].hp}`);
     R.ok('…fromX/fromY — центр атакующего на тике удара', hits[0].fromX === raider.x && hits[0].fromY === raider.y,
       `(${hits[0].fromX}; ${hits[0].fromY})`);
   }
@@ -188,8 +188,8 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
     // «Персей»: обойма «Шара» — 2; третий клик по пустой начинает перезарядку,
     // пересборка Схемы её снимает (обойма новой Схемы полная).
     const s = quiet(REID, 'puppet', 'operator');
-    s.player.resourceMax = PERSEUS.heatMaxUnits * 10; // без Отказа: проверяем именно перезарядку
-    s.player.arsenal.perseus.scheme = 'ball';
+    s.players[0].resourceMax = PERSEUS.heatMaxUnits * 10; // без Отказа: проверяем именно перезарядку
+    s.players[0].arsenal.perseus.scheme = 'ball';
     tele(s, 4.5, 1.5, Math.PI);
     click(s);
     wait(s, 95);
@@ -216,8 +216,8 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
   R.section('Боёвка: Отказ «Персея» — снаряд ушёл, отказ тем же тиком (SUMWOLF-8)');
   {
     const s = quiet(REID, 'puppet', 'operator');
-    s.player.resourceMax = PERSEUS.heatMaxUnits;
-    s.player.arsenal.perseus.scheme = 'ball'; // 110 единиц за выстрел, обойма 2: второй выстрел добирает до 220 ≥ 200
+    s.players[0].resourceMax = PERSEUS.heatMaxUnits;
+    s.players[0].arsenal.perseus.scheme = 'ball'; // 110 единиц за выстрел, обойма 2: второй выстрел добирает до 220 ≥ 200
     tele(s, 5.5, 1.5, 0);
     const orders = [];
     for (let i = 0; i < 5; i++) {
@@ -231,15 +231,15 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
     R.ok('выстрел, доводящий Перегрев до Отказа: playerShot записан, perseusFailed тем же тиком ПОСЛЕ него',
       orders.length === 1 && orders[0] === 'playerShot > perseusFailed', orders.join(' | ') || 'отказа не было');
     R.ok('…после Отказа «Персей» заклинило (jammed) — curок щёлкает вхолостую до охлаждения',
-      s.player.arsenal.perseus.jammed && s.player.resource <= s.player.resourceMax,
-      `heat ${s.player.resource}/${s.player.resourceMax}`);
+      s.players[0].arsenal.perseus.jammed && s.players[0].resource <= s.players[0].resourceMax,
+      `heat ${s.players[0].resource}/${s.players[0].resourceMax}`);
   }
 
   // ══ 4. Снаряд «Шара» в снапшоте (SUMWOLF-5, ADR-0004 п. 18) ══
   R.section('Боёвка: снаряд «Шара» — id, позиция, выход из дула (SUMWOLF-12)');
   {
     const s = quiet(REID, 'puppet', 'operator');
-    s.player.arsenal.perseus.scheme = 'ball';
+    s.players[0].arsenal.perseus.scheme = 'ball';
     tele(s, 5.5, 1.5, 0);
     click(s);
     const fly = snap(s).projectiles;
@@ -265,7 +265,7 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
   {
     // Стена вплотную: дуло (0,5 кл) внутри стены — взрыв в тик запуска, в списке не появился.
     const s = quiet(REID, 'puppet', 'operator');
-    s.player.arsenal.perseus.scheme = 'ball';
+    s.players[0].arsenal.perseus.scheme = 'ball';
     tele(s, 1.2, 1.5, Math.PI); // западная стена x = 1: дуло на 0,7 — в стене
     click(s);
     R.ok('стена ближе дула: взрыв в тик запуска, снаряд в списке не появился', snap(s).projectiles.length === 0,
@@ -275,7 +275,7 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
   {
     // Цель ближе дула: взрыв в тик запуска — цель или стена в упор не пропускаются.
     const s = quiet(REID, 'puppet', 'operator');
-    s.player.arsenal.perseus.scheme = 'ball';
+    s.players[0].arsenal.perseus.scheme = 'ball';
     const target = s.entities.find((e) => e.kind === 'puppet' && !e.dead);
     target.x = 11.0;
     target.y = 1.5;
@@ -301,7 +301,7 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
         && !raid.spawns.some((sp) => sp.kind === 'item' && String(sp.spriteKey).startsWith('item:evac')),
       evac ? `#${evac.id} ${evac.spriteKey} (${evac.x}; ${evac.y})` : 'нет');
     // Гибель Кукловода меняет Этап — ключ Точки становится открытым.
-    damageEnemy(s, s.boss, ENEMIES.puppeteer.hp * 10, { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 }); // смерть с одного удара (броня 4)
+    damageEnemy(s, s.players[0], s.boss, ENEMIES.puppeteer.hp * 10, { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 }); // смерть с одного удара (броня 4)
     const sn2 = snap(s);
     const evac2 = sn2.entities.find((e) => String(e.spriteKey).startsWith('item:evac'));
     R.ok('гибель Кукловода: событие puppeteerKilled, Этап «evacuate», ключ Точки открыт',
@@ -329,7 +329,7 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
     throwing('evacPos вне карты — старт падает', { ...base, evacPos: { x: 99.5, y: 1.5 } }, 'в занятом месте');
     throwing('evacPos на теле врага — старт падает', { ...base, evacPos: { x: 4.5, y: 7.5 } }, 'в занятом месте');
     throwing('evacPos в ячейке закрытой двери — старт падает', { ...base, evacPos: { x: 9.5, y: 5.5 } }, 'в занятом месте');
-    throwing('evacPos на оперативнике (Точка входа) — старт падает', { ...base, evacPos: { x: base.playerSpawn.x, y: base.playerSpawn.y } }, 'в занятом месте');
+    throwing('evacPos на оперативнике (Точка входа) — старт падает', { ...base, evacPos: { x: base.playerSpawns[0].x, y: base.playerSpawns[0].y } }, 'в занятом месте');
     throwing('evacPos с испорченной координатой (NaN) — старт падает', { ...base, evacPos: { x: NaN, y: 3.5 } }, 'в занятом месте');
     throwing('нет поля evacPos — старт падает с ошибкой данных', withoutEvacPos, 'нет Точки эвакуации');
     const withRecord = { ...base, spawns: [...base.spawns, { kind: 'item', x: 11.5, y: 2.5, spriteKey: 'item:evac' }] };
@@ -339,9 +339,10 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
     R.ok('запись сцены с ключом Точки — не цель: цель из evacPos (id 67 = записи + 1), запись стала предметом #66',
       rec.evacPoint.id === 67 && keys.join(' ') === '66:item:evac 67:item:evac-closed' && recSnap.entities.length === 67, keys.join(' '));
     rec.bossDead = true;
-    rec.player.x = base.evacPos.x;
-    rec.player.y = base.evacPos.y;
-    m.player.stepPlayer(rec);
+    rec.players[0].x = base.evacPos.x;
+    rec.players[0].y = base.evacPos.y;
+    m.player.stepPlayer(rec, rec.players[0]);
+    m.player.checkEvacuation(rec, rec.players[0]);
     R.ok('эвакуация считается по позиции сущности evacPos', rec.outcome === 'evacuation', String(rec.outcome));
   }
 
@@ -356,7 +357,7 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
       moved = true;
       return { ...sp, x: 13.5, y: 3.5, angle: Math.PI }; // в линии огня Точки входа (2 кл восточнее)
     });
-    const raidFront = { ...raid, spawns, playerSpawn: { x: 11.5, y: 3.5, angle: 0 } };
+    const raidFront = { ...raid, spawns, playerSpawn: { x: 11.5, y: 3.5, angle: 0 }, playerSpawns: [{ x: 11.5, y: 3.5, angle: 0 }] };
     const CHUNKS = [16.6667, 7.3, 33.4, 12.5, 21.2, 3.1, 28.6, 9.9, 41.7, 5.5, 100, 250, 1.1, 66.7];
     const play = (chunked, seed = REID) => {
       const sim = new m.sim.Sim(seed, raidFront);
@@ -425,7 +426,7 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
         moved2 = true;
         return { ...sp, x: 13.5, y: 9.5, angle: Math.PI }; // за простенком, вне линии огня
       });
-      const raidHidden = { ...raid, spawns: spawns2, playerSpawn: { x: 11.5, y: 3.5, angle: 0 } };
+      const raidHidden = { ...raid, spawns: spawns2, playerSpawn: { x: 11.5, y: 3.5, angle: 0 }, playerSpawns: [{ x: 11.5, y: 3.5, angle: 0 }] };
       const sim = new m.sim.Sim(REID, raidHidden);
       const log = [];
       for (let target = 1; target <= 240; target++) {

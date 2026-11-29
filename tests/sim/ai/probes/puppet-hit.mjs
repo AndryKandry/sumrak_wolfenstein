@@ -63,7 +63,7 @@ export function runPuppetHitProbe(R, L) {
     const N = 30;
     for (let seed = 1; seed <= N; seed++) {
       const s = fresh(seed);
-      s.playerDetectionPct = 50;
+      s.players[0].detectionPct = 50;
       teleport(s, 20.5, 21.5);
       const wounded = new Set();
       let nextShot = 0;
@@ -71,8 +71,8 @@ export function runPuppetHitProbe(R, L) {
       let orderAt = -1;
       for (let t = 0; t < 60 * 6; t++) {
         if (s.tick >= nextShot) {
-          const target = puppets(s).filter((e) => !e.dead && dist(e, s.player) <= 6 && s.lineOfSightToPlayer(e.x, e.y))
-            .sort((a, b) => dist(a, s.player) - dist(b, s.player))[0];
+          const target = puppets(s).filter((e) => !e.dead && dist(e, s.players[0]) <= 6 && s.lineOfSightToTarget(s.players[0], e.x, e.y))
+            .sort((a, b) => dist(a, s.players[0]) - dist(b, s.players[0]))[0];
           if (target) {
             wounded.add(target.id);
             hit(s, target, WEAPONS.persival.damage, persival);

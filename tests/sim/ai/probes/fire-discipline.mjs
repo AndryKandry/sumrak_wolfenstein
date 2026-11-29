@@ -139,7 +139,7 @@ export function runFireDisciplineProbe(R, L) {
     const s = stage([at(5.5, 3.5), at(4.0, 4.37), at(4.0, 2.63)], 9, 7, 4, 3);
     const hitters = new Set();
     const origHit = s.hitPlayer;
-    s.hitPlayer = (damage, ignoresArmor, fromX, fromY, psychic) => {
+    s.hitPlayer = (tg, damage, ignoresArmor, fromX, fromY, psychic) => {
       let best = null;
       let bestD = Infinity;
       for (const e of ofKind(s, 'raider')) {
@@ -150,7 +150,7 @@ export function runFireDisciplineProbe(R, L) {
         }
       }
       hitters.add(best.id);
-      return origHit(damage, ignoresArmor, fromX, fromY, psychic);
+      return origHit(tg, damage, ignoresArmor, fromX, fromY, psychic);
     };
     watch(s, 'raider', 60 * 4);
     R.ok('ближний бой — вне очереди: трое в радиусе удара бьют все (у рейдера maxShooters = 1)', hitters.size === 3, `били [${[...hitters].sort().join(',')}]`);
@@ -169,11 +169,11 @@ export function runFireDisciplineProbe(R, L) {
       stepSim(s, []);
       god(s);
       minPair = Math.min(minPair, Math.hypot(front.x - back.x, front.y - back.y));
-      minPlayer = Math.min(minPlayer, Math.hypot(front.x - s.player.x, front.y - s.player.y));
+      minPlayer = Math.min(minPlayer, Math.hypot(front.x - s.players[0].x, front.y - s.players[0].y));
       if (back.x < front.x) passed = true;
       if (front.y < 1.3 || front.y > 1.7 || back.y < 1.3 || back.y > 1.7) offRow = true;
     }
-    R.ok(`тело врага ${ENEMY_BODY_RADIUS}, оперативника 0,2: в коридоре шириной в клетку идущие в затылок двое не расходятся парой и не обгоняют`, front.radius === ENEMY_BODY_RADIUS && s.player.radius === 0.2 && minPair >= 2 * ENEMY_BODY_RADIUS - 1e-6 && !passed && !offRow, `мин. дистанция между телами ${minPair.toFixed(3)} (норма ≥ ${(2 * ENEMY_BODY_RADIUS).toFixed(1)}), обгон ${passed}, сошёл с ряда ${offRow}`);
+    R.ok(`тело врага ${ENEMY_BODY_RADIUS}, оперативника 0,2: в коридоре шириной в клетку идущие в затылок двое не расходятся парой и не обгоняют`, front.radius === ENEMY_BODY_RADIUS && s.players[0].radius === 0.2 && minPair >= 2 * ENEMY_BODY_RADIUS - 1e-6 && !passed && !offRow, `мин. дистанция между телами ${minPair.toFixed(3)} (норма ≥ ${(2 * ENEMY_BODY_RADIUS).toFixed(1)}), обгон ${passed}, сошёл с ряда ${offRow}`);
     // Рейдер останавливается в радиусе удара (1,2 кл): в радиусе удара враг стоит и бьёт.
     R.ok('передний доходит до радиуса удара (1,2 кл) и останавливается, задний — в затылок на дистанции тел', minPlayer >= ENEMIES.raider.melee.rangeCells - 0.05 && minPlayer <= ENEMIES.raider.melee.rangeCells + 1e-6 && back.x > front.x, `мин. дистанция до оперативника ${minPlayer.toFixed(3)}, передний x ${front.x.toFixed(2)}, задний x ${back.x.toFixed(2)}`);
     R.ok('0,25 < ENEMY_BODY_RADIUS < 0,5: двое не проходят рядом (2r > 1 − 2r), один проходит (1 − 2r > 0)', ENEMY_BODY_RADIUS > 0.25 && ENEMY_BODY_RADIUS < 0.5 && 2 * ENEMY_BODY_RADIUS > 1 - 2 * ENEMY_BODY_RADIUS, `${ENEMY_BODY_RADIUS}`);

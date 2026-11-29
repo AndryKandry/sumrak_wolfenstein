@@ -29,23 +29,23 @@ export function runSlotSwapProbe(R, m) {
   /** Рейд без рядовых: куклы и Кукловод живы, но далеко (логово) — исход не наступает. */
   const fresh = (cls = 'scout', spawns = EXTRA, seed = 7) => {
     const s = createSimState(seed, raidWith(spawns), cls);
-    for (const e of s.entities) if (e.kind === 'raider' || e.kind === 'soldier') killEnemy(s, e, 'damage');
+    for (const e of s.entities) if (e.kind === 'raider' || e.kind === 'soldier') killEnemy(s, s.players[0], e, 'damage');
     return s;
   };
   const teleport = (s, [x, y]) => {
-    s.player.x = x;
-    s.player.y = y;
-    s.player.angle = 0;
+    s.players[0].x = x;
+    s.players[0].y = y;
+    s.players[0].angle = 0;
   };
-  const weapon = (s, id) => s.player.arsenal.weapons.find((w) => w.weaponId === id);
+  const weapon = (s, id) => s.players[0].arsenal.weapons.find((w) => w.weaponId === id);
   const onFloor = (s, id) => s.entities.find((e) => e.kind === 'item' && e.itemId === id && !e.removed);
   const inHands = (s) => snapshotOf(s).player.weaponId;
   const liveIds = (s) => s.entities.filter((e) => !e.removed).map((e) => e.id).join(',');
   /** Стволы на полу: живые предметы, чей itemId — ключ WEAPONS (находка или вытесненный обменом). */
   const floorWeapons = (s) => s.entities.filter((e) => e.kind === 'item' && !e.removed && e.itemId !== null && WEAPONS[e.itemId] !== undefined);
   /** Все винтовочные патроны Рейда: запас + обоймы в Арсенале + обоймы стволов на полу. */
-  const rifleTotal = (s) => s.player.arsenal.reserve.rifle
-    + s.player.arsenal.weapons.filter((w) => w.balance.ammo === 'rifle').reduce((a, w) => a + (w.ammo ?? 0), 0)
+  const rifleTotal = (s) => s.players[0].arsenal.reserve.rifle
+    + s.players[0].arsenal.weapons.filter((w) => w.balance.ammo === 'rifle').reduce((a, w) => a + (w.ammo ?? 0), 0)
     + floorWeapons(s).filter((e) => WEAPONS[e.itemId].ammo === 'rifle').reduce((a, e) => a + (e.itemAmmo ?? 0), 0);
 
   /**
@@ -96,14 +96,14 @@ export function runSlotSwapProbe(R, m) {
     j.collect(s);
     const w = weapon(s, 'persival');
     R.ok('«Персиваль» вошёл в слот 5: обойма полная (36), запас rifle не списан (0)',
-      w !== undefined && w.balance.slot === 5 && w.ammo === WEAPONS.persival.magazine && s.player.arsenal.reserve.rifle === 0,
-      `обойма ${w ? w.ammo : '—'}, запас ${s.player.arsenal.reserve.rifle}`);
+      w !== undefined && w.balance.slot === 5 && w.ammo === WEAPONS.persival.magazine && s.players[0].arsenal.reserve.rifle === 0,
+      `обойма ${w ? w.ammo : '—'}, запас ${s.players[0].arsenal.reserve.rifle}`);
     const idsWithout = ids.split(',').filter((id) => Number(id) !== persivalItem.id).join(',');
     R.ok('предмет ушёл с пола (removed), новых сущностей и id нет, порядок живых id сохранился',
       persivalItem.removed && s.entities.length === count && liveIds(s) === idsWithout);
     R.ok('в руках вошедший: weaponId persival, слот 5', inHands(s) === 'persival' && snapshotOf(s).player.weaponSlot === 5, inHands(s));
     R.ok('событие weaponPicked (weaponId persival) в тике подбора (0)', j.picked.join(',') === '0:persival', j.picked.join(','));
-    const ready = s.player.arsenal.readyTick;
+    const ready = s.players[0].arsenal.readyTick;
     R.ok(`задержка смены — О-8: со «Судьи» свободно, ${COMBAT.weaponSwitchPistolTicks} тиков`, ready === COMBAT.weaponSwitchPistolTicks, `readyTick ${ready}, тик ${s.tick}`);
     const mag0 = weapon(s, 'persival').ammo;
     let firstShot = -1;
@@ -122,8 +122,8 @@ export function runSlotSwapProbe(R, m) {
     stepSim(s, []);
     fire(s, 24);
     const before = weapon(s, 'persival');
-    R.ok('в обойме «Персиваля» осталось 12 (24 выстрела), запас 0', before ? before.ammo === 12 && s.player.arsenal.reserve.rifle === 0 : false,
-      `обойма ${before ? before.ammo : '—'}, запас ${s.player.arsenal.reserve.rifle}`);
+    R.ok('в обойме «Персиваля» осталось 12 (24 выстрела), запас 0', before ? before.ammo === 12 && s.players[0].arsenal.reserve.rifle === 0 : false,
+      `обойма ${before ? before.ammo : '—'}, запас ${s.players[0].arsenal.reserve.rifle}`);
     const rukhItem = onFloor(s, 'rukh');
     const idBefore = liveIds(s);
     const countBefore = s.entities.length;
@@ -135,7 +135,7 @@ export function runSlotSwapProbe(R, m) {
     const dropped = onFloor(s, 'persival');
     const rukh = weapon(s, 'rukh');
     R.ok('«Птица Рух» заняла слот 5, «Персиваля» в Арсенале нет: в слоте один ствол',
-      rukh !== undefined && weapon(s, 'persival') === undefined && s.player.arsenal.weapons.filter((x) => x.balance.slot === 5).length === 1);
+      rukh !== undefined && weapon(s, 'persival') === undefined && s.players[0].arsenal.weapons.filter((x) => x.balance.slot === 5).length === 1);
     R.ok('свежий ствол — с полной обоймой (33)', rukh ? rukh.ammo === WEAPONS.rukh.magazine : false, `обойма ${rukh ? rukh.ammo : '—'}`);
     R.ok('прежний ствол — на полу НА МЕСТО нового: тот же объект и id, та же позиция',
       dropped === ref && dropped !== undefined && dropped.id === rukhItem.id && !dropped.removed && dropped.x === P.rukh[0] && dropped.y === P.rukh[1],
@@ -147,8 +147,8 @@ export function runSlotSwapProbe(R, m) {
     R.ok('подбор выброшенного закрыт (pickupLocked)', dropped !== undefined && dropped.pickupLocked === true);
     R.ok('в руках вошедший: rukh, слот 5; событие weaponPicked (rukh) тем же тиком',
       inHands(s) === 'rukh' && snapshotOf(s).player.weaponSlot === 5 && j.picked.join(',') === `${s.tick - 1}:rukh`, j.picked.join(','));
-    R.ok('задержка смены — 18 тиков (ствол → ствол, О-8)', s.player.arsenal.readyTick === s.tick - 1 + COMBAT.weaponSwitchTicks,
-      `readyTick ${s.player.arsenal.readyTick}, тик подбора ${s.tick - 1}`);
+    R.ok('задержка смены — 18 тиков (ствол → ствол, О-8)', s.players[0].arsenal.readyTick === s.tick - 1 + COMBAT.weaponSwitchTicks,
+      `readyTick ${s.players[0].arsenal.readyTick}, тик подбора ${s.tick - 1}`);
     const se = snapshotOf(s).entities.find((e) => e.id === rukhItem.id);
     R.ok('в снапшоте предмет на том же id: kind item, ключ item:persival, dead = false',
       se !== undefined && se.kind === 'item' && se.spriteKey === 'item:persival' && se.dead === false && se.x === P.rukh[0] && se.y === P.rukh[1]);
@@ -247,7 +247,7 @@ export function runSlotSwapProbe(R, m) {
     R.ok(`200 обменов без стрельбы: патроны не рождаются и не теряются — ${after} → ${rifleTotal(s)}`, rifleTotal(s) === after, `${after} → ${rifleTotal(s)}`);
     const persivalFloor = onFloor(s, 'persival');
     R.ok('в слоте 5 один ствол, он же в руках; на полу ровно один ствол — другой, с обоймой 12, закрыт',
-      s.player.arsenal.weapons.filter((w) => w.balance.slot === 5).length === 1 && inHands(s) === 'rukh'
+      s.players[0].arsenal.weapons.filter((w) => w.balance.slot === 5).length === 1 && inHands(s) === 'rukh'
         && floorWeapons(s).length === 1 && persivalFloor !== undefined && persivalFloor.itemAmmo === 12 && persivalFloor.pickupLocked === true,
       `в руках ${inHands(s)}, на полу ${floorWeapons(s).map((e) => `${e.itemId}/${e.itemAmmo}`).join(' ')}`);
   }

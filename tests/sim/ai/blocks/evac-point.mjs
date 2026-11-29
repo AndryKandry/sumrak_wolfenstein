@@ -50,7 +50,7 @@ export function runEvacPointProbe(R, m) {
     R.throws('evacPos в ячейке двери (16,22) — замок яруса 2 закрыт', () => createSimState(1, { ...raid, evacPos: { x: 16.5, y: 22.5 } }), 'в занятом месте');
     R.throws('evacPos в ячейке двери (9,5) — без замка, но закрыта', () => createSimState(1, { ...raid, evacPos: { x: 9.5, y: 5.5 } }), 'в занятом месте');
     R.throws('evacPos на теле врага', () => createSimState(1, { ...raid, evacPos: { x: 4.5, y: 7.5 } }), 'в занятом месте');
-    R.throws('evacPos на оперативнике (Точка входа)', () => createSimState(1, { ...raid, evacPos: { x: raid.playerSpawn.x, y: raid.playerSpawn.y } }), 'в занятом месте');
+    R.throws('evacPos на оперативнике (Точка входа)', () => createSimState(1, { ...raid, evacPos: { x: raid.playerSpawns[0].x, y: raid.playerSpawns[0].y } }), 'в занятом месте');
     R.throws('evacPos с испорченной координатой (NaN)', () => createSimState(1, { ...raid, evacPos: { x: NaN, y: 3.5 } }), 'в занятом месте');
   }
 
@@ -65,9 +65,10 @@ export function runEvacPointProbe(R, m) {
       s.evacPoint.id === 67 && keys.join(' ') === '66:item:evac 67:item:evac-closed' && s.entities.length === 67,
       keys.join(' '));
     s.bossDead = true;
-    s.player.x = raid.evacPos.x;
-    s.player.y = raid.evacPos.y;
-    m.player.stepPlayer(s);
+    s.players[0].x = raid.evacPos.x;
+    s.players[0].y = raid.evacPos.y;
+    m.player.stepPlayer(s, s.players[0]);
+    m.player.checkEvacuation(s, s.players[0]);
     R.ok('эвакуация считается по позиции сущности evacPos', s.outcome === 'evacuation', String(s.outcome));
   }
 }

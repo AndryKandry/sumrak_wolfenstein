@@ -50,7 +50,7 @@ export async function runPuppets(R, m, T) {
     let hitTick = -1;
     for (let t = 0; t < 240 && hitTick < 0; t++) {
       stepSim(s, []);
-      if (s.player.hp < s.player.maxHp) hitTick = s.tick;
+      if (s.players[0].hp < s.players[0].maxHp) hitTick = s.tick;
     }
     // Активация на шаге с тиком RISE; реакция 18 и замах 18 — удар не раньше RISE + 36 + 1.
     R.ok('после активации — реакция 18 т + замах 18 т: первый удар не раньше чем через 36 тиков', hitTick >= RISE + 1 + 18 + 18, `первый удар виден на тике ${hitTick} (раньше ${RISE + 1 + 18 + 18} нельзя)`);
@@ -113,7 +113,7 @@ export async function runPuppets(R, m, T) {
         if (t === 200) hit(q, boss(q), 300);
         if (t === 300) hit(q, w[1], 7);
         stepSim(q, []);
-        q.player.hp = q.player.maxHp;
+        q.players[0].hp = q.players[0].maxHp;
         log.push(JSON.stringify(snap(q)));
       }
       return log;
