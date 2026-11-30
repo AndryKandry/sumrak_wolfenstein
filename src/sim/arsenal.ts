@@ -234,7 +234,7 @@ function activate(a: ArsenalState, target: number, tick: number): boolean {
   a.active = target;
   a.switchStartTick = tick;
   a.readyTick = tick + switchTicks(from, next?.weaponId ?? PERSEUS_WEAPON_ID);
-  if (next !== undefined && next.ammo === 0 && next.reloadEndTick < 0) startReload(a, next, tick);
+  if (next !== undefined && next.ammo === 0) startReload(a, next, tick);
   return true;
 }
 
@@ -265,8 +265,8 @@ function magazineFull(w: WeaponState): boolean {
 }
 
 /**
- * Начать перезарядку ствола. false — перезарядка не начата: ближний бой, обойма
- * не пуста или конечный запас исчерпан.
+ * Начать перезарядку ствола. false — перезарядка не начата: ствол уже
+ * перезаряжается, ближний бой, обойма не пуста или конечный запас исчерпан.
  *
  * Идемпотентность: вызов на стволе, который УЖЕ перезаряжается
  * (reloadEndTick >= 0) — no-op, false. Ход не перезапускается и не растягивается
@@ -313,8 +313,8 @@ export function finishReload(a: ArsenalState, w: WeaponState, byTick: number): b
  * с пустой обоймой без перезарядки заряжается ближайшим тиком). Иначе «пусто»
  * без хода держалось бы до первого курка. Только через startReload: начатую
  * перезарядку ящик не перезапускает (startReload идемпотентен — ствол с
- * reloadEndTick >= 0 для него no-op; явное условие на месте вызова — та же
- * страховка), стволы с не-пустой обоймой не трогает. «Персей» в руках — свой
+ * reloadEndTick >= 0 для него no-op, проверять его на месте вызова не нужно),
+ * стволы с не-пустой обоймой не трогает. «Персей» в руках — свой
  * порядок (perseus.ts stepPerseus);
  * его ящик и не касается (запас бесконечен).
  */
@@ -333,7 +333,7 @@ export function applyAmmoCrate(a: ArsenalState, tick: number): boolean {
   }
   if (!applied || a.active === PERSEUS_ACTIVE) return applied;
   const active = a.weapons[a.active];
-  if (active !== undefined && active.ammo === 0 && active.reloadEndTick < 0) startReload(a, active, tick);
+  if (active !== undefined && active.ammo === 0) startReload(a, active, tick);
   return applied;
 }
 
