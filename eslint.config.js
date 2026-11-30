@@ -19,9 +19,11 @@
  * SUMWOLF-200): время звука — только AudioContext.currentTime (`start(when)`),
  * таймеры DOM, Date/performance и Math.random запрещены; шум — чистый хеш
  * (synth.ts). Среда разрешена точечно и только в src/audio/engine.ts: window —
- * лишь слушатели жеста автоплея (addEventListener/removeEventListener, их движок
- * вешает сам по ADR-0006), localStorage — mute/громкость. Документ, воркеры,
- * сеть, хранилища и globalThis — запрещены во всём слое.
+ * лишь прямой вызов слушателей жеста автоплея (window.addEventListener/
+ * removeEventListener(…), их движок вешает сам по ADR-0006; извлечение метода,
+ * .call/.constructor и алиас запрещены — см. windowOnlyGestureListeners),
+ * localStorage — mute/громкость. Документ, воркеры, сеть, хранилища, new Function
+ * и globalThis — запрещены во всём слое.
  *
  * Парсер: в проекте typescript@7 (нативный tsgo) — он не даёт JS-компиляторное
  * API, поэтому @typescript-eslint/parser с ним несовместим (peers: <6.1.0;
@@ -116,22 +118,53 @@ function netRules(allowPerformance) {
  * на window, снимаются первым же срабатыванием. Любое другое свойство window
  * (setTimeout, setInterval, performance, document, innerWidth…) — тот же запрет,
  * что и глобалом: `window.setTimeout` иначе обходит no-restricted-globals.
- * Алиас `const w = window` / `w = window` тоже запрещён; прокинуть window
- * аргументом/return селектором не покрыть — это зона ревью.
+ *
+ * Разрешена только одна конструкция — прямой вызов `window.addEventListener(…)` /
+ * `window.removeEventListener(…)`, плюс `typeof window` (смоук в Node). Всё, что
+ * отрывает метод или сам объект от прямого вызова, запрещено (гейт 200, SUMWOLF-200):
+ *  - window.X с иным свойством; извлечение метода без вызова (const A = …, typeof …,
+ *    выражение-не-вызов) — селектор M1: `:not(CallExpression > MemberExpression…)`
+ *    требует, чтобы выражение стояло в позиции callee вызова;
+ *  - .call/.bind/.apply/.constructor на методе (`window.addEventListener.call(window,…)`,
+ *    `window.addEventListener.constructor('return…')`) — M2;
+ *  - передача метода аргументом 0–2 вызова/конструктора (foo(window.addEventListener)) —
+ *    M3: `:not(CallExpression > …)` тут не хватает, ancestry проверяет только тип
+ *    родителя, аргумент тоже лежит в CallExpression;
+ *  - любое употребление идентификатора window вне typeof и позиции объекта
+ *    `window.<метод>`: алиас `const w = window` / `w = window`, параметр-дефолт,
+ *    `foo(window)`, `return window` — M4.
+ * Остаток (зона ревью): метод аргументом 3+ и выше; метод/объект, попавшие в
+ * engine.ts без идентификатора window (параметром функции), статически не видны.
+ * Каждый селектор проверен негативной пробой (см. коммит SUMWOLF-200).
  */
 function windowOnlyGestureListeners(adr) {
+  const listenerArgs = [0, 1, 2]
+    .flatMap((i) => [`[arguments.${i}.property.name="addEventListener"]`, `[arguments.${i}.property.name="removeEventListener"]`])
+    .join(',');
   return [
     {
-      selector: 'MemberExpression[object.name="window"]:not([property.name="addEventListener"]):not([property.name="removeEventListener"])',
-      message: `${adr}: window в src/audio/engine.ts — только addEventListener/removeEventListener (слушатели жеста автоплея). Таймеры, performance, document через window — тот же запрет, что и глобалом; время — AudioContext.currentTime.`,
+      // M1: window.<X> — только прямой вызов window.addEventListener/removeEventListener(…)
+      selector: `MemberExpression[object.name="window"]:not(CallExpression > MemberExpression[object.name="window"][property.name="addEventListener"]):not(CallExpression > MemberExpression[object.name="window"][property.name="removeEventListener"])`,
+      message: `${adr}: window в src/audio/engine.ts — только прямой вызов window.addEventListener/removeEventListener(…) (слушатели жеста автоплея). Иное свойство window (таймеры, performance, document) и извлечение метода без вызова — тот же запрет, что и глобалом; время — AudioContext.currentTime.`,
     },
     {
-      selector: 'VariableDeclarator[init.name="window"]',
-      message: `${adr}: алиас window в src/audio/engine.ts запрещён — window используется напрямую и только для слушателей жеста.`,
+      // M2: .call/.bind/.apply/.constructor… на методе слушателя
+      selector: `MemberExpression:matches([object.property.name="addEventListener"],[object.property.name="removeEventListener"])`,
+      message: `${adr}: метод слушателя нельзя отрывать от window (.call/.bind/.apply/.constructor) — только прямой вызов window.addEventListener/removeEventListener(…).`,
     },
     {
-      selector: 'AssignmentExpression[right.name="window"]',
-      message: `${adr}: алиас window в src/audio/engine.ts запрещён — window используется напрямую и только для слушателей жеста.`,
+      // M3: метод слушателя аргументом вызова/конструктора
+      selector: `CallExpression:matches(${listenerArgs})`,
+      message: `${adr}: передача window.addEventListener/removeEventListener аргументом запрещена — слушатель вешается только прямым вызовом window.addEventListener(…).`,
+    },
+    {
+      selector: `NewExpression:matches(${listenerArgs})`,
+      message: `${adr}: передача window.addEventListener/removeEventListener аргументом запрещена — слушатель вешается только прямым вызовом window.addEventListener(…).`,
+    },
+    {
+      // M4: идентификатор window — только typeof window или объект window.<X>
+      selector: 'Identifier[name="window"]:not(UnaryExpression[operator="typeof"] > Identifier):not(MemberExpression[object.name="window"] > Identifier)',
+      message: `${adr}: window в src/audio/engine.ts используется только как typeof window или объект прямого вызова window.addEventListener/removeEventListener(…) — алиас, передача аргументом и return запрещены.`,
     },
   ];
 }
@@ -169,15 +202,18 @@ function audioRules(engineEnv) {
     { name: 'sessionStorage', message: `${adr}: обращение к браузерному хранилищу в src/audio запрещено — mute/громкость (localStorage) живут только в engine.ts.` },
     { name: 'indexedDB', message: `${adr}: обращение к браузерному хранилищу (indexedDB) в src/audio запрещено.` },
     { name: 'requestAnimationFrame', message: `${adr}: rAF в src/audio запрещён — звук планируется на AudioContext.currentTime, не по кадру.` },
+    { name: 'cancelAnimationFrame', message: `${adr}: cancelAnimationFrame в src/audio запрещён — rAF не используется, отменять нечего.` },
     { name: 'setTimeout', message: `${adr}: таймеры реального времени в src/audio запрещены (SUMWOLF-196) — планирование только start(when) на AudioContext.currentTime.` },
     { name: 'setInterval', message: `${adr}: таймеры реального времени в src/audio запрещены (SUMWOLF-196) — планирование только start(when) на AudioContext.currentTime.` },
     { name: 'setImmediate', message: `${adr}: таймеры реального времени в src/audio запрещены — планирование только start(when) на AudioContext.currentTime.` },
+    { name: 'queueMicrotask', message: `${adr}: queueMicrotask в src/audio запрещён — планирование только start(when) на AudioContext.currentTime.` },
     { name: 'performance', message: `${adr}: часы среды в src/audio запрещены — время звука только AudioContext.currentTime.` },
     { name: 'Worker', message: `${adr}: new Worker в src/audio запрещён — звук считается в основном контуре из снапшота.` },
     { name: 'WebSocket', message: `${adr}: сеть (WebSocket) в src/audio запрещена — аудио слушает только снапшот.` },
     { name: 'XMLHttpRequest', message: `${adr}: сеть (XMLHttpRequest) в src/audio запрещена — звуки процедурные (ADR-0003), загрузок нет.` },
     { name: 'fetch', message: `${adr}: сеть (fetch) в src/audio запрещена — звуки процедурные (ADR-0003), загрузок нет.` },
     { name: 'eval', message: `${adr}: eval в src/audio запрещён.` },
+    { name: 'Function', message: `${adr}: Function (new Function / Function(…) / алиас) в src/audio запрещён — это eval без слова eval.` },
     { name: 'process', message: `${adr}: обращение к окружению процесса (process) в src/audio запрещено.` },
     { name: 'self', message: `${adr}: обращение к self (синоним window/globalThis) в src/audio запрещено — это обход гварда.` },
   ];
@@ -325,7 +361,8 @@ export default [
   // время звука — только AudioContext.currentTime (start(when)), без таймеров
   // DOM, Date/performance и Math.random; DOM, сеть, воркеры, хранилища и
   // globalThis запрещены во всём слое. Среда разрешена точечно и только в
-  // engine.ts: window — лишь слушатели жеста автоплея, localStorage — mute/громкость.
+  // engine.ts: window — лишь прямой вызов слушателей жеста автоплея, localStorage —
+  // mute/громкость.
   {
     files: ['src/audio/**/*.ts'],
     ignores: ['src/audio/engine.ts'], // локальный ignores (при files) действует только на этот объект
