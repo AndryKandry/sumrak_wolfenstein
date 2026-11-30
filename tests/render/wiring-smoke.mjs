@@ -1081,6 +1081,7 @@ const textFramePixels = (() => {
   const expectedRows = rowsOf(DESIGN_INF);
   const inf = atlas.glyphs.get(INF);
   isTrue('T12 знак ∞ U+221E есть в атласе «М-8» (ключ — одна кодовая точка BMP)', inf !== undefined);
+  if (inf === undefined) throw new Error('T12: знак ∞ отсутствует в атласе');
   equal('T12 …клетка 6×7, семь рядов', `${inf.width}x${inf.height}/${inf.rows.length}`, '6x7/7');
   equal(`T12 …бит-карта = канон §4.11 «${DESIGN_INF}»`, inf.rows.join(','), expectedRows.join(','));
   // Чернила 5×3: столбцы 0–4, ряды 2–4 (столбец 5 — просвет).
@@ -1464,7 +1465,7 @@ const hudPlaque = [];
   const INF = '∞';
   const INF_X = AMMO.faceR - 2 - 6; // 224: одна клетка 6 px, правая грань — как у «/150»
   /** Слот резерва: правая часть строки подписи — от x = 206 («/150» = 24 px) до правого края лица. */
-  const RESERVE = [AMMO.faceR - 1 - 24, AMMO.faceR, AMMO.labelY, AMMO.labelY + 6];
+  const RESERVE = [AMMO.faceR - 2 - 24, AMMO.faceR, AMMO.labelY, AMMO.labelY + 6];
   const infRef = () => referenceGlyph(atlas.glyphs.get(INF), INF_X, AMMO.labelY, P.G5, 1);
   const reserveRef = (text) => referenceText(atlas, text, AMMO.faceR - 2 - Array.from(text).length * 6, AMMO.labelY, P.G5, 1);
   const VALUE = [AMMO.faceL, AMMO.faceR, AMMO.valueY, AMMO.valueY + 13];
