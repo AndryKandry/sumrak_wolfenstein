@@ -50,8 +50,9 @@ const STYLE = Object.freeze({
   recoilTicks: RECOIL_TICKS, recoilStep: RECOIL_STEP, swing: MELEE_TIMING,
   bobMaxX: 2, bobMaxY: 3, ventWarmAt: 0.5, ventHotAt: 0.8,
 });
+const atlas = createWeaponViews();
 const makeView = () => new WeaponViewRenderer({
-  width: W, height: H, viewport: VIEW_3D, perseusId: 'perseus', atlas: createWeaponViews(), style: STYLE,
+  width: W, height: H, viewport: VIEW_3D, perseusId: 'perseus', atlas, style: STYLE,
 });
 /** Запись оперативника: только то, что читает оружие от первого лица. */
 const player = (weaponId, extra = {}) => ({
@@ -261,9 +262,16 @@ console.log('\n== P. «Персей»: опущен, окно катушки, в
   const rmReload = reloading(0);
   check(rmReload.p3 === 0 && rmReload.p2 === 0 && rmReload.p1 > 0, 'P5 …reduced motion при перезарядке — покой (не готовность): вспышки нет, перезарядка видна', JSON.stringify(rmReload));
   v.setReducedMotion(false);
-  // Опущенное оружие не атакует: Отказ на опустошающем выстреле — lower и покой окна.
-  const jammedC = coil(drawOne(v, player('perseus', { reloadProgress: 0.1, perseusJammed: true }), t++, 0));
-  check(v.frameName === 'lower' && jammedC.p3 === 0 && jammedC.p2 === 0, 'P5 …Отказ на опустошающем выстреле — «Персей» опущен (lower), окно в покое: пункты 1–2 сильнее выстрела', `${v.frameName} ${JSON.stringify(jammedC)}`);
+  // Опущенное оружие не атакует: Отказ на опустошающем выстреле — lower. Окна в
+  // этом кадре нет вовсе (SUMWOLF-203): наклон lower отворачивает башню катушки,
+  // грань с окном не видна — у кадра lower слои окна null. Проверка по факту
+  // геометрии, не по зоне idle-кадра: в зоне 252..312 × 64..160 lower пуст
+  // всегда, и прежняя проверка «окно в покое» сходилась в пустое 0 == 0.
+  const perseus = atlas.weapon('perseus');
+  const lowerHasWindow = perseus.layer(perseus.frame('lower'), 'coil', 'fire') !== null;
+  check(!lowerHasWindow && perseus.layer(perseus.frame('idle'), 'coil', 'fire') !== null, 'P5 …окно катушки по геометрии атласа: в кадре lower окна нет (слои null), в idle слои состояния есть');
+  const jammedC = bbox(drawOne(v, player('perseus', { reloadProgress: 0.1, perseusJammed: true }), t++, 0)).colors;
+  check(v.frameName === 'lower' && (jammedC.get(P.PLASMA2) ?? 0) === 0 && (jammedC.get(P.PLASMA3) ?? 0) === 0, 'P5 …Отказ на опустошающем выстреле — «Персей» опущен (lower), окно не видно: ни готовности (plasma2), ни выстрела (plasma3) нигде в кадре; plasma1 нижней кромки — трубки в покое', `${v.frameName} p1=${jammedC.get(P.PLASMA1) ?? 0} p2=${jammedC.get(P.PLASMA2) ?? 0} p3=${jammedC.get(P.PLASMA3) ?? 0}`);
   // Обычный ствол: слоя катушки нет — начатая перезарядка отдачу и дуло не трогают.
   // Дуло кадра fire «Судьи» — (41, 33) против (40, 32) у idle (A1): точка (265.5, 122).
   drawOne(v, player('judge', { reloadProgress: 0.5 }), t++, 0);
