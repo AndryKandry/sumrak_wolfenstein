@@ -5,6 +5,7 @@
  */
 import { sha, REID, TICK_MS } from '../tools.mjs';
 import { bundle } from '../bundle.mjs';
+import { leadOf } from '../../../lib/lead.mjs';
 
 /** Статичный сценарий: движение, повороты, USE, смена ствола — по тикам. */
 function staticScript(t) {
@@ -34,8 +35,6 @@ const TICKS = 1800;
 
 export async function runDeterminism(R, m, T) {
   const { Sim, createSimState, snap, stepSim, activePuppetCount } = T;
-  /** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
-  const leadOf = (sn) => sn.players[sn.leadPlayerId];
 
   /** Прогон ядра: cmds(t, s) — команды тика t; onTick — проверка после шага. */
   const run = (seed, cmds, onTick) => {

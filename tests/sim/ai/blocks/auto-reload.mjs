@@ -16,11 +16,10 @@
  * tmp/gd-194/worst.mjs (BFS) и tmp/gd-195/witness.mjs. Работает с ядром sim напрямую.
  */
 import { perseusFailTicks } from '../tools.mjs';
+import { leadOf } from '../../../lib/lead.mjs';
 
 export async function runAutoReload(R, m) {
   const { createSimState, snapshotOf } = m.state;
-  /** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
-  const leadOf = (sn) => sn.players[sn.leadPlayerId];
   const { stepSim } = m.sim;
   const { killEnemy } = m.combat;
   const { createRaidMap } = m.raidmap;

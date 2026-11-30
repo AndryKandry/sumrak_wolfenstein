@@ -105,6 +105,16 @@ export interface GamepadControllerDeps {
   readonly inLobby: () => boolean;
   /** Start (9): пауза — не команда, зовёт ui (ADR-0007 п. 5). */
   readonly onPause?: () => void;
+  /**
+   * Место потеряло пад в Рейде (DESIGN.md §4.12.2, SUMWOLF-220): номер места —
+   * на ПЕРЕХОДЕ состояния, не на каждом опросе без пада. В лобби колбэка нет:
+   * там место освобождается (unbind), потерянных мест Рейда из него не
+   * следует. Точка сборки ведёт по этим переходам пул lostSeats для HUD-ряда
+   * (крест icon:cross-off, §4.12.1) и плашки «Игрок N отключился».
+   */
+  readonly onSeatLost?: (seat: number) => void;
+  /** Пад места вернулся — тот же пад, то же место (ADR-0007 п. 8). */
+  readonly onSeatBack?: (seat: number) => void;
 }
 
 /** Канал одного места: уровни движения/поворота/курка и фронты изменений. */
@@ -175,6 +185,8 @@ export class GamepadController {
   private readonly channels = new Map<number, SeatChannel>();
   /** Последнее чтение кнопок по месту — источник фронтов. */
   private readonly reads = new Map<number, PadRead>();
+  /** Места с потерянным в Рейде падом (§4.12.2): состояние, не каждый опрос. */
+  private readonly lost: boolean[] = new Array(SQUAD_MAX).fill(false) as boolean[];
   /** Прошлая активность: фронты переэмиссии/нейтрализации. */
   private active = false;
   private readonly seatListeners: (() => void)[] = [];
@@ -203,6 +215,19 @@ export class GamepadController {
 
   onLobbyInput(listener: (seat: number, action: LobbyPadAction) => void): void {
     this.lobbyListeners.push(listener);
+  }
+
+  /**
+   * Места с потерянным в Рейде падом, по возрастанию (§4.12.2). Точка сборки
+   * читает список на старте Рейда, чтобы засеять свой пул для HUD-ряда: пад,
+   * потерянный в прошлом Рейде и не вернувшийся, — потерян и в новом.
+   */
+  lostSeats(): number[] {
+    const seats: number[] = [];
+    for (let seat = FIRST_PAD_SEAT; seat < SQUAD_MAX; seat += 1) {
+      if (this.lost[seat] === true) seats.push(seat);
+    }
+    return seats;
   }
 
   // ── Опрос ────────────────────────────────────────────────────────────────
@@ -296,6 +321,9 @@ export class GamepadController {
   private unbind(seat: number): void {
     this.seats[seat] = null;
     this.reads.delete(seat);
+    // Место ушло вместе с падом (лобби): отметку потери снимаем без события —
+    // потерянных мест Рейда из лобби не следует (§4.12.2).
+    this.lost[seat] = false;
     this.notifySeats();
   }
 
@@ -311,10 +339,13 @@ export class GamepadController {
       const pad = this.padOfSeat(seat, pads);
       if (pad === null) {
         // Пад пропал: нейтрализация сейчас (вентиль ещё открыт), привязка —
-        // остаётся: тот же пад вернёт то же место (ADR-0007 п. 8).
+        // остаётся: тот же пад вернёт то же место (ADR-0007 п. 8). Состояние
+        // «пад потерян» — для HUD-ряда и плашки (§4.12.2): на переходе.
         this.channel(seat).neutralize();
+        this.markLost(seat, true);
         continue;
       }
+      this.markLost(seat, false);
       const channel = this.channel(seat);
       const previous = this.reads.get(seat);
       const current = readButtons(pad);
@@ -339,6 +370,18 @@ export class GamepadController {
   }
 
   // ── Привязки и чтение пада ──────────────────────────────────────────────
+
+  /**
+   * Перевести место в состояние «пад потерян/вернулся» и сообщить наружу
+   * только на переходе (§4.12.2): отключение/подключение порождает событие
+   * один раз, не на каждом опросе Gamepad API.
+   */
+  private markLost(seat: number, lost: boolean): void {
+    if (this.lost[seat] === lost) return;
+    this.lost[seat] = lost;
+    if (lost) this.deps.onSeatLost?.(seat);
+    else this.deps.onSeatBack?.(seat);
+  }
 
   /** Занятые места (1..4) по возрастанию. */
   private boundSeats(): number[] {

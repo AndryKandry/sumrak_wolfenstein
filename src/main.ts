@@ -58,7 +58,7 @@ import { Sim } from './sim/sim';
 import { createRaidMap } from './sim/data/raid-map';
 import type { ClassId } from './sim/data/stats';
 import { leadOf, type PlayerId, type RaidOutcome, type Snapshot } from './sim/types';
-import { createHudOverlay } from './ui/hud/overlay';
+import { createHudOverlay, type HudOverlay } from './ui/hud/overlay';
 import { mountScreens } from './ui/screens';
 import type { OutcomeData, SquadEntry } from './ui/types';
 
@@ -219,6 +219,32 @@ function main(): void {
    * их команды без номера ведёт оперативник 0.
    */
   const operativeOfSeat = new Map<number, PlayerId>();
+  /**
+   * Пул потерянных мест Отряда для HUD (DESIGN.md §4.12.2, SUMWOLF-220):
+   * «пад потерян» живёт в input-домене, sim его не видит (ADR-0007 п. 5), поле
+   * Snapshot не заводится (ADR-0007 п. 8). Здесь МЕСТО лобби переводится в
+   * номер оперативника (таблица выше) — ряд Отряда и кресты стоят по местам
+   * Рейда. Массив один, мутируется на месте: оверлей читает его каждый кадр,
+   * рендер получает ту же ссылку вторым аргументом setOverlay (канон) —
+   * аллокаций на кадре нет.
+   */
+  const seatsLost: PlayerId[] = [];
+  /** HUD-оверлей текущего Рейда: на него идут плашки потери/возврата пада. */
+  let hud: HudOverlay | null = null;
+  /**
+   * Переход «пад места потерян/вернулся» (§4.12.2): пул мест и плашка
+   * «Игрок N отключился/подключился». Вызывается контроллером только на
+   * переходе состояния, не на каждом опросе Gamepad API.
+   */
+  const onSeatTransition = (seat: number, lost: boolean): void => {
+    const operative = operativeOfSeat.get(seat);
+    if (operative === undefined) return; // место вне этого Рейда — как номер вне Отряда в sim
+    const at = seatsLost.indexOf(operative);
+    if (lost && at < 0) seatsLost.push(operative);
+    if (!lost && at >= 0) seatsLost.splice(at, 1);
+    if (lost) hud?.seatLost(operative);
+    else hud?.seatBack(operative);
+  };
   const padSink: CommandSink = {
     apply(cmd) {
       // Номер места ставит seatSinkOf безусловно (gamepad.ts): команда пада без
@@ -244,6 +270,8 @@ function main(): void {
     onPause: () => {
       if (raidIsRunning()) screens.show('pause');
     },
+    onSeatLost: (seat) => onSeatTransition(seat, true),
+    onSeatBack: (seat) => onSeatTransition(seat, false),
   });
   // Лобби (SUMWOLF-151) читает из контроллера привязку мест и ввод падов.
   screens.setLobbyPadSource(gamepads);
@@ -336,10 +364,21 @@ function main(): void {
     );
     const transport = new LoopbackSink(sim);
     raid = { sim, classId, transport };
-    // HUD-оверлей — на Рейд: его презентационное состояние (курсор событий)
-    // начинается с нового Рейда. Шрифт кадра («М-8») вводится здесь — ui не
-    // собирает точку сборки, только получает инструмент (ADR-0006 п. 3).
-    renderer.setOverlay(createHudOverlay(frameText));
+    // Пул потерянных мест — с нового Рейда заново (§4.12.2): пад, потерянный в
+    // прошлом Рейде и не вернувшийся, сеется МОЛЧА — перехода в этом Рейде не
+    // было, ряд покажет крест без плашки «отключился».
+    seatsLost.length = 0;
+    for (const seat of gamepads.lostSeats()) {
+      const operative = operativeOfSeat.get(seat);
+      if (operative !== undefined && !seatsLost.includes(operative)) seatsLost.push(operative);
+    }
+    // HUD-оверлей — на Рейд: его презентационное состояние (курсор событий,
+    // очередь плашек, след Ведущего) начинается с нового Рейда. Шрифт кадра
+    // («М-8») и пул потерянных мест вводятся здесь — ui не собирает точку
+    // сборки, только получает инструмент (ADR-0006 п. 3).
+    const overlay = createHudOverlay(frameText, () => seatsLost);
+    hud = overlay;
+    renderer.setOverlay(overlay, seatsLost); // тот же пул — канон §4.12.2
     // Новый Рейд для звука: курсор событий с нуля — история не проигрывается.
     audio.beginRaid();
     gate.open(transport);

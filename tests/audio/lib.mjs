@@ -17,6 +17,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
+import { leadOf } from '../lib/lead.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Корень репозитория. */
@@ -143,8 +144,8 @@ export const PARAMS = { pan: 0, dist: 0, intensity: 1 };
 
 export const r3 = (x) => Math.round(x * 1000) / 1000;
 
-/** Ведущий снапшота — оперативник кадра (слушатель аудио), players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
-export const leadOf = (sn) => sn.players[sn.leadPlayerId];
+/** Ведущий снапшота — общий хелпер смоуков (players[leadPlayerId], ADR-0007 п. 4). */
+export { leadOf };
 
 /** Сигнатура источника-записи: вид/волна, длительность по плановому stop(), f0. */
 export const sigOf = (s) =>

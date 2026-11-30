@@ -7,6 +7,8 @@ import {
   W, H, loadBundle, makeCanvas, shown, copy, rgbFrame, crop, writeSheet, check, finish, gcsDuring,
 } from './lib.mjs';
 
+import { leadOf } from '../lib/lead.mjs';
+
 const m = await loadBundle('bench');
 const {
   CanvasRenderer, frameText, createHudOverlay, Sim, createRaidMap, P, VIEW_3D, engine,
@@ -19,8 +21,6 @@ const tokenName = (c) => TOKEN.get(c) ?? `0x${c.toString(16)}`;
 const DT = 1000 / 60;
 const raid = (classId) => new Sim(20261126, createRaidMap(), classId);
 const step = (sim, n) => { for (let i = 0; i < n; i++) sim.update(DT); return sim.getSnapshot(); };
-/** Ведущий снапшота — оперативник кадра (оружие от первого лица), players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
-const leadOf = (sn) => sn.players[sn.leadPlayerId];
 const newGame = () => {
   const { canvas, state } = makeCanvas();
   const game = new CanvasRenderer(canvas);

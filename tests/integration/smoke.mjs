@@ -29,6 +29,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
+import { leadOf } from '../lib/lead.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../..');
@@ -570,11 +571,8 @@ const screenButton = (text) => {
   return undefined;
 };
 const snap = (index) => log.raids[index].sim.getSnapshot();
-/** Ведущий Рейда — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); в интеграционном прогоне Отряд из одного. */
-const lead = (index) => {
-  const s = snap(index);
-  return s.players[s.leadPlayerId];
-};
+/** Ведущий Рейда — общий хелпер смоуков, players[leadPlayerId] (ADR-0007 п. 4). */
+const lead = (index) => leadOf(snap(index));
 /** Поза оперативника — позиция и угол: сравнивать «до/после». */
 const pose = (index) => {
   const p = lead(index);
@@ -1291,6 +1289,52 @@ padsNow = [padC, padB]; // B теперь индекс 1
   step(30);
   check('K16 оперативник 1 снова идёт вводом места 2', moved(seatPose(RAID_K, 1), posesK11[0]), showPose(posesK11[0]) + ' → ' + showPose(seatPose(RAID_K, 1)));
 }
+// ── K-220: HUD-ряд Отряда и плашки «Игрок N» (SUMWOLF-220, DESIGN §4.12) ──
+// Пиксели кадра: ряд 132–159 (панель g2, ячейки 64×28), крест icon:cross-off
+// в ячейке места с потерянным падом, плашки канала сообщений (y 36, шаг 10).
+// Токены «П-32» (DESIGN §2.1): g1 0x14161a, g2 0x262a30, g4 0x5a616a, g7
+// 0xd8d5cd, g8 0xf4f1e9, amber 0xf0a63a. Каймы боя живут у кромок вида
+// (12–27 px) — точки проверок выбраны вне их полос, счётчики — с допуском.
+const hexToRgb = (hex) => [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255];
+const isTok = (x, y, hex) => {
+  const data = canvas.lastImage.data;
+  const i = (y * 320 + x) * 4;
+  const [r, g, b] = hexToRgb(hex);
+  return data[i] === r && data[i + 1] === g && data[i + 2] === b;
+};
+const tokCount = (x0, y0, x1, y1, hex) => {
+  let n = 0;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (isTok(x, y, hex)) n++;
+  return n;
+};
+const ROW_Y = 132; // 200 − 40 (статусбар) − 28 (ряд), §4.12.1
+{
+  step(1); // свежий кадр Рейда с рядом (Отряд из трёх — кооп, §4.12)
+  const amberBefore = tokCount(4, 35, 319, 64, 0xf0a63a);
+  check(
+    'K24 ряд Отряда в кадре: панель g2 за ячейками занятых мест, лицо ячейки g1, рамка Ведущего g8 (§4.12.1)',
+    isTok(250, ROW_Y + 23, 0x262a30) && isTok(92, ROW_Y + 24, 0x14161a) && isTok(62, ROW_Y + 18, 0xf4f1e9) && isTok(0, ROW_Y + 27, 0x5a616a),
+    `панель ${isTok(250, ROW_Y + 23, 0x262a30)}, лицо ${isTok(92, ROW_Y + 24, 0x14161a)}, рамка ${isTok(62, ROW_Y + 18, 0xf4f1e9)}, низ ячейки ${isTok(0, ROW_Y + 27, 0x5a616a)}`,
+  );
+  // Отключение пада места 2 (оперативник 1): крест связи в ряду + плашка P2.
+  padsNow = [null, padC];
+  step(2);
+  const amberAfter = tokCount(4, 35, 319, 64, 0xf0a63a);
+  check(
+    'K25 пад места 2 отключился: крест icon:cross-off amber в ячейке места 1 ряда и плашка «Игрок 2 отключился» amber в канале (§4.12.1, §4.12.2)',
+    tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a) > 0 && amberAfter > amberBefore + 50,
+    `крест ${tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a)}, amber в канале: до ${amberBefore} → после ${amberAfter}`,
+  );
+  // Возврат пада (на другом индексе — как K15): крест снят тем же тиком.
+  padsNow = [padC, padB];
+  step(2);
+  check(
+    'K26 возврат пада: крест снят, плашка «Игрок 2 подключился» g7 в канале (§4.12.1, §4.12.2)',
+    tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a) === 0 && tokCount(4, 35, 319, 64, 0xd8d5cd) > 50,
+    `крест ${tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a)}, g7 в канале ${tokCount(4, 35, 319, 64, 0xd8d5cd)}`,
+  );
+}
+
 // Отвал фокуса окна (blur) при зажатых стиках: каждое место нейтрализуется
 // немедленно — через ОТКРЫТЫЙ вентиль (Рейд идёт), с номером места.
 {

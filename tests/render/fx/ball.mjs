@@ -2,14 +2,13 @@
 //   npm run test:fx (tests/render/fx/ball.mjs) — проверки + дампы PNG в tmp/fx-smoke/ball
 import { ROOT, loadBundle } from './lib.mjs';
 import { W, H, makeCanvas, shown, copy, diffCount, diffBounds, colorsIn, crop, writeSheet, rgbFrame, check, finish } from './lib.mjs';
+import { leadOf } from '../../lib/lead.mjs';
 
 const m = await loadBundle('ball');
 const { CanvasRenderer, frameText, createHudOverlay, Sim, createRaidMap, createSpriteTable, createSpriteTextures, P, VIEW_3D, pixelToRgb, toPixel } = m;
 const table = createSpriteTable();
 const spriteTex = createSpriteTextures();
 const BALL = table.get('projectile:ball');
-/** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
-const leadOf = (sn) => sn.players[sn.leadPlayerId];
 
 const { canvas, state } = makeCanvas();
 const game = new CanvasRenderer(canvas);

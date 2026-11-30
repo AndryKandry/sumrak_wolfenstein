@@ -10,6 +10,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from '../bundle.mjs';
 import { REID } from '../tools.mjs';
+import { leadOf } from '../../../lib/lead.mjs';
 
 function walk(dir) {
   const out = [];
@@ -23,8 +24,6 @@ function walk(dir) {
 
 export async function runStatic(R, m, T) {
   const { Sim, createSimState, snap, stepSim, step, SIM_TICK_MS } = T;
-  /** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
-  const leadOf = (sn) => sn.players[sn.leadPlayerId];
   const { spawnEntities, isSolidBody, ENEMY_WALK_SPEED } = m.entities;
   const { makeRng } = m.rng;
   const { STUB_MAP, MAP_W, MAP_H, PLAYER_SPAWN, STUB_SPAWNS, STUB_RAID } = m.world;

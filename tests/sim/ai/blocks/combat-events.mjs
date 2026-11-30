@@ -1,3 +1,4 @@
+import { leadOf } from '../../../lib/lead.mjs';
 /**
  * Блок боёвки (SUMWOLF-5/12/8/35; ADR-0004 п. 14, 18-20): события боя
  * (playerShot / enemyHit / playerHit / perseusFailed и их порядок в тике),
@@ -19,8 +20,6 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
   const TICK_MS = 1000 / 60;
 
   const snap = (s) => snapshotOf(s);
-  /** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
-  const leadOf = (sn) => sn.players[sn.leadPlayerId];
   const ev = (s, kind) => snap(s).events.filter((e) => e.kind === kind);
   const tele = (s, x, y, angle = 0) => {
     s.players[0].x = x;

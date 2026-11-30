@@ -51,6 +51,8 @@ import {
   walkAnimOk,
 } from './frame-invariants.mjs';
 
+import { leadOf } from '../lib/lead.mjs';
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const OUT = resolve(ROOT, 'tmp', 'sim-smoke');
 /** Тот же бандл с minify — как в прод-сборке (npm run build). */
@@ -191,8 +193,6 @@ function spriteKeyOk(e) {
 
 // ---------- управление sim через публичный API ----------
 const tickOf = (s) => s.getSnapshot().tick;
-/** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
-const leadOf = (sn) => sn.players[sn.leadPlayerId];
 
 /** Ровно n тиков. Рейд с наступившим исходом не шагает — это ошибка теста. */
 function stepTicks(s, n) {

@@ -5,10 +5,11 @@
  * рождаются; кого не подбираем; детерминизм. (Перенос пробы sim-dev
  * tmp/simdev-60-56-64/probe-56.mjs без изменений проверок.)
  */
+
+import { leadOf } from '../../../lib/lead.mjs';
+
 export function runSlotSwapProbe(R, m) {
   const { createSimState, snapshotOf } = m.state;
-  /** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
-  const leadOf = (sn) => sn.players[sn.leadPlayerId];
   const { createRaidMap } = m.raidmap;
   const { stepSim } = m.sim;
   const { killEnemy } = m.combat;

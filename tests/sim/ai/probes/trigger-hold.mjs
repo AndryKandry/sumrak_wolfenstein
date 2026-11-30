@@ -1,3 +1,4 @@
+import { leadOf } from '../../../lib/lead.mjs';
 // Регрессия SUMWOLF-93. Проба «курок удержан»: любой ствол стреляет под зажатым
 // курком темпом WEAPONS.cooldownTicks — фронт курка даёт первый выстрел, дальше
 // тик, а не ввод, задаёт темп («Судья» — 2,5/с; раньше нужно было ≥ 2,5 нажатий/с).
@@ -15,8 +16,6 @@ const TICK = 1 / 60;
 export function runTriggerHoldProbe(R, L, m) {
   const { S, state, stepSim, ofKind, kill, arenaOf, REID } = L;
   const { WEAPONS, CLASS_LOADOUT, AMMO } = S;
-  /** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
-  const leadOf = (sn) => sn.players[sn.leadPlayerId];
   R.section('Регрессия оружия: курок удержан — ствол стреляет темпом cooldownTicks (SUMWOLF-93)');
 
   /** Тихая арена: оперативник один, выстрелы в пустоту; тики выстрелов — по событиям playerShot. */

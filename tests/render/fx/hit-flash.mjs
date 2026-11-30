@@ -8,6 +8,7 @@
 // Ожидаемые цвета считаются независимо: затемнение §2.7 по DESIGN.md.
 import { ROOT, loadBundle } from './lib.mjs';
 import { W, H, makeCanvas, shown, copy, diffBounds, crop, writeSheet, rgbFrame, check, finish } from './lib.mjs';
+import { leadOf } from '../../lib/lead.mjs';
 
 const m = await loadBundle('hit-flash');
 const {
@@ -156,8 +157,6 @@ function longestLine(snap) {
   return best;
 }
 const line = longestLine(real);
-/** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
-const leadOf = (snap) => snap.players[snap.leadPlayerId];
 const LINE_POSE = { ...leadOf(real), x: line.x + 0.5, y: line.y + 0.5, angle: line.angle };
 const onLine = (dist) => ({ x: LINE_POSE.x + line.dx * dist, y: LINE_POSE.y + line.dy * dist });
 console.log(`коридор карты: из (${line.x}, ${line.y}) по углу ${line.angle.toFixed(3)}, свободно ${line.n} клеток`);

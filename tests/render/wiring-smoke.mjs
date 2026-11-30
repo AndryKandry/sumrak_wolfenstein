@@ -61,6 +61,8 @@ async function bundle() {
           overlay: 'src/ui/hud/overlay.ts',
           hudWeapons: 'src/ui/hud/weapons.ts',
           hudView: 'src/ui/hud/view.ts',
+          squadRow: 'src/ui/hud/squad-row.ts',
+          squadPointers: 'src/ui/hud/squad-pointers.ts',
         },
         formats: ['es'],
         fileName: (_format, entryName) => `${entryName}.mjs`,
@@ -81,6 +83,8 @@ async function bundle() {
     overlay: await load('overlay'),
     hudWeapons: await load('hudWeapons'),
     hudView: await load('hudView'),
+    squadRow: await load('squadRow'),
+    squadPointers: await load('squadPointers'),
   };
 }
 
@@ -111,7 +115,7 @@ const throws = (fn) => {
   }
 };
 
-const { engine, renderer: rendererMod, sim: simMod, assets, sprites, font, palette, view, operatives, overlay: overlayMod, hudWeapons, hudView } = await bundle();
+const { engine, renderer: rendererMod, sim: simMod, assets, sprites, font, palette, view, operatives, overlay: overlayMod, hudWeapons, hudView, squadRow, squadPointers } = await bundle();
 const { CanvasRenderer, frameText } = rendererMod;
 const { Sim } = simMod;
 const { P } = palette;
@@ -2017,6 +2021,464 @@ const squadFrames = [];
 }
 
 // ============================================================================
+console.log('\n== R. SUMWOLF-220: HUD-ряд Отряда (§4.12.1), плашки «Игрок N» (§4.12.2), указатели вне кадра (§4.12.3) ==');
+// Отдельный рендер с оверлеем HUD и пулом потерянных мест — сборка main.ts:
+//   renderer.setOverlay(createHudOverlay(frameText, () => seatsLost), seatsLost).
+// Сцена — комната room, Отряд из пяти (Sim с составом): Ведущий-воин в
+// (2.5, 4.5) на восток; места 1..4 — operator, scout, assault, medic.
+// Геометрия ряда — числа DESIGN §4.12.1, независимые от src/ui/hud/squad-row.ts:
+// ряд y 132–159 (132+28+40=200), ячейка места s — x = 64·s…64·s+63, углубление
+// 2 px, лицо x+2..x+61, y+2..y+25, бейдж x+54..x+61, y+2..y+11.
+const ROW220_Y = 132; // 200 − 40 (статусбар) − 28 (ряд)
+const ROW220_H = 28;
+const squad220 = new Sim(20261125, undefined, 'warrior', ['operator', 'scout', 'assault', 'medic']);
+const five220 = squad220.getSnapshot();
+const Mate220 = (seat, over) => ({ ...five220.players[seat], ...over });
+const scene220 = (players, leadPlayerId, extra = {}) => ({
+  ...five220, tick: 0, map: room, doors: [], entities: [], projectiles: [], events: [], players, leadPlayerId, ...extra,
+});
+const seatsLost220 = []; // пул точки сборки: один массив, мутация на месте (§4.12.2)
+const frames220 = []; // кадры секции R для арт-директора (ряд, плашки, указатели)
+/** Сцена сингла для оверлея: полный снапшот Sim с позой Ведущего и картой room. */
+const single220 = (pose, extra = {}) => ({
+  ...real, tick: 0, map: room, doors: [], entities: [], projectiles: [], events: [], leadPlayerId: 0, ...extra,
+  players: [{ ...realLead, dead: false, anim: 'idle', animPhase: 0, ...pose, id: 0 }],
+});
+{
+  const coopState = makeCanvas();
+  const coopGame = new CanvasRenderer(coopState.canvas);
+  const coopHud = createHudOverlay(frameText, () => seatsLost220);
+  coopGame.setOverlay(coopHud, seatsLost220); // канон §4.12.2: пул — вторым аргументом
+  const frame220 = () => {
+    coopGame.draw(scene220(squad220Scene(), 0));
+    return new Uint32Array(shown(coopState.state));
+  };
+  const toks = (buf, token, x0, y0, x1, y1) => {
+    let n = 0;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (buf[y * W + x] === toPixel(token)) n++;
+    return n;
+  };
+  const cell220 = (seat) => 64 * seat;
+  const digRef = (sign, x, y, color) => referenceGlyph(atlas.glyphs.get(sign), x, y, color, 1);
+  const textRef = (text, x, y, color) => referenceText(atlas, text, x, y, color, 1);
+
+  // Отряд сцены: Ведущий-воин жив; место 1 — оператор (шкала Перегрева 5/10);
+  // место 2 — разведчик (Убито 12); место 3 — штурмовик ПОГИБ; место 4 — медик.
+  let squadCache = null;
+  function squad220Scene() {
+    if (squadCache === null) {
+      squadCache = [
+        Mate220(0, { x: 2.5, y: 4.5, angle: 0 }),
+        Mate220(1, { x: 6.5, y: 6.5, angle: Math.PI, resource: 5, resourceMax: 10 }),
+        Mate220(2, { x: 3.5, y: 2.5, kills: 12 }),
+        Mate220(3, { x: 5.5, y: 6.5, hp: 0, dead: true, anim: 'death', animPhase: 1 }),
+        Mate220(4, { x: 6.5, y: 2.5 }),
+      ];
+    }
+    return squadCache;
+  }
+
+  // ---- R1: сингл — ряд скрыт ЦЕЛИКОМ, строки 132–159 держат 3D-кадр.
+  {
+    const bareOut = makeCanvas();
+    const bare = new CanvasRenderer(bareOut.canvas);
+    const single = single220(playerAt(2.5, 4.5, 0));
+    bare.draw(single);
+    const bareFrame = new Uint32Array(shown(bareOut.state));
+    coopGame.draw(single);
+    const withHud = new Uint32Array(shown(coopState.state));
+    const bandSame = [132, 140, 150, 159].every((y) => {
+      let same = true;
+      for (let x = 0; x < W && same; x++) same = withHud[y * W + x] === bareFrame[y * W + x];
+      return same;
+    });
+    isTrue('R1 сингл (Отряд из одного): строки 132–159 побайтно равны 3D-кадру без оверлея — ряд скрыт целиком (§4.12)', bandSame);
+    // …и не вырождено: в коопе те же строки — панель ряда.
+    coopGame.draw(scene220(squad220Scene(), 0));
+    const coopRow = new Uint32Array(shown(coopState.state));
+    isTrue('R1 …в коопе строка 140 ряда отличается от 3D-кадра (проверка не вырождена)', coopRow[140 * W + 200] !== bareFrame[140 * W + 200]);
+    equal('R1 …высота вида в коопе — канон 132 (132+28+40=200), ряд 132–159, статусбар 160–199', `${squadRow.squadViewHeight({ height: 200 }, scene220(squad220Scene(), 0))}/${squadRow.squadRowY({ height: 200 })}`, '132/132');
+  }
+
+  // ---- R2: панель и углубление ячейки (§4.12.1).
+  {
+    const two = [
+      Mate220(0, { x: 2.5, y: 4.5, angle: 0 }),
+      Mate220(1, { x: 6.5, y: 6.5, angle: Math.PI, resource: 5, resourceMax: 10 }),
+    ];
+    coopGame.draw(scene220(two, 0));
+    const buf = new Uint32Array(shown(coopState.state));
+    const checks = [
+      ['панель ряда g2 за ячейками занятых мест', buf[140 * W + 200] === toPixel(P.G2)],
+      ['лицо ячейки g1', buf[(ROW220_Y + 24) * W + cell220(0) + 60] === toPixel(P.G1)],
+      ['верхняя грань ячейки g0', buf[ROW220_Y * W + cell220(0) + 30] === toPixel(P.G0)],
+      ['левая грань ячейки g0', buf[(ROW220_Y + 8) * W + cell220(0)] === toPixel(P.G0)],
+      ['нижняя грань ячейки g4', buf[(ROW220_Y + 27) * W + cell220(0) + 30] === toPixel(P.G4)],
+      ['правая грань ячейки g4', buf[(ROW220_Y + 8) * W + cell220(0) + 63] === toPixel(P.G4)],
+    ];
+    allOf('R2 ряд 132–159: панель g2, ячейка — углубление 2 px (лицо g1, верх/лево g0, низ/право g4)', checks);
+  }
+
+  // ---- R3: Ведущий — внутренняя рамка g8 в ячейке 0, в ячейке 1 её нет.
+  {
+    const buf = frame220();
+    const checks = [
+      ['в ячейке Ведущего рамка g8 (слева)', buf[(ROW220_Y + 8) * W + cell220(0) + 1] === toPixel(P.G8)],
+      ['в ячейке Ведущего рамка g8 (сверху)', buf[(ROW220_Y + 1) * W + cell220(0) + 30] === toPixel(P.G8)],
+      ['в ячейке места 1 рамки g8 нет — грань g0', buf[(ROW220_Y + 8) * W + cell220(1) + 1] === toPixel(P.G0)],
+    ];
+    allOf('R3 Ведущий — внутренняя рамка 1 px g8 по x+1..x+62, y+1..y+26 (двойная рамка — признак кроме цвета)', checks);
+  }
+
+  // ---- R4: бейдж места — рамка g3, лицо g0, цифра токеном места (§2.10); место 3 — инверсия.
+  {
+    const buf = frame220();
+    const badge220 = (seat, face, border, digit, digitColor) => {
+      const x0 = cell220(seat) + 54;
+      const y0 = ROW220_Y + 2;
+      let n = 0;
+      for (let y = y0; y < y0 + 10; y++) {
+        for (let x = x0; x < x0 + 8; x++) {
+          const i = y * W + x;
+          const onFrame = buf[i];
+          const edge = x === x0 || x === x0 + 7 || y === y0 || y === y0 + 9;
+          const want = edge ? toPixel(border) : toPixel(face);
+          const byDigit = digRef(digit, x0 + 1, y0 + 1, digitColor).has(i);
+          if (onFrame !== (byDigit ? toPixel(digitColor) : want)) n++;
+        }
+      }
+      return n;
+    };
+    equal('R4 бейдж места 0: плашка 8×10 при x+54, y+2 — рамка g3, лицо g0, цифра «1» токеном misp2 (§4.12.1, §2.10)', badge220(0, P.G0, P.G3, '1', P.MISP2), 0);
+    equal('R4 …место 3 в ряду — инверсия: лицо/рамка g8, цифра «4» g0 (§4.12.1)', badge220(3, P.G8, P.G8, '4', P.G0), 0);
+  }
+
+  // ---- R5: HP число и полоса; компактный ресурс по классу (§4.12.1).
+  {
+    const buf = frame220();
+    const checks = [
+      ['Перегрев 5/10 оператора: зоны 1–5 plasma2 (сегменты 2 px с шагом 3)', toks(buf, P.PLASMA2, cell220(1) + 30, ROW220_Y + 20, cell220(1) + 43, ROW220_Y + 23) === 40],
+      ['Перегрев 5/10: зоны 6–10 пусты g3', toks(buf, P.G3, cell220(1) + 45, ROW220_Y + 20, cell220(1) + 58, ROW220_Y + 23) === 40],
+      ['разведчик — счёт «Убито» 12 g8 у правого края x+61, полосы нет', toks(buf, P.G8, cell220(2) + 50, ROW220_Y + 19, cell220(2) + 61, ROW220_Y + 25) > 0 && toks(buf, P.G3, cell220(2) + 30, ROW220_Y + 14, cell220(2) + 61, ROW220_Y + 16) === 0],
+      ['медик — микропипсы Инъекторов g8 4×4 с шагом 5', toks(buf, P.G8, cell220(4) + 30, ROW220_Y + 20, cell220(4) + 34, ROW220_Y + 23) === 16],
+      ['HP Ведущего 100: число g8 у правого края x+47', toks(buf, P.G8, cell220(0) + 30, ROW220_Y + 3, cell220(0) + 47, ROW220_Y + 9) > 0],
+    ];
+    allOf('R5 компактный ресурс ряда — те же токены и доли, что у ячейки 3 статусбара (сегменты 2×4 шаг 3, пипсы 4×4 шаг 5, «Убито»)', checks);
+  }
+
+  // ---- R6: погибший — HP 0, полоса и ресурс пусты, зачёркивание pelena4 (1,1)→(62,26).
+  {
+    const buf = frame220();
+    const x0 = cell220(3);
+    const strike = [0, 31, 61].every((col) => {
+      const y = 1 + Math.round((col * 25) / 61);
+      return buf[(ROW220_Y + y) * W + x0 + 1 + col] === toPixel(P.PELENA4);
+    });
+    const checks = [
+      ['диагональ (1,1)→(62,26) pelena4 поверх ячейки', strike],
+      ['полоса HP пуста (трек g3; 2 px диагонали поверх)', toks(buf, P.G3, x0 + 30, ROW220_Y + 14, x0 + 61, ROW220_Y + 16) >= 88],
+      ['HP 0 — цифра pelena4', toks(buf, P.PELENA4, x0 + 30, ROW220_Y + 3, x0 + 47, ROW220_Y + 9) > 0],
+      ['пипсы Адреналина погасли (g3)', toks(buf, P.RUST3, x0 + 30, ROW220_Y + 20, x0 + 61, ROW220_Y + 23) === 0],
+    ];
+    allOf('R6 погибший не покидает ряд: HP 0, полоса и ресурс пусты, зачёркивание 1 px pelena4 (§4.12.1)', checks);
+  }
+
+  // ---- R7: потеря пада — крест icon:cross-off amber на живом; гибель старше отключения.
+  {
+    seatsLost220.push(1, 3);
+    const buf = frame220();
+    const glyph = frameText.icons.get('icon:cross-off');
+    let ink = 0;
+    for (const row of glyph.rows) for (let gx = 0; gx < glyph.width; gx++) if ((row >>> gx) & 1) ink++;
+    const checks = [
+      [`крест 8×8 amber при x+2, y+18 на живом месте 1 (текселов глифа: ${ink})`, toks(buf, P.AMBER, cell220(1) + 2, ROW220_Y + 18, cell220(1) + 9, ROW220_Y + 25) === ink],
+      ['гибель старше отключения: на месте 3 креста нет', toks(buf, P.AMBER, cell220(3) + 2, ROW220_Y + 18, cell220(3) + 9, ROW220_Y + 25) === 0],
+      ['…зачёркивание погибшего осталось', toks(buf, P.PELENA4, cell220(3) + 1, ROW220_Y + 1, cell220(3) + 62, ROW220_Y + 26) > 60],
+      ['креста нет на месте без потери пада', toks(buf, P.AMBER, cell220(0) + 2, ROW220_Y + 18, cell220(0) + 9, ROW220_Y + 25) === 0],
+    ];
+    allOf('R7 потеря пада: крест icon:cross-off 8×8 amber при x+2, y+18 живой ячейки; гибель старше отключения (§4.12.1, §4.11)', checks);
+    seatsLost220.length = 0;
+    const cleared = frame220();
+    equal('R7 возврат пада снимает крест (пул мутируется на месте, оверлей читает его каждый кадр)', toks(cleared, P.AMBER, cell220(1) + 2, ROW220_Y + 18, cell220(1) + 9, ROW220_Y + 25), 0);
+  }
+
+  // ---- R8: плашки «Игрок N …» (§4.12.2): приставка в коопе, цифра токеном места.
+  {
+    const clean = scene220(squad220Scene(), 0);
+    coopGame.draw(clean); // тик 0: курсор = seq журнала — история не проигрывается
+    const pickup = scene220(squad220Scene(), 0, {
+      tick: 1,
+      events: [{ kind: 'medkitPicked', tick: 1, seq: 1, playerId: 1, heal: 25 }],
+    });
+    coopGame.draw(pickup);
+    const buf = new Uint32Array(shown(coopState.state));
+    // Плашка: полоса g1 с x=4, иконка аптечки 8×8 с x=6, «Игрок » g7 с x=16,
+    // цифра amber (место 1) с x=52, « подобрал аптечку +25» g7 с x=58;
+    // ряд 1 — y 36 (§4.9.6), шаг строк 10 px.
+    const checks = [
+      ['полоса плашки g1', buf[36 * W + 4] === toPixel(P.G1)],
+      ['цифра «2» — токеном места amber (место 1)', [...digRef('2', 52, 36, P.AMBER)].every(([i, c]) => buf[i] === toPixel(c))],
+      ['«Игрок» — цветом фразы g7', [...textRef('Игрок', 16, 36, P.G7)].every(([i, c]) => buf[i] === toPixel(c))],
+      ['…хвост «подобрал аптечку +25» g7 нарицательным строчными', [...textRef(' подобрал аптечку +25', 58, 36, P.G7)].every(([i, c]) => buf[i] === toPixel(c))],
+    ];
+    allOf('R8 подбор в коопе: «Игрок 2 подобрал аптечку +25» — «Игрок» цветом фразы, цифра токеном места amber (§4.12.2)', checks);
+  }
+
+  // ---- R9: сингл — приставки «Игрок 1» нет (§4.12).
+  {
+    const bareOut = makeCanvas();
+    const bareText = (() => {
+      const r = new CanvasRenderer(bareOut.canvas);
+      r.setOverlay(createHudOverlay(frameText));
+      r.draw(single220(playerAt(2.5, 4.5, 0)));
+      r.draw(single220(playerAt(2.5, 4.5, 0), { tick: 1, events: [{ kind: 'medkitPicked', tick: 1, seq: 1, playerId: 0, heal: 25 }] }));
+      return new Uint32Array(shown(bareOut.state));
+    })();
+    // Эталон прежней плашки целиком: полоса 4..83 (иконка 8+2, текст 66, поля 4),
+    // иконка аптечки 8×8 с x=6, «Аптечка +25» g7 с x=16 — приставки нет.
+    const icon = frameText.icons.get('icon:medkit');
+    const expected = new Map();
+    for (let y = 35; y <= 44; y++) for (let x = 4; x <= 83; x++) expected.set(y * W + x, P.G1);
+    for (let gy = 0; gy < icon.height; gy++) {
+      for (let gx = 0; gx < icon.width; gx++) {
+        if (((icon.rows[gy] ?? 0) >>> gx) & 1) expected.set((36 + gy) * W + 6 + gx, P.G7);
+      }
+    }
+    for (const [i, c] of textRef('Аптечка +25', 16, 36, P.G7)) expected.set(i, c);
+    let bad = 0;
+    for (let y = 35; y <= 44; y++) for (let x = 4; x <= 83; x++) {
+      const i = y * W + x;
+      if (bareText[i] !== toPixel(expected.get(i))) bad++;
+    }
+    equal('R9 сингл: прежняя плашка «Аптечка +25» без приставки «Игрок 1» (§4.12)', bad, 0);
+  }
+
+  // ---- R10: приоритеты канала §4.12.2: P3 смены Ведущего вытесняет P1, атомарная строка.
+  {
+    coopGame.draw(scene220(squad220Scene(), 0)); // канал продолжается: в нём плашка подбора R8
+    const secrets = [1, 2, 3].map((seq) => ({ kind: 'secretFound', tick: 1, seq, playerId: seq, found: seq, total: 3 }));
+    coopGame.draw(scene220(squad220Scene(), 0, { tick: 1, events: secrets }));
+    const before = new Uint32Array(shown(coopState.state));
+    const died = [
+      Mate220(0, { x: 2.5, y: 4.5, angle: 0, hp: 0, dead: true, anim: 'death', animPhase: 0.5 }),
+      ...squad220Scene().slice(1),
+    ];
+    coopGame.draw(scene220(died, 1, { tick: 2 }));
+    const after = new Uint32Array(shown(coopState.state));
+    const checks = [
+      ['P3 смены Ведущего — верхняя строка (y 36): «погиб» pelena4 в кадре', toks(after, P.PELENA4, 6, 36, 200, 42) > 0],
+      ['…«кадр ведёт» g8 в той же строке', toks(after, P.G8, 6, 36, 220, 42) > 0],
+      ['…цифры мест своими токенами: место 2 amber в строке P3', toks(after, P.AMBER, 6, 36, 220, 42) > 0],
+      ['…P1 вытесненное ушло в ожидание: иконки аптечки в видимых строках больше нет', toks(before, P.G7, 6, 36, 13, 43) > 0 && toks(after, P.G7, 6, 36, 13, 43) === 0],
+      ['…видимые P1 стоят ниже по порядку поступления: «Игрок 3 нашёл Секрет 2/3» во второй строке', [...textRef('Игрок', 14, 46, P.AMBER_HI)].every(([i, c]) => after[i] === toPixel(c)) && [...digRef('3', 50, 46, P.PLASMA2)].every(([i, c]) => after[i] === toPixel(c)) && [...textRef(' нашёл Секрет 2/3', 56, 46, P.AMBER_HI)].every(([i, c]) => after[i] === toPixel(c))],
+    ];
+    allOf('R10 канал §4.12.2: P3 «Игрок 1 погиб — кадр ведёт Игрок 2» атомарной строкой вытесняет P1 (строго более высоким приоритетом)', checks);
+    // Эталон строки P3 целиком: полоса 4..219 (маркер 6+2, текст 204, поля 4),
+    // части на своих местах: ▪ g8, «Игрок » pelena4, «1» misp2, « погиб — »
+    // pelena4, «кадр ведёт » g8, «Игрок » g8, «2» amber — токеном места 1 (§4.12.2).
+    const p3 = new Map();
+    for (let y = 35; y <= 44; y++) for (let x = 4; x <= 219; x++) p3.set(y * W + x, P.G1);
+    for (const [i, c] of referenceGlyph(atlas.glyphs.get('▪'), 6, 36, P.G8, 1)) p3.set(i, c);
+    for (const [i, c] of textRef('Игрок', 14, 36, P.PELENA4)) p3.set(i, c);
+    for (const [i, c] of digRef('1', 50, 36, P.MISP2)) p3.set(i, c);
+    for (const [i, c] of textRef(' погиб — ', 56, 36, P.PELENA4)) p3.set(i, c);
+    for (const [i, c] of textRef('кадр ведёт ', 110, 36, P.G8)) p3.set(i, c);
+    for (const [i, c] of textRef('Игрок', 176, 36, P.G8)) p3.set(i, c);
+    for (const [i, c] of digRef('2', 212, 36, P.AMBER)) p3.set(i, c);
+    let bad = 0;
+    for (let y = 35; y <= 44; y++) for (let x = 4; x <= 219; x++) {
+      const i = y * W + x;
+      if (after[i] !== toPixel(p3.get(i))) bad++;
+    }
+    equal('R10 …текст P3 — атомарная строка целиком, части своими токенами (§4.12.2)', bad, 0);
+  }
+
+  // ---- R11: плашки потери/возврата пада — переходы состояния (§4.12.2).
+  // Тик 339: канал пуст (P3 и обе P1 из R10 истекли, вытесненный подбор
+  // показан) — он показан своим сроком и истекает к тику 435, чтобы кадр
+  // возврата пада держал обе плашки R11 в верхних строках канала.
+  {
+    coopGame.draw(scene220(squad220Scene(), 0, { tick: 339 }));
+    coopHud.seatLost(1);
+    coopGame.draw(scene220(squad220Scene(), 0, { tick: 340 }));
+    const lost = new Uint32Array(shown(coopState.state));
+    const lostRef = new Map();
+    for (const [i, c] of textRef('Игрок', 6, 36, P.AMBER)) lostRef.set(i, c);
+    for (const [i, c] of digRef('2', 42, 36, P.AMBER)) lostRef.set(i, c);
+    for (const [i, c] of textRef(' отключился', 48, 36, P.AMBER)) lostRef.set(i, c);
+    coopGame.draw(scene220(squad220Scene(), 0, { tick: 435 })); // вытесненный P1 истёк
+    coopHud.seatBack(1);
+    coopGame.draw(scene220(squad220Scene(), 0, { tick: 436 }));
+    const after = new Uint32Array(shown(coopState.state));
+    const back = new Map();
+    for (const [i, c] of textRef('Игрок', 6, 46, P.G7)) back.set(i, c);
+    for (const [i, c] of digRef('2', 42, 46, P.AMBER)) back.set(i, c);
+    for (const [i, c] of textRef(' подключился', 48, 46, P.G7)) back.set(i, c);
+    const checks = [
+      ['«Игрок 2 отключился» amber, P2 — верхняя строка (180 тиков)', [...lostRef].every(([i, c]) => lost[i] === toPixel(c))],
+      ['«Игрок 2 подключился» g7, P1 — под ней (приоритет P2 выше)', [...back].every(([i, c]) => after[i] === toPixel(c))],
+    ];
+    allOf('R11 потеря/возврат пада: плашки только на переходе состояния, «отключился» amber P2 180 тиков, «подключился» g7 P1 96 тиков (§4.12.2)', checks);
+  }
+
+  // ---- R12: указатель союзника вне кадра (§4.12.3) — маркер 38×12, стрелка, бейдж, дистанция.
+  {
+    const away = [
+      Mate220(0, { x: 2.5, y: 4.5, angle: 0 }),
+      Mate220(1, { x: 4.5, y: 6.5 }), // правая кромка: вне видового конуса справа
+      Mate220(2, { x: 4.5, y: 2.5 }), // левая кромка
+      Mate220(3, { x: 4.5, y: 4.5 }), // в кадре — бейдж §2.10, указателя нет
+      Mate220(4, { x: 2.5, y: 4.5, dead: true, anim: 'death', animPhase: 1 }), // погиб — указателя нет
+    ];
+    coopGame.draw(scene220(away, 0, { tick: 600 })); // тик 600: канал плашек R11 пуст
+    const buf = new Uint32Array(shown(coopState.state));
+    const blocks = coopHud.getHudBlocks().filter((b) => b.width === 38 && b.height === 12);
+    const left = blocks.find((b) => b.x === 12);
+    const right = blocks.find((b) => b.x === 270);
+    const checks = [];
+    checks.push(['указателей ровно два — в кадре и у погибшего их нет', blocks.length === 2 && left !== undefined && right !== undefined]);
+    if (left !== undefined && right !== undefined) {
+      const markChecks = (b, arrowKey, accent, digit, distSign) => {
+        const out = [];
+        const arrow = frameText.icons.get(arrowKey);
+        let ink = 0;
+        for (const row of arrow.rows) for (let gx = 0; gx < arrow.width; gx++) if ((row >>> gx) & 1) ink++;
+        out.push([`лицо g0 в центре`, buf[(b.y + 6) * W + b.x + 20] === toPixel(P.G0)]);
+        out.push([`рамка g3`, buf[b.y * W + b.x + 20] === toPixel(P.G3)]);
+        out.push([`стрелка ${arrowKey} 8×8 токеном места (текселов ${ink})`, toks(buf, accent, b.x + 2, b.y + 2, b.x + 9, b.y + 9) === ink]);
+        out.push([`бейдж Игрока N при x+12, y+1: цифра ${digit} токеном места`, toks(buf, accent, b.x + 13, b.y + 2, b.x + 18, b.y + 9) > 0]);
+        out.push([`дистанция ${distSign} клеток g5 по правому краю x+34`, [...textRef(distSign, b.x + 35 - distSign.length * 6, b.y + 3, P.G5)].every(([i, c]) => buf[i] === toPixel(c))]);
+        return out;
+      };
+      checks.push(...markChecks(left, 'icon:kbd:left', P.PLASMA2, '3', '3').map(([name, ok]) => [`левая кромка (место 2, дистанция 3): ${name}`, ok]));
+      checks.push(...markChecks(right, 'icon:kbd:right', P.AMBER, '2', '3').map(([name, ok]) => [`правая кромка (место 1, дистанция 3): ${name}`, ok]));
+      checks.push([`кромки начинаются с 12 px — внешние полосы индикатора урона свободны`, left.y >= 12 && right.y >= 12 && left.y + 11 <= squadRow.squadViewHeight({ height: 200 }, scene220(away, 0)) - 13]);
+    }
+    allOf('R12 указатель вне кадра: маркер 38×12 (лицо g0, рамка g3), стрелка icon:kbd:* токеном места, бейдж N, дистанция g5 0..99 (§4.12.3)', checks);
+  }
+
+  // ---- R13: переполнение кромки — раздвижка по местам, лишние скрываются (§4.12.3).
+  {
+    const crowd = [
+      Mate220(0, { x: 2.5, y: 6.5, angle: 0 }),
+      Mate220(1, { x: 4.5, y: 4.5 }),
+      Mate220(2, { x: 4.5, y: 3.5 }),
+      Mate220(3, { x: 4.5, y: 2.5 }),
+      Mate220(4, { x: 4.5, y: 1.5 }),
+    ];
+    coopGame.draw(scene220(crowd, 0, { tick: 601 })); // канал пуст — кромки чистые
+    const blocks = coopHud.getHudBlocks().filter((b) => b.width === 38 && b.height === 12 && b.x === 12);
+    const tops = blocks.map((b) => b.y).sort((a, b) => a - b);
+    const checks = [
+      ['влезли три маркера, четвёртое место скрыто', blocks.length === 3],
+      ['раздвижка с зазором 2 px в порядке мест 0…4', tops.length === 3 && tops.every((t, i) => i === 0 || t - tops[i - 1] >= 14)],
+      ['не заходят во внешние 12 px и в нижний предел', tops.every((t) => t >= 12 && t <= 108)],
+    ];
+    allOf('R13 переполнение кромки: раздвижка вдоль неё с зазором 2 px в порядке мест, лишние скрываются по возрастанию номера (§4.12.3)', checks);
+  }
+
+  // ---- R14: указатели и бейджи — блоки HUD: кайма «Урона» их не пишет (§2.8, §4.12.3).
+  {
+    const away = [
+      Mate220(0, { x: 2.5, y: 4.5, angle: 0 }),
+      Mate220(1, { x: 4.5, y: 6.5 }),
+      Mate220(2, { x: 4.5, y: 2.5 }),
+      Mate220(3, { x: 4.5, y: 4.5 }),
+      Mate220(4, { x: 6.5, y: 6.5 }),
+    ];
+    const calmScene = scene220(away, 0, { tick: 602 });
+    coopGame.draw(calmScene);
+    const calm = new Uint32Array(shown(coopState.state));
+    const hitScene = scene220(away, 0, {
+      tick: 603,
+      events: [{ kind: 'playerHit', tick: 603, seq: 1, playerId: 0, damage: 5, hpLost: 5, fromX: 2.5, fromY: 1.5 }],
+    });
+    coopGame.draw(hitScene);
+    const rimmed = new Uint32Array(shown(coopState.state));
+    const markers = coopHud.getHudBlocks().filter((b) => b.width === 38 && b.height === 12);
+    const clean = markers.every((b) => {
+      for (let y = b.y; y < b.y + b.height; y++) {
+        for (let x = b.x; x < b.x + b.width; x++) if (rimmed[y * W + x] !== calm[y * W + x]) return false;
+      }
+      return true;
+    });
+    const checks = [
+      ['указатели — блоки HUD кадра: кайма «Урона» по Ведущему их не пишет', clean && markers.length === 2],
+      ['…кайма в кадре есть (полоса от краёв вне маркеров затронута)', [12, 20, 27].some((row) => rimmed[row * W + 160] !== calm[row * W + 160])],
+    ];
+    allOf('R14 кайма «Урона» не пишет указатели (блоки HUD §2.8, §4.12.3)', checks);
+  }
+
+  // ---- R15: hitSide Отряда — удар по союзнику не рисует кайму под камерой Ведущего (гейт 163).
+  {
+    const away = [
+      Mate220(0, { x: 2.5, y: 4.5, angle: 0 }),
+      Mate220(1, { x: 2.5, y: 1.5, angle: 0 }), // перед лицом места 1, если камера у него
+      Mate220(2, { x: 6.5, y: 4.5 }),
+      Mate220(3, { x: 6.5, y: 2.5 }),
+      Mate220(4, { x: 6.5, y: 6.5 }),
+    ];
+    const calm = scene220(away, 0);
+    coopGame.draw(calm);
+    const calmFrame = new Uint32Array(shown(coopState.state));
+    const hitMate = { kind: 'playerHit', tick: 0, seq: 1, playerId: 1, damage: 5, hpLost: 5, fromX: 2.5, fromY: 0.5 };
+    const lead0 = scene220(away, 0, { events: [hitMate] });
+    coopGame.draw(lead0);
+    const hitFrame = new Uint32Array(shown(coopState.state));
+    coopGame.draw(scene220(away, 1)); // эталон той же камеры без удара
+    const calm1Frame = new Uint32Array(shown(coopState.state));
+    const asLead1 = scene220(away, 1, { events: [hitMate] });
+    coopGame.draw(asLead1);
+    const lead1Frame = new Uint32Array(shown(coopState.state));
+    // Источник удара (2.5, 0.5) против позы players[1] (2.5, 1.5, взгляд на
+    // восток) — спереди-слева: полоса на ЛЕВОЙ кромке (§4.9.6).
+    const bandCols = (buf) => [0, 5, 11].filter((col) => buf[80 * W + col] !== calm1Frame[80 * W + col]).length;
+    const checks = [
+      ['lead 0, удар по месту 1: кадр побайтно равен спокойному (кайма — только по Ведущему)', hitFrame.every((v, i) => v === calmFrame[i])],
+      ['leadPlayerId 1, удар по месту 1: полоса на кромке есть', bandCols(lead1Frame) === 3],
+      ['…сторона — от позы players[1]: левая кромка, правая чиста', bandCols(lead1Frame) === 3 && [0, 5, 11].every((col) => lead1Frame[80 * W + (W - 1 - col)] === calm1Frame[80 * W + (W - 1 - col)])],
+    ];
+    allOf('R15 hitSide Отряда: направление урона читает players[leadPlayerId] — удар по союзнику молчит, по Ведущему — кромка от его позы (SUMWOLF-163/220)', checks);
+  }
+  // Кадры для арт-директора: ряд с крестом связи и зачёркиванием, канал с
+  // плашками «Игрок N» (P3 смены Ведущего), указатели вне кадра на кромках.
+  seatsLost220.push(1);
+  const strikeScene = [
+    Mate220(0, { x: 2.5, y: 4.5, angle: 0 }),
+    Mate220(1, { x: 6.5, y: 6.5, angle: Math.PI, resource: 5, resourceMax: 10 }),
+    Mate220(2, { x: 3.5, y: 2.5, kills: 12 }),
+    Mate220(3, { x: 5.5, y: 6.5, hp: 0, dead: true, anim: 'death', animPhase: 1 }),
+    Mate220(4, { x: 6.5, y: 2.5 }),
+  ];
+  coopGame.draw(scene220(strikeScene, 0, { tick: 700 }));
+  frames220.push(new Uint32Array(shown(coopState.state)));
+  seatsLost220.length = 0;
+  const diedLead = [Mate220(0, { x: 2.5, y: 4.5, angle: 0, hp: 0, dead: true, anim: 'death', animPhase: 0.5 }), ...strikeScene.slice(1)];
+  coopGame.draw(scene220(diedLead, 1, { tick: 701 }));
+  frames220.push(new Uint32Array(shown(coopState.state)));
+  // R16: ряд — блок HUD кадра (§4.12.1): бейдж места движка не пишет его, даже
+  // когда плашка союзника у нижней кромки легла бы в полосу ряда.
+  {
+    seatsLost220.length = 0;
+    const closeAlly = [Mate220(0, { x: 2.5, y: 4.5, angle: 0 }), Mate220(1, { x: 2.9, y: 4.5 })];
+    coopGame.draw(scene220(closeAlly, 0, { tick: 800 }));
+    const withBadge = new Uint32Array(shown(coopState.state));
+    const farAlly = [closeAlly[0], Mate220(1, { x: 6.5, y: 6.5 })];
+    coopGame.draw(scene220(farAlly, 0, { tick: 801 }));
+    const withoutBadge = new Uint32Array(shown(coopState.state));
+    let same = true;
+    for (let y = ROW220_Y; y < ROW220_Y + ROW220_H && same; y++) {
+      for (let x = 0; x < W && same; x++) same = withBadge[y * W + x] === withoutBadge[y * W + x];
+    }
+    isTrue('R16 ряд — блок HUD кадра: бейдж места у нижней кромки вида ряд не пишет (§4.12.1, §2.8)', same);
+    const hasRowBlock = coopHud.getHudBlocks().some((b) => b.y === ROW220_Y && b.height === ROW220_H && b.width === W);
+    isTrue('R16 …ряд отчитан сборщику блоком кадра (каймы и бейджи его не пишут)', hasRowBlock);
+    seatsLost220.length = 0;
+  }
+  console.log('     кадры ряда Отряда и указателей: 2');
+}
+
+// ============================================================================
 // Кадры для арт-директора
 const dumps = [];
 function dump(name, frames, scale = 3) {
@@ -2037,6 +2499,7 @@ dump('text-sumrak-2096', [textFramePixels]);
 // Общий экран (SUMWOLF-153): гибель Ведущего — кадр ведёт место 1, труп места 0 в мире;
 // союзник с бейджем в полосе каймы; то же с Деградацией (плашка неприкосновенна).
 if (squadFrames.length > 0) dump('squad-153-lead-switch-and-badges', squadFrames);
+if (frames220.length > 0) dump('squad-220-row-plates-pointers', frames220);
 // HUD v1.5.5: статусбары раздела H столбиком (320×40 каждый, зазор 4) и плашка Отказа — ×3.
 {
   const stack = (frames) => {
