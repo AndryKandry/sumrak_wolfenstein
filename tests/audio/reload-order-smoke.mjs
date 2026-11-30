@@ -1,5 +1,5 @@
 // Смоук аудио — порядок и тайминги фронта перезарядки (SUMWOLF-201; находка
-// гейта SUMWOLF-196, каркас — tmp/review-196/probe.mjs). Настоящий Sim +
+// гейта SUMWOLF-196). Настоящий Sim +
 // настоящий AudioEngine на recording-mock AudioContext (tests/audio/lib.mjs):
 // каждый источник ведёт историю start(when)/stop(when)/disconnect(), часы
 // (currentTime) двигает сам смоук. Проверяются ТОЛЬКО фронты, порядок и
@@ -63,12 +63,13 @@ const emptyingTick = (log) => {
   const s0 = starts[0];
   const e0 = ends[0];
   const shot = s0 === undefined ? undefined : findSpec(log[s0.i].srcs, SIG.marseleza)[0];
-  const layer1 = s0?.group[0];
+  const layer2 = s0?.group[1];
+  const delay2 = m.RELOAD_START[1].delay ?? 0;
   console.log(`\n[1] Марсельеза: выстрелов ${shots.length}, тиков с playerShot ${log.filter((r) => r.events.includes('playerShot')).length}, опустошающий i=${lastShot?.i}`);
   console.log(`[1] START ${dump(starts)} | END ${dump(ends)}`);
   check(starts.length === 1, '1.1 RELOAD_START ровно один за перезарядку', `${starts.length}`);
   check(s0 !== undefined && s0.i === lastShot?.i, '1.2 START уходит в том же разборе, что опустошающий playerShot (прямой путь, не waiting)', s0 === undefined ? 'нет START' : `start i=${s0.i}, событие i=${lastShot?.i}`);
-  check(!!layer1 && Math.abs(layer1.start - (s0.now + tailOf.marseleza)) < 1e-9, '1.3 старт слоя 1 == now + specTailSec(выстрела)', layer1 === undefined ? 'нет слоя' : `слой 1 start=${r3(layer1.start)}, now=${r3(s0.now)} + хвост ${r3(tailOf.marseleza)}`);
+  check(!!layer2 && Math.abs(layer2.start - (s0.now + tailOf.marseleza + delay2)) < 1e-9, '1.3 задержка слоя 2 из спеки: start == now + хвост выстрела + delay', layer2 === undefined ? 'нет слоя 2' : `слой 2 start=${r3(layer2.start)}, now=${r3(s0.now)} + хвост ${r3(tailOf.marseleza)} + delay ${r3(delay2)}`);
   check(s0 !== undefined && Math.abs(s0.at - s0.now - tailOf.marseleza) < 1e-9, '1.4 offset START == хвост выстрела «Марсельезы» (0.300)', s0 === undefined ? 'нет START' : `offset=${r3(s0.at - s0.now)}`);
   check(!!shot && s0.at >= shot.end - 1e-9, '1.5 наложения нет: клик начинается не раньше конца последнего слоя выстрела', shot === undefined ? 'выстрел не найден' : `клик ${r3(s0.at)} vs конец выстрела ${r3(shot.end)}`);
   check(!!e0 && Math.abs(e0.at - e0.now) < 1e-9 && e0.at > s0.at, '1.6 RELOAD_END offset 0 и позже START', e0 === undefined ? 'нет END' : `offset=${r3(e0.at - e0.now)}, START i=${s0.i} → END i=${e0.i}`);
@@ -168,13 +169,16 @@ const emptyingTick = (log) => {
 }
 
 // ── 6. «Персей»: Отказ на опустошающем выстреле (сцена C) ──────────────────
-// Разогрев «Дугой» (4×24 = 96), пересборка на «Болт», очередь 3 выстрелов
-// (кулдаун 48 < 60 — охлаждения между ними нет): третий выстрел 91 + 120 ≥ 200 —
-// Отказ, обойма 3 → 0 — опустошение. playerShot и perseusFailed — один тик,
-// хвост клика = max(выстрел, Отказ) = хвост Отказа (0.500).
+// Сцена «Дуга»→«Болт» — кратчайший путь к совпадению Отказа с опустошением:
+// одна пересборка. «Шар» тоже может — Перегрев переносится через пересборку
+// (SUMWOLF-70), но путь длиннее. Разогрев «Дугой» (4×24 = 96), пересборка на
+// «Болт», очередь 3 выстрелов (кулдаун 48 < 60 — охлаждения между ними нет):
+// третий выстрел 91 + 120 ≥ 200 — Отказ, обойма 3 → 0 — опустошение.
+// playerShot и perseusFailed — один тик, хвост клика = max(выстрел, Отказ) =
+// хвост Отказа (0.500).
 {
   const log = run(m, 'operator', (sim, i, snap, st) => {
-    if (i === 0) sim.apply({ kind: 'select', slot: 6 }); // «Персей», Схема «Болт», жар 0
+    if (i === 0) sim.apply({ kind: 'select', slot: 6 }); // «Персей», Схема «Болт», Перегрев 0
     if (snap.outcome !== undefined) return;
     const pl = snap.player;
     if (pl.weaponId !== 'perseus') return;
@@ -203,6 +207,7 @@ const emptyingTick = (log) => {
   const sNext = starts[1];
   console.log(`\n[6] Персей: START ${dump(starts)} | END ${dump(ends)} | Отказ@${dmp(fails.map((f) => f.i))}`);
   const failOk = !!sFail && Math.abs(sFail.at - sFail.now - tailOf.failed) < 1e-9 &&
+    starts.filter((h) => h.i === sFail.i).length === 1 &&
     !!sFailTick && sFailTick.events.includes('playerShot') && sFailTick.events.includes('perseusFailed') &&
     sFailTick.ammo === 0 && sFailTick.jam === true;
   check(failOk, '6.1 Отказ на опустошающем выстреле: ровно один клик за хвостом Отказа (0.500)', sFail === undefined ? 'нет START' : `offset=${r3(sFail.at - sFail.now)} (хвост выстрела ${r3(tailOf.bolt)}), события=${dmp(sFailTick?.events)}, ammo=${sFailTick?.ammo}, jam=${sFailTick?.jam}`);

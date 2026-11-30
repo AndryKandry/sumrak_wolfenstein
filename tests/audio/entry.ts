@@ -8,4 +8,3 @@ export { EVENT_SOUNDS } from '../../src/audio/event-sounds';
 export { specTailSec } from '../../src/audio/synth';
 export { Sim } from '../../src/sim/sim';
 export { createRaidMap } from '../../src/sim/data/raid-map';
-export { WEAPONS, CLASSES, PERSEUS_SCHEMES } from '../../src/sim/data/stats';

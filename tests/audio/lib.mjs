@@ -1,9 +1,8 @@
 /**
  * Общее для аудио-смоуков (tests/audio/reload-order-smoke.mjs): recording-mock
  * AudioContext, сборка бандла (vite lib из entry.ts — настоящий AudioEngine и
- * настоящий Sim, DOM нет) и учёт проверок. Каркас — tmp/review-196/probe.mjs
- * (находка гейта SUMWOLF-196 → SUMWOLF-201). Часы (currentTime) двигает сам
- * смоук: таймеров DOM в движке нет, время — только AudioContext.
+ * настоящий Sim, DOM нет) и учёт проверок (SUMWOLF-201). Часы (currentTime)
+ * двигает сам смоук: таймеров DOM в движке нет, время — только AudioContext.
  *
  * Источник-запись ведёт ПОЛНУЮ историю: `start` — время старта, `stops` — ВСЕ
  * вызовы stop() (первый плановый: start + dur + 0.04, дальнейшие — отмена
@@ -200,7 +199,6 @@ export function run(m, classId, script, maxTicks = 900, repeatFrames = false) {
       srcs: ctx.sources.slice(before).filter((s) => !s.loop),
     });
   }
-  log.allSources = ctx.sources.filter((s) => !s.loop);
   engine.dispose();
   return log;
 }
