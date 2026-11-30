@@ -1,19 +1,32 @@
 /**
  * Ячейки «Патроны» (4) и «Оружие / Схемы» (6) статусбара (SUMWOLF-8,
- * DESIGN v1.3 §4.9.1, §4.9.2, §4.9.4, §4.9.5).
+ * DESIGN v1.5.5 §4.9.1, §4.9.2, §4.9.4, §4.9.5).
  *
  * «Патроны»: глиф боеприпаса в строке подписи слева, резерв «/NN» 1× вправо,
  * число в обойме 2× от x + 3. У клинка обоймы нет — в строке значения тире
  * «—» g5 2× («нет величины», §4.9.2 v1.3), а не пустая ячейка, которую читают
  * как отказ индикатора. Бесконечный запас («Судья», «Персей»:
- * ammoReserve = null) резерва не показывает — слот подписи пустой: тире канон
- * держит только за клинком. Прибор стабилен: ячейки статусбара не реагируют
- * на выстрел — отдача только у оружия от первого лица (§4.9.5 v1.3).
+ * ammoReserve = null) — знак ∞ атласа «М-8» 1× g5 по правому краю того же
+ * слота резерва (§4.9.1 v1.5.5): одна клетка 6 px, пустого слота нет — пустой
+ * читался как отсутствие данных. У клинка ни глифа, ни ∞. Прибор стабилен:
+ * ячейки статусбара не реагируют на выстрел — отдача только у оружия от
+ * первого лица (§4.9.5 v1.3).
  *
- * Перезарядка (reloadProgress — поле есть только на её время, §4.9.2 v1.3):
- * трек g3 высотой 2 px под числом, заполнение amber слева направо; число на
- * время перезарядки — g5, без мигания, ▲ не показывается: тревога «пусто»
- * снята самим действием, полоса — единственный знак состояния.
+ * Состояние патронов — ammoState (§4.9.2 v1.5.5, четыре значения в порядке
+ * строк таблицы): reloading → empty → attention → norm. Нейтральное
+ * `reloading` — это и ход перезарядки (reloadProgress), и ноль обоймы при
+ * бесконечном запасе без поля хода: в обоих случаях число g5 статично, ▲ нет,
+ * pelena4 и мигания нет; полоса amber — только по reloadProgress, фиктивного
+ * трека у бесконечного запаса нет. Тревога `empty` (pelena4, мигание числа и
+ * ▲ в одной фазе) принадлежит только честному концу конечного запаса — по
+ * инварианту О-19b обойма 0 без reloadProgress у такого ствола и значит
+ * «запас исчерпан». `attention` при бесконечном запасе относится к обойме,
+ * а не к запасу.
+ *
+ * Перезарядка (reloadProgress — поле есть только на её время, §4.9.2):
+ * трек g3 высотой 2 px под числом, заполнение amber слева направо, без
+ * мигания; число на время перезарядки — g5, ▲ не показывается: тревога
+ * «пусто» снята самим действием, полоса — единственный знак состояния.
  *
  * Ячейка 6: сетка 2×3 глифов оружия 8×8 с шагом 10 px; у Оператора — 2×2
  * Схем «Персея».
@@ -30,7 +43,7 @@ import { PERSEUS_SCHEMES, WEAPONS, type SchemeId } from '../../sim/data/stats';
 import type { Snapshot } from '../../sim/types';
 import type { FrameText } from '../../render/canvas-renderer';
 import { BAR_Y, FACE_TOP, LABEL_ROW, VALUE_ROW, cell, fillRect, type CellIndex } from './geometry';
-import { blink, numberText, stateColor } from './values';
+import { blink, numberText } from './values';
 import { hudOpts } from './options';
 
 /** Ячейка «Патроны» (§4.9.1 таблица, №4). */
@@ -40,6 +53,12 @@ const WEAPON_CELL: CellIndex = 5;
 
 /** Глиф боеприпаса в строке подписи (§4.9.1): цвет g5. */
 const AMMO_ICON = 'icon:ammo';
+
+/**
+ * Знак бесконечного запаса (§4.9.1, §4.11 v1.5.5): атласный ключ ∞ U+221E,
+ * одна клетка «М-8», рисуется drawText — не иконка. Цвет задаёт слот (g5).
+ */
+const INFINITE_SIGN = '∞';
 
 /** weaponId → глиф слота (глоссарий «Арсенал»: категории — глифы §4.11). */
 const WEAPON_ICON: Readonly<Record<string, string>> = {
@@ -101,46 +120,44 @@ export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot):
   // Ближний бой: у ствола нет ammo (контракт WeaponSnapshot). Обоймы нет —
   // тире «—» g5 2× в строке значения: «нет величины», а не пустая ячейка,
   // которую читают как отказ индикатора (§4.9.2 v1.3). Глифа боеприпаса нет:
-  // клинок его не носит.
+  // клинок его не носит. Ни глифа, ни ∞ (§4.9.1 v1.5.5).
   if (active !== undefined && active.ammo === undefined) {
     ft.draw(frame, '—', c.x + 3, valueY, hudOpts(P.G5, 2));
     return;
   }
 
-  // Подпись: глиф боеприпаса слева, резерв «/NN» вправо (1×, g5). У
-  // бесконечного запаса (ammoReserve = null) резерва нет — слот пустой:
-  // тире канон держит только за клинком (§4.9.2 v1.3).
+  // Подпись: глиф боеприпаса слева, резерв вправо (1×, g5) по правому краю
+  // слота: «/NN» при конечном запасе, знак ∞ при бесконечном (ammoReserve =
+  // null) — одна клетка 6 px, той же правой гранью, что «/150» (§4.9.1 v1.5.5).
   const icon = ft.icons.get(AMMO_ICON);
   if (icon !== undefined) ft.drawGlyph(frame, icon, c.x + 4, labelY, hudOpts(P.G5));
-  if (typeof p.ammoReserve === 'number') {
-    const reserve = reserveStr(p.ammoReserve);
-    const width = ft.measure(reserve);
-    ft.draw(frame, reserve, c.faceR - 2 - width, labelY, hudOpts(P.G5));
-  }
+  const infinite = p.ammoReserve === null;
+  const reserve = infinite ? INFINITE_SIGN : reserveStr(p.ammoReserve);
+  ft.draw(frame, reserve, c.faceR - 2 - ft.measure(reserve), labelY, hudOpts(P.G5));
 
   // Обойма: доля от объёма ствола; «Персей» — обойма активной Схемы.
   const magazine = magazineOf(p.weaponId, p.schemeId);
   const reloading = p.reloadProgress !== undefined;
-  const state = ammoState(p.ammo, magazine);
-  // Число: на время перезарядки — g5 без мигания (§4.9.2 v1.3); «пусто»
-  // мигает фазой blink() — чётная фаза, значение видно, как у Таймера
-  // и Здоровья.
-  const color = reloading ? P.G5 : stateColor(state);
-  if (reloading || state !== 'empty' || blink(snap.tick)) {
+  const state = ammoState(p.ammo, magazine, infinite, reloading);
+  // Число: reloading — g5 статично; норма/внимание — цвет состояния; «пусто»
+  // мигает фазой blink() — чётная фаза, значение видно, как у Таймера и
+  // Здоровья.
+  const color = ammoColor(state);
+  if (state !== 'empty' || blink(snap.tick)) {
     ft.draw(frame, ammoStr(p.ammo), c.x + 3, valueY, hudOpts(color, 2));
   }
 
-  // ▲: на время перезарядки не показывается (§4.9.2 v1.3); иначе — мало
-  // (≤ 25 % обоймы) amber, пусто pelena4, мигает в той же фазе, что значения
-  // (§4.9.1/4.9.2).
-  if (!reloading && state !== 'norm') {
-    const warnColor = state === 'attention' ? P.AMBER : P.PELENA4;
-    if (state === 'attention' || blink(snap.tick)) {
-      drawWarnMark(frame, ft, warnSlotX(c.faceR), valueY, warnColor);
-    }
+  // ▲ (строка значения — глиф и резерв занимают подпись, §4.9.1): мало
+  // (≤ 25 % обоймы) — amber постоянный; пусто — pelena4, мигает в той же фазе,
+  // что число. reloading и норма — без ▲ (§4.9.2 v1.5.5).
+  if (state === 'attention') {
+    drawWarnMark(frame, ft, warnSlotX(c.faceR), valueY, P.AMBER);
+  } else if (state === 'empty' && blink(snap.tick)) {
+    drawWarnMark(frame, ft, warnSlotX(c.faceR), valueY, P.PELENA4);
   }
 
-  // Перезарядка (§4.9.2 v1.3): трек + заполнение под числом.
+  // Перезарядка (§4.9.2): трек + заполнение под числом — только при наличии
+  // reloadProgress; у нуля бесконечного запаса без поля хода трека нет.
   if (reloading) {
     const trackL = c.faceL + 2;
     const trackR = c.faceR - 2;
@@ -151,15 +168,39 @@ export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot):
   }
 }
 
+/** Состояния патронов (§4.9.2 v1.5.5): четыре, в порядке строк таблицы. */
+export type AmmoState = 'reloading' | 'empty' | 'attention' | 'norm';
+
 /**
  * Состояние патронов — ОТДЕЛЬНАЯ шкала (§4.9.2, ревью SUMWOLF-8): у патронов
- * нет «критично»-фазы общей шкалы — норма g8, мало (≤ 25 % обоймы) amber с ▲,
- * пусто (0) pelena4 с миганием значения. Неизвестный объём (0) — норма.
+ * нет «критично»-фазы общей шкалы. Порядок — строки таблицы:
+ *  - `reloading` — есть reloadProgress; либо бесконечный запас и обойма 0:
+ *    ноль без поля хода у такого ствола не означает конец боеприпасов;
+ *  - `empty` — обойма 0 при конечном запасе без reloadProgress: по инварианту
+ *    О-19b это и есть исчерпанный запас — честная тревога;
+ *  - `attention` — обойма > 0 и ≤ 25 % объёма (при бесконечном запасе — к
+ *    обойме, не к запасу);
+ *  - `norm` — остальные случаи. Неизвестный объём (0) — норма.
  */
-function ammoState(ammo: number, magazine: number): 'norm' | 'attention' | 'empty' {
-  if (ammo <= 0) return 'empty';
+export function ammoState(ammo: number, magazine: number, infinite: boolean, reloading: boolean): AmmoState {
+  if (reloading) return 'reloading';
+  if (ammo <= 0) return infinite ? 'reloading' : 'empty';
   if (magazine > 0 && ammo / magazine <= 0.25) return 'attention';
   return 'norm';
+}
+
+/** Цвет числа обоймы по состоянию (§4.9.2 v1.5.5): reloading g5, пусто pelena4. */
+function ammoColor(state: AmmoState): Rgb {
+  switch (state) {
+    case 'norm':
+      return P.G8;
+    case 'attention':
+      return P.AMBER;
+    case 'empty':
+      return P.PELENA4;
+    case 'reloading':
+      return P.G5;
+  }
 }
 
 /** Объём обоймы активного ствола: словарь Арсенала либо Схема «Персея». */
