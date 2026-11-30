@@ -15,6 +15,8 @@
  * таблица «Отказы под зажатым курком» §4.5. Свидетели П-3b —
  * tmp/gd-194/worst.mjs (BFS) и tmp/gd-195/witness.mjs. Работает с ядром sim напрямую.
  */
+import { perseusFailTicks } from '../tools.mjs';
+
 export async function runAutoReload(R, m) {
   const { createSimState, snapshotOf } = m.state;
   const { stepSim } = m.sim;
@@ -180,7 +182,7 @@ export async function runAutoReload(R, m) {
         if (ev.kind === 'perseusFailed') failFrame = { t: ev.tick - 1, rp: sn.player.reloadProgress, ammo: sn.player.ammo, mag: sn.player.ammo };
       }
     }
-    const failTicks = PERSEUS.coolDelayTicks + (Math.ceil((PERSEUS.heatMaxUnits + 1 - PERSEUS.heatReleaseUnits) / PERSEUS.coolUnits) - 1) * PERSEUS.coolIntervalTicks;
+    const failTicks = perseusFailTicks(PERSEUS, PERSEUS.heatMaxUnits);
     let next = -1;
     let emptyNoReload = 0;
     while (next < 0 && s.tick < 1200) {
@@ -211,7 +213,7 @@ export async function runAutoReload(R, m) {
     stepSim(s, [{ kind: 'fire' }]);
     const failTick = s.tick - 1;
     const failHeat = s.players[0].resource;
-    const failTicks = PERSEUS.coolDelayTicks + (Math.ceil((failHeat + 1 - PERSEUS.heatReleaseUnits) / PERSEUS.coolUnits) - 1) * PERSEUS.coolIntervalTicks;
+    const failTicks = perseusFailTicks(PERSEUS, failHeat);
     stepSim(s, [{ kind: 'scheme' }]); // пересборка снимает перезарядку
     const ps1 = s.players[0].arsenal.perseus;
     const jamTicks = failTicks;
@@ -348,7 +350,7 @@ export async function runAutoReload(R, m) {
     // Постановка — tmp/gd-194/worst.mjs (BFS по состояниям) и tmp/gd-195/witness.mjs
     // (свидетели на ядре): одиночные FireCmd между паузами — курок отпущен, с тика
     // после последнего нажатия зажат до конца.
-    const failTicks = (h) => PERSEUS.coolDelayTicks + (Math.ceil((h + 1 - PERSEUS.heatReleaseUnits) / PERSEUS.coolUnits) - 1) * PERSEUS.coolIntervalTicks;
+    const failTicks = (h) => perseusFailTicks(PERSEUS, h);
     const b = PERSEUS_SCHEMES.ball;
     const secT = (t) => `${(t / 60).toFixed(2)} с`;
     /** Прогон: одиночные FireCmd на тиках presses, с holdFrom курок зажат; тихий Рейд, «Шар». */
@@ -364,7 +366,9 @@ export async function runAutoReload(R, m) {
       const hpLog = []; // { t, hp } — смена HP
       let jamStart = null;
       for (let t = 0; t < ticks; t++) {
-        stepSim(s, fire.has(t) || t >= holdFrom ? [{ kind: 'fire' }] : IDLE);
+        // А-1: FireCmd — только фронт нажатия (тики presses); зажатый курок —
+        // TriggerCmd held (повторный fire в тике запрещён контрактом ввода).
+        stepSim(s, fire.has(t) ? [{ kind: 'fire' }] : t >= holdFrom ? HELD : IDLE);
         const sn = snapshotOf(s);
         if (ps.jammed) {
           jam.push(t);
@@ -382,11 +386,14 @@ export async function runAutoReload(R, m) {
     };
     const contiguous = (a) => a.every((t, i) => i === 0 || t === a[i - 1] + 1);
     const shotsLine = (r, n) => r.shots.slice(0, n).map((x) => `${x.t}:${x.h}/mag${x.mag}`).join(' ');
-    // Предел — из поля: 195 — наибольшее значение шкалы ниже 200, кратное шагу
-    // охлаждения 5, + heatUnits «Шара»; при смене heatUnits пересчитывается сам.
-    const worstH = 195 + b.heatUnits;
+    // Предел — из полей: 195 = heatMaxUnits − coolUnits (наибольшее значение шкалы
+    // ниже максимума, кратное шагу охлаждения), + heatUnits «Шара»; при смене
+    // heatUnits пересчитывается сам, пока heatUnits кратен coolUnits (гард ниже).
+    const worstH = PERSEUS.heatMaxUnits - PERSEUS.coolUnits + b.heatUnits;
     const worst = failTicks(worstH);
     const hpAfterFail = CLASSES.operator.maxHp - PERSEUS.failSelfDamage;
+    R.ok(`гард вывода предела: heatUnits «Шара» ${b.heatUnits} кратен шагу охлаждения ${PERSEUS.coolUnits} — предельный Перегрев ${worstH} = heatMax ${PERSEUS.heatMaxUnits} − coolUnits + heatUnits`,
+      b.heatUnits % PERSEUS.coolUnits === 0 && worstH === 305, `${b.heatUnits} % ${PERSEUS.coolUnits}; worstH ${worstH}`);
 
     // Свидетель 1 (§8 П-3): нажатия 0, 90, 284, 407, 497 (паузы 90 / 104 после
     // перезарядки / 123 / 0) — Перегрев переносится через пары «выстрел →
@@ -401,18 +408,22 @@ export async function runAutoReload(R, m) {
       r1.fails.join() === '497' && r1.jamStart?.t === 497 && r1.jamStart?.mag === 1 && r1.jamStart?.reloadEnd < 0
         && r1.jam.length === worst && r1.jam[0] === 497 && r1.jam[r1.jam.length - 1] === 497 + worst - 1 && contiguous(r1.jam),
       `Отказы ${r1.fails.join(', ')}; jam ${r1.jam.length} кадров`);
-    R.ok(`…следующий выстрел на тике ${r1.shots[5]?.t} = 497 + ${worst} (снятие Отказа и выстрел тем же тиком); HP ${CLASSES.operator.maxHp} → ${hpAfterFail} (failSelfDamage ${PERSEUS.failSelfDamage}, Отказ один)`,
-      r1.shots[5]?.t === 497 + worst && r1.fails.length === 1 && r1.hp === hpAfterFail
+    R.ok(`…следующий выстрел на тике ${r1.shots[5]?.t} = 497 + ${worst} (снятие Отказа и выстрел тем же тиком); выстрелов за прогон ${r1.shots.length} = 5 до Отказа + 1; HP ${CLASSES.operator.maxHp} → ${hpAfterFail} (failSelfDamage ${PERSEUS.failSelfDamage}, Отказ один)`,
+      r1.shots[5]?.t === 497 + worst && r1.shots.length === 6 && r1.fails.length === 1 && r1.hp === hpAfterFail
         && r1.hpLog.length === 2 && r1.hpLog[0].hp === CLASSES.operator.maxHp && r1.hpLog[1].t === 497 && r1.hpLog[1].hp === hpAfterFail,
       `выстрел после Отказа ${r1.shots[5]?.t}; HP-лог ${r1.hpLog.map((x) => `${x.hp}@${x.t}`).join(', ')}`);
 
     // Свидетель 2 — другой путь к тому же предельному Перегреву (BFS SUMWOLF-195):
-    // нажатия 0, 123, 317, 407, 497 ведут к тому же H 305 (траектория Перегрева
-    // своя: 110 → 110 → 140 → 195 → 305) и тому же Отказу с выстрелом на 722.
+    // нажатия 0, 123, 317, 407, 497 ведут к тому же H 305 и тому же Отказу с
+    // выстрелом на 722. Траектория Перегрева своя (после перезарядки — холодный
+    // выстрел, охлаждение 30): пин полной последовательности — иначе «другой путь»
+    // может незаметно выродиться в путь свидетеля 1.
     const P2 = [0, 123, 317, 407, 497];
+    const H2 = [b.heatUnits, 110, 140, 195, worstH];
     const r2 = runWorst(P2, P2[P2.length - 1] + 1, 760);
-    R.ok(`свидетель 2 — нажатия ${P2.join(', ')}: другой путь к тому же предельному Перегреву — 5-й выстрел H ${r2.shots[4]?.h} = ${worstH}, Отказ на тике ${r2.fails.join(',')} с jammed ${r2.jam.length} тиков, следующий выстрел на тике ${r2.shots[5]?.t} = 497 + ${worst}`,
-      r2.shots.slice(0, 5).map((x) => x.t).join() === P2.join() && r2.shots[4]?.h === worstH && r2.fails.join() === '497'
+    R.ok(`свидетель 2 — нажатия ${P2.join(', ')}: другой путь к тому же предельному Перегреву — Перегрев ${H2.join(' → ')}, Отказ на тике ${r2.fails.join(',')} с jammed ${r2.jam.length} тиков, следующий выстрел на тике ${r2.shots[5]?.t} = 497 + ${worst}`,
+      r2.shots.slice(0, 5).map((x) => x.t).join() === P2.join() && r2.shots.slice(0, 5).map((x) => x.h).join() === H2.join()
+        && r2.fails.join() === '497' && r2.shots.length === 6
         && r2.jam.length === worst && r2.jam[0] === 497 && r2.shots[5]?.t === 497 + worst && r2.hp === hpAfterFail,
       `выстрелы ${shotsLine(r2, 6)}; HP ${r2.hp}`);
 
@@ -432,8 +443,8 @@ export async function runAutoReload(R, m) {
       r3.jamStart?.reloadEnd === 374 + b.reloadTicks && r3.jam.length === toShot && r3.jam[0] === 374
         && r3.jam[r3.jam.length - 1] === 374 + toShot - 1 && contiguous(r3.jam),
       `reloadEnd ${r3.jamStart?.reloadEnd}; jam ${r3.jam.length} кадров`);
-    R.ok(`…следующий выстрел на тике ${r3.shots[4]?.t} = 374 + ${toShot} («до выстрела» ${toShot} тика = ${secT(toShot)} — предел П-3b 281); HP ${hpAfterFail} (Отказ один)`,
-      r3.shots[4]?.t === 374 + toShot && r3.fails.length === 1 && r3.hp === hpAfterFail,
+    R.ok(`…следующий выстрел на тике ${r3.shots[4]?.t} = 374 + ${toShot} («до выстрела» ${toShot} тика = ${secT(toShot)} — предел П-3b 281); выстрелов за прогон ${r3.shots.length} = 4 до Отказа + 1; HP ${hpAfterFail} (Отказ один)`,
+      r3.shots[4]?.t === 374 + toShot && r3.shots.length === 5 && r3.fails.length === 1 && r3.hp === hpAfterFail,
       `выстрел после Отказа ${r3.shots[4]?.t}; HP ${r3.hp}`);
   }
 }

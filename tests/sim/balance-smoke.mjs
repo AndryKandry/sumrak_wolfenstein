@@ -22,6 +22,7 @@ import { TICKS_PER_SEC, TIMER, PLAYER, COMBAT, AMMO, WEAPONS, PERSEUS, PERSEUS_S
   SHIELD_OF_POWER, ADRENALINE, ENGINEER_DEVICE, AURA, INJECTORS, SCOUT, ENEMIES, PUPPETEER, PUPPET_WAVES,
   PUPPET_INSURANCE_COUNT, PICKUPS, RAID_PLAN, RAID_SECRETS, SCALE, ENEMY_FIRE, ENEMY_BODY_RADIUS } from '../../src/sim/data/stats.ts';
 import { TICK_HZ } from '../../src/sim/tick.ts';
+import { perseusFailTicks } from './ai/tools.mjs';
 
 let fails = 0, oks = 0;
 const ok = (id, cond, text) => { if (cond) oks++; else fails++; console.log(`${cond ? '  ok  ' : ' FAIL '} ${id}: ${text}`); };
@@ -239,8 +240,9 @@ ok('П-2', af.stream.safe === 39 && af.arc.safe === 8 && af.bolt.safe === 4 && a
 // максимума, и H заходит за него на остаток шага Схемы. Формула v1
 // «60 + 35 × 3 = 165 тиков = 2,75 с» считала 35 интервалов вместо 34 и верна
 // только для H = 200.
-const coolSteps = (H) => Math.ceil((H + 1 - PERSEUS.heatReleaseUnits) / PERSEUS.coolUnits);
-const failTicks = (H) => PERSEUS.coolDelayTicks + (coolSteps(H) - 1) * PERSEUS.coolIntervalTicks;
+// Формула одна для balance-smoke и ИИ-смоука — perseusFailTicks (tests/sim/ai/tools.mjs),
+// чтобы ожидания тиков Отказа не расходились между смоуками (SUMWOLF-199).
+const failTicks = (H) => perseusFailTicks(PERSEUS, H);
 ok('П-3', failTicks(200) === 162 && sec(failTicks(200)) === 2.7
   && af.stream.H === 200 && failTicks(af.stream.H) === 162
   && af.arc.H === 216 && failTicks(af.arc.H) === 171
@@ -274,12 +276,17 @@ ok('П-3', failTicks(200) === 162 && sec(failTicks(200)) === 2.7
 // ≤ 281 тика (4,68 с), при переносе — ≤ 311 тиков (5,18 с = failTicks(304) +
 // перезарядка − 1; до О-19b 312). Поведенческие свидетели на sim —
 // tests/sim/ai/blocks/auto-reload.mjs, раздел 10.
-const WORST_H = { bolt: 235, ball: 250, ballO19b: 195 + PERSEUS_SCHEMES.ball.heatUnits }; // Перегрев выстрела-Отказа худшей дисциплины (§8, таблица П-3); «Шар» при О-19b — из поля
+// 195 — наибольшее значение шкалы ниже максимума, кратное шагу охлаждения
+// (heatMaxUnits − coolUnits); вывод держится, пока heatUnits «Шара» кратен
+// coolUnits (гард в условии П-3b ниже).
+const CAP = PERSEUS.heatMaxUnits - PERSEUS.coolUnits;
+const WORST_H = { bolt: 235, ball: 250, ballO19b: CAP + PERSEUS_SCHEMES.ball.heatUnits }; // Перегрев выстрела-Отказа худшей дисциплины (§8, таблица П-3); «Шар» при О-19b — из полей
 const streamEmpty = failTicks(200) + PERSEUS_SCHEMES.stream.reloadTicks - 1;
 const ballEmpty = failTicks(WORST_H.ball) + PERSEUS_SCHEMES.ball.reloadTicks - 1;
 const boltEmpty = failTicks(WORST_H.bolt) + PERSEUS_SCHEMES.bolt.reloadTicks - 1;
-const crossEmpty = failTicks(194 + PERSEUS_SCHEMES.ball.heatUnits) + PERSEUS_SCHEMES.ball.reloadTicks - 1;
-ok('П-3b', failTicks(WORST_H.bolt) === 183 && sec(failTicks(WORST_H.bolt)) === 3.05
+const crossEmpty = failTicks(CAP - 1 + PERSEUS_SCHEMES.ball.heatUnits) + PERSEUS_SCHEMES.ball.reloadTicks - 1;
+ok('П-3b', PERSEUS_SCHEMES.ball.heatUnits % PERSEUS.coolUnits === 0
+  && failTicks(WORST_H.bolt) === 183 && sec(failTicks(WORST_H.bolt)) === 3.05
   && failTicks(WORST_H.ball) === 192 && sec(failTicks(WORST_H.ball)) === 3.2
   && failTicks(WORST_H.ballO19b) === 225 && sec(failTicks(WORST_H.ballO19b)) === 3.75
   && streamEmpty === 251 && Math.abs(sec(streamEmpty) - 4.18) < 0.005

@@ -29,6 +29,16 @@ export const TICK_MS = 1000 / 60;
 /** Допуск сравнений — общий с остальными смоуками (frame-invariants.mjs). */
 export { EPS };
 
+/**
+ * Точная модель Отказа «Персея» (спека §4.5, П-3): покой coolDelayTicks + шаги
+ * охлаждения по coolUnits раз в coolIntervalTicks, первый шаг — на 60-м тике
+ * покоя; шагов ⌈(H + 1 − heatReleaseUnits) / coolUnits⌉ по Перегреву H выстрела-
+ * Отказа. Единственная формула для balance-smoke (П-3/П-3b) и блоков ИИ-смоука
+ * (SUMWOLF-199) — ожидания тиков не должны расходиться между смоуками.
+ */
+export const perseusFailTicks = (perseus, heat) =>
+  perseus.coolDelayTicks + (Math.ceil((heat + 1 - perseus.heatReleaseUnits) / perseus.coolUnits) - 1) * perseus.coolIntervalTicks;
+
 export function makeReporter(title) {
   let passed = 0;
   let failed = 0;
