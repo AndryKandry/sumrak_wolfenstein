@@ -10,9 +10,11 @@
  * lodev, затемнение — по DESIGN.md §2.7, знаки — по маскам атласа.
  *
  * Разделы: W — сборка (стиль, заглушка), D — двери из снапшота, S — сущности
- * по ключам (и вспышка попадания адаптера, SUMWOLF-100), T — текст, U —
- * детерминизм и скорость, A — аллокации (число GC за большой прогон;
- * чувствительность метода калибруется эталоном 16 Б/вызов).
+ * по ключам (и вспышка попадания адаптера, SUMWOLF-100), T — текст (T12 — знак
+ * ∞ атласа «М-8», DESIGN v1.5.5 §4.11), U — детерминизм и скорость, A —
+ * аллокации (число GC за большой прогон; чувствительность метода калибруется
+ * эталоном 16 Б/вызов), H — HUD v1.5.5 (слот резерва ∞, ammoState, подпись
+ * Отказа; отдельный рендер с оверлеем HUD — сборка main.ts, §4.9.1/§4.9.2/§4.9.4).
  * Кадры для арт-директора: tmp/wiring-smoke/*.png
  */
 import { writeFileSync } from 'node:fs';
@@ -48,6 +50,9 @@ async function bundle() {
           font: 'src/assets/font.ts',
           palette: 'src/render/palette.ts',
           view: 'src/render/renderer.ts',
+          overlay: 'src/ui/hud/overlay.ts',
+          hudWeapons: 'src/ui/hud/weapons.ts',
+          hudView: 'src/ui/hud/view.ts',
         },
         formats: ['es'],
         fileName: (_format, entryName) => `${entryName}.mjs`,
@@ -64,6 +69,9 @@ async function bundle() {
     font: await load('font'),
     palette: await load('palette'),
     view: await load('view'),
+    overlay: await load('overlay'),
+    hudWeapons: await load('hudWeapons'),
+    hudView: await load('hudView'),
   };
 }
 
@@ -94,11 +102,12 @@ const throws = (fn) => {
   }
 };
 
-const { engine, renderer: rendererMod, sim: simMod, assets, sprites, font, palette, view } = await bundle();
+const { engine, renderer: rendererMod, sim: simMod, assets, sprites, font, palette, view, overlay: overlayMod, hudWeapons, hudView } = await bundle();
 const { CanvasRenderer, frameText } = rendererMod;
 const { Sim } = simMod;
 const { P } = palette;
 const { VIEW_3D } = view;
+const { createHudOverlay } = overlayMod;
 const { FrameBuffer, pixelToRgb, toPixel, shadePixel, FOV_DEG } = engine;
 
 /** 3D-вид игры (DESIGN.md §4.1): верхние 160 строк кадра 320×200 (ADR-0005). */
@@ -1063,6 +1072,61 @@ const textFramePixels = (() => {
   return new Uint32Array(frame.pixels);
 })();
 
+{
+  // T12 — знак ∞ U+221E (§4.11 v1.5.5, SUMWOLF-179): эталон — бит-карта DESIGN,
+  // разобранная здесь независимо от src/assets (строго так же: `#` — бит, столбец 5 пуст).
+  const INF = '∞';
+  const DESIGN_INF = '.....|.....|.#.#.|#.#.#|.#.#.|.....|.....';
+  const rowsOf = (art) => art.split('|').map((row) => [...row].reduce((bits, ch, x) => (ch === '#' ? bits | (1 << x) : bits), 0));
+  const expectedRows = rowsOf(DESIGN_INF);
+  const inf = atlas.glyphs.get(INF);
+  isTrue('T12 знак ∞ U+221E есть в атласе «М-8» (ключ — одна кодовая точка BMP)', inf !== undefined);
+  equal('T12 …клетка 6×7, семь рядов', `${inf.width}x${inf.height}/${inf.rows.length}`, '6x7/7');
+  equal(`T12 …бит-карта = канон §4.11 «${DESIGN_INF}»`, inf.rows.join(','), expectedRows.join(','));
+  // Чернила 5×3: столбцы 0–4, ряды 2–4 (столбец 5 — просвет).
+  let inkCols = 0;
+  let inkRows = 0;
+  let inkN = 0;
+  inf.rows.forEach((row, y) => {
+    for (let x = 0; x < 6; x++) {
+      if (!((row >>> x) & 1)) continue;
+      inkCols |= 1 << x;
+      inkRows |= 1 << y;
+      inkN++;
+    }
+  });
+  equal('T12 …чернила 5×3: столбцы 0–4 (столбец 5 пуст), ряды 2–4, 7 текселов', `${inkCols.toString(2)}/${inkRows.toString(2)}/${inkN}`, `${(0b11111).toString(2)}/${(0b11100).toString(2)}/7`);
+  // Симметрия по столбцу 2 (центр чернил) и ряду 3 (центр клетки) — как у ▲ ● ▪.
+  const mirror = (row) => {
+    let m = 0;
+    for (let x = 0; x < 5; x++) if ((row >>> x) & 1) m |= 1 << (4 - x);
+    return m;
+  };
+  isTrue('T12 …симметричен по столбцу 2 (каждый ряд) и по ряду 3', inf.rows.every((row) => row === mirror(row)) && inf.rows[2] === inf.rows[4]);
+  // Два ромба, соприкасающиеся вершинами: левый {(1,2),(0,3),(2,3),(1,4)},
+  // правый {(3,2),(2,3),(4,3),(3,4)}; общая точка ровно одна — (2, 3).
+  const has = (x, y) => Boolean((inf.rows[y] >>> x) & 1);
+  const left = [[1, 2], [0, 3], [2, 3], [1, 4]];
+  const right = [[3, 2], [2, 3], [4, 3], [3, 4]];
+  const shared = left.filter(([x, y]) => right.some(([rx, ry]) => rx === x && ry === y));
+  equal('T12 …два ромба соприкасаются вершинами: общая точка одна — (2, 3)', `${shared.length}/${shared[0]?.join(',')}`, '1/2,3');
+  isTrue('T12 …все восемь вершин обоих ромбов — чернила', [...left, ...right].every(([x, y]) => has(x, y)));
+  equal('T12 …закрытый набор знаков в строке §4.11: ▲ ● ▪ ∞ — все в атласе', ['▲', '●', '▪', INF].map((s) => atlas.glyphs.has(s)).join('/'), 'true/true/true/true');
+  // drawText — не иконка: одна клетка, шаг 6, точные тексели, цвет задаёт вызывающий.
+  equal('T12 measureText «∞» = 6 (одна клетка)', frameText.measure(INF), 6);
+  const f1 = new FrameBuffer(W, H);
+  equal('T12 drawText «∞» возвращает ширину 6', frameText.draw(f1, INF, 10, 10, { color: P.G5 }), 6);
+  equal('T12 …весь кадр = эталону по маске знака, цвет g5', firstMismatch(f1, referenceGlyph(inf, 10, 10, P.G5, 1)), -1);
+  equal('T12 …пиксель знака — точный токен g5 (верхняя вершина левого ромба)', rgbHex(pixelToRgb(f1.pixels[12 * W + 11])), rgbHex(P.G5));
+  const f2 = new FrameBuffer(W, H);
+  frameText.draw(f2, '/∞', 10, 10, { color: P.G5 });
+  equal('T12 …в строке рядом со слэшем: «/∞» = 12 px, каждый знак на своём шаге', [frameText.measure('/∞'), firstMismatch(f2, referenceText(atlas, '/∞', 10, 10, P.G5))].join('/'), '12/-1');
+  const f3 = new FrameBuffer(W, H);
+  frameText.draw(f3, INF, 20, 20, { color: P.G8, scale: 2 });
+  equal('T12 …масштаб 2× (квадраты 2×2) = эталону', firstMismatch(f3, referenceGlyph(inf, 20, 20, P.G8, 2)), -1);
+  equal('T12 …в иконках 8×8 знака нет — рисуется drawText, не drawGlyph-иконкой', [...frameText.icons.keys()].filter((k) => k === INF || k.includes('inf')).length, 0);
+}
+
 // ============================================================================
 console.log('\n== U. Детерминизм и скорость ==');
 let msFrame = 0;
@@ -1357,6 +1421,253 @@ async function noGC(label, run, n) {
 }
 
 // ============================================================================
+console.log('\n== H. HUD v1.5.5: ∞ в слоте резерва, ammoState, нейтральная перезарядка, подпись Отказа ==');
+// Отдельный рендер с оверлеем HUD — сборка main.ts (renderer.setOverlay(createHudOverlay(frameText)));
+// U и A меряют `game`/`ra`/`rb` без оверлея, как прежде. Снапшоты — настоящие (Sim,
+// тик 0) с точечными полями player: HUD — чистая функция от снапшота, и проверяем
+// именно её контракт (§4.9.2 — условия на полях), а не баланс [К].
+// Геометрия — числа DESIGN §4.9.1, независимые от src/ui/hud/geometry.ts: бар
+// y 160–199; ячейка 4 «Патроны» x = 192 (68+56+68), лицо 193..232; ряды от верха
+// бара: подпись 8, значение 18, трек 33–34. Ячейка 3 «Ресурс» x = 124, лицо
+// 125..190, подпись от x + 4, сегменты от faceL + 3 шагом 6, 5×8, метка g8 за 8-м.
+const hudFrames = [];
+const hudPlaque = [];
+{
+  const h = makeCanvas();
+  const hud = new CanvasRenderer(h.canvas);
+  hud.setOverlay(createHudOverlay(frameText));
+  const barOf = (snap) => {
+    hud.draw(snap);
+    return new Uint32Array(shown(h.state)); // копия: рендер пишет в один и тот же ImageData
+  };
+  const BAR = VIEW_END; // 160 — первая строка статусбара (ADR-0005)
+  const AMMO = { x: 192, faceL: 193, faceR: 232, labelY: BAR + 8, valueY: BAR + 18, trackY: BAR + 33 };
+  const RES = { x: 124, faceL: 125, faceR: 190, labelX: 128, labelY: BAR + 8, valueY: BAR + 18 };
+  const FACE = toPixel(P.G1); // лицо ячейки — фон
+  /** Число пикселей прямоугольника, не равных эталону (Map «индекс → Rgb»; вне эталона — фон face). */
+  const mismatches = (buf, expected, x0, x1, y0, y1, bg = FACE) => {
+    let n = 0;
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const i = y * W + x;
+        if (buf[i] !== (expected.has(i) ? toPixel(expected.get(i)) : bg)) n++;
+      }
+    }
+    return n;
+  };
+  /** Прямоугольник токеном — в Map «индекс → Rgb». */
+  const rectSet = (set, x0, y0, w, hh, color) => {
+    for (let y = y0; y < y0 + hh; y++) for (let x = x0; x < x0 + w; x++) set.set(y * W + x, color);
+    return set;
+  };
+  const NONE = new Map();
+  const INF = '∞';
+  const INF_X = AMMO.faceR - 2 - 6; // 224: одна клетка 6 px, правая грань — как у «/150»
+  /** Слот резерва: правая часть строки подписи — от x = 206 («/150» = 24 px) до правого края лица. */
+  const RESERVE = [AMMO.faceR - 1 - 24, AMMO.faceR, AMMO.labelY, AMMO.labelY + 6];
+  const infRef = () => referenceGlyph(atlas.glyphs.get(INF), INF_X, AMMO.labelY, P.G5, 1);
+  const reserveRef = (text) => referenceText(atlas, text, AMMO.faceR - 2 - Array.from(text).length * 6, AMMO.labelY, P.G5, 1);
+  const VALUE = [AMMO.faceL, AMMO.faceR, AMMO.valueY, AMMO.valueY + 13];
+  const ammoRef = (text, color) => referenceText(atlas, text, AMMO.x + 3, AMMO.valueY, color, 2);
+  /** ▲ — слот 8×8 у правого края лица (faceR) с отступом 2, глиф со сдвигом +1 по x. */
+  const warnRef = (color, faceR = AMMO.faceR, y = AMMO.valueY) => referenceGlyph(atlas.glyphs.get('▲'), faceR - 10 + 1, y, color, 1);
+  const TRACK = [AMMO.faceL + 2, AMMO.faceR - 2, AMMO.trackY, AMMO.trackY + 1]; // 195..230 × 193..194
+  const trackRef = (progress) => {
+    const w = TRACK[1] - TRACK[0] + 1;
+    const set = rectSet(new Map(), TRACK[0], TRACK[2], w, 2, P.G3);
+    const fill = Math.min(w, Math.round(progress * w));
+    return fill > 0 ? rectSet(set, TRACK[0], TRACK[2], fill, 2, P.AMBER) : set;
+  };
+  const base = (classId) => new Sim(20261125, undefined, classId).getSnapshot();
+  const baseW = base('warrior');
+  const baseA = base('assault');
+  const baseO = base('operator');
+  /** Снапшот с точечной правкой player (и того же ствола в списке Арсенала — пара ammo/ammoReserve та же, контракт). */
+  const withPlayer = (b, extra, tick = 0, events = b.events) => ({
+    ...b,
+    tick,
+    events,
+    player: {
+      ...b.player,
+      reloadProgress: undefined,
+      weapons: b.player.weapons.map((w) =>
+        w.weaponId === extra.weaponId && (extra.ammo !== undefined || extra.ammoReserve !== undefined)
+          ? { ...w, ammo: extra.ammo === undefined ? w.ammo : extra.ammo, ammoReserve: extra.ammoReserve === undefined ? w.ammoReserve : extra.ammoReserve }
+          : w,
+      ),
+      ...extra,
+    },
+  });
+  const judge = (ammo, extra = {}, tick = 0) => withPlayer(baseW, { weaponId: 'judge', ammo, ammoReserve: null, ...extra }, tick);
+  const shotgun = (ammo, reserve, extra = {}, tick = 0) => withPlayer(baseA, { weaponId: 'marseleza', ammo, ammoReserve: reserve, ...extra }, tick);
+  const keep = (buf) => {
+    const crop = new Uint32Array(W * 40);
+    crop.set(buf.subarray(BAR * W, (BAR + 40) * W));
+    hudFrames.push(crop);
+  };
+
+  // ---- H0: ammoState — таблица §4.9.2 (порядок строк), чистая функция.
+  {
+    const S = hudWeapons.ammoState;
+    isTrue('H0 ammoState — экспортированная чистая функция (контракт §4.9.2: четыре значения)', typeof S === 'function');
+    const cases = typeof S === 'function' ? [
+      ['ход есть, конечный запас', S(5, 5, false, true), 'reloading'],
+      ['ход есть, обойма полная', S(5, 5, true, true), 'reloading'],
+      ['∞ и обойма 0 без хода — нейтрально', S(0, 5, true, false), 'reloading'],
+      ['конечный запас, обойма 0 без хода — тревога (О-19b)', S(0, 5, false, false), 'empty'],
+      ['запас 0, обойма 0 без хода — честная тревога', S(0, 10, false, false), 'empty'],
+      ['обойма > 0, ≤ 25 % — внимание', S(1, 5, true, false), 'attention'],
+      ['…то же при конечном запасе', S(1, 5, false, false), 'attention'],
+      ['ровно 25 % — внимание', S(1, 4, false, false), 'attention'],
+      ['> 25 % — норма', S(2, 5, true, false), 'norm'],
+      ['неизвестный объём (0) — норма', S(3, 0, false, false), 'norm'],
+    ] : [['ammoState не экспортирована', false, true]];
+    allOf(
+      'H0 ammoState — четыре значения в порядке строк таблицы §4.9.2 v1.5.5',
+      cases.map(([name, got, want]) => [name, got === want]),
+    );
+  }
+
+  // ---- H1: «Судья», бесконечный запас, норма.
+  {
+    const buf = barOf(judge(5));
+    keep(buf);
+    equal('H1 «Судья» (ammoReserve = null), норма: слот резерва — знак ∞ g5, одна клетка по правому краю; ни «/NN», ни тире, ни рамки-замены', mismatches(buf, infRef(), ...RESERVE), 0);
+    equal('H1 …число «5» g8 2×, ▲ нет', mismatches(buf, ammoRef('5', P.G8), ...VALUE), 0);
+    equal('H1 …трека нет — лицо g1', mismatches(buf, NONE, ...TRACK), 0);
+  }
+  // ---- H2: бесконечный запас, мало в обойме — attention к обойме.
+  for (const tick of [0, 12]) {
+    const buf = barOf(judge(1, {}, tick));
+    equal(`H2 «Судья», обойма 1 из 5 (тик ${tick}): ∞ на месте, число amber, ▲ amber постоянный`, [mismatches(buf, infRef(), ...RESERVE), mismatches(buf, new Map([...ammoRef('1', P.AMBER), ...warnRef(P.AMBER)]), ...VALUE)].join('/'), '0/0');
+  }
+  // ---- H3: бесконечный запас, обойма 0 без хода — нейтральное «перезарядка», без трека.
+  for (const tick of [0, 12]) {
+    const buf = barOf(judge(0, {}, tick));
+    if (tick === 0) keep(buf);
+    equal(
+      `H3 «Судья», обойма 0 без reloadProgress (тик ${tick}): нейтрально — «0» g5 статично, ∞, без ▲`,
+      [mismatches(buf, infRef(), ...RESERVE), mismatches(buf, ammoRef('0', P.G5), ...VALUE)].join('/'),
+      '0/0',
+    );
+    equal(`H3 …фиктивного трека нет (тик ${tick})`, mismatches(buf, NONE, ...TRACK), 0);
+  }
+  // ---- H4: бесконечный запас, ход перезарядки 0,5 — g5, без ▲, полоса amber 50 %.
+  {
+    const buf = barOf(judge(0, { reloadProgress: 0.5 }));
+    keep(buf);
+    equal('H4 «Судья», ход 0,5: «0» g5 статично, ▲ нет, ∞', [mismatches(buf, infRef(), ...RESERVE), mismatches(buf, ammoRef('0', P.G5), ...VALUE)].join('/'), '0/0');
+    equal('H4 …трек g3 36×2, заполнение amber 18 px слева (50 %)', mismatches(buf, trackRef(0.5), ...TRACK), 0);
+    const early = barOf(judge(0, { reloadProgress: 0.02 }, 12));
+    equal('H4 …ход 0,02 (мигание не мешает): полоса 1 px, число g5 статично', [mismatches(early, trackRef(0.02), ...TRACK), mismatches(early, ammoRef('0', P.G5), ...VALUE)].join('/'), '0/0');
+  }
+  // ---- H5: конечный запас, обойма 0 без хода — тревога empty: pelena4 и мигание.
+  {
+    const even = barOf(shotgun(0, 60, {}, 0));
+    const odd = barOf(shotgun(0, 60, {}, 12));
+    keep(even);
+    equal('H5 «Марселеза», конечный запас 60, обойма 0 без хода (тик 0): «/60», число pelena4, ▲ pelena4 — тревога', [mismatches(even, reserveRef('/60'), ...RESERVE), mismatches(even, new Map([...ammoRef('0', P.PELENA4), ...warnRef(P.PELENA4)]), ...VALUE)].join('/'), '0/0');
+    equal('H5 …тик 12: число и ▲ скрыты в одной фазе, «/60» на месте', [mismatches(odd, reserveRef('/60'), ...RESERVE), mismatches(odd, NONE, ...VALUE)].join('/'), '0/0');
+    equal('H5 …трека нет', mismatches(even, NONE, ...TRACK), 0);
+  }
+  // ---- H6: конечный запас 0 — честная тревога, не нейтраль.
+  {
+    const buf = barOf(shotgun(0, 0));
+    equal('H6 запас 0, обойма 0: «/0», число pelena4 и ▲ pelena4 мигают — тревога честная', [mismatches(buf, reserveRef('/0'), ...RESERVE), mismatches(buf, new Map([...ammoRef('0', P.PELENA4), ...warnRef(P.PELENA4)]), ...VALUE)].join('/'), '0/0');
+    equal('H6 …∞ нет: слот занят «/0»', mismatches(buf, infRef(), INF_X, INF_X + 5, AMMO.labelY, AMMO.labelY + 6) > 0, true);
+  }
+  // ---- H7: конечный запас, мало — attention, постоянный ▲ amber.
+  for (const tick of [0, 12]) {
+    const buf = barOf(shotgun(2, 24, {}, tick));
+    equal(`H7 «Марселеза», обойма 2 из 10, запас 24 (тик ${tick}): «/24», число amber, ▲ amber постоянный`, [mismatches(buf, reserveRef('/24'), ...RESERVE), mismatches(buf, new Map([...ammoRef('2', P.AMBER), ...warnRef(P.AMBER)]), ...VALUE)].join('/'), '0/0');
+  }
+  // ---- H8: конечный запас, ход перезарядки — нейтрально, как у бесконечного.
+  {
+    const buf = barOf(shotgun(0, 24, { reloadProgress: 0.3 }));
+    keep(buf);
+    equal('H8 «Марселеза», ход 0,3: «/24», «0» g5 статично, ▲ нет', [mismatches(buf, reserveRef('/24'), ...RESERVE), mismatches(buf, ammoRef('0', P.G5), ...VALUE)].join('/'), '0/0');
+    equal('H8 …полоса amber 11 px (30 %)', mismatches(buf, trackRef(0.3), ...TRACK), 0);
+  }
+  // ---- H9: клинок — тире, ни глифа боеприпаса, ни ∞.
+  {
+    const buf = barOf(withPlayer(baseW, { weaponId: 'phase-sword' }));
+    keep(buf);
+    equal('H9 клинок: тире «—» g5 2× в строке значения; ни глифа боеприпаса, ни ∞, ни резерва', [mismatches(buf, ammoRef('—', P.G5), ...VALUE), mismatches(buf, NONE, AMMO.faceL, AMMO.faceR, AMMO.labelY, AMMO.labelY + 7)].join('/'), '0/0');
+  }
+  // ---- H10: «Персей» — ∞ у Оператора (ствол вне списка Арсенала).
+  {
+    const buf = barOf(withPlayer(baseO, { weaponId: 'perseus', schemeId: 'stream', perseusJammed: false, ammo: 20, ammoReserve: null }));
+    equal('H10 «Персей», обойма 20: ∞ в слоте резерва, число g8', [mismatches(buf, infRef(), ...RESERVE), mismatches(buf, ammoRef('20', P.G8), ...VALUE)].join('/'), '0/0');
+  }
+  // ---- H11: Отказ — подпись «Остывает» pelena4 без мигания, вся шкала pelena4, ▲ нет; ноль — нейтрально.
+  const jammed = (tick) => withPlayer(baseO, { weaponId: 'perseus', schemeId: 'bolt', perseusJammed: true, ammo: 0, ammoReserve: null, resource: baseO.player.resourceMax }, tick);
+  {
+    const labelCool = referenceText(atlas, 'Остывает', RES.labelX, RES.labelY, P.PELENA4);
+    const labelHot = referenceText(atlas, 'Перегрев', RES.labelX, RES.labelY, P.PELENA4);
+    const RES_LABEL = [RES.faceL, RES.faceR, RES.labelY, RES.labelY + 6];
+    const RES_VALUE = [RES.faceL, RES.faceR, RES.valueY, RES.valueY + 7];
+    const segs = new Map();
+    for (let i = 0; i < 10; i++) rectSet(segs, RES.faceL + 3 + i * 6, RES.valueY, 5, 8, P.PELENA4);
+    rectSet(segs, RES.faceL + 3 + 7 * 6 + 5, RES.valueY, 1, 8, P.G8);
+    const RES_WARN_X = RES.faceR - 10 + 1;
+    for (const tick of [0, 12]) {
+      const buf = barOf(jammed(tick));
+      if (tick === 0) keep(buf);
+      equal(
+        `H11 Отказ (тик ${tick}): подпись ресурса — «Остывает» pelena4 статично (не «Перегрев», не мигает), ▲ нет`,
+        [mismatches(buf, labelCool, ...RES_LABEL), mismatches(buf, labelHot, ...RES_LABEL) > 0, mismatches(buf, NONE, RES_WARN_X, RES_WARN_X + 5, RES.labelY, RES.labelY + 6)].join('/'),
+        '0/true/0',
+      );
+      equal(`H11 …вся шкала pelena4, метка g8 за 8-м сегментом (тик ${tick})`, mismatches(buf, segs, ...RES_VALUE), 0);
+      equal(
+        `H11 …обойма 0 без хода при бесконечном запасе (тик ${tick}): «0» g5 статично, ∞, без ▲ и трека`,
+        [mismatches(buf, infRef(), ...RESERVE), mismatches(buf, ammoRef('0', P.G5), ...VALUE), mismatches(buf, NONE, ...TRACK)].join('/'),
+        '0/0/0',
+      );
+    }
+  }
+  // ---- H12: ≥ 80 % без Отказа — прежний канон: «Перегрев» мигает, ▲ amber постоянный.
+  {
+    const hot = (tick) => withPlayer(baseO, { weaponId: 'judge', resource: Math.round(baseO.player.resourceMax * 0.8) }, tick);
+    const labelHot = referenceText(atlas, 'Перегрев', RES.labelX, RES.labelY, P.PELENA4);
+    const LABEL_TEXT = [RES.faceL, RES.faceR - 11, RES.labelY, RES.labelY + 6]; // строка подписи без слота ▲
+    const WARN_SLOT = [RES.faceR - 10, RES.faceR - 3, RES.labelY, RES.labelY + 6];
+    const warnRes = warnRef(P.AMBER, RES.faceR, RES.labelY);
+    const even = barOf(hot(0));
+    const odd = barOf(hot(12));
+    equal('H12 Перегрев 80 % без Отказа: подпись «Перегрев» pelena4 видна в чётной фазе, ▲ amber постоянный', [mismatches(even, labelHot, ...LABEL_TEXT), mismatches(even, warnRes, ...WARN_SLOT)].join('/'), '0/0');
+    equal('H12 …в нечётной фазе подпись скрыта, ▲ на месте', [mismatches(odd, NONE, ...LABEL_TEXT), mismatches(odd, warnRes, ...WARN_SLOT)].join('/'), '0/0');
+  }
+  // ---- H13: плашка события «Отказ — остывает» pelena4 с маркером ▪ (§4.9.4, §4.9.6).
+  {
+    const c2 = makeCanvas();
+    const g2 = new CanvasRenderer(c2.canvas);
+    g2.setOverlay(createHudOverlay(frameText)); // новый оверлей: первый кадр — курсор событий = 0
+    g2.draw(jammed(0));
+    const text = 'Отказ — остывает';
+    const event = { kind: 'perseusFailed', playerId: baseO.player.id, tick: 0, seq: 1 };
+    g2.draw({ ...jammed(0), events: [event] });
+    const buf = new Uint32Array(shown(c2.state));
+    const px = VIEW_3D.x + 6; // маркер ▪
+    const tx = VIEW_3D.x + 6 + 8; // текст за маркером
+    const ty = VIEW_3D.y + 36; // первая строка сообщений
+    const width = 6 + 2 + Array.from(text).length * 6 + 4;
+    const PLAQUE = [VIEW_3D.x + 4, VIEW_3D.x + 4 + width - 1, ty - 1, ty + 8];
+    const plaqueRef = new Map([...referenceGlyph(atlas.glyphs.get('▪'), px, ty, P.PELENA4, 1), ...referenceText(atlas, text, tx, ty, P.PELENA4, 1)]);
+    equal('H13 событие perseusFailed → плашка «Отказ — остывает» pelena4 с маркером ▪ на --t-msg: полоса g1 108×10, точные тексели', `${width}/${mismatches(buf, plaqueRef, ...PLAQUE)}`, '108/0');
+    const crop = new Uint32Array(W * 40);
+    crop.set(buf.subarray(20 * W, 60 * W));
+    hudPlaque.push(crop);
+    const row = hudView.messageOf(event);
+    equal('H13 …messageOf: текст, цвет, маркер', `${row.text}/${row.color === P.PELENA4}/${row.marker}/${row.icon}`, 'Отказ — остывает/true/true/undefined');
+    g2.draw({ ...jammed(60), events: [] });
+    equal('H13 …тик 60: событие уже вне окна журнала, плашка ещё в кадре (живёт 96 тиков)', mismatches(shown(c2.state), plaqueRef, ...PLAQUE), 0);
+    g2.draw({ ...jammed(96), events: [] });
+    equal('H13 …тик 96: плашка ушла', mismatches(shown(c2.state), plaqueRef, ...PLAQUE) > 0, true);
+  }
+}
+
+// ============================================================================
 // Кадры для арт-директора
 const dumps = [];
 function dump(name, frames, scale = 3) {
@@ -1374,6 +1685,24 @@ game.draw(snap(room, playerAt(2.5, 4.5, 0), undefined, [entity(99, 4.5, 4.5, 'no
 dump('missing-texture', [missingWallFrame, new Uint32Array(shown(state))]);
 dump('doors-closed-half-open', doorFrames);
 dump('text-sumrak-2096', [textFramePixels]);
+// HUD v1.5.5: статусбары раздела H столбиком (320×40 каждый, зазор 4) и плашка Отказа — ×3.
+{
+  const stack = (frames) => {
+    const gap = 4;
+    const sheet = { width: W, height: frames.length * 40 + gap * (frames.length - 1), pixels: new Uint32Array(W * (frames.length * 40 + gap * (frames.length - 1))) };
+    frames.forEach((f, i) => {
+      const y0 = i * (40 + gap);
+      for (let y = 0; y < 40; y++) sheet.pixels.set(f.subarray(y * W, (y + 1) * W), (y0 + y) * W);
+    });
+    return sheet;
+  };
+  for (const [name, frames] of [['hud-v155-ammo-states', hudFrames], ['hud-v155-refusal-plaque', hudPlaque]]) {
+    if (frames.length === 0) continue;
+    const file = resolve(PNG_DIR, `${name}.png`);
+    writeFileSync(file, framesToPng([stack(frames)], pixelToRgb, 3));
+    dumps.push(file.slice(ROOT.length + 1));
+  }
+}
 
 const failed = results.filter((r) => !r.ok);
 console.log(`\nИтог: ${results.length - failed.length}/${results.length} проверок пройдено; draw(snap) ${msFrame.toFixed(3)} мс/кадр, текст HUD ${msText.toFixed(4)} мс/кадр.`);
