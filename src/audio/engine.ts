@@ -9,6 +9,12 @@
  *    презентационное состояние аудио; в первом снапшоте Рейда курсор = seq
  *    последнего события, историю не проигрывают. Курсор ведётся даже без
  *    контекста: включившийся жест не ретранслирует прошлое.
+ *  - СЛУШАТЕЛЬ — ВЕДУЩИЙ (ADR-0007 п. 4; SUMWOLF-154): позиция и угол
+ *    players[leadPlayerId]. Все звуки мира (двери, сущности, «Шар») и события
+ *    ЧУЖИХ оперативников панорамируются и гаснут по дистанции относительно
+ *    него; события своего места — «у ушей», как в сингле. Ведущий погиб —
+ *    слушатель переходит вместе с кадром: тот же снапшотный путь, своего
+ *    состояния «кто слушает» у аудио нет.
  *  - ПРОИЗВОДНЫЕ ЗВУКИ: фронты полей и края списков снапшота (derived-sounds).
  *  - ПОРЯДОК ЗВУКОВ: клик перезарядки, начавшейся тем же тиком sim, что выстрел
  *    (О-19b), планируется за хвостом выстрела/Отказа — AudioContext-время
@@ -31,6 +37,7 @@ import { PelenaAmbient } from './ambient';
 import {
   DOOR_OPENING,
   ENEMY_ALERT,
+  OPERATIVE_DOWN,
   OUTCOME_SOUNDS,
   PROJECTILE_LAUNCH,
   PUPPETEER_SEEN,
@@ -54,7 +61,7 @@ import {
   type SoundSpec,
   type SynthEnv,
 } from './synth';
-import type { EntitySnapshot, RaidOutcome, SimEvent, Snapshot } from '../sim/types';
+import type { EntitySnapshot, PlayerSnapshot, RaidOutcome, SimEvent, Snapshot } from '../sim/types';
 
 /** Общая громкость до mute: по умолчанию, ui меняет ползунком. */
 const DEFAULT_VOLUME = 0.8;
@@ -92,11 +99,18 @@ interface DoorEntry {
   frame: number;
 }
 
-/** Группировка выстрелов за разбор снапшота: ствол и Схема → сколько раз. */
+/**
+ * Группировка выстрелов за разбор снапшота: ствол и Схема → сколько раз.
+ * Группы разделяются по месту отряда (SUMWOLF-154): два оперативника с одним
+ * стволом в одном тике — два звука в двух местах, а не один посередине.
+ */
 interface ShotGroup {
   weaponId: string;
   schemeId: string | undefined;
   count: number;
+  /** Позиция стрелка на тике выстрела — место звука чужой очереди. */
+  x: number;
+  y: number;
 }
 
 /** Группировка попаданий за разбор: враг → сумма урона и место. */
@@ -104,6 +118,13 @@ interface HitGroup {
   damage: number;
   x: number;
   y: number;
+}
+
+/** Тот же состав, что SoundParams, но перезаписываемый: объект один на движок. */
+interface ParamsBox {
+  pan: number;
+  dist: number;
+  intensity: number;
 }
 
 const NEUTRAL_PARAMS: SoundParams = { pan: 0, dist: 0, intensity: 1 };
@@ -125,10 +146,21 @@ export class AudioEngine implements AudioHandle {
   /** Номер разбора снапшота: метка свежести записей наблюдения. */
   private frameNo = 0;
 
-  // Оперативник последнего снапшота — точка отсчёта панорамы и дистанции.
+  // Слушатель — Ведущий (ADR-0007 п. 4): точка отсчёта панорамы и дистанции.
   private playerX = 0;
   private playerY = 0;
   private playerAngle = 0;
+  /** Номер места слушателя: «свои» события узнаются по playerId. */
+  private leadId = 0;
+  /**
+   * Место звука — один переиспользуемый объект (SUMWOLF-154): заполняется на
+   * месте, в горячем пути аллокаций нет. renderSpec читает параметры синхронно
+   * внутри `play`, хранить ссылку некому; наружу отдаётся как SoundParams —
+   * перезапись через тип не видна.
+   */
+  private readonly params: ParamsBox = { pan: 0, dist: 0, intensity: 1 };
+  /** Гибель оперативника — фронт players[].dead по местам (id === индексу). */
+  private readonly deadSeen: boolean[] = [];
 
   // Производные состояния — фронты полей и края списков.
   private timerWarned = false;
@@ -171,7 +203,9 @@ export class AudioEngine implements AudioHandle {
   private readonly doorWatch = new Map<string, DoorEntry>();
   private readonly projectileWatch = new Map<number, number>();
   /** Группы за разбор снапшота — переиспользуются, растёт только содержимое. */
-  private readonly shotGroups = new Map<string, ShotGroup>();
+  private readonly shotGroups = new Map<number, Map<string, ShotGroup>>();
+  /** Выстрел этого разбора были: вход в playShotGroups без обхода пустых карт. */
+  private shotsHeard = false;
   private readonly hitGroups = new Map<number, HitGroup>();
 
   /** Слушатель жеста: один на движок, снимается после первого срабатывания. */
@@ -346,6 +380,8 @@ export class AudioEngine implements AudioHandle {
     this.stepCell = '';
     this.lastStepSec = -Infinity;
     this.outcomeShown = '';
+    this.deadSeen.length = 0;
+    this.shotsHeard = false;
     this.entityWatch.clear();
     this.doorWatch.clear();
     this.projectileWatch.clear();
@@ -357,12 +393,21 @@ export class AudioEngine implements AudioHandle {
   /**
    * Разбор снапшота — один вызов на кадр (ADR-0006 п. 6). Без контекста
    * курсор всё равно ведётся: история не проиграется после первого жеста.
+   *
+   * Слушатель читается ДО всех звуков кадра и только из снапшота: Ведущий
+   * погиб — в этом же кадре слушатель уже на следующем живом (ADR-0007 п. 4),
+   * и события тика, включая гибель чужого места, позиционируются от него.
+   * Своего состояния «кто слушает» аудио не держит.
    */
   onSnapshot(snap: Snapshot): void {
     this.frameNo++;
-    this.playerX = snap.player.x;
-    this.playerY = snap.player.y;
-    this.playerAngle = snap.player.angle;
+    // players[leadPlayerId] — по инварианту players[i].id === i (sim/types.ts);
+    // фолбэк на сокращение сингла — страховка от кадра вне контракта.
+    const lead = snap.players[snap.leadPlayerId] ?? snap.player;
+    this.leadId = lead.id;
+    this.playerX = lead.x;
+    this.playerY = lead.y;
+    this.playerAngle = lead.angle;
     if (this.seqCursor === null) {
       // Первый снапшот Рейда: курсор = seq последнего события (sim/types.ts,
       // «правила канала») — историю не проигрывают.
@@ -372,8 +417,9 @@ export class AudioEngine implements AudioHandle {
     }
     this.trackAmbientStage(snap);
     this.trackTimer(snap);
-    this.trackReload(snap);
-    this.trackSteps(snap);
+    this.trackReload(snap, lead);
+    this.trackOperativeDown(snap);
+    this.trackSteps(lead);
     this.trackEntities(snap);
     this.trackDoors(snap);
     this.trackProjectiles(snap);
@@ -387,10 +433,11 @@ export class AudioEngine implements AudioHandle {
   /**
    * Хвост (с) звуков выстрела и Отказа, которые этот разбор только заводит:
    * события с seq правее курсора (курсор двигает playEvents, поэтому на фронте
-   * перезарядки он ещё не двигался) своего оперативника. Максимум по событиям:
-   * у «Персея» выстрел и perseusFailed идут одной парой (sim/weapons.ts).
-   * Дорожий путь: зовётся только на фронте перезарядки и на разрешении её
-   * ожидания — на обычном кадре скана и аллокаций нет.
+   * перезарядки он ещё не двигался) оперативника кадра — по `leadId`
+   * (SUMWOLF-154): чужая очередь клик своей перезарядки не сдвигает. Максимум
+   * по событиям: у «Персея» выстрел и perseusFailed идут одной парой
+   * (sim/weapons.ts). Дорожий путь: зовётся только на фронте перезарядки и на
+   * разрешении её ожидания — на обычном кадре скана и аллокаций нет.
    */
   private shotTailOf(snap: Snapshot): number {
     const cursor = this.seqCursor;
@@ -399,10 +446,10 @@ export class AudioEngine implements AudioHandle {
     for (const event of snap.events) {
       if (event.seq <= cursor) continue;
       if (event.kind === 'playerShot') {
-        if (event.playerId !== snap.player.id) continue;
+        if (event.playerId !== this.leadId) continue;
         tail = Math.max(tail, specTailSec(shotSound(event.weaponId, event.schemeId)(NEUTRAL_PARAMS)));
       } else if (event.kind === 'perseusFailed') {
-        if (event.playerId !== snap.player.id) continue;
+        if (event.playerId !== this.leadId) continue;
         tail = Math.max(tail, specTailSec(EVENT_SOUNDS.perseusFailed(NEUTRAL_PARAMS, event)));
       }
     }
@@ -522,6 +569,10 @@ export class AudioEngine implements AudioHandle {
    *    вниз с ammo 0→5 — по одной обойме это ложный END; пересборка Схемы
    *    «Персея» не меняет weaponId — без Схемы в ключе тоже.
    *
+   * Отряд (SUMWOLF-154): поле читается у оперативника кадра — players[leadPlayerId]
+   * (ADR-0007 п. 4). Перезарядка чужого места — не ствол в руках под камерой:
+   * её фронт звука не даёт.
+   *
    * Фронта может не быть вовсе: снятие и старт новой перезарядки одним тиком
    * sim (смена с перезаряжающегося ствола на пустой с запасом) оставляет поле
    * живым, но с другим стволом/Схемой. Это НОВАЯ перезарядка: память
@@ -531,8 +582,7 @@ export class AudioEngine implements AudioHandle {
    * уводит его за хвост выстрела; END снятой не играется (фронта вниз у неё
    * не было).
    */
-  private trackReload(snap: Snapshot): void {
-    const player = snap.player;
+  private trackReload(snap: Snapshot, player: PlayerSnapshot): void {
     const reloading = player.reloadProgress !== undefined;
     if (reloading === this.reloading) {
       if (!reloading) return; // горячий путь: поля нет и не было — ключ не сравнивается
@@ -580,10 +630,10 @@ export class AudioEngine implements AudioHandle {
     if (sounded && finished) this.play(RELOAD_END);
   }
 
-  /** Шаги — смена ячейки оперативника; частота ограничена. */
-  private trackSteps(snap: Snapshot): void {
+  /** Шаги — смена ячейки оперативника кадра (ADR-0007 п. 4); частота ограничена. */
+  private trackSteps(player: PlayerSnapshot): void {
     const ctx = this.ctx;
-    const cell = `${Math.floor(snap.player.x)},${Math.floor(snap.player.y)}`;
+    const cell = `${Math.floor(player.x)},${Math.floor(player.y)}`;
     if (cell === this.stepCell) return;
     const firstFix = this.stepCell === ''; // старт Рейда — позиция, не шаг
     this.stepCell = cell;
@@ -592,6 +642,29 @@ export class AudioEngine implements AudioHandle {
     if (this.lastStepSec > -Infinity && now - this.lastStepSec < STEP_MIN_SEC) return;
     this.lastStepSec = now;
     this.play(STEP);
+  }
+
+  /**
+   * Гибель оперативника — фронт players[].dead: вида события на гибель в
+   * канале нет (sim/types.ts: «её показывают dead, anim 'death' и kills»).
+   * Место, НЕ являющееся слушателем этого кадра, — позиционный звук у его тела
+   * (SUMWOLF-154). Ведущий погиб — слушатель в том же кадре уже следующий
+   * живой (ADR-0007 п. 4), поэтому его гибель звучит от новой позиции: тело
+   * бывшего Ведущего для нового слушателя — чужое место. Последний ведущий
+   * (погибли все) звука гибели не даёт — исход Рейда 'death' звучит
+   * OUTCOME_SOUNDS. Флаги мест пишутся до проверки контекста: фронт не
+   * теряется и без него.
+   */
+  private trackOperativeDown(snap: Snapshot): void {
+    for (const player of snap.players) {
+      const seen = this.deadSeen[player.id];
+      this.deadSeen[player.id] = player.dead;
+      // Первый кадр Рейда — история, не фронт; дальше только false → true.
+      if (seen !== false || !player.dead) continue;
+      if (player.id !== this.leadId) {
+        this.play(OPERATIVE_DOWN, this.positionParams(player.x, player.y));
+      }
+    }
   }
 
   /** Сущности: подъём куклы, крик-тревога, появление Кукловода. */
@@ -687,8 +760,9 @@ export class AudioEngine implements AudioHandle {
 
   /**
    * События по курсору seq. Частые группируются за разбор снапшота: выстрелы
-   * по стволу (автомат даёт несколько за кадр — один звук, сила по счёту),
-   * попадания по врагу (дробь «Марсельезы» — один звук на цель, сумма урона).
+   * по месту отряда и стволу (автомат даёт несколько за кадр — один звук, сила
+   * по счёту), попадания по врагу (дробь «Марсельезы» — один звук на цель,
+   * сумма урона).
    */
   private playEvents(snap: Snapshot): void {
     const cursor = this.seqCursor;
@@ -698,14 +772,14 @@ export class AudioEngine implements AudioHandle {
       if (event.seq <= cursor) continue;
       if (event.seq > maxSeq) maxSeq = event.seq;
       if (event.kind === 'playerShot') {
-        this.groupShot(event);
+        this.groupShot(snap, event);
         continue;
       }
       if (event.kind === 'enemyHit') {
         this.groupHit(event, snap);
         continue;
       }
-      this.playEvent(event);
+      this.playEvent(snap, event);
     }
     this.seqCursor = maxSeq;
     this.playShotGroups();
@@ -713,21 +787,55 @@ export class AudioEngine implements AudioHandle {
   }
 
   /** Таблица событий: exhaustive по SimEventKind (event-sounds.ts). */
-  private playEvent(event: SimEvent): void {
+  private playEvent(snap: Snapshot, event: SimEvent): void {
     // Ключ — дискриминанта того же объединения, что и таблица: запись
     // соответствует событию по построению; сужение делает сама таблица.
     const synth = EVENT_SOUNDS[event.kind] as (params: SoundParams, ev: SimEvent) => SoundSpec;
-    const params = event.kind === 'playerHit'
-      ? this.positionParams(event.fromX, event.fromY)
-      : NEUTRAL_PARAMS;
+    const params = this.eventParams(snap, event);
     this.play(synth(params, event), params);
   }
 
-  private groupShot(event: Extract<SimEvent, { kind: 'playerShot' }>): void {
+  /**
+   * Место события (SUMWOLF-154). Своё место отряда — «у ушей», как в сингле
+   * (подборы, Схема, Отказ, клики). Чужое — позиционно, звук стоит у того
+   * оперативника, с которым случилось. Исключение — событие с точкой мира в
+   * себе: playerHit стоит у атакующего (направление урона — DESIGN §4.9.6,
+   * одно правило для своего и чужого места), doorLocked — у полотна. Событие
+   * Рейда (puppeteerKilled) места не имеет — «у ушей».
+   */
+  private eventParams(snap: Snapshot, event: SimEvent): SoundParams {
+    if (event.kind === 'playerHit') return this.positionParams(event.fromX, event.fromY);
+    if (event.kind === 'doorLocked') return this.positionParams(event.x + 0.5, event.y + 0.5);
+    if (!('playerId' in event)) return NEUTRAL_PARAMS;
+    if (event.playerId === this.leadId) return NEUTRAL_PARAMS;
+    // players[i].id === i и погибший не покидает список (sim/types.ts) —
+    // позиция места есть всегда; пропуск — кадр вне контракта, звук «у ушей».
+    const other = snap.players[event.playerId];
+    return other === undefined ? NEUTRAL_PARAMS : this.positionParams(other.x, other.y);
+  }
+
+  private groupShot(snap: Snapshot, event: Extract<SimEvent, { kind: 'playerShot' }>): void {
+    this.shotsHeard = true;
     const key = shotSoundKey(event.weaponId, event.schemeId);
-    const group = this.shotGroups.get(key);
+    // Карты мест переиспользуются от кадра к кадру (мест в отряде ≤ SQUAD_MAX):
+    // чистит playShotGroups, новые растут только на первом выстреле места.
+    let groups = this.shotGroups.get(event.playerId);
+    if (groups === undefined) {
+      groups = new Map<string, ShotGroup>();
+      this.shotGroups.set(event.playerId, groups);
+    }
+    const group = groups.get(key);
     if (group === undefined) {
-      this.shotGroups.set(key, { weaponId: event.weaponId, schemeId: event.schemeId, count: 1 });
+      // Погибший не покидает players (sim/types.ts) — позиция стрелка есть;
+      // пропуск места — кадр вне контракта: звук от слушателя.
+      const shooter = snap.players[event.playerId];
+      groups.set(key, {
+        weaponId: event.weaponId,
+        schemeId: event.schemeId,
+        count: 1,
+        x: shooter === undefined ? this.playerX : shooter.x,
+        y: shooter === undefined ? this.playerY : shooter.y,
+      });
       return;
     }
     group.count++;
@@ -744,15 +852,25 @@ export class AudioEngine implements AudioHandle {
     group.damage += event.damage;
   }
 
-  /** Выстрелы за разбор: один звук на ствол, сила по числу выстрелов. */
+  /**
+   * Выстрелы за разбор: один звук на ствол и место, сила по числу выстрелов.
+   * Своё место — «у ушей» (как в сингле), чужое — позиционно у стрелка.
+   * Дорожий путь: зовётся раз за разбор снапшота, вход — по флагу разбора
+   * (groupShot), поэтому кадр без выстрелов карт не касается вовсе.
+   */
   private playShotGroups(): void {
-    if (this.shotGroups.size === 0) return;
-    for (const group of this.shotGroups.values()) {
-      const synth = shotSound(group.weaponId, group.schemeId);
-      const intensity = Math.min(1.8, 0.8 + 0.2 * (group.count - 1));
-      this.play(synth({ pan: 0, dist: 0, intensity }));
+    if (!this.shotsHeard) return;
+    this.shotsHeard = false;
+    for (const [playerId, groups] of this.shotGroups) {
+      const own = playerId === this.leadId;
+      for (const group of groups.values()) {
+        const synth = shotSound(group.weaponId, group.schemeId);
+        const params = own ? this.neutralParams() : this.positionParams(group.x, group.y);
+        params.intensity = Math.min(1.8, 0.8 + 0.2 * (group.count - 1));
+        this.play(synth(params), params);
+      }
+      groups.clear();
     }
-    this.shotGroups.clear();
   }
 
   /** Попадания за разбор: один звук на врага, сила по сумме урона. */
@@ -760,29 +878,46 @@ export class AudioEngine implements AudioHandle {
     if (this.hitGroups.size === 0) return;
     for (const group of this.hitGroups.values()) {
       const params = this.positionParams(group.x, group.y);
-      const loud = { ...params, intensity: Math.min(1.8, 0.7 + group.damage / 40) };
-      this.play(EVENT_SOUNDS.enemyHit(loud, {
+      params.intensity = Math.min(1.8, 0.7 + group.damage / 40);
+      this.play(EVENT_SOUNDS.enemyHit(params, {
         tick: 0,
         seq: 0,
         playerId: 0,
         kind: 'enemyHit',
         entityId: 0,
         damage: group.damage,
-      }), loud);
+      }), params);
     }
     this.hitGroups.clear();
   }
 
   // ── Место звука ──────────────────────────────────────────────────────────
 
-  /** Панорама и дистанция по точке мира относительно взгляда оперативника. */
-  private positionParams(x: number, y: number): SoundParams {
+  /**
+   * Панорама и дистанция по точке мира относительно слушателя (Ведущего,
+   * ADR-0007 п. 4): угол слушатель→источник минус его взгляд — стереопанорама
+   * (StereoPanner, synth.ts), дистанция — общая кривая distanceGain, та же,
+   * что у звуков врагов. Объект один, заполняется на месте — в горячем пути
+   * кадра аллокаций нет (SUMWOLF-154).
+   */
+  private positionParams(x: number, y: number): ParamsBox {
     const dx = x - this.playerX;
     const dy = y - this.playerY;
     const rel = Math.atan2(dy, dx) - this.playerAngle;
-    const pan = Math.max(-1, Math.min(1, Math.sin(rel)));
-    const dist = Math.hypot(dx, dy);
-    return { pan, dist, intensity: 1 };
+    const params = this.params;
+    params.pan = Math.max(-1, Math.min(1, Math.sin(rel)));
+    params.dist = Math.hypot(dx, dy);
+    params.intensity = 1;
+    return params;
+  }
+
+  /** «У ушей» — тот же переиспользуемый объект: панорама и дистанция нулевые. */
+  private neutralParams(): ParamsBox {
+    const params = this.params;
+    params.pan = 0;
+    params.dist = 0;
+    params.intensity = 1;
+    return params;
   }
 
   // ── Исполнение ───────────────────────────────────────────────────────────

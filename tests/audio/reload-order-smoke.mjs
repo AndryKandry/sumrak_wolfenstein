@@ -16,6 +16,7 @@ import {
   loadBundle,
   r3,
   run,
+  sigOf,
   specSig,
 } from './lib.mjs';
 
@@ -354,6 +355,222 @@ const emptyingTick = (log) => {
   check(swapI > 0 && before?.rp !== undefined && log[swapI]?.rp === undefined, '11.1 пин фронта: поле живо у «Судьи» (ammo 0) и пропало у пустой «Марсельезы» (ammo 0→0)', swapI <= 0 ? 'кадр смены не найден' : `rp ${before?.rp} → ${log[swapI]?.rp}`);
   check(starts.length === 2, '11.2 две перезарядки стартовали: автоперезарядка «Марсельезы» и снятая автоперезарядка «Судьи»', `${starts.length}`);
   check(ends.length === 1 && !!e0 && Math.abs(e0.at - e0.now) < 1e-9 && !!s0 && e0.i > s0.i, '11.3 END один — прежней завершившейся: END снятой «Судьи» (смена на пустой без запаса) не играется', `всего END=${ends.length}, i=${e0?.i}`);
+}
+
+// ── 12–14. Слушатель — Ведущий, чужие оперативники позиционно (SUMWOLF-154) ─
+// Ядро sim (createSimState/stepSim/damagePlayer) на арене-заглушке: пустая
+// комната без врагов и дверей — в кадре звучит ровно то, что звала сцена.
+// Панорама и дистанция проверяются по состоянию графа recording-mock: у слоя
+// спецификации источник, gain-огибающая и StereoPanner стоят на одном индексе
+// кадра, пик огибающей = layer.gain × distanceGain(клетки) × intensity.
+{
+  /** Арена: пустая комната 24×9, Отряд по Точкам входа, evac далеко. */
+  const arenaOf = (mates) => {
+    const w = 24;
+    const h = 9;
+    const cells = new Array(w * h).fill(0);
+    for (let x = 0; x < w; x++) { cells[x] = 1; cells[(h - 1) * w + x] = 1; }
+    for (let y = 0; y < h; y++) { cells[y * w] = 1; cells[y * w + w - 1] = 1; }
+    const at = [[1.5, 1.5], [1.5, 2.5], [2.5, 1.5], [2.5, 2.5], [3.5, 1.5]].map(([x, y]) => ({ x, y, angle: 0 }));
+    return m.createSimState(20261130, {
+      map: { width: w, height: h, cells, zones: [] },
+      doors: [],
+      spawns: [],
+      playerSpawns: at,
+      passTiers: {},
+      secrets: [],
+      evacPos: { x: w - 2.5, y: h - 2.5 },
+    }, 'assault', mates);
+  };
+  /** Пстановка места (вне команд sim): позиция и угол для сцены. */
+  const put = (s, i, x, y, angle = 0) => {
+    s.players[i].x = x;
+    s.players[i].y = y;
+    s.players[i].angle = angle;
+  };
+  /**
+   * Прогон на ядре sim: команды с адресатом, снапшот ядра → движок. Сцене
+   * отдаётся и СОСТОЯНИЕ (постановка мест, урон — как в tests/sim), и СНАПШОТ
+   * прошлого кадра: готовность ствола читается по полям кадра (weaponSwitch,
+   * reloadProgress), у состояния их нет.
+   */
+  const runSquad = (mates, script, maxTicks = 200) => {
+    const engine = new m.AudioEngine();
+    engine.init();
+    engine.beginRaid();
+    const ctx = engine.ctx;
+    const s = arenaOf(mates);
+    const log = [];
+    let snap = m.snapshotOf(s);
+    for (let i = 0; i < maxTicks; i++) {
+      const cmds = script(s, snap, i) ?? [];
+      m.stepSim(s, cmds);
+      snap = m.snapshotOf(s);
+      ctx.currentTime = (i + 1) / 60;
+      const s0 = ctx.sources.length;
+      const p0 = ctx.panners.length;
+      const g0 = ctx.gains.length;
+      engine.onSnapshot(snap);
+      log.push({
+        i,
+        now: ctx.currentTime,
+        snap,
+        events: snap.events.filter((e) => e.tick === snap.tick).map((e) => e.kind),
+        srcs: ctx.sources.slice(s0).filter((x) => !x.loop),
+        panners: ctx.panners.slice(p0),
+        gains: ctx.gains.slice(g0),
+      });
+      if (s.outcome !== undefined) break;
+    }
+    engine.dispose();
+    return log;
+  };
+  /** Узлы спецификации в кадре: источник ↔ panner ↔ gain на одном индексе. */
+  const nodesOf = (rec, sig) => {
+    const sigs = rec.srcs.map(sigOf);
+    for (let i = 0; i + sig.length <= sigs.length; i++) {
+      let hit = true;
+      for (let k = 0; k < sig.length; k++) if (sigs[i + k] !== sig[k]) { hit = false; break; }
+      if (!hit) continue;
+      return sig.map((_, k) => ({
+        src: rec.srcs[i + k],
+        pan: rec.panners[i + k]?.pan.value,
+        peak: rec.gains[i + k]?.gain.ev.find((e) => e[0] === 'lin')?.[1],
+      }));
+    }
+    return null;
+  };
+  /** Ожидаемая панорама точки мира: sin(угол слушатель→точка − взгляд). */
+  const panOf = (listener, x, y) =>
+    Math.max(-1, Math.min(1, Math.sin(Math.atan2(y - listener.y, x - listener.x) - listener.angle)));
+  /** Пик огибающей слоя — первое linearRampToValueAtTime (атака). */
+  const peaks = (nodes) => nodes.map((n) => n.peak);
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  const ready = (p) => p.weaponSwitchProgress === undefined && p.reloadProgress === undefined && !p.perseusJammed && p.ammo > 0;
+  /** Первый кадр с событием выстрела места в диапазоне тиков. */
+  const shotFrame = (log, playerId, fromI, toI) => log.find((rec) =>
+    rec.i >= fromI && rec.i <= toI && rec.snap.events.some((e) => e.kind === 'playerShot' && e.playerId === playerId));
+  /** Ожидаемые пики чужой очереди: пик своего выстрела × кривая дистанции. */
+  const shotPeaks = (ownPeaks, dist) => ownPeaks.map((peak) => peak * m.distanceGain(dist));
+
+  // ── 12. Чужой выстрел: панорама по углу, громкость по дистанции; свой — «у ушей»
+  {
+    const log = runSquad(['assault'], (s, snap, i) => {
+      if (i === 0) {
+        put(s, 0, 1.5, 1.5, Math.PI); // слушатель смотрит на запад — место 1 у него СЛЕВА
+        return [{ kind: 'select', slot: 4 }, { kind: 'select', slot: 4, playerId: 1 }];
+      }
+      if (i === 40 && ready(snap.players[1])) return [{ kind: 'fire', down: true, playerId: 1 }];
+      if (i === 80 && ready(snap.players[0])) return [{ kind: 'fire', down: true }];
+      if (i === 120) put(s, 0, 12.5, 1.5, Math.PI); // слушатель ушёл — дистанция растёт
+      if (i === 160 && ready(snap.players[1])) return [{ kind: 'fire', down: true, playerId: 1 }];
+      return [];
+    }, 200);
+    const own = shotFrame(log, 0, 75, 100); // свой выстрел — эталон громкости «у ушей»
+    const nearRec = shotFrame(log, 1, 35, 60); // чужой выстрел в клетке от слушателя
+    const farRec = shotFrame(log, 1, 155, 180); // чужой выстрел издалека
+    const ownNodes = own === undefined ? null : nodesOf(own, SIG.marseleza);
+    const nearNodes = nearRec === undefined ? null : nodesOf(nearRec, SIG.marseleza);
+    const farNodes = farRec === undefined ? null : nodesOf(farRec, SIG.marseleza);
+    const ownPeaks = ownNodes === null ? [] : peaks(ownNodes);
+    const isolated = (rec, nodes) =>
+      rec !== undefined && nodes !== null && rec.srcs.length === SIG.marseleza.length &&
+      rec.panners.length === SIG.marseleza.length && rec.gains.length === SIG.marseleza.length;
+    console.log(`\n[12] слушатель/чужой: свой i=${own?.i} pan=${dmp(ownNodes?.map((n) => r3(n.pan)))}, ` +
+      `близко i=${nearRec?.i} pan=${dmp(nearNodes?.map((n) => r3(n.pan)))} пик=${dmp(peaks(nearNodes ?? []).map(r3))}, ` +
+      `далеко i=${farRec?.i} pan=${dmp(farNodes?.map((n) => r3(n.pan)))} пик=${dmp(peaks(farNodes ?? []).map(r3))}`);
+    check(isolated(own, ownNodes) && isolated(nearRec, nearNodes) && isolated(farRec, farNodes),
+      '12.1 изоляция кадров: в кадре выстрела ровно слои «Марсельезы» — источников, panner и gain поровну',
+      `own ${own?.srcs.length}/${own?.panners.length}/${own?.gains.length}, near ${nearRec?.srcs.length}/${nearRec?.panners.length}/${nearRec?.gains.length}, far ${farRec?.srcs.length}/${farRec?.panners.length}/${farRec?.gains.length}`);
+    check(ownNodes !== null && ownNodes.every((n) => n.pan === 0),
+      '12.2 свой выстрел — без pan: «у ушей», панорама ровно 0', dmp(ownNodes?.map((n) => n.pan)));
+    const nearLead = nearRec?.snap.players[0];
+    const nearShooter = nearRec?.snap.players[1];
+    const nearPan = nearLead === undefined || nearShooter === undefined ? NaN : panOf(nearLead, nearShooter.x, nearShooter.y);
+    check(nearNodes !== null && nearPan < 0 && nearNodes.every((n) => near(n.pan, nearPan)),
+      '12.3 чужой выстрел слева: pan < 0 и равен sin(угол слушатель→стрелок − взгляд Ведущего)',
+      `pan=${dmp(nearNodes?.map((n) => r3(n.pan)))}, ожидание ${r3(nearPan)}, позиции ${nearLead?.x},${nearLead?.y}@${r3(nearLead?.angle ?? 0)} → ${nearShooter?.x},${nearShooter?.y}`);
+    const nearDist = nearLead === undefined || nearShooter === undefined ? NaN : Math.hypot(nearShooter.x - nearLead.x, nearShooter.y - nearLead.y);
+    const nearExpect = shotPeaks(ownPeaks, nearDist);
+    check(nearNodes !== null && ownPeaks.length === nearNodes.length &&
+      nearNodes.every((n, k) => near(n.peak, nearExpect[k])),
+      '12.4 громкость чужого по дистанции: пик = пик своего × distanceGain(клетки до чужого)',
+      `дистанция ${r3(nearDist)}, пик ${dmp(peaks(nearNodes ?? []).map(r3))}, ожидание ${dmp(nearExpect.map(r3))}`);
+    const farLead = farRec?.snap.players[0];
+    const farShooter = farRec?.snap.players[1];
+    const farDist = farLead === undefined || farShooter === undefined ? NaN : Math.hypot(farShooter.x - farLead.x, farShooter.y - farLead.y);
+    const farExpect = shotPeaks(ownPeaks, farDist);
+    check(farNodes !== null && ownPeaks.length === farNodes.length &&
+      farNodes.every((n, k) => near(n.peak, farExpect[k])) && farDist > nearDist &&
+      (farNodes[0]?.peak ?? 0) < (nearNodes?.[0]?.peak ?? 0),
+      '12.5 чужой выстрел далеко — тише: та же кривая дистанции, пик ниже близкого',
+      `дистанция ${r3(farDist)} против ${r3(nearDist)}, пик ${dmp(peaks(farNodes ?? []).map(r3))} против ${dmp(peaks(nearNodes ?? []).map(r3))}`);
+  }
+
+  // ── 13. Гибель места: позиционно у тела; Ведущий погиб — слушатель переходит ─
+  {
+    const log = runSquad(['assault', 'assault'], (s, snap, i) => {
+      if (i === 0) put(s, 0, 1.5, 1.5, Math.PI); // слушатель — место 1 у него слева
+      if (i === 30) m.damagePlayer(s, s.players[0], 1e9, true, 3.5, 1.5, true); // гибнет ВЕДУЩИЙ
+      if (i === 60) m.damagePlayer(s, s.players[2], 1e9, true, 5.5, 2.5, true); // гибнет место 2
+      return [];
+    }, 100);
+    const downSig = specSig(m.OPERATIVE_DOWN);
+    const downAt = (i) => nodesOf(log.find((rec) => rec.i === i) ?? { srcs: [] }, downSig);
+    const leadDied = log.find((rec) => rec.snap.players[0].dead === true);
+    const newLead = leadDied?.snap.players[leadDied.snap.leadPlayerId];
+    const victim0 = leadDied?.snap.players[0];
+    const pan0 = newLead === undefined || victim0 === undefined ? NaN : panOf(newLead, victim0.x, victim0.y);
+    const nodes0 = downAt(leadDied?.i ?? -1);
+    const mateDied = log.find((rec) => rec.snap.players[2].dead === true);
+    const newLead2 = mateDied?.snap.players[mateDied.snap.leadPlayerId];
+    const victim2 = mateDied?.snap.players[2];
+    const pan2 = newLead2 === undefined || victim2 === undefined ? NaN : panOf(newLead2, victim2.x, victim2.y);
+    const dist2 = newLead2 === undefined || victim2 === undefined ? NaN : Math.hypot(victim2.x - newLead2.x, victim2.y - newLead2.y);
+    const nodes2 = downAt(mateDied?.i ?? -1);
+    console.log(`\n[13] гибель Ведущего i=${leadDied?.i} (ведёт место ${leadDied?.snap.leadPlayerId}) pan=${dmp(nodes0?.map((n) => r3(n.pan)))}, ` +
+      `гибель места 2 i=${mateDied?.i} pan=${dmp(nodes2?.map((n) => r3(n.pan)))} пик=${dmp(peaks(nodes2 ?? []).map(r3))}`);
+    check(!!leadDied && leadDied.snap.players[0].dead === true && leadDied.snap.leadPlayerId === 1 && !!nodes0,
+      '13.0 пины сцены: Ведущий погиб, ведущим стало место 1, звук гибели звучит на этом же кадре',
+      `i=${leadDied?.i}, ведёт место ${leadDied?.snap.leadPlayerId}, узлов=${nodes0?.length}`);
+    check(nodes0 !== null && pan0 < 0 && nodes0.every((n) => near(n.pan, pan0)),
+      '13.1 гибель Ведущего — от НОВОГО слушателя: pan равен углу тело→место 1, не место 0 (слушатель перешёл в том же кадре)',
+      `ведёт место ${leadDied?.snap.leadPlayerId} @${newLead?.x},${newLead?.y}, тело @${victim0?.x},${victim0?.y}, pan=${dmp(nodes0?.map((n) => r3(n.pan)))}, ожидание ${r3(pan0)}`);
+    check(nodes2 !== null && pan2 < 0 && dist2 > 1 && nodes2.every((n) => near(n.pan, pan2)),
+      '13.2 гибель чужого места — позиционно у тела: pan и дистанция от слушателя (место 1)',
+      `тело @${victim2?.x},${victim2?.y}, слушатель @${newLead2?.x},${newLead2?.y}, pan=${dmp(nodes2?.map((n) => r3(n.pan)))}, ожидание ${r3(pan2)}, дистанция ${r3(dist2)}`);
+    const downLayers = m.OPERATIVE_DOWN;
+    check(nodes2 !== null && downLayers.every((layer, k) => near(nodes2[k].peak, layer.gain * m.distanceGain(dist2))),
+      '13.3 громкость гибели по дистанции: пик слоя = layer.gain × distanceGain(клетки), intensity 1',
+      `дистанция ${r3(dist2)}, пик ${dmp(peaks(nodes2 ?? []).map(r3))}, ожидание ${dmp(downLayers.map((l) => r3(l.gain * m.distanceGain(dist2))))}`);
+    check(nodes2 !== null && nodes2.every((n, k) => near(nodes2[k].pan, pan2)) && nodes0.every((n) => near(n.pan, pan0)) && pan0 !== pan2,
+      '13.4 панорамы двух гибелей различны — позиция считается от слушателя, а не «у ушей»', `pan0=${r3(pan0)}, pan2=${r3(pan2)}`);
+  }
+
+  // ── 14. Чужая очередь в том же тике не сдвигает клик своей перезарядки ─────
+  // «Судья» (обойма 5, хвост 0.100) опустошается очередью; чужая «Марсельеза»
+  // (хвост 0.300) бьёт тем же тиком. Если бы хвост брали по чужим выстрелам,
+  // клик уехал бы на 0.300.
+  {
+    const log = runSquad(['assault'], (s, snap, i) => {
+      if (i === 0) return [{ kind: 'select', slot: 2 }, { kind: 'select', slot: 4, playerId: 1 }]; // «Судья» / «Марсельеза»
+      if (i < 30) return []; // смена стволов доигрывает
+      const own = snap.players[0];
+      const mate = snap.players[1];
+      const cmds = [];
+      // Оба бьют непрерывно с одного тика: кулдауны 24 и 16 сходятся на 96-м —
+      // опустошающий выстрел «Судьи» и выстрел «Марсельезы» в одном тике sim.
+      if (own.reloadProgress === undefined && own.ammo > 0) cmds.push({ kind: 'fire', down: true });
+      if (mate.reloadProgress === undefined && mate.ammo > 0) cmds.push({ kind: 'fire', down: true, playerId: 1 });
+      return cmds;
+    }, 200);
+    const starts = log.flatMap((rec) => findSpec(rec.srcs, SIG.reloadStart).map((h) => ({ i: rec.i, at: h.at, now: rec.now })));
+    const events = log[starts[0]?.i ?? 0]?.events ?? [];
+    console.log(`\n[14] сдвоенный выстрел: START ${dump(starts)}, события=${dmp(events)}`);
+    check(starts.length === 1 && Math.abs(starts[0].at - starts[0].now - tailOf.judge) < 1e-9,
+      '14.1 хвост клика — СВОЙ ствол: offset = хвост «Судьи» (0.100), чужая «Марсельеза» (0.300) его не удлиняет',
+      `offset=${starts.length ? r3(starts[0].at - starts[0].now) : 'нет START'}, события=${dmp(events)}`);
+  }
 }
 
 finish();
