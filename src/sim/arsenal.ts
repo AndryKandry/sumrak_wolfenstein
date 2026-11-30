@@ -265,10 +265,18 @@ function magazineFull(w: WeaponState): boolean {
 }
 
 /**
- * Начать перезарядку ствола. false — перезаряжать нечего: ближний бой, обойма
+ * Начать перезарядку ствола. false — перезарядка не начата: ближний бой, обойма
  * не пуста или конечный запас исчерпан.
+ *
+ * Идемпотентность: вызов на стволе, который УЖЕ перезаряжается
+ * (reloadEndTick >= 0) — no-op, false. Ход не перезапускается и не растягивается
+ * (перезапись reloadEndTick перенесла бы готовность вперёд) — защита контракта
+ * О-19b: перезарядка стартует ближайшим тиком и идёт ровно reloadTicks, ящик
+ * патронов, смена ствола и прочие поводы её не сдвигают. Вызывающим не нужно
+ * проверять reloadEndTick на месте вызова.
  */
 export function startReload(a: ArsenalState, w: WeaponState, tick: number): boolean {
+  if (w.reloadEndTick >= 0) return false;
   const { ammo: type, magazine, reloadTicks } = w.balance;
   if (type === null || magazine === null || reloadTicks === null || w.ammo === null) return false;
   if (magazineFull(w)) return false;
@@ -303,10 +311,11 @@ export function finishReload(a: ArsenalState, w: WeaponState, byTick: number): b
  * был 0 — «пусто» было честным), тем же тиком начинает ему перезарядку — без
  * курка, как смена к пустому стволу (activate; спека §4.7 п. 2: активный ствол
  * с пустой обоймой без перезарядки заряжается ближайшим тиком). Иначе «пусто»
- * без хода держалось бы до первого курка. Только через startReload и только
- * если перезарядки нет: начатую ящик не перезапускает (startReload не читает
- * reloadEndTick — прямой вызов перезапустил бы ход), стволы с не-пустой
- * обоймой не трогает. «Персей» в руках — свой порядок (perseus.ts stepPerseus);
+ * без хода держалось бы до первого курка. Только через startReload: начатую
+ * перезарядку ящик не перезапускает (startReload идемпотентен — ствол с
+ * reloadEndTick >= 0 для него no-op; явное условие на месте вызова — та же
+ * страховка), стволы с не-пустой обоймой не трогает. «Персей» в руках — свой
+ * порядок (perseus.ts stepPerseus);
  * его ящик и не касается (запас бесконечен).
  */
 export function applyAmmoCrate(a: ArsenalState, tick: number): boolean {
