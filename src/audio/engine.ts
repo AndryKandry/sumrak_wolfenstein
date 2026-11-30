@@ -14,6 +14,12 @@
  *    (О-19b), планируется за хвостом выстрела/Отказа — AudioContext-время
  *    `start(when)`, без таймеров DOM (SUMWOLF-196). Снятая до старта клика
  *    перезарядка его глушит: пара START/END без призраков.
+ *  - ПАРА ПЕРЕЗАРЯДКИ: END — только прозвучавшему старту И завершившейся
+ *    перезарядке — ADR-0004 п. 20, SUMWOLF-206. «Завершившаяся» читается с
+ *    фронта поля: ключ перезарядки (ствол; у «Персея» — ствол и Схема) на
+ *    фронте вниз тот же и обойма изменилась. Снятая сменой ствола или
+ *    пересборкой Схемы END не даёт; смена ключа при живом поле — снятие и
+ *    старт новой одним тиком sim: клик — новой, END снятому не играется.
  *  - ПРОИЗВОДИТЕЛЬНОСТЬ: события группируются по стволу и цели за разбор
  *    снапшота (автомат даёт несколько playerShot за кадр, «Марсельеза» —
  *    до пяти enemyHit), бюджет голосов, общий буфер шума; в горячем пути нет
@@ -48,7 +54,7 @@ import {
   type SoundSpec,
   type SynthEnv,
 } from './synth';
-import type { EntitySnapshot, RaidOutcome, SimEvent, Snapshot } from '../sim/types';
+import type { EntitySnapshot, PlayerSnapshot, RaidOutcome, SimEvent, Snapshot } from '../sim/types';
 
 /** Общая громкость до mute: по умолчанию, ui меняет ползунком. */
 const DEFAULT_VOLUME = 0.8;
@@ -128,6 +134,15 @@ export class AudioEngine implements AudioHandle {
   private timerWarned = false;
   private lastTimerTickSec = -Infinity;
   private reloading = false;
+  /**
+   * Ключ перезарядки и обойма её фронта (SUMWOLF-206): END — только
+   * завершившейся, и различает это без событий sim. Заполняются ТОЛЬКО на
+   * фронте появления reloadProgress (до проверки контекста), чистятся в
+   * clearRaidState; между перезарядками держат последний фронт — на фронте
+   * вниз их сверяют с ключом и обоймой снапшота.
+   */
+  private reloadKey = '';
+  private reloadAmmo = 0;
   /**
    * Клик перезарядки ждёт хвоста выстрела, начавшего её тем же тиком sim
    * (О-19b; находка гейта SUMWOLF-194): событие шага видно с tick + 1, поэтому
@@ -320,6 +335,8 @@ export class AudioEngine implements AudioHandle {
     this.timerWarned = false;
     this.lastTimerTickSec = -Infinity;
     this.reloading = false;
+    this.reloadKey = '';
+    this.reloadAmmo = 0;
     this.reloadWaiting = false;
     this.cancelPendingReloadStart(); // запланированный старт чужого Рейда не звучит
     this.stepCell = '';
@@ -491,31 +508,65 @@ export class AudioEngine implements AudioHandle {
    * выстрела» не собирается. Конец перезарядки с выстрелом не совпадает —
    * стрелять ствол готов со следующего тика (sim/weapons.ts).
    *
-   * Пара START/END держится парой: END играет только за стартом, который уже
-   * прозвучал. Перезарядку сняли до старта клика (смена ствола) — запланированный
-   * старт глушится и END не играется: призраков «END без START» и «START без
-   * перезарядки» нет (находка гейта SUMWOLF-196).
+   * Пара START/END держится парой с двух сторон (ADR-0004 п. 20, SUMWOLF-206):
+   *  - END — только ПРОВУЧАВШЕМУ старту (гейт SUMWOLF-196): запланированный
+   *    в будущее клик снятой перезарядки глушится, END не играется;
+   *  - END — только ЗАВЕРШИВШЕЙСЯ перезарядке: на фронте вниз поля ключ
+   *    (reloadKeyOf: ствол; у «Персея» — ствол и Схема) тот же, что на её
+   *    фронте вверх, и обойма изменилась. Пробы SUMWOLF-206: смена на полный
+   *    «Судью» даёт фронт вниз с ammo 0→5 — по одной обойме это ложный END;
+   *    пересборка Схемы «Персея» не меняет weaponId — без Схемы в ключе тоже.
+   *
+   * Фронта может не быть вовсе: снятие и старт новой перезарядки одним тиком
+   * sim (смена с перезаряжающегося ствола на пустой с запасом) оставляет поле
+   * живым, но с другим ключом. Это НОВАЯ перезарядка: ключ/обойма
+   * перезаписываются, захват старого клика гасится, клик новой уходит путём
+   * ожидания — следующим тиком, offset 0; END снятой не играется (фронта вниз
+   * у неё не было).
    */
   private trackReload(snap: Snapshot): void {
-    const reloading = snap.player.reloadProgress !== undefined;
-    if (reloading === this.reloading) return;
+    const player = snap.player;
+    const reloading = player.reloadProgress !== undefined;
+    if (reloading === this.reloading) {
+      if (!reloading) return; // горячий путь: поля нет и не было — ключ не считается
+      const key = reloadKeyOf(player);
+      if (key === this.reloadKey) return; // та же перезарядка, тот же кадр-состояние
+      // Новая перезарядка без фронта (снятие + старт одним тиком sim, сцена D).
+      this.reloadKey = key;
+      this.reloadAmmo = player.ammo;
+      if (this.ctx === null) return;
+      this.cancelPendingReloadStart(); // старой перезарядки захват не переживает
+      this.reloadWaiting = true; // путь ожидания: клик следующим тиком, offset 0
+      this.reloadWaitingTick = snap.tick;
+      return;
+    }
     this.reloading = reloading;
+    if (reloading) {
+      // Фронт вверх: память о перезарядке — до проверки контекста.
+      this.reloadKey = reloadKeyOf(player);
+      this.reloadAmmo = player.ammo;
+      if (this.ctx === null) return;
+      this.cancelPendingReloadStart(); // прошлой перезарядки захват не переживает
+      const tail = this.shotTailOf(snap);
+      if (tail > 0) {
+        this.playStartOfReload(tail);
+        return;
+      }
+      this.reloadWaiting = true;
+      this.reloadWaitingTick = snap.tick;
+      return;
+    }
+    // Фронт вниз: END — только прозвучавшему старту И завершившейся
+    // перезарядке (тот же ключ, обойма изменилась).
+    this.reloadWaiting = false;
+    const finished =
+      this.reloadKey !== '' &&
+      this.reloadKey === reloadKeyOf(player) &&
+      player.ammo !== this.reloadAmmo;
     if (this.ctx === null) return;
-    if (!reloading) {
-      this.reloadWaiting = false;
-      const sounded = this.reloadStartPlayed();
-      this.cancelPendingReloadStart();
-      if (sounded) this.play(RELOAD_END);
-      return;
-    }
-    this.cancelPendingReloadStart(); // прошлой перезарядки захват не переживает
-    const tail = this.shotTailOf(snap);
-    if (tail > 0) {
-      this.playStartOfReload(tail);
-      return;
-    }
-    this.reloadWaiting = true;
-    this.reloadWaitingTick = snap.tick;
+    const sounded = this.reloadStartPlayed();
+    this.cancelPendingReloadStart();
+    if (sounded && finished) this.play(RELOAD_END);
   }
 
   /** Шаги — смена ячейки оперативника; частота ограничена. */
@@ -748,6 +799,18 @@ export class AudioEngine implements AudioHandle {
 function findEntity(snap: Snapshot, id: number): EntitySnapshot | undefined {
   for (const entity of snap.entities) if (entity.id === id) return entity;
   return undefined;
+}
+
+/**
+ * Ключ перезарядки (SUMWOLF-206): ствол; у «Персея» — ствол и Схема. Смена
+ * Схемы снимает перезарядку «Персея» (SchemeCmd), не меняя weaponId — без
+ * Схемы в ключе «Болт» → «Шар» неотличим от завершения перезарядки: сыгрался
+ * бы ложный END (проба C). У обычных стволов Схемы нет, ключ уже: смена
+ * ствола — всегда другой ключ.
+ */
+function reloadKeyOf(player: PlayerSnapshot): string {
+  if (player.weaponId === 'perseus') return `perseus:${player.schemeId ?? ''}`;
+  return player.weaponId;
 }
 
 /** Громкость в границах контракта AudioControl. */
