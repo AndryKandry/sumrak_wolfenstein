@@ -29,6 +29,7 @@ const FAILED_EVENT = { tick: 0, seq: 0, playerId: 0, kind: 'perseusFailed' };
 const SIG = {
   reloadStart: specSig(m.RELOAD_START),
   reloadEnd: specSig(m.RELOAD_END),
+  step: specSig(m.STEP),
   marseleza: specSig(m.shotSound('marseleza')(P)),
   judge: specSig(m.shotSound('judge')(P)),
   failed: specSig(m.EVENT_SOUNDS.perseusFailed(P, FAILED_EVENT)),
@@ -570,6 +571,127 @@ const emptyingTick = (log) => {
     check(starts.length === 1 && Math.abs(starts[0].at - starts[0].now - tailOf.judge) < 1e-9,
       '14.1 хвост клика — СВОЙ ствол: offset = хвост «Судьи» (0.100), чужая «Марсельеза» (0.300) его не удлиняет',
       `offset=${starts.length ? r3(starts[0].at - starts[0].now) : 'нет START'}, события=${dmp(events)}`);
+  }
+
+  // ── 15. Гибель Ведущего посреди его перезарядки: трекеры перебазированы ────
+  // Место 0 опустошает «Марсельезу» (клик прозвучал) и гибнет на +10 тиков;
+  // место 1 держит тот же ствол с полной обоймой и ни разу не перезаряжалось.
+  // Без перебазлайна новый слушатель получает фантомный END чужой перезарядки
+  // и «шаг» в кадре гибели (репро гейта SUMWOLF-154, сцена A).
+  {
+    let emptyAt;
+    const log = runSquad(['assault'], (s, snap, i) => {
+      if (i === 0) return [{ kind: 'select', slot: 4 }, { kind: 'select', slot: 4, playerId: 1 }];
+      const p0 = snap.players[0];
+      if (i >= 30 && p0.reloadProgress === undefined && p0.ammo > 0 && emptyAt === undefined) return [{ kind: 'fire', down: true }];
+      if (emptyAt === undefined && p0.ammo === 0 && p0.reloadProgress !== undefined) emptyAt = i;
+      if (emptyAt !== undefined && i === emptyAt + 10) m.damagePlayer(s, s.players[0], 1e9, true, 3.5, 1.5, true);
+      return [];
+    }, 200);
+    const starts = collect(log, SIG.reloadStart);
+    const ends = collect(log, SIG.reloadEnd);
+    const steps = collect(log, SIG.step);
+    const deathRec = log.find((r) => r.snap.players[0].dead === true);
+    console.log(`\n[15] гибель Ведущего в его перезарядке (empty i=${emptyAt}, гибель i=${deathRec?.i}): START ${dump(starts)} | END ${dump(ends)} | STEP ${steps.length}`);
+    check(!!deathRec && deathRec.snap.leadPlayerId === 1 && log.every((r) => r.snap.players[1].reloadProgress === undefined),
+      '15.1 пины сцены: слушатель стал место 1, место 1 ни разу не перезаряжалось (END был бы чужим)',
+      `ведёт место ${deathRec?.snap.leadPlayerId}, rp места 1 отсутствует весь прогон`);
+    check(starts.length === 1 && ends.length === 0 && steps.length === 0,
+      '15.2 фантомов нет: START один — своя перезарядка; END 0 и STEP 0 — трекеры перебазированы при смене Ведущего',
+      `START ${starts.length}, END ${ends.length}, STEP ${steps.length}`);
+    check(starts[0] !== undefined && deathRec !== undefined && starts[0].i < deathRec.i,
+      '15.3 клик звучал до гибели: новому слушателю не досталось ни END, ни позднего START, ни шага', `START i=${starts[0]?.i}, гибель i=${deathRec?.i}`);
+  }
+
+  // ── 16. Смена слушателя посреди ЧУЖОЙ перезарядки: она беззвучна ───────────
+  // Место 1 в перезарядке; место 0 гибнет. Пара START/END целая (ADR-0004 п. 20):
+  // START, не звучавший с фронта вверх, не играется и END к нему не даётся —
+  // перезарядка под камерой нового слушателя начинается беззвучно.
+  {
+    let emptyAt;
+    const log = runSquad(['assault'], (s, snap, i) => {
+      if (i === 0) return [{ kind: 'select', slot: 4 }, { kind: 'select', slot: 4, playerId: 1 }];
+      const p1 = snap.players[1];
+      if (i >= 30 && p1.reloadProgress === undefined && p1.ammo > 0 && emptyAt === undefined) return [{ kind: 'fire', down: true, playerId: 1 }];
+      if (emptyAt === undefined && p1.ammo === 0 && p1.reloadProgress !== undefined) emptyAt = i;
+      if (emptyAt !== undefined && i === emptyAt + 10) m.damagePlayer(s, s.players[0], 1e9, true, 3.5, 1.5, true);
+      return [];
+    }, 260);
+    const starts = collect(log, SIG.reloadStart);
+    const ends = collect(log, SIG.reloadEnd);
+    const deathRec = log.find((r) => r.snap.players[0].dead === true);
+    console.log(`\n[16] смена слушателя в чужой перезарядке (empty i=${emptyAt}, гибель i=${deathRec?.i}): START ${dump(starts)} | END ${dump(ends)}`);
+    check(!!deathRec && deathRec.snap.leadPlayerId === 1 && deathRec.snap.players[1].reloadProgress !== undefined,
+      '16.1 пин сцены: слушатель переходит, пока место 1 в перезарядке', `ведёт место ${deathRec?.snap.leadPlayerId}, поле перезарядки живо`);
+    check(starts.length === 0 && ends.length === 0,
+      '16.2 чужая перезарядка беззвучна: ни позднего START, ни END без прозвучавшего старта', `START ${starts.length}, END ${ends.length}`);
+  }
+
+  // ── 17. Боль — личный отклик: чужое попадание беззвучно, своё — с направлением ─
+  {
+    const hitEv = { tick: 0, seq: 0, playerId: 0, kind: 'playerHit', damage: 5, hpLost: 5, fromX: 0, fromY: 0 };
+    const hitSig = specSig(m.EVENT_SOUNDS.playerHit(PARAMS, hitEv));
+    const log = runSquad(['assault'], (s, snap, i) => {
+      if (i === 40) m.damagePlayer(s, s.players[1], 5, true, 1.5, 3.5, false); // ЧУЖОЕ место, с юга
+      if (i === 80) m.damagePlayer(s, s.players[0], 5, true, 1.5, 3.5, false); // СВОЁ, с юга
+      return [];
+    }, 120);
+    const mateFrame = log.find((r) => r.snap.events.some((e) => e.kind === 'playerHit' && e.playerId === 1));
+    const ownFrame = log.find((r) => r.snap.events.some((e) => e.kind === 'playerHit' && e.playerId === 0));
+    const ownNodes = ownFrame === undefined ? null : nodesOf(ownFrame, hitSig);
+    const lead = ownFrame?.snap.players[0];
+    const ownPan = lead === undefined ? NaN : panOf(lead, 1.5, 3.5);
+    const ownDist = lead === undefined ? NaN : Math.hypot(1.5 - lead.x, 3.5 - lead.y);
+    const hitLayers = m.EVENT_SOUNDS.playerHit(PARAMS, hitEv);
+    console.log(`\n[17] боль: чужой playerHit i=${mateFrame?.i} источников=${mateFrame?.srcs.length}, свой i=${ownFrame?.i} pan=${dmp(ownNodes?.map((n) => r3(n.pan)))}`);
+    check(!!mateFrame && mateFrame.srcs.length === 0,
+      '17.1 чужое место: событие playerHit в кадре есть, звука боли нет — боль личный отклик (гейт SUMWOLF-154)',
+      `i=${mateFrame?.i}, источников ${mateFrame?.srcs.length}`);
+    check(ownNodes !== null && ownNodes.length === hitLayers.length && ownFrame?.srcs.length === hitLayers.length,
+      '17.2 своё попадание — боль звучит и одна в кадре', `источников ${ownFrame?.srcs.length}`);
+    check(ownNodes !== null && ownPan > 0 && ownNodes.every((n) => near(n.pan, ownPan)),
+      '17.3 направление урона: панорама боли от точки атакующего (юг → справа)', `pan=${dmp(ownNodes?.map((n) => r3(n.pan)))}, ожидание ${r3(ownPan)}`);
+    check(ownNodes !== null && hitLayers.every((layer, k) => near(ownNodes[k].peak, layer.gain * m.distanceGain(ownDist))),
+      '17.4 громкость боли по дистанции до атакующего', `дистанция ${r3(ownDist)}, пик ${dmp(ownNodes?.map((n) => r3(n.peak)))}, ожидание ${dmp(hitLayers.map((l) => r3(l.gain * m.distanceGain(ownDist))))}`);
+  }
+
+  // ── 18. Шаги по местам: чужие — позиционно тише, свои — «у ушей» ───────────
+  {
+    const log = runSquad(['assault'], (s, snap, i) => {
+      if (i === 0) put(s, 0, 1.5, 1.5, Math.PI); // место 1 — слева от слушателя
+      if (i === 30) return [{ kind: 'move', dir: 1, playerId: 1 }]; // чужое место пошло на восток
+      if (i === 130) {
+        put(s, 0, 1.5, 1.5, 0); // чужой встал; слушатель разворачивается на восток и идёт сам
+        return [{ kind: 'move', dir: 0, playerId: 1 }, { kind: 'move', dir: 1 }];
+      }
+      if (i === 230) return [{ kind: 'move', dir: 0 }]; // свой встал
+      return [];
+    }, 300);
+    const mateSteps = log.filter((r) => r.i < 130 && findSpec(r.srcs, SIG.step).length > 0);
+    const ownSteps = log.filter((r) => r.i >= 130 && findSpec(r.srcs, SIG.step).length > 0);
+    const mateNode = (rec) => nodesOf(rec, SIG.step);
+    const mateOk = mateSteps.length > 0 && mateSteps.every((rec) => {
+      const nodes = mateNode(rec);
+      const listener = rec.snap.players[rec.snap.leadPlayerId];
+      const mate = rec.snap.players[1];
+      const pan = panOf(listener, mate.x, mate.y);
+      const dist = Math.hypot(mate.x - listener.x, mate.y - listener.y);
+      return nodes !== null && pan < 0 && nodes.every((n) => near(n.pan, pan)) &&
+        m.STEP.every((layer, k) => near(nodes[k].peak, layer.gain * m.distanceGain(dist)));
+    });
+    const ownOk = ownSteps.length > 0 && ownSteps.every((rec) => {
+      const nodes = mateNode(rec);
+      return nodes !== null && nodes.every((n) => n.pan === 0) &&
+        m.STEP.every((layer, k) => near(nodes[k].peak, layer.gain));
+    });
+    console.log(`\n[18] шаги: чужие на кадрах ${dmp(mateSteps.map((r) => r.i))}, свои на ${dmp(ownSteps.map((r) => r.i))}`);
+    check(mateOk, '18.1 шаг чужого места — позиционно у его тела: pan по углу слушатель→идущий, тише по дистанции',
+      `${mateSteps.length} чужих шагов`);
+    check(ownOk, '18.2 шаг слушателя — «у ушей»: pan 0, полная громкость', `${ownSteps.length} своих шагов`);
+    check(mateSteps.length > 0 && ownSteps.length > 0, '18.3 пины сцены: звучали и чужие, и свои шаги',
+      `чужих ${mateSteps.length}, своих ${ownSteps.length}`);
+    const first = mateSteps[0] === undefined ? null : mateNode(mateSteps[0]);
+    console.log(`    чужой шаг: pan=${dmp(first?.map((n) => r3(n.pan)))}, пик=${dmp(first?.map((n) => r3(n.peak)))}`);
   }
 }
 

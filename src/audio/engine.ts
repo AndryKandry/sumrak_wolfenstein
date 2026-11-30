@@ -61,7 +61,7 @@ import {
   type SoundSpec,
   type SynthEnv,
 } from './synth';
-import type { EntitySnapshot, PlayerSnapshot, RaidOutcome, SimEvent, Snapshot } from '../sim/types';
+import type { EntitySnapshot, PlayerId, PlayerSnapshot, RaidOutcome, SimEvent, Snapshot } from '../sim/types';
 
 /** Общая громкость до mute: по умолчанию, ui меняет ползунком. */
 const DEFAULT_VOLUME = 0.8;
@@ -108,7 +108,7 @@ interface ShotGroup {
   weaponId: string;
   schemeId: string | undefined;
   count: number;
-  /** Позиция стрелка на тике выстрела — место звука чужой очереди. */
+  /** Позиция стрелка в тике снапшота — место звука чужой очереди. */
   x: number;
   y: number;
 }
@@ -151,7 +151,7 @@ export class AudioEngine implements AudioHandle {
   private playerY = 0;
   private playerAngle = 0;
   /** Номер места слушателя: «свои» события узнаются по playerId. */
-  private leadId = 0;
+  private leadId: PlayerId = 0;
   /**
    * Место звука — один переиспользуемый объект (SUMWOLF-154): заполняется на
    * месте, в горячем пути аллокаций нет. renderSpec читает параметры синхронно
@@ -196,8 +196,13 @@ export class AudioEngine implements AudioHandle {
    * может быть заглушен, если перезарядку сняли (смена ствола, ADR-0004 п. 20).
    */
   private readonly reloadStartCapture: ScheduledSpec = { atSec: 0, sources: [] };
-  private stepCell = '';
-  private lastStepSec = -Infinity;
+  /**
+   * Ячейка и последний шаг каждого места (SUMWOLF-154): индекс — номер места
+   * (players[i].id === i). undefined — места ещё не было в кадре: первый кадр
+   * Рейда — позиция, а не шаг.
+   */
+  private readonly stepCells: (string | undefined)[] = [];
+  private readonly stepSecs: number[] = [];
   private outcomeShown: RaidOutcome | '' = '';
   private readonly entityWatch = new Map<number, WatchEntry>();
   private readonly doorWatch = new Map<string, DoorEntry>();
@@ -377,8 +382,8 @@ export class AudioEngine implements AudioHandle {
     this.reloadAmmo = 0;
     this.reloadWaiting = false;
     this.cancelPendingReloadStart(); // запланированный старт чужого Рейда не звучит
-    this.stepCell = '';
-    this.lastStepSec = -Infinity;
+    this.stepCells.length = 0;
+    this.stepSecs.length = 0;
     this.outcomeShown = '';
     this.deadSeen.length = 0;
     this.shotsHeard = false;
@@ -401,9 +406,15 @@ export class AudioEngine implements AudioHandle {
    */
   onSnapshot(snap: Snapshot): void {
     this.frameNo++;
-    // players[leadPlayerId] — по инварианту players[i].id === i (sim/types.ts);
-    // фолбэк на сокращение сингла — страховка от кадра вне контракта.
+    // players[leadPlayerId] — по инварианту players[i].id === i (sim/types.ts).
+    // Фолбэк на сокращение сингла — типовой гвард от пропуска индекса
+    // (noUncheckedIndexedAccess) и от кадра вне контракта; путь снимается
+    // вместе с полем player в SUMWOLF-163.
     const lead = snap.players[snap.leadPlayerId] ?? snap.player;
+    // Смена Ведущего (гибель места): трекеры, привязанные к слушателю,
+    // перебазируются ДО всех звуков кадра — их фронты принадлежали прежнему
+    // месту (rebaseTrackerState).
+    const leadChanged = this.frameNo > 1 && this.leadId !== lead.id;
     this.leadId = lead.id;
     this.playerX = lead.x;
     this.playerY = lead.y;
@@ -415,11 +426,12 @@ export class AudioEngine implements AudioHandle {
       for (const e of snap.events) if (e.seq > maxSeq) maxSeq = e.seq;
       this.seqCursor = maxSeq;
     }
+    if (leadChanged) this.rebaseTrackerState(lead);
     this.trackAmbientStage(snap);
     this.trackTimer(snap);
     this.trackReload(snap, lead);
     this.trackOperativeDown(snap);
-    this.trackSteps(lead);
+    this.trackSteps(snap);
     this.trackEntities(snap);
     this.trackDoors(snap);
     this.trackProjectiles(snap);
@@ -428,6 +440,28 @@ export class AudioEngine implements AudioHandle {
     // двигает playEvents — позже в этом же разборе хвост уже не виден.
     this.settleReload(snap);
     this.playEvents(snap);
+  }
+
+  /**
+   * Перебазлайн производных трекеров при смене Ведущего (SUMWOLF-154, гейт).
+   * Фронты перезарядки принадлежали прежнему месту: без сброса новый слушатель
+   * получает фантомный END чужой перезарядки (ключ и обойма перешли от места,
+   * которое он не начинал) и поздний START перезарядки, которую он не слышал с
+   * фронта вверх. Ключ держится по ТЕКУЩЕМУ стволу нового слушателя: идущая
+   * под камерой перезарядка известна (путь «новой без фронта» не срабатывает —
+   * позднего START нет), но беззвучна — capture старта пуст, поэтому правило
+   * пары «END — только прозвучавшему старту» (ADR-0004 п. 20) END ей не даёт.
+   * Пустой ключ вместо этого дал бы ровно поздний START на следующем тике
+   * (путь ожидания) — проверено сценой 16. Шаги с SUMWOLF-154 ведутся по
+   * местам (trackSteps) и перебазлайна не требуют.
+   */
+  private rebaseTrackerState(lead: PlayerSnapshot): void {
+    this.reloading = lead.reloadProgress !== undefined;
+    this.reloadWeapon = lead.weaponId;
+    this.reloadScheme = lead.schemeId;
+    this.reloadAmmo = lead.ammo;
+    this.reloadWaiting = false;
+    this.cancelPendingReloadStart(); // незвучавший клик прежнего места не играет
   }
 
   /**
@@ -630,18 +664,27 @@ export class AudioEngine implements AudioHandle {
     if (sounded && finished) this.play(RELOAD_END);
   }
 
-  /** Шаги — смена ячейки оперативника кадра (ADR-0007 п. 4); частота ограничена. */
-  private trackSteps(player: PlayerSnapshot): void {
+  /**
+   * Шаги — смена ячейки места (ADR-0007 п. 3): у каждого места своя ячейка и
+   * свой лимит частоты, ячейки ведутся по местам, а не у слушателя — смена
+   * Ведущего шага не рождает. Слушателя — «у ушей» (звук шагов — потребитель
+   * кадра, ADR-0007 п. 4), чужие места — позиционно у их тела; тише — общей
+   * кривой дистанции (distanceGain), отдельного множителя шага нет.
+   */
+  private trackSteps(snap: Snapshot): void {
     const ctx = this.ctx;
-    const cell = `${Math.floor(player.x)},${Math.floor(player.y)}`;
-    if (cell === this.stepCell) return;
-    const firstFix = this.stepCell === ''; // старт Рейда — позиция, не шаг
-    this.stepCell = cell;
-    if (ctx === null || firstFix) return;
-    const now = ctx.currentTime;
-    if (this.lastStepSec > -Infinity && now - this.lastStepSec < STEP_MIN_SEC) return;
-    this.lastStepSec = now;
-    this.play(STEP);
+    for (const player of snap.players) {
+      const cell = `${Math.floor(player.x)},${Math.floor(player.y)}`;
+      const seen = this.stepCells[player.id];
+      this.stepCells[player.id] = cell;
+      if (seen === undefined) continue; // первый кадр Рейда — позиция, не шаг
+      if (seen === cell || ctx === null) continue;
+      const now = ctx.currentTime;
+      const last = this.stepSecs[player.id] ?? -Infinity;
+      if (last > -Infinity && now - last < STEP_MIN_SEC) continue;
+      this.stepSecs[player.id] = now;
+      this.play(STEP, player.id === this.leadId ? this.neutralParams() : this.positionParams(player.x, player.y));
+    }
   }
 
   /**
@@ -786,8 +829,17 @@ export class AudioEngine implements AudioHandle {
     this.playHitGroups();
   }
 
-  /** Таблица событий: exhaustive по SimEventKind (event-sounds.ts). */
+  /**
+   * Таблица событий: exhaustive по SimEventKind (event-sounds.ts).
+   *
+   * «Боль» (playerHit) — личный отклик оперативника на СВОЁ попадание
+   * (SUMWOLF-154, гейт): чужое место беззвучно — удар по нему слышен по звуку
+   * атакующей стороны, а не по чужому крику под камерой. Решение гейта 154;
+   * приглушённая спецификация для чужого места, если понадобится, — отдельная
+   * задача через ratify game-designer.
+   */
   private playEvent(snap: Snapshot, event: SimEvent): void {
+    if (event.kind === 'playerHit' && event.playerId !== this.leadId) return;
     // Ключ — дискриминанта того же объединения, что и таблица: запись
     // соответствует событию по построению; сужение делает сама таблица.
     const synth = EVENT_SOUNDS[event.kind] as (params: SoundParams, ev: SimEvent) => SoundSpec;
@@ -797,21 +849,27 @@ export class AudioEngine implements AudioHandle {
 
   /**
    * Место события (SUMWOLF-154). Своё место отряда — «у ушей», как в сингле
-   * (подборы, Схема, Отказ, клики). Чужое — позиционно, звук стоит у того
-   * оперативника, с которым случилось. Исключение — событие с точкой мира в
-   * себе: playerHit стоит у атакующего (направление урона — DESIGN §4.9.6,
-   * одно правило для своего и чужого места), doorLocked — у полотна. Событие
-   * Рейда (puppeteerKilled) места не имеет — «у ушей».
+   * (подборы, Схема, Отказ, клики, запертая своим полотном дверь). Чужое —
+   * позиционно, звук стоит у того оперативника, с которым случилось.
+   * Исключение — событие с точкой мира в себе: doorLocked чужого места стоит у
+   * полотна, какое бы место ни дёргало ручку. playerHit сюда не доходит для
+   * чужого места вовсе (playEvent: боль — личный отклик), своё стоит у
+   * атакующего — направление урона (DESIGN §4.9.6). Событие Рейда
+   * (puppeteerKilled) места не имеет — «у ушей».
    */
   private eventParams(snap: Snapshot, event: SimEvent): SoundParams {
     if (event.kind === 'playerHit') return this.positionParams(event.fromX, event.fromY);
-    if (event.kind === 'doorLocked') return this.positionParams(event.x + 0.5, event.y + 0.5);
-    if (!('playerId' in event)) return NEUTRAL_PARAMS;
-    if (event.playerId === this.leadId) return NEUTRAL_PARAMS;
+    if (event.kind === 'doorLocked') {
+      return event.playerId === this.leadId
+        ? this.neutralParams()
+        : this.positionParams(event.x + 0.5, event.y + 0.5);
+    }
+    if (!('playerId' in event)) return this.neutralParams();
+    if (event.playerId === this.leadId) return this.neutralParams();
     // players[i].id === i и погибший не покидает список (sim/types.ts) —
     // позиция места есть всегда; пропуск — кадр вне контракта, звук «у ушей».
     const other = snap.players[event.playerId];
-    return other === undefined ? NEUTRAL_PARAMS : this.positionParams(other.x, other.y);
+    return other === undefined ? this.neutralParams() : this.positionParams(other.x, other.y);
   }
 
   private groupShot(snap: Snapshot, event: Extract<SimEvent, { kind: 'playerShot' }>): void {
@@ -911,7 +969,11 @@ export class AudioEngine implements AudioHandle {
     return params;
   }
 
-  /** «У ушей» — тот же переиспользуемый объект: панорама и дистанция нулевые. */
+  /**
+   * «У ушей» — единственный путь нейтрального места: тот же переиспользуемый
+   * объект, панорама и дистанция нулевые. Константа NEUTRAL_PARAMS осталась
+   * для мест, где объект места не нужен (хвост клика, умолчание play).
+   */
   private neutralParams(): ParamsBox {
     const params = this.params;
     params.pan = 0;

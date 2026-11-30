@@ -4,7 +4,7 @@
 // (state/sim/combat) — для сцен Отряда и гибели места (SUMWOLF-154): шаг с
 // командами с адресатом (ADR-0007), урон конкретному месту, снапшот ядра.
 export { AudioEngine } from '../../src/audio/engine';
-export { OPERATIVE_DOWN, RELOAD_START, RELOAD_END } from '../../src/audio/derived-sounds';
+export { OPERATIVE_DOWN, RELOAD_START, RELOAD_END, STEP } from '../../src/audio/derived-sounds';
 export { shotSound } from '../../src/audio/weapon-sounds';
 export { EVENT_SOUNDS } from '../../src/audio/event-sounds';
 export { distanceGain, specTailSec } from '../../src/audio/synth';
