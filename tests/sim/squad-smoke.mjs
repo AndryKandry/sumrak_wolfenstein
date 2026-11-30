@@ -4,8 +4,8 @@
  *   npm run test:squad   (или node tests/sim/squad-smoke.mjs)
  *
  * Vite собирает src/sim в ESM-бандл (tmp/sim-squad-smoke), проверки идут в node,
- * без DOM. Постановки — критерии ОТ-2…ОТ-5, ОТ-9 спеки баланса §8 и ADR-0007
- * п. 2–3, 6:
+ * без DOM. Постановки — критерии ОТ-2…ОТ-5, ОТ-9, ОТ-10 спеки баланса §8 и
+ * ADR-0007 п. 2–3, 6:
  *   1. Состав Отряда: места, классы, Точки входа, Ведущий;
  *   2. Команды с адресатом: маршрут, отбраковка, порядок (номер, прибытие);
  *   3. Движение обоих; тела и огонь по своим (ОТ-3);
@@ -14,7 +14,9 @@
  *   6. Эвакуация: любой живой (ОТ-5);
  *   7. «Убито» — стрелку; события — с номером места;
  *   8. Подборы: первый прошедший по номеру; способности — на себя (ОТ-9);
- *   9. Детерминизм: тот же сид и команды N мест → тот же прогон; Таймер общий.
+ *   9. Детерминизм: тот же сид и команды N мест → тот же прогон; Таймер общий;
+ *   10. «Прицельный луч» (ОТ-10): солдат достаёт цель сквозь Разведчика;
+ *       перевыбор цели каждым тиком (ai.ts, nearestVisibleTarget).
  */
 import { createHash } from 'node:crypto';
 import { bundle } from './squad/bundle.mjs';
@@ -493,6 +495,54 @@ section('9. Детерминизм: тот же сид и команды N ме�
   const t = createSimState(REID, { ...m.world.STUB_RAID, spawns: [] }, 'warrior', ['medic']);
   step(t, 43210);
   ok("Таймер один на Отряд: исход 'fail' на тике 43 200, живы оба", t.outcome === 'fail' && t.tick === 43200 && snapshotOf(t).players.every((p) => !p.dead));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('10. «Прицельный луч» (ОТ-10): солдат достаёт цель сквозь Разведчика; перевыбор цели каждым тиком');
+{
+  // Постановка гейта SUMWOLF-191/207: проба tmp/gd-191/probe.mjs снесена — арена
+  // переезжает в смоук постоянным свидетелем ОТ-10, сид 20261130 из пробы.
+  // Солдат на (2.5;3.5) angle 0; T — класс без Щита Сил на (14.5;3.5), 12 кл;
+  // C — Разведчик на (10.5;3.5), 8 кл: вне половины дальности обнаружения
+  // (И-10, SCOUT.detectionPct) — враг его не видит, но луч к T идёт сквозь
+  // его силуэт: прицельный выстрел врага сесть в цель, а не в того, кто на линии.
+  const soldierBal = S.ENEMIES.soldier;
+  const T_CLASS = Object.keys(S.CLASSES).find((k) => S.CLASSES[k].resource !== 'shield');
+  const s = arena(17, 6, [{ kind: 'soldier', x: 2.5, y: 3.5, angle: 0 }], T_CLASS, ['scout'], { seed: 20261130 });
+  const T = P(s, 0);
+  const C = P(s, 1);
+  put(T, 14.5, 3.5);
+  put(C, 10.5, 3.5);
+  const sol = s.entities[0];
+  sol.speed = 0; // солдат держит пост (как в пробах поля зрения) — луч к цели не уходит с линии
+  const half = (soldierBal.sightRangeCells * S.SCOUT.detectionPct) / 100;
+  const distT = Math.hypot(T.x - sol.x, T.y - sol.y);
+  const distC = Math.hypot(C.x - sol.x, C.y - sol.y);
+  ok(`постановка из полей: T — ${T_CLASS}, без Щита Сил, ${distT} кл — в полных ${soldierBal.sightRangeCells} кл обнаружения и ${soldierBal.ranged.rangeCells} кл атаки; C — ${distC} кл, дальше ${half} кл (50 % от дальности, И-10)`, S.CLASSES[T_CLASS].resource !== 'shield' && distT < soldierBal.sightRangeCells && distT <= soldierBal.ranged.rangeCells && distC > half, `половина дальности по Разведчику ${half}`);
+  // Центр C на линии солдат→T в пределах радиуса попадания: луч обязан пройти сквозь силуэт.
+  const offC = Math.abs((C.x - sol.x) * (T.y - sol.y) - (C.y - sol.y) * (T.x - sol.x)) / distT;
+  ok(`Разведчик на линии прицельного луча: отклонение ${offC} кл ≤ радиуса попадания ${S.PLAYER.hitRadius}`, offC <= S.PLAYER.hitRadius, `отклонение ${offC}`);
+
+  const log = logOf(s);
+  const hpC0 = C.hp;
+  const maxT = T.maxHp;
+  step(s, 240, () => { log(); return []; }); // журнал короткого окна — копим каждый тик
+  const hits = log().filter((e) => e.kind === 'playerHit');
+  const onT = hits.filter((e) => e.playerId === T.id);
+  const onC = hits.filter((e) => e.playerId === C.id);
+  ok(`240 тиков под очередью солдата: playerHit в T ${onT.length} > 0, в C — 0 (луч сквозь Разведчика достал цель)`, onT.length > 0 && onC.length === 0, `уроны в T ${onT.map((e) => e.damage).join('/')} на тиках ${onT.map((e) => e.tick).join('/')}`);
+  ok('Разведчик не потерял ни единицы HP за прогон', C.hp === hpC0 && !C.dead, `${hpC0} → ${C.hp}`);
+  ok('HP T сошлась со счётом событий (урон солдата — за Бронёй класса)', T.hp === maxT - onT.reduce((sum, e) => sum + e.hpLost, 0), `${maxT} → ${T.hp}`);
+  const fromOps = hits.filter((e) => [T, C].some((p) => Math.abs(e.fromX - p.x) < 1e-9 && Math.abs(e.fromY - p.y) < 1e-9));
+  const fromPost = hits.every((e) => Math.abs(e.fromX - sol.x) < 1e-9 && Math.abs(e.fromY - sol.y) < 1e-9);
+  ok('ОТ-3 попутно: ни одного playerHit из позиции оперативника — все удары от поста солдата', fromOps.length === 0 && fromPost, `свои ${fromOps.length}, из ${(hits.length - fromOps.length)} чужих`);
+
+  ok('цель солдата до перестановки — T, не Разведчик (тот вне дальности обнаружения)', sol.ai.targetId === T.id && sol.ai.mode === 'chase', `targetId ${sol.ai.targetId}, режим ${sol.ai.mode}`);
+  put(C, 6.5, 3.5); // живой Рейд: перестановка фикстурой смоука (как в секциях 3, 5–8)
+  const was = s.tick;
+  stepSim(s, []);
+  const distC2 = Math.hypot(C.x - sol.x, C.y - sol.y);
+  ok(`Разведчик в ${distC2} кл (< ${half}) — цель сменилась на него тем же тиком (перевыбор каждым тиком, ai.ts:1594)`, s.tick === was + 1 && sol.ai.targetId === C.id && sol.ai.mode === 'chase', `targetId ${sol.ai.targetId} на тике ${s.tick} (был ${was})`);
 }
 
 console.log(`\nSQUAD SMOKE: ${fails.length === 0 ? 'PASS' : 'FAIL'} (${oks} ok, ${fails.length} failed)`);
