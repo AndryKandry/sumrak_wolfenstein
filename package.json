@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
+    "preview": "vite preview --port 4273 --strictPort",
     "lint:sim": "eslint src/sim",
     "lint:engine": "eslint src/render/engine",
     "lint:net": "eslint src/net",
