@@ -156,11 +156,13 @@ function longestLine(snap) {
   return best;
 }
 const line = longestLine(real);
-const LINE_POSE = { ...real.player, x: line.x + 0.5, y: line.y + 0.5, angle: line.angle };
+/** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
+const leadOf = (snap) => snap.players[snap.leadPlayerId];
+const LINE_POSE = { ...leadOf(real), x: line.x + 0.5, y: line.y + 0.5, angle: line.angle };
 const onLine = (dist) => ({ x: LINE_POSE.x + line.dx * dist, y: LINE_POSE.y + line.dy * dist });
 console.log(`коридор карты: из (${line.x}, ${line.y}) по углу ${line.angle.toFixed(3)}, свободно ${line.n} клеток`);
-/** Позу задаём Ведущему: камера читает players[leadPlayerId], а не player (SUMWOLF-153, ADR-0007 п. 4). */
-const withLead = (snap, pose) => ({ ...snap, player: pose, players: snap.players.map((mate, i) => (i === snap.leadPlayerId ? pose : mate)) });
+/** Позу задаём Ведущему: камера читает players[leadPlayerId] (SUMWOLF-153, ADR-0007 п. 4). */
+const withLead = (snap, pose) => ({ ...snap, players: snap.players.map((mate, i) => (i === snap.leadPlayerId ? pose : mate)) });
 /** Сцена на коридоре: оперативник в его начале, сущности — по взгляду; журнал — свой. */
 const base = withLead({ ...real, tick: 0, projectiles: [] }, LINE_POSE);
 const hitEvent = (entityId, tick = 0, seq = 1) => ({ kind: 'enemyHit', tick, seq, playerId: 0, entityId, damage: 5 });
@@ -308,7 +310,7 @@ const killFrames = [];
   const walled = asciiMap(['#######', '#..#..#', '#######']);
   const open = asciiMap(['#######', '#.....#', '#######']);
   const enemy = { ...raider0, x: 5.5, y: 1.5 };
-  const pose = { ...real.player, x: 1.5, y: 1.5, angle: 0 };
+  const pose = { ...leadOf(real), x: 1.5, y: 1.5, angle: 0 };
   const hidden = pair(withLead({ ...base, map: walled, doors: [], entities: [enemy], events: [hitEvent(raider0.id)] }, pose));
   const seen = pair(withLead({ ...base, map: open, doors: [], entities: [enemy], events: [hitEvent(raider0.id)] }, pose));
   check(hidden.lit.length === 0 && seen.lit.length > 0, 'B9 за стеной вспышка не видна (обрезка о z-буфер), в открытом коридоре — видна', `${hidden.lit.length} / ${seen.lit.length} px`);
@@ -441,14 +443,18 @@ console.log('\n== E. Ход смены ствола в руках (weaponSwitchP
   const EPS = 1e-9;
   const st = createSimState(20261126, createRaidMap(), 'assault');
   const calm = snapshotOf(st);
-  check(calm.player.weaponSwitchProgress === undefined, 'E0 ствол в руках и смены не было: поля в снапшоте нет', `${calm.player.weaponId}`);
+  const calmLead = leadOf(calm);
+  check(calmLead.weaponSwitchProgress === undefined, 'E0 ствол в руках и смены не было: поля в снапшоте нет', `${calmLead.weaponId}`);
   stepSim(st, [{ kind: 'select', slot: 1 }]); // «Судья» → клинок
   const ticks = [snapshotOf(st)];
   for (let i = 0; i < 12; i++) {
     stepSim(st, []);
     ticks.push(snapshotOf(st));
   }
-  const row = (snap) => ({ tick: snap.tick, id: snap.player.weaponId, p: snap.player.weaponSwitchProgress });
+  const row = (snap) => {
+    const lead = leadOf(snap);
+    return { tick: snap.tick, id: lead.weaponId, p: lead.weaponSwitchProgress };
+  };
   const ticksRow = ticks.map(row);
   console.log(`  тики смены: ${ticksRow.map((t) => `t${t.tick} ${t.p === undefined ? '—' : t.p.toFixed(3)}`).join(' ')}`);
   const firstAt = ticksRow.findIndex((t) => t.p !== undefined);
@@ -456,7 +462,7 @@ console.log('\n== E. Ход смены ствола в руках (weaponSwitchP
   for (let i = firstAt; i < ticksRow.length && ticksRow[i].p !== undefined; i++) run.push(ticksRow[i]);
   const rest = ticksRow.slice(firstAt + run.length);
   check(firstAt === 0 && run.length === 8 && rest.length > 0 && rest.every((t) => t.p === undefined), 'E1 поле живёт ровно смену: восемь кадров с ходом (1/9 … 8/9), с тика готовности поля нет и не возвращается', `кадры с полем ${run.map((t) => t.tick).join(', ')}; готовность на тике ${rest[0]?.tick}`);
-  check(calm.player.weaponId === 'judge' && run[0].id === 'knife', 'E0 …команда select сменила ствол: «Судья» → клинок, поле появилось вместе со сменой', `${calm.player.weaponId} → ${run[0].id}`);
+  check(calmLead.weaponId === 'judge' && run[0].id === 'knife', 'E0 …команда select сменила ствол: «Судья» → клинок, поле появилось вместе со сменой', `${calmLead.weaponId} → ${run[0].id}`);
   check(run.every((t) => t.p > 0 && t.p < 1) && run.every((t, i) => i === 0 || t.p > run[i - 1].p), 'E2 ход монотонно растёт внутри 0..1: единицы в снапшоте не бывает', run.map((t) => t.p.toFixed(2)).join(' → '));
   // Доли считаются как 1 − остаток/итого — сравнение с шагом хода по EPS (не ===: погрешность double).
   check(Math.abs(run[0].p - 1 / 9) < EPS && Math.abs(run[run.length - 1].p - 8 / 9) < EPS, 'E2 …границы хода: начинается с 1/N (команда видна в снапшоте T+1), последнее видимое — (N−1)/N', `${run[0].p.toFixed(3)} … ${run[run.length - 1].p.toFixed(3)}`);
@@ -464,9 +470,9 @@ console.log('\n== E. Ход смены ствола в руках (weaponSwitchP
   const again = createSimState(20261126, createRaidMap(), 'assault');
   stepSim(again, [{ kind: 'select', slot: 1 }]);
   for (let i = 0; i < 3; i++) stepSim(again, []); // смена в разгаре: ход 4/9
-  const before = snapshotOf(again).player;
+  const before = leadOf(snapshotOf(again));
   stepSim(again, [{ kind: 'select', slot: 2 }]); // назад на «Судью», не дожидаясь готовности
-  const restarted = snapshotOf(again).player;
+  const restarted = leadOf(snapshotOf(again));
   console.log(`  перезапуск смены: ${before.weaponId} ${before.weaponSwitchProgress?.toFixed(3)} → ${restarted.weaponId} ${restarted.weaponSwitchProgress?.toFixed(3)}`);
   check(
     Math.abs(before.weaponSwitchProgress - 4 / 9) < EPS && Math.abs(restarted.weaponSwitchProgress - 1 / 9) < EPS && restarted.weaponId === 'judge',
@@ -739,7 +745,7 @@ const unionRect = (bounds, pad) =>
           break;
         }
       }
-      if (clear) return { ...real.player, x: cx + dx * dist + 0.5, y: cy + dy * dist + 0.5, angle };
+      if (clear) return { ...leadOf(real), x: cx + dx * dist + 0.5, y: cy + dy * dist + 0.5, angle };
     }
     return null;
   };

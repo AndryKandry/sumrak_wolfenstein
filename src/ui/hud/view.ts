@@ -34,7 +34,7 @@ import { VIEW_3D } from '../../render/renderer';
 import type { FrameBuffer, Viewport } from '../../render/engine/frame';
 import { toPixel, type Rgb } from '../../render/engine/pixel';
 import { P } from '../../render/palette';
-import type { SimEvent, Snapshot } from '../../sim/types';
+import { leadOf, type PlayerSnapshot, type SimEvent, type Snapshot } from '../../sim/types';
 import type { FrameText } from '../../render/canvas-renderer';
 import { fillRect } from './geometry';
 import { hudOpts } from './options';
@@ -359,6 +359,11 @@ for (let row = 0; row < 4; row++) {
  * ≤ 12 px по краю со стороны попадания, 120 мс. «Фронта» у вспышки нет —
  * полоса на одной кромке вида за раз: последняя из свежих.
  *
+ * Удар — только по Ведущему (ADR-0007 п. 4): «своё» событие узнаётся по
+ * playerId === lead.id, сторона считается от позиции и угла Ведущего
+ * (players[leadPlayerId]). Удар по союзнику под камерой Ведущего каймы не
+ * рисует — то же правило, что у каймы «Урона» движка (SUMWOLF-153).
+ *
  * Пишется только полоса своей кромки (SUMWOLF-84): условие onEdge прежнего
  * обхода всего вида (320×160 = 51 200 px на кадр попадания, ~40 мкс) выбирает
  * ровно эти же пиксели.
@@ -369,13 +374,15 @@ export function drawDamageDirection(
   snap: Snapshot,
   primeSeq: number,
 ): void {
+  const lead = leadOf(snap);
   let side: 'front' | 'right' | 'back' | 'left' | undefined;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]!;
     if (side !== undefined) break;
     if (e.kind !== 'playerHit' || e.seq <= primeSeq) continue;
     if (snap.tick - e.tick >= DAMAGE_TICKS) continue;
-    side = hitSide(snap, e.fromX, e.fromY);
+    if (e.playerId !== lead.id) continue; // удар по союзнику — не под этой камерой
+    side = hitSide(lead, e.fromX, e.fromY);
   }
   if (side === undefined) return;
   const x0 = VIEW_3D.x;
@@ -398,12 +405,12 @@ export function drawDamageDirection(
   }
 }
 
-/** Сторона попадания: угол на источник относительно взгляда, четыре кромки. */
-function hitSide(snap: Snapshot, fromX: number, fromY: number): 'front' | 'right' | 'back' | 'left' {
-  const dx = fromX - snap.player.x;
-  const dy = fromY - snap.player.y;
+/** Сторона попадания: угол на источник относительно взгляда Ведущего, четыре кромки. */
+function hitSide(lead: PlayerSnapshot, fromX: number, fromY: number): 'front' | 'right' | 'back' | 'left' {
+  const dx = fromX - lead.x;
+  const dy = fromY - lead.y;
   // Углы в одной конвенции с PlayerSnapshot.angle: 0 — +x, рост по часовой.
-  const rel = Math.atan2(dy, dx) - snap.player.angle;
+  const rel = Math.atan2(dy, dx) - lead.angle;
   const a = Math.atan2(Math.sin(rel), Math.cos(rel)); // нормировка в -π..π
   if (a > -Math.PI / 4 && a <= Math.PI / 4) return 'front';
   if (a > Math.PI / 4 && a <= (3 * Math.PI) / 4) return 'right';

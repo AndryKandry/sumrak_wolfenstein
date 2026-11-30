@@ -36,6 +36,7 @@
 import type { FrameOverlay } from '../../render/renderer';
 import type { FrameText, HudBlocksSource } from '../../render/canvas-renderer';
 import type { Viewport } from '../../render/engine/frame';
+import { leadOf } from '../../sim/types';
 import { drawStatusBar } from './statusbar';
 import {
   EVAC_BLINK_TICKS,
@@ -112,7 +113,7 @@ export function createHudOverlay(ft: FrameText): FrameOverlay & HudBlocksSource 
   const blocks = new HudBlocks();
 
   const draw: FrameOverlay = (frame, snap) => {
-    const p = snap.player;
+    const p = leadOf(snap); // панель HUD и фронт ресурса — Ведущего (ADR-0007 п. 4)
     const events = snap.events;
     let maxSeq = 0;
     let evacTick: number | undefined;

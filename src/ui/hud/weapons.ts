@@ -40,7 +40,7 @@ import type { FrameBuffer } from '../../render/engine/frame';
 import type { Rgb } from '../../render/engine/pixel';
 import { P } from '../../render/palette';
 import { PERSEUS_SCHEMES, WEAPONS, type SchemeId } from '../../sim/data/stats';
-import type { Snapshot } from '../../sim/types';
+import { leadOf, type Snapshot, type WeaponSnapshot } from '../../sim/types';
 import type { FrameText } from '../../render/canvas-renderer';
 import { BAR_Y, FACE_TOP, LABEL_ROW, VALUE_ROW, cell, fillRect, type CellIndex } from './geometry';
 import { blink, numberText } from './values';
@@ -103,10 +103,10 @@ const reserveStr = reserveText();
 /** Ячейка «Патроны». Стабильна: на выстрел не реагирует (§4.9.5 v1.3). */
 export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
   const c = cell(AMMO_CELL);
-  const p = snap.player;
+  const p = leadOf(snap);
   // Ствол в руках — индексный цикл: замыкание .find аллоцировало бы на кадре.
   const weapons = p.weapons;
-  let active: Snapshot['player']['weapons'][number] | undefined;
+  let active: WeaponSnapshot | undefined;
   for (let i = 0; i < weapons.length; i++) {
     const weapon = weapons[i]!;
     if (weapon.weaponId === p.weaponId) {
@@ -215,7 +215,7 @@ function magazineOf(weaponId: string, schemeId: string | undefined): number {
 
 /** Ячейка «Оружие / Схемы»: у Оператора — 2×2 Схем, иначе 2×3 глифов оружия. */
 export function drawWeaponCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
-  const p = snap.player;
+  const p = leadOf(snap);
   if (p.classId === 'operator' && p.schemeId !== undefined) {
     drawSchemes(frame, ft, p.schemeId, p.schemeProgress);
   } else {
@@ -264,8 +264,9 @@ function drawSchemes(
 function drawWeaponsGrid(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
   const c = cell(WEAPON_CELL);
   const origin = gridOrigin(c.faceL, c.faceR, 3);
-  const weapons = snap.player.weapons;
-  const activeId = snap.player.weaponId;
+  const p = leadOf(snap);
+  const weapons = p.weapons;
+  const activeId = p.weaponId;
   for (let i = 0; i < weapons.length; i++) {
     const weapon = weapons[i]!;
     const key = WEAPON_ICON[weapon.weaponId];

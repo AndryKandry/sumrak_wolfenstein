@@ -16,7 +16,8 @@
  * эталоном 16 Б/вызов), H — HUD v1.5.5 (слот резерва ∞, ammoState, подпись
  * Отказа; отдельный рендер с оверлеем HUD — сборка main.ts, §4.9.1/§4.9.2/§4.9.4).
  * Q — Общий экран (SUMWOLF-153, ADR-0007 п. 4): камера — глаза Ведущего
- * (players[leadPlayerId], не snap.player), спрайты союзников в общем списке по
+ * (players[leadPlayerId]; поля-сокращения сингла в корне снапшота нет —
+ * SUMWOLF-163), спрайты союзников в общем списке по
  * классу и месту (эталон кадров — operativeFrameKey из src/assets), бейдж места
  * (DESIGN §2.10: силуэт — независимый пересчёт проекции по lodev с чтением
  * текселов, плашка — маска знака атласа «М-8»; блок HUD: кайма и Деградация его
@@ -163,16 +164,16 @@ const shown = (state) => new Uint32Array(state.image.data.buffer, state.image.by
 // id 0 — место Ведущего (players[i].id === i): иначе адаптер посчитал бы его союзником (SUMWOLF-153).
 const playerAt = (x, y, angle) => ({ id: 0, x, y, angle, weaponSlot: 1, weaponId: '' });
 const entity = (id, x, y, key) => ({ id, kind: 'item', x, y, angle: 0, spriteKey: key, anim: 'idle', animPhase: 0, dead: false });
-/** Фикстура сингла: Отряд из одного (ADR-0007 п. 2) — player и players[0] одна запись, Ведущий — место 0. */
-const snap = (map, player, doors, entities) => ({ tick: 0, map, doors, entities, player, players: [player], leadPlayerId: 0 });
+/** Фикстура сингла: Отряд из одного (ADR-0007 п. 2) — players[0] и есть Ведущий; поля player в снапшоте нет (SUMWOLF-163). */
+const snap = (map, player, doors, entities) => ({ tick: 0, map, doors, entities, players: [player], leadPlayerId: 0 });
 /**
- * Позу задаём Ведущему: камера читает players[leadPlayerId], а не player (SUMWOLF-153, ADR-0007 п. 4).
+ * Позу задаём Ведущему: камера читает players[leadPlayerId] (SUMWOLF-153, ADR-0007 п. 4).
  * Запись получает id места Ведущего (players[i].id === i) и поля кадра по умолчанию —
  * иначе адаптер считал бы оперативника без id союзником (сзади камеры, заглушкой).
  */
 const withLead = (s, player) => {
   const lead = { dead: false, anim: 'idle', animPhase: 0, classId: '', ...player, id: s.leadPlayerId };
-  return { ...s, player: lead, players: s.players.map((mate, i) => (i === s.leadPlayerId ? lead : mate)) };
+  return { ...s, players: s.players.map((mate, i) => (i === s.leadPlayerId ? lead : mate)) };
 };
 let MISSING; // текстура заглушки — из движка, ниже (шахматка §2.8)
 /** Номер задачи SUMWOLF о найденных аллокациях в WallRenderer.draw (справочная строка A). */
@@ -221,6 +222,8 @@ const px = (col, row) => shown(state)[row * W + col];
 
 const sim = new Sim(20261125);
 const real = sim.getSnapshot(); // тик 0: сущности в точках спавна
+/** Ведущий настоящего снапшота — оперативник кадра, players[leadPlayerId] (сингл: место 0). */
+const realLead = real.players[real.leadPlayerId];
 game.draw(real);
 {
   // Кадр из Точки входа (настоящий снапшот Sim): оперативник смотрит на
@@ -690,12 +693,12 @@ function poseAhead(map, doors, target, dist) {
   for (const e of real.entities) {
     const asset = assetOf(e.spriteKey);
     const view = asset ?? { texture: -1, width: 1, height: 1, vMove: 0 };
-    const depth = cameraDepth(e, real.player);
+    const depth = cameraDepth(e, realLead);
     game.draw({ ...real, entities: [e] });
     const buf = shown(state);
     let diff = 0;
     let outside = 0;
-    const bounds = expectedBounds(e, view, real.player, depth);
+    const bounds = expectedBounds(e, view, realLead, depth);
     const source = asset ? spriteTex[asset.texture] : MISSING_TEXTURE;
     const colors = new Set();
     for (const v of source.pixels) if (v !== 0) colors.add(shadePixel(v, shade(depth)));
@@ -1474,7 +1477,7 @@ async function noGC(label, run, n) {
     },
     N,
   );
-  const soloPlayers = [real.player]; // опора вне цикла: литерал в теле — мусор теста
+  const soloPlayers = [realLead]; // опора вне цикла: литерал в теле — мусор теста
   await noGC(
     `A11 …сингл с полем players (Отряд из одного — сам Ведущий, союзников нет) × ${N}`,
     (n) => {
@@ -1530,7 +1533,7 @@ async function noGC(label, run, n) {
 console.log('\n== H. HUD v1.5.5: ∞ в слоте резерва, ammoState, нейтральная перезарядка, подпись Отказа ==');
 // Отдельный рендер с оверлеем HUD — сборка main.ts (renderer.setOverlay(createHudOverlay(frameText)));
 // U и A меряют `game`/`ra`/`rb` без оверлея, как прежде. Снапшоты — настоящие (Sim,
-// тик 0) с точечными полями player: HUD — чистая функция от снапшота, и проверяем
+// тик 0) с точечными полями Ведущего (players[leadPlayerId]): HUD — чистая функция от снапшота, и проверяем
 // именно её контракт (§4.9.2 — условия на полях), а не баланс [К].
 // Геометрия — числа DESIGN §4.9.1, независимые от src/ui/hud/geometry.ts: бар
 // y 160–199; ячейка 4 «Патроны» x = 192 (68+56+68), лицо 193..232; ряды от верха
@@ -1588,12 +1591,14 @@ const hudPlaque = [];
   const baseW = base('warrior');
   const baseA = base('assault');
   const baseO = base('operator');
-  /** Снапшот с точечной правкой Ведущего (player и players[0] — одна запись; и того же ствола в списке Арсенала — пара ammo/ammoReserve та же, контракт). */
+  const baseOLead = baseO.players[baseO.leadPlayerId]; // Ведущий снапшота Оператора (сингл — место 0)
+  /** Снапшот с точечной правкой Ведущего (players[leadPlayerId], сингл — место 0; и того же ствола в списке Арсенала — пара ammo/ammoReserve та же, контракт). */
   const withPlayer = (b, extra, tick = 0, events = b.events) => {
+    const lead = b.players[b.leadPlayerId];
     const p = {
-      ...b.player,
+      ...lead,
       reloadProgress: undefined,
-      weapons: b.player.weapons.map((w) =>
+      weapons: lead.weapons.map((w) =>
         w.weaponId === extra.weaponId && (extra.ammo !== undefined || extra.ammoReserve !== undefined)
           ? { ...w, ammo: extra.ammo === undefined ? w.ammo : extra.ammo, ammoReserve: extra.ammoReserve === undefined ? w.ammoReserve : extra.ammoReserve }
           : w,
@@ -1704,7 +1709,7 @@ const hudPlaque = [];
     equal('H10 «Персей», обойма 20: ∞ в слоте резерва, число g8', [mismatches(buf, infRef(), ...RESERVE), mismatches(buf, ammoRef('20', P.G8), ...VALUE)].join('/'), '0/0');
   }
   // ---- H11: Отказ — подпись «Остывает» pelena4 без мигания, вся шкала pelena4, ▲ нет; ноль — нейтрально.
-  const jammed = (tick) => withPlayer(baseO, { weaponId: 'perseus', schemeId: 'bolt', perseusJammed: true, ammo: 0, ammoReserve: null, resource: baseO.player.resourceMax }, tick);
+  const jammed = (tick) => withPlayer(baseO, { weaponId: 'perseus', schemeId: 'bolt', perseusJammed: true, ammo: 0, ammoReserve: null, resource: baseOLead.resourceMax }, tick);
   {
     const labelCool = referenceText(atlas, 'Остывает', RES.labelX, RES.labelY, P.PELENA4);
     const labelHot = referenceText(atlas, 'Перегрев', RES.labelX, RES.labelY, P.PELENA4);
@@ -1732,7 +1737,7 @@ const hudPlaque = [];
   }
   // ---- H12: ≥ 80 % без Отказа — прежний канон: «Перегрев» мигает, ▲ amber постоянный.
   {
-    const hot = (tick) => withPlayer(baseO, { weaponId: 'judge', resource: Math.round(baseO.player.resourceMax * 0.8) }, tick);
+    const hot = (tick) => withPlayer(baseO, { weaponId: 'judge', resource: Math.round(baseOLead.resourceMax * 0.8) }, tick);
     const labelHot = referenceText(atlas, 'Перегрев', RES.labelX, RES.labelY, P.PELENA4);
     const LABEL_TEXT = [RES.faceL, RES.faceR - 11, RES.labelY, RES.labelY + 6]; // строка подписи без слота ▲
     const WARN_SLOT = [RES.faceR - 10, RES.faceR - 3, RES.labelY, RES.labelY + 6];
@@ -1749,7 +1754,7 @@ const hudPlaque = [];
     g2.setOverlay(createHudOverlay(frameText)); // новый оверлей: первый кадр — курсор событий = 0
     g2.draw(jammed(0));
     const text = 'Отказ — остывает';
-    const event = { kind: 'perseusFailed', playerId: baseO.player.id, tick: 0, seq: 1 };
+    const event = { kind: 'perseusFailed', playerId: baseO.leadPlayerId, tick: 0, seq: 1 };
     g2.draw({ ...jammed(0), events: [event] });
     const buf = new Uint32Array(shown(c2.state));
     const px = VIEW_3D.x + 6; // маркер ▪
@@ -1840,10 +1845,10 @@ const squadFrames = [];
     game.draw(snap(room, Mate(0, { x: 4.5, y: 2.5, angle: Math.PI / 2 }), undefined, undefined));
     report(frameB.every((v, i) => v === shown(state)[i]), 'Q3 …кадр Ведущего-1 побайтно равен сингл-кадру из той же позы (союзник за спиной: ни спрайта, ни бейджа)');
     report(!frameA.every((v, i) => v === frameB[i]), 'Q3 …кадры из разных поз различаются (проверка не вырождена)');
-    // snap.player — сокращение сингла: на камеру не влияет. players[0] стоит в A, Ведущий 1 в B.
-    const stale = scene([poseA, poseB], 1);
-    game.draw({ ...stale, player: poseA });
-    near('Q3 …поле snap.player (легаси) камеру не ведёт: x = players[leadPlayerId].x', game.camera.x, poseB.x, 1e-12);
+    // Сокращение сингла (поле player в корне снапшота) снято (SUMWOLF-163): в настоящем
+    // снапшоте Sim поля нет, единственный читатель кадра — players[leadPlayerId] (камеру
+    // ведёт Ведущий 1, а players[0] стоит в A — проверено выше).
+    isTrue('Q3 …поля player в корне настоящего снапшота нет (снято, SUMWOLF-163): кадр — только players[leadPlayerId]', !('player' in real));
     // Отряда в снапшоте нет — ошибка данных, не кадр из чужих глаз.
     const noSquad = throws(() => game.draw({ ...scene([poseA], 0), players: undefined }));
     isTrue('Q3 …снапшот без Отряда — исключение с именем поля (фикстура без players)', noSquad !== null && String(noSquad.message).includes('Snapshot.players'));

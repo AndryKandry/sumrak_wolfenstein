@@ -7,6 +7,8 @@
  */
 export function runSlotSwapProbe(R, m) {
   const { createSimState, snapshotOf } = m.state;
+  /** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
+  const leadOf = (sn) => sn.players[sn.leadPlayerId];
   const { createRaidMap } = m.raidmap;
   const { stepSim } = m.sim;
   const { killEnemy } = m.combat;
@@ -39,7 +41,7 @@ export function runSlotSwapProbe(R, m) {
   };
   const weapon = (s, id) => s.players[0].arsenal.weapons.find((w) => w.weaponId === id);
   const onFloor = (s, id) => s.entities.find((e) => e.kind === 'item' && e.itemId === id && !e.removed);
-  const inHands = (s) => snapshotOf(s).player.weaponId;
+  const inHands = (s) => leadOf(snapshotOf(s)).weaponId;
   const liveIds = (s) => s.entities.filter((e) => !e.removed).map((e) => e.id).join(',');
   /** Стволы на полу: живые предметы, чей itemId — ключ WEAPONS (находка или вытесненный обменом). */
   const floorWeapons = (s) => s.entities.filter((e) => e.kind === 'item' && !e.removed && e.itemId !== null && WEAPONS[e.itemId] !== undefined);
@@ -101,7 +103,7 @@ export function runSlotSwapProbe(R, m) {
     const idsWithout = ids.split(',').filter((id) => Number(id) !== persivalItem.id).join(',');
     R.ok('предмет ушёл с пола (removed), новых сущностей и id нет, порядок живых id сохранился',
       persivalItem.removed && s.entities.length === count && liveIds(s) === idsWithout);
-    R.ok('в руках вошедший: weaponId persival, слот 5', inHands(s) === 'persival' && snapshotOf(s).player.weaponSlot === 5, inHands(s));
+    R.ok('в руках вошедший: weaponId persival, слот 5', inHands(s) === 'persival' && leadOf(snapshotOf(s)).weaponSlot === 5, inHands(s));
     R.ok('событие weaponPicked (weaponId persival) в тике подбора (0)', j.picked.join(',') === '0:persival', j.picked.join(','));
     const ready = s.players[0].arsenal.readyTick;
     R.ok(`задержка смены — О-8: со «Судьи» свободно, ${COMBAT.weaponSwitchPistolTicks} тиков`, ready === COMBAT.weaponSwitchPistolTicks, `readyTick ${ready}, тик ${s.tick}`);
@@ -146,13 +148,13 @@ export function runSlotSwapProbe(R, m) {
     R.ok('новых id и сущностей нет; порядок в entities не изменился', s.entities.length === countBefore && liveIds(s) === idBefore);
     R.ok('подбор выброшенного закрыт (pickupLocked)', dropped !== undefined && dropped.pickupLocked === true);
     R.ok('в руках вошедший: rukh, слот 5; событие weaponPicked (rukh) тем же тиком',
-      inHands(s) === 'rukh' && snapshotOf(s).player.weaponSlot === 5 && j.picked.join(',') === `${s.tick - 1}:rukh`, j.picked.join(','));
+      inHands(s) === 'rukh' && leadOf(snapshotOf(s)).weaponSlot === 5 && j.picked.join(',') === `${s.tick - 1}:rukh`, j.picked.join(','));
     R.ok('задержка смены — 18 тиков (ствол → ствол, О-8)', s.players[0].arsenal.readyTick === s.tick - 1 + COMBAT.weaponSwitchTicks,
       `readyTick ${s.players[0].arsenal.readyTick}, тик подбора ${s.tick - 1}`);
     const se = snapshotOf(s).entities.find((e) => e.id === rukhItem.id);
     R.ok('в снапшоте предмет на том же id: kind item, ключ item:persival, dead = false',
       se !== undefined && se.kind === 'item' && se.spriteKey === 'item:persival' && se.dead === false && se.x === P.rukh[0] && se.y === P.rukh[1]);
-    const w5 = snapshotOf(s).player.weapons.filter((w) => w.slot === 5);
+    const w5 = leadOf(snapshotOf(s)).weapons.filter((w) => w.slot === 5);
     R.ok('в списке weapons снапшота слот 5 — один элемент (rukh, 33 / 0)',
       w5.length === 1 && w5[0].weaponId === 'rukh' && w5[0].ammo === 33 && w5[0].ammoReserve === 0, JSON.stringify(w5));
   }

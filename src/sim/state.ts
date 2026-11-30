@@ -451,10 +451,12 @@ export function remainMsAt(tick: number): number {
  * toEntitySnapshot): для sim их уже нет, для кадра — есть.
  *
  * ОТРЯД (ADR-0007 п. 2, 4): Snapshot.players — все оперативники по номерам,
- * погибший список не покидает; Snapshot.player — тот же объект, что players[0]
- * (сокращение сингла на время перевода потребителей, SUMWOLF-163);
- * Snapshot.leadPlayerId — Ведущий, первый ЖИВОЙ по номеру. Ведущий —
- * производное состояния Отряда (leadPlayerOf), второго хранимого поля нет.
+ * погибший список не покидает; сокращение сингла (поле player в корне
+ * снапшота) снято — потребители кадра читают players[leadPlayerId] (leadOf,
+ * types.ts; SUMWOLF-163). Snapshot.leadPlayerId — Ведущий, первый ЖИВОЙ по
+ * номеру: производное состояния Отряда (leadPlayerOf), второго хранимого
+ * поля нет. Отряд не бывает пуст (createSimState всегда ставит оперативника
+ * места 0) — гвард тот же, в leadPlayerOf.
  *
  * Этап Рейда и ключ спрайта Точки эвакуации — ОДНА производная от гибели
  * Кукловода (bossDead; ADR-0004 п. 14): в одном снапшоте stage = 'evacuate'
@@ -466,9 +468,6 @@ export function snapshotOf(s: SimState): Snapshot {
   const evacPoint = s.evacPoint;
   const players: PlayerSnapshot[] = [];
   for (const p of s.players) players.push(playerSnapshotOf(p, tick));
-  const player = players[0];
-  // Отряд не бывает пуст: createSimState всегда ставит оперативника места 0.
-  if (player === undefined) throw new Error('Отряд пуст: в Рейде нет ни одного оперативника');
   const entities: EntitySnapshot[] = [];
   for (const e of s.entities) {
     if (e.removed) continue;
@@ -482,7 +481,6 @@ export function snapshotOf(s: SimState): Snapshot {
     doors: s.doors.toSnapshots(tick),
     entities,
     projectiles: toProjectileSnapshots(s.projectiles),
-    player,
     players,
     leadPlayerId: leadPlayerOf(s),
     events: s.events.inWindow(tick),

@@ -10,7 +10,7 @@
  *
  * Контракт точке сборки / движку (engine-dev рисует, ui или сборщик подаёт):
  *   const views = createWeaponViews();                      // один раз, при сборке
- *   const view = views.weapon(snap.player.weaponId);        // null — рисовать нечего
+ *   const view = views.weapon(leadOf(snap).weaponId);       // Ведущий — оперативник кадра (ADR-0007 п. 4); null — рисовать нечего
  *   const frame = view.frame(name);                         // WeaponViewFrameName
  *   const { x, y } = weaponViewAnchor(VIEW_3D, view);       // правый нижний угол вида
  *   blitWeaponView(frameBuffer, x + bobX, y + bobY, frame.texture, VIEW_3D);

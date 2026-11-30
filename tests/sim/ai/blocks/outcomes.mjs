@@ -97,6 +97,6 @@ export async function runOutcomes(R, m, T) {
     s.players[0].hp = 1; // тест: последний удар должен стать смертельным
     step(s, TIMER.totalTicks - s.tick);
     const sn = snap(s);
-    R.ok('смерть и истечение Таймера на одном тике: исход death (Таймер — только если оперативник жив)', sn.outcome === 'death' && sn.player.hp === 0 && sn.timerRemainMs === 0 && sn.tick === TIMER.totalTicks, `исход ${sn.outcome}, остаток ${sn.timerRemainMs}, тик ${sn.tick}`);
+    R.ok('смерть и истечение Таймера на одном тике: исход death (Таймер — только если оперативник жив)', sn.outcome === 'death' && sn.players[sn.leadPlayerId].hp === 0 && sn.timerRemainMs === 0 && sn.tick === TIMER.totalTicks, `исход ${sn.outcome}, остаток ${sn.timerRemainMs}, тик ${sn.tick}`);
   }
 }

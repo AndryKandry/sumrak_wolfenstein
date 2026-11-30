@@ -13,6 +13,7 @@ import {
   findSpec,
   finish,
   installRecordingCtx,
+  leadOf,
   loadBundle,
   r3,
   run,
@@ -56,7 +57,7 @@ const emptyingTick = (log) => {
 {
   const log = run(m, 'assault', (sim, i, snap) => {
     if (i === 0) sim.apply({ kind: 'select', slot: 4 });
-    if (i >= 30 && snap.player.weaponId === 'marseleza' && snap.player.ammo > 0) sim.apply({ kind: 'fire', down: true });
+    if (i >= 30 && leadOf(snap).weaponId === 'marseleza' && leadOf(snap).ammo > 0) sim.apply({ kind: 'fire', down: true });
   }, 420);
   const starts = collect(log, SIG.reloadStart);
   const ends = collect(log, SIG.reloadEnd);
@@ -81,7 +82,7 @@ const emptyingTick = (log) => {
 {
   const log = run(m, 'assault', (sim, i, snap) => {
     if (i === 0) sim.apply({ kind: 'select', slot: 2 });
-    if (i >= 30 && snap.player.weaponId === 'judge' && snap.player.ammo > 0) sim.apply({ kind: 'fire', down: true });
+    if (i >= 30 && leadOf(snap).weaponId === 'judge' && leadOf(snap).ammo > 0) sim.apply({ kind: 'fire', down: true });
   }, 200, true); // каждый снапшот уходит в движок дважды
   const starts = collect(log, SIG.reloadStart);
   const ends = collect(log, SIG.reloadEnd);
@@ -97,8 +98,8 @@ const emptyingTick = (log) => {
 {
   const log = run(m, 'assault', (sim, i, snap, st) => {
     if (i === 0) sim.apply({ kind: 'select', slot: 4 });
-    if (i >= 30 && snap.player.weaponId === 'marseleza' && snap.player.ammo > 0 && st.empty === undefined) sim.apply({ kind: 'fire', down: true });
-    if (snap.player.weaponId === 'marseleza' && snap.player.ammo === 0 && st.empty === undefined) st.empty = i;
+    if (i >= 30 && leadOf(snap).weaponId === 'marseleza' && leadOf(snap).ammo > 0 && st.empty === undefined) sim.apply({ kind: 'fire', down: true });
+    if (leadOf(snap).weaponId === 'marseleza' && leadOf(snap).ammo === 0 && st.empty === undefined) st.empty = i;
     if (st.empty !== undefined && i === st.empty + 2) sim.apply({ kind: 'switch' });
     if (st.empty !== undefined && i === st.empty + 40) sim.apply({ kind: 'select', slot: 4 });
   }, 420);
@@ -124,8 +125,8 @@ const emptyingTick = (log) => {
 {
   const log = run(m, 'assault', (sim, i, snap, st) => {
     if (i === 0) sim.apply({ kind: 'select', slot: 4 });
-    if (i >= 30 && snap.player.weaponId === 'marseleza' && snap.player.ammo > 0 && st.empty === undefined) sim.apply({ kind: 'fire', down: true });
-    if (snap.player.weaponId === 'marseleza' && snap.player.ammo === 0 && st.empty === undefined) st.empty = i;
+    if (i >= 30 && leadOf(snap).weaponId === 'marseleza' && leadOf(snap).ammo > 0 && st.empty === undefined) sim.apply({ kind: 'fire', down: true });
+    if (leadOf(snap).weaponId === 'marseleza' && leadOf(snap).ammo === 0 && st.empty === undefined) st.empty = i;
     if (st.empty !== undefined && i === st.empty + 30) sim.apply({ kind: 'switch' });
   }, 300);
   const starts = collect(log, SIG.reloadStart);
@@ -149,13 +150,13 @@ const emptyingTick = (log) => {
     for (let i = 0; i < 200; i++) {
       const before = sim.getSnapshot();
       if (i === 0) sim.apply({ kind: 'select', slot: 4 });
-      if (i >= 30 && before.player.weaponId === 'marseleza' && before.player.ammo > 0) sim.apply({ kind: 'fire', down: true });
+      if (i >= 30 && leadOf(before).weaponId === 'marseleza' && leadOf(before).ammo > 0) sim.apply({ kind: 'fire', down: true });
       sim.update(1000 / 60);
       const snap = sim.getSnapshot();
       ctx.currentTime = (i + 1) / 60;
       const n = ctx.sources.length;
       engine.onSnapshot(snap);
-      if (snap.player.ammo === 0 && snap.player.weaponId === 'marseleza') {
+      if (leadOf(snap).ammo === 0 && leadOf(snap).weaponId === 'marseleza') {
         group = findSpec(ctx.sources.slice(n).filter((x) => !x.loop), SIG.reloadStart)[0]?.group ?? null;
         break;
       }
@@ -181,7 +182,7 @@ const emptyingTick = (log) => {
   const log = run(m, 'operator', (sim, i, snap, st) => {
     if (i === 0) sim.apply({ kind: 'select', slot: 6 }); // «Персей», Схема «Болт», Перегрев 0
     if (snap.outcome !== undefined) return;
-    const pl = snap.player;
+    const pl = leadOf(snap);
     if (pl.weaponId !== 'perseus') return;
     const ready = pl.reloadProgress === undefined && pl.schemeProgress === undefined && !pl.perseusJammed && pl.ammo > 0;
     const fire = (on) => sim.apply({ kind: 'trigger', held: on });
@@ -222,8 +223,8 @@ const emptyingTick = (log) => {
 {
   const log = run(m, 'assault', (sim, i, snap, st) => {
     if (i === 0) sim.apply({ kind: 'select', slot: 2 }); // «Судья»
-    if (i >= 30 && snap.player.weaponId === 'judge' && snap.player.ammo > 0 && st.empty === undefined) sim.apply({ kind: 'fire', down: true });
-    if (snap.player.weaponId === 'judge' && snap.player.ammo === 0 && st.empty === undefined) st.empty = i;
+    if (i >= 30 && leadOf(snap).weaponId === 'judge' && leadOf(snap).ammo > 0 && st.empty === undefined) sim.apply({ kind: 'fire', down: true });
+    if (leadOf(snap).weaponId === 'judge' && leadOf(snap).ammo === 0 && st.empty === undefined) st.empty = i;
     if (st.empty !== undefined && i === st.empty + 2) sim.apply({ kind: 'switch' }); // отменить автоперезарядку
     if (st.empty !== undefined && i === st.empty + 60) sim.apply({ kind: 'select', slot: 2 }); // пустой ствол в руках
   }, 420);
@@ -246,8 +247,8 @@ const emptyingTick = (log) => {
 {
   const log = run(m, 'assault', (sim, i, snap, st) => {
     if (i === 0) sim.apply({ kind: 'select', slot: 4 });
-    if (i >= 30 && snap.player.weaponId === 'marseleza' && snap.player.ammo > 0 && st.empty === undefined) sim.apply({ kind: 'fire', down: true });
-    if (snap.player.weaponId === 'marseleza' && snap.player.ammo === 0 && st.empty === undefined) st.empty = i;
+    if (i >= 30 && leadOf(snap).weaponId === 'marseleza' && leadOf(snap).ammo > 0 && st.empty === undefined) sim.apply({ kind: 'fire', down: true });
+    if (leadOf(snap).weaponId === 'marseleza' && leadOf(snap).ammo === 0 && st.empty === undefined) st.empty = i;
     if (st.empty !== undefined && i === st.empty + 30) sim.apply({ kind: 'select', slot: 2 }); // «Судья», обойма 5
   }, 300);
   const starts = collect(log, SIG.reloadStart);
@@ -267,7 +268,7 @@ const emptyingTick = (log) => {
 {
   const log = run(m, 'operator', (sim, i, snap, st) => {
     if (i === 0) sim.apply({ kind: 'select', slot: 6 }); // «Персей», Схема «Болт»
-    const pl = snap.player;
+    const pl = leadOf(snap);
     if (pl.weaponId !== 'perseus') return;
     if (st.empty === undefined) {
       const ready = pl.reloadProgress === undefined && pl.schemeProgress === undefined && !pl.perseusJammed && pl.ammo > 0;
@@ -296,7 +297,7 @@ const emptyingTick = (log) => {
 {
   const log = run(m, 'assault', (sim, i, snap, st) => {
     if (i === 0) sim.apply({ kind: 'select', slot: 4 });
-    const pl = snap.player;
+    const pl = leadOf(snap);
     if (st.phase === undefined && pl.weaponId === 'marseleza' && i >= 30) {
       if (pl.ammo > 0) sim.apply({ kind: 'fire', down: true }); else st.phase = 'toJudge';
     }
@@ -328,7 +329,7 @@ const emptyingTick = (log) => {
 {
   const log = run(m, 'assault', (sim, i, snap, st) => {
     if (i === 0) sim.apply({ kind: 'select', slot: 4 }); // «Марсельеза» — в честное «пусто» (обойма + запас)
-    const pl = snap.player;
+    const pl = leadOf(snap);
     if (st.phase === undefined) st.phase = 'dryMars';
     if (st.phase === 'dryMars') {
       const ready = pl.weaponSwitchProgress === undefined && pl.reloadProgress === undefined && pl.ammo > 0;

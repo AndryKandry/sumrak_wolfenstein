@@ -21,7 +21,7 @@ import type { FrameBuffer } from '../../render/engine/frame';
 import type { Rgb } from '../../render/engine/pixel';
 import { P } from '../../render/palette';
 import { CLASSES } from '../../sim/data/stats';
-import type { Snapshot } from '../../sim/types';
+import { leadOf, type PlayerSnapshot, type Snapshot } from '../../sim/types';
 import type { FrameText } from '../../render/canvas-renderer';
 import { BAR_Y, LABEL_ROW, VALUE_ROW, cell, fillRect, type CellIndex } from './geometry';
 import { blink, numberText } from './values';
@@ -49,7 +49,7 @@ const PIP_MAX = 6;
 
 /** Ячейка «Ресурс класса». regen — ресурс растёт: сегмент добора мигает. */
 export function drawResourceCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot, regen: boolean): void {
-  const p = snap.player;
+  const p = leadOf(snap);
   const balance = p.classId in CLASSES ? CLASSES[p.classId as keyof typeof CLASSES] : undefined;
   const c = cell(RESOURCE_CELL);
   const labelX = c.x + 4;
@@ -123,7 +123,7 @@ function heatCell(
   labelX: number,
   labelY: number,
   valueY: number,
-  p: Snapshot['player'],
+  p: PlayerSnapshot,
   tick: number,
 ): void {
   const max = p.resourceMax;

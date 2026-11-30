@@ -15,6 +15,8 @@ const TICK = 1 / 60;
 export function runTriggerHoldProbe(R, L, m) {
   const { S, state, stepSim, ofKind, kill, arenaOf, REID } = L;
   const { WEAPONS, CLASS_LOADOUT, AMMO } = S;
+  /** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
+  const leadOf = (sn) => sn.players[sn.leadPlayerId];
   R.section('Регрессия оружия: курок удержан — ствол стреляет темпом cooldownTicks (SUMWOLF-93)');
 
   /** Тихая арена: оперативник один, выстрелы в пустоту; тики выстрелов — по событиям playerShot. */
@@ -66,7 +68,7 @@ export function runTriggerHoldProbe(R, L, m) {
     let emptyNoReload = 0, emptyFrames = 0, reloadFrames = 0;
     for (let t = 0; t < 60 * 10; t++) {
       stepSim(s, [{ kind: 'trigger', held: true }]);
-      const p = snapshotOf(s).player;
+      const p = leadOf(snapshotOf(s));
       if (p.ammo !== 0) continue;
       emptyFrames++;
       if (p.reloadProgress === undefined) emptyNoReload++;
@@ -108,7 +110,7 @@ export function runTriggerHoldProbe(R, L, m) {
     while (s.tick <= readyTick) {
       stepSim(s, [{ kind: 'trigger', held: false }]);
       const sn = snapshotOf(s);
-      if (sn.player.ammo === 0 && sn.player.reloadProgress === undefined) emptyNoReload++;
+      if (leadOf(sn).ammo === 0 && leadOf(sn).reloadProgress === undefined) emptyNoReload++;
       for (const ev of sn.events) if (ev.kind === 'playerShot' && !seen.has(ev.tick - 1)) { extraShots++; seen.add(ev.tick - 1); }
     }
     R.ok(`отпущенный курок не замораживает перезарядку: без ввода к тику ${readyTick} обойма полная, кадров «пусто» без хода — 0, выстрелов — 0`,

@@ -23,6 +23,8 @@ function walk(dir) {
 
 export async function runStatic(R, m, T) {
   const { Sim, createSimState, snap, stepSim, step, SIM_TICK_MS } = T;
+  /** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
+  const leadOf = (sn) => sn.players[sn.leadPlayerId];
   const { spawnEntities, isSolidBody, ENEMY_WALK_SPEED } = m.entities;
   const { makeRng } = m.rng;
   const { STUB_MAP, MAP_W, MAP_H, PLAYER_SPAWN, STUB_SPAWNS, STUB_RAID } = m.world;
@@ -119,12 +121,12 @@ export async function runStatic(R, m, T) {
     const sim = new Sim(REID, STUB_RAID);
     const s0 = sim.getSnapshot();
     R.ok('new Sim(seed, STUB_RAID): карта — та же ссылка, что world.STUB_MAP; дверей нет; 10 сущностей (9 спавнов + Точка эвакуации)',
-      s0.map === STUB_MAP && s0.doors.length === 0 && s0.entities.length === 10 && s0.player.x === 1.5 && s0.player.y === 1.5 && s0.player.angle === 0,
+      s0.map === STUB_MAP && s0.doors.length === 0 && s0.entities.length === 10 && leadOf(s0).x === 1.5 && leadOf(s0).y === 1.5 && leadOf(s0).angle === 0,
       `${s0.entities.length} сущностей`);
     const evac = s0.entities[s0.entities.length - 1];
     R.ok('Точка эвакуации — последняя сущность: id 10, ключ закрытого состояния, evacPos (2.5; 1.5)',
       evac.id === 10 && evac.spriteKey === 'item:evac-closed' && evac.x === 2.5 && evac.y === 1.5, `#${evac.id} ${evac.spriteKey} (${evac.x}; ${evac.y})`);
-    R.ok('слоты Арсенала 1..6: кинжал в слоте 1, «Судья» в слоте 2 — стартовый', JSON.stringify(s0.player.weapons.map((w) => `${w.weaponId}@${w.slot}`)) === '["knife@1","judge@2"]' && s0.player.weaponSlot === 2, JSON.stringify(s0.player.weapons));
+    R.ok('слоты Арсенала 1..6: кинжал в слоте 1, «Судья» в слоте 2 — стартовый', JSON.stringify(leadOf(s0).weapons.map((w) => `${w.weaponId}@${w.slot}`)) === '["knife@1","judge@2"]' && leadOf(s0).weaponSlot === 2, JSON.stringify(leadOf(s0).weapons));
     // Боёвка SUMWOLF-5 активна: команды применяются. Special (SUMWOLF-6)
     // применяется классам со способностью; у пассивных (Воин Ордена, Разведчик),
     // Оператора и Рейда без класса — no-op по решению: ресурса нет, команда не
@@ -154,9 +156,9 @@ export async function runStatic(R, m, T) {
       const e = new Sim(REID, STUB_RAID);
       e.apply({ kind: 'select', slot: 3 });
       e.update(1000 / 60);
-      return k.getSnapshot().player.weaponId === 'knife' && k.getSnapshot().player.weaponSlot === 1
-        && zero.getSnapshot().player.weaponId === 'judge' && zero.getSnapshot().player.weaponSlot === 2
-        && e.getSnapshot().player.weaponId === 'judge' && e.getSnapshot().player.weaponSlot === 2;
+      return leadOf(k.getSnapshot()).weaponId === 'knife' && leadOf(k.getSnapshot()).weaponSlot === 1
+        && leadOf(zero.getSnapshot()).weaponId === 'judge' && leadOf(zero.getSnapshot()).weaponSlot === 2
+        && leadOf(e.getSnapshot()).weaponId === 'judge' && leadOf(e.getSnapshot()).weaponSlot === 2;
     })());
 
     sim.apply({ kind: 'trigger', held: true });
@@ -169,7 +171,7 @@ export async function runStatic(R, m, T) {
     // angleDelta 0.1 доворачивает оперативника на первом тике (player.ts);
     // дальше оба прогона (с командами и ref без них) шагают одинаково, поэтому
     // расхождение угла остаётся ровно 0.1 — состояние отличимо, шаг не сломан.
-    R.ok('команды боёвки SUMWOLF-5 (trigger/fire/angleDelta; scheme без Персея и select пустого слота — нет) применяются: шаг не ломает, состояние отличимо от прогона без команд', after.tick > 200 && after.outcome === undefined && JSON.stringify(after) !== JSON.stringify(ref.getSnapshot()) && Math.abs(after.player.angle - ref.getSnapshot().player.angle - 0.1) < 1e-9, `тик ${after.tick}, исход ${after.outcome}, Δугла ${(after.player.angle - ref.getSnapshot().player.angle).toFixed(6)}`);
+    R.ok('команды боёвки SUMWOLF-5 (trigger/fire/angleDelta; scheme без Персея и select пустого слота — нет) применяются: шаг не ломает, состояние отличимо от прогона без команд', after.tick > 200 && after.outcome === undefined && JSON.stringify(after) !== JSON.stringify(ref.getSnapshot()) && Math.abs(leadOf(after).angle - leadOf(ref.getSnapshot()).angle - 0.1) < 1e-9, `тик ${after.tick}, исход ${after.outcome}, Δугла ${(leadOf(after).angle - leadOf(ref.getSnapshot()).angle).toFixed(6)}`);
   }
 
   // ── 4. Граница angleDelta в applyCommand — второй рубеж (SUMWOLF-192) ──
@@ -195,7 +197,7 @@ export async function runStatic(R, m, T) {
     const OTHERS = [{ kind: 'move', dir: 1 }, { kind: 'fire' }];
     const refSnap = run(OTHERS);
     const ref = JSON.stringify(refSnap);
-    R.ok('постановка: без angleDelta остальные команды тика применяются (шаг, выстрел), угол 0', refSnap.player.x > 1.5 && refSnap.player.ammo === 4 && refSnap.player.angle === 0, `x ${refSnap.player.x.toFixed(3)}, обойма ${refSnap.player.ammo}, угол ${refSnap.player.angle}`);
+    R.ok('постановка: без angleDelta остальные команды тика применяются (шаг, выстрел), угол 0', leadOf(refSnap).x > 1.5 && leadOf(refSnap).ammo === 4 && leadOf(refSnap).angle === 0, `x ${leadOf(refSnap).x.toFixed(3)}, обойма ${leadOf(refSnap).ammo}, угол ${leadOf(refSnap).angle}`);
 
     // 1e300 — конечное: прежняя проверка (только isFinite) его пропускала, угол
     // улетал; Number.MAX_VALUE дважды за тик — сценарий ADR-0007 §7.1 (Infinity
@@ -222,7 +224,7 @@ export async function runStatic(R, m, T) {
       for (const cmds of [[{ kind: 'angleDelta', delta }, ...OTHERS], [...OTHERS, { kind: 'angleDelta', delta }]]) {
         try {
           const got = JSON.stringify(run(cmds));
-          if (got !== ref) spoiled.push(`${label}: угол ${JSON.parse(got).player.angle}`);
+          if (got !== ref) spoiled.push(`${label}: угол ${leadOf(JSON.parse(got)).angle}`);
         } catch (err) {
           threw.push(`${label}: ${err && err.message}`);
         }
@@ -230,14 +232,14 @@ export async function runStatic(R, m, T) {
     }
     R.ok(`${BAD.length} недопустимых delta × 2 положения в тике (до и после остальных команд): без исключения, снапшот побайтно равен прогону без angleDelta — угол не изменился, шаг и выстрел применены`, spoiled.length === 0 && threw.length === 0, spoiled.concat(threw).join('; ') || `${BAD.length * 2} прогонов`);
     const twice = run([{ kind: 'angleDelta', delta: Number.MAX_VALUE }, { kind: 'angleDelta', delta: Number.MAX_VALUE }]);
-    R.ok('сценарий ADR-0007 §7.1: Number.MAX_VALUE дважды за тик — угол остаётся конечным нулём (без границы — Infinity необратимо)', Number.isFinite(twice.player.angle) && twice.player.angle === 0, String(twice.player.angle));
+    R.ok('сценарий ADR-0007 §7.1: Number.MAX_VALUE дважды за тик — угол остаётся конечным нулём (без границы — Infinity необратимо)', Number.isFinite(leadOf(twice).angle) && leadOf(twice).angle === 0, String(leadOf(twice).angle));
 
     // Граница включительно (≤, как в кодировщике и декодере). Старт: угол 0,
     // поворота клавишами нет → угол = delta точно; −0 в сумме даёт +0.
     const GOOD = [ANGLE_DELTA_MAX, -ANGLE_DELTA_MAX, ANGLE_DELTA_MAX - 1e-12, 0, -0, 5e-324, 0.0031];
     const missed = [];
     for (const delta of GOOD) {
-      const angle = run([{ kind: 'angleDelta', delta }]).player.angle;
+      const angle = leadOf(run([{ kind: 'angleDelta', delta }])).angle;
       if (!(angle === (delta === 0 ? 0 : delta) && Number.isFinite(angle))) missed.push(`${delta} → ${angle}`);
     }
     R.ok('граница включительно: ±100 и 100 − 1e-12 применяются; 0, −0, денормал 5e-324 и типичное приращение мыши 0.0031 — точно (угол = delta), сингл не меняется', missed.length === 0, missed.join('; ') || GOOD.map(String).join(' '));

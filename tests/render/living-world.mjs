@@ -329,9 +329,9 @@ console.log('\n== R8. Сборщик: время кадра — snap.tick (Canva
   const sim = new Sim(20261126, raid, 'assault');
   const s0 = sim.getSnapshot();
   // Позу задаём Ведущему — камера читает players[leadPlayerId] (SUMWOLF-153, ADR-0007 п. 4);
-  // в этом Рейде Отряд из одного, поэтому player и players[0] — одна запись.
-  const pose = { ...s0.player, x: spot.x, y: spot.y, angle: spot.angle };
-  const at = (t) => ({ ...s0, tick: t, player: pose, players: [pose] });
+  // в этом Рейде Отряд из одного, Ведущий — место 0. Поля player в снапшоте нет (SUMWOLF-163).
+  const pose = { ...s0.players[s0.leadPlayerId], x: spot.x, y: spot.y, angle: spot.angle };
+  const at = (t) => ({ ...s0, tick: t, players: [pose] });
   const shown = (c) => new Uint32Array(c.state.image.data.buffer, c.state.image.data.byteOffset, W * H);
   ra.draw(at(45));
   const a45 = new Uint32Array(shown(ca));

@@ -185,7 +185,7 @@ import { MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS, createWeaponViews } from '../a
 import { OPERATIVE_CLASSES, SEAT_ACCENTS, operativeKey } from '../assets/operatives';
 import { P } from './palette';
 import { TICKS_PER_SEC, TIMER, WEAPONS, type WeaponId } from '../sim/data/stats';
-import type { Snapshot, ZoneId } from '../sim/types';
+import { leadOf, type Snapshot, type ZoneId } from '../sim/types';
 
 /**
  * Базовый стиль кадра (DESIGN.md §2.5, §2.7) — как у зоны A «Рубеж»: пол `g2`,
@@ -1013,20 +1013,13 @@ export class CanvasRenderer implements Renderer {
     this.world.setMap(snap.map);
     this.world.setDoors(snap.doors);
     // Камера общего экрана — глаза Ведущего (ADR-0007 п. 4, SUMWOLF-153): первый
-    // живой по номеру, Snapshot.leadPlayerId. snap.player (оперативник 0) —
-    // сокращение сингла, в Отряде он не «оперативник кадра»: иначе камера
-    // осталась бы в глазах места 0, а в руках оказался бы чужой ствол. Отряда
-    // в снапшоте нет — ошибка данных снапшота (фикстура без players), а не
-    // кадр из чьих попало глаз.
+    // живой по номеру, Snapshot.players[leadPlayerId] — через leadOf (types.ts),
+    // единый читатель Ведущего для render, ui и audio (SUMWOLF-163). Отряда в
+    // снапшоте нет или leadPlayerId вне него — ошибка данных снапшота (фикстура
+    // без players), а не кадр из чьих попало глаз: исключение с именем поля.
     const leadId = snap.leadPlayerId;
-    const players = snap.players;
-    const lead = players?.[leadId];
-    if (players === undefined || players.length === 0) {
-      throw new Error('CanvasRenderer.draw: в снапшоте нет Отряда — Snapshot.players обязательно и не пуст (ADR-0007 п. 2)');
-    }
-    if (lead === undefined) {
-      throw new Error(`CanvasRenderer.draw: Ведущий ${String(leadId)} вне Отряда из ${players.length} (Snapshot.leadPlayerId)`);
-    }
+    const lead = leadOf(snap);
+    const players = snap.players; // Отряд целиком — в общий список спрайтов, ниже
     this.camera.set(lead.x, lead.y, lead.angle);
     // Смена Ведущего (погиб — кадр перешёл следующему живому): оружие от
     // первого лица начинается с чистого состояния — прыжок камеры с чужой

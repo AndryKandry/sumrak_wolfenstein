@@ -183,7 +183,8 @@ let shieldFrames = null;
       stepSim(st, []);
       const snap = snapshotOf(st);
       const hit = freshHitOf(snap);
-      if (hit !== null && hit.tick === snap.tick && pick(hit)) return { snap, hit };
+      // lead — Ведущий снапшота удара (players[leadPlayerId]): в сингле тот же оперативник, что hit.playerId.
+      if (hit !== null && hit.tick === snap.tick && pick(hit)) return { snap, hit, lead: snap.players[snap.leadPlayerId] };
     }
     return null;
   };
@@ -193,7 +194,7 @@ let shieldFrames = null;
   check(
     shieldHit !== null,
     'B0 в настоящем бою получен удар, целиком принятый Щитом Сил (playerHit с hpLost 0)',
-    shieldHit ? `тик ${shieldHit.snap.tick}, урон ${shieldHit.hit.damage}, Щит ${shieldHit.snap.player.resource}/${shieldHit.snap.player.resourceMax}` : 'за 900 тиков удара не было',
+    shieldHit ? `тик ${shieldHit.snap.tick}, урон ${shieldHit.hit.damage}, Щит ${shieldHit.lead.resource}/${shieldHit.lead.resourceMax}` : 'за 900 тиков удара не было',
   );
   if (shieldHit !== null) {
     shieldFrames = [0, 1, 2, 3].map((age) => pair({ ...shieldHit.snap, tick: shieldHit.snap.tick + age }));
@@ -232,7 +233,7 @@ let shieldFrames = null;
   check(
     fleshHit !== null,
     'B4 в настоящем бою получен удар с потерей HP (playerHit с hpLost ≥ 1): Щит избран, урон дошёл до здоровья',
-    fleshHit ? `тик ${fleshHit.snap.tick}, урон ${fleshHit.hit.damage}, потеря ${fleshHit.hit.hpLost}, hp ${fleshHit.snap.player.hp}` : 'за 900 тиков удара с потерей HP не было',
+    fleshHit ? `тик ${fleshHit.snap.tick}, урон ${fleshHit.hit.damage}, потеря ${fleshHit.hit.hpLost}, hp ${fleshHit.lead.hp}` : 'за 900 тиков удара с потерей HP не было',
   );
   if (fleshHit === null) finish();
   else {
@@ -265,7 +266,7 @@ let shieldFrames = null;
     check(sameLit({ info: { lit: frames[0].info.lit.filter((i) => (i / W | 0) < 12) } }, { info: { lit: [] } }), 'B10 …кайма в полосу индикатора не заходит');
 
     // Кадр исхода «death»: смертельный удар виден (§5.4).
-    const death = pair({ ...snap, tick: snap.tick + 1, outcome: 'death', player: { ...snap.player, hp: 0 } });
+    const death = pair({ ...snap, tick: snap.tick + 1, outcome: 'death', players: snap.players.map((mate, i) => (i === snap.leadPlayerId ? { ...mate, hp: 0 } : mate)) });
     check(frames[1].info.count > 0 && death.info.count > 0, 'B11 кадр исхода «death»: кайма на месте — смертельный удар виден (§5.4)', `${death.info.count} px против ${frames[1].info.count}`);
 
     // Порядок с Деградацией: Пелена ложится поверх каймы — различие от каймы не выходит за кайму.
@@ -419,7 +420,7 @@ let keepout = null;
   step(sim0, 200);
   const base0 = sim0.getSnapshot();
   const T0 = base0.tick;
-  const p0 = base0.player;
+  const p0 = base0.players[base0.leadPlayerId];
   const behind = { x: p0.x - Math.cos(p0.angle) * 3, y: p0.y - Math.sin(p0.angle) * 3 };
   const withBoss = (snap, on) => ({
     ...snap,

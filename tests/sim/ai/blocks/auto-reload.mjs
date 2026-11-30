@@ -19,6 +19,8 @@ import { perseusFailTicks } from '../tools.mjs';
 
 export async function runAutoReload(R, m) {
   const { createSimState, snapshotOf } = m.state;
+  /** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
+  const leadOf = (sn) => sn.players[sn.leadPlayerId];
   const { stepSim } = m.sim;
   const { killEnemy } = m.combat;
   const { createRaidMap } = m.raidmap;
@@ -66,11 +68,11 @@ export async function runAutoReload(R, m) {
         if (ev.kind === 'playerShot') shots.push(ev.tick - 1);
         if (ev.kind === 'perseusFailed') fails.push(ev.tick - 1);
       }
-      if (sn.player.ammo === 0) {
+      if (leadOf(sn).ammo === 0) {
         emptyFrames++;
-        if (sn.player.reloadProgress === undefined) emptyNoReloadTicks.push(t);
+        if (leadOf(sn).reloadProgress === undefined) emptyNoReloadTicks.push(t);
       }
-      if (hp1Tick < 0 && sn.player.hp === 1) hp1Tick = t;
+      if (hp1Tick < 0 && leadOf(sn).hp === 1) hp1Tick = t;
     }
     return { shots, fails, emptyNoReload: emptyNoReloadTicks.length, emptyNoReloadTicks, emptyFrames, hp1Tick };
   };
@@ -121,7 +123,7 @@ export async function runAutoReload(R, m) {
     const frames = [];
     for (let t = 0; t <= 143; t++) {
       stepSim(s2, t <= 96 ? HELD : IDLE);
-      if (t >= 141) frames.push({ t, ammo: snapshotOf(s2).player.ammo, rp: snapshotOf(s2).player.reloadProgress });
+      if (t >= 141) frames.push({ t, ammo: leadOf(snapshotOf(s2)).ammo, rp: leadOf(snapshotOf(s2)).reloadProgress });
     }
     R.ok(`ход перезарядки виден до готовности: кадр 142 — ammo 0, ход 47/48 (0,98); кадр 143 — обойма полная, поля нет`,
       frames.length === 3 && frames[1].ammo === 0 && Math.abs(frames[1].rp - 47 / judge.reloadTicks) < 1e-9 && frames[2].ammo === judge.magazine && frames[2].rp === undefined,
@@ -179,7 +181,7 @@ export async function runAutoReload(R, m) {
         if (seen.has(ev.seq)) continue;
         seen.add(ev.seq);
         if (ev.kind === 'playerShot') shots.push(ev.tick - 1);
-        if (ev.kind === 'perseusFailed') failFrame = { t: ev.tick - 1, rp: sn.player.reloadProgress, ammo: sn.player.ammo, mag: sn.player.ammo };
+        if (ev.kind === 'perseusFailed') failFrame = { t: ev.tick - 1, rp: leadOf(sn).reloadProgress, ammo: leadOf(sn).ammo, mag: leadOf(sn).ammo };
       }
     }
     const failTicks = perseusFailTicks(PERSEUS, PERSEUS.heatMaxUnits);
@@ -188,7 +190,7 @@ export async function runAutoReload(R, m) {
     while (next < 0 && s.tick < 1200) {
       stepSim(s, HELD);
       const sn = snapshotOf(s);
-      if (sn.player.ammo === 0 && sn.player.reloadProgress === undefined) emptyNoReload++;
+      if (leadOf(sn).ammo === 0 && leadOf(sn).reloadProgress === undefined) emptyNoReload++;
       for (const ev of sn.events) if (ev.kind === 'playerShot' && !seen.has(ev.seq)) { seen.add(ev.seq); next = ev.tick - 1; }
     }
     R.ok(`«Поток»: 40-й выстрел (тик ${failFrame.t}) — Отказ с пустой обоймой: перезарядка начата тем же тиком (ход ${failFrame.rp?.toFixed(3)}, ammo 0), шла во время Отказа; следующий выстрел через ${next - failFrame.t} т = ${sec(next - failFrame.t)} с (Отказ ${failTicks} + перезарядка 90 − 1)`,
@@ -227,7 +229,7 @@ export async function runAutoReload(R, m) {
       const sn = snapshotOf(s);
       if (!ps1.jammed && liftTick < 0) liftTick = s.tick - 1;
       if (ps1.reloadEndTick >= 0 && reloadStart < 0) reloadStart = s.tick - 1;
-      if (sn.player.ammo === 0 && sn.player.reloadProgress === undefined && s.tick - 1 >= ps1.reassembleUntilTick && !ps1.jammed) emptyNoReloadWhileAssembled++;
+      if (leadOf(sn).ammo === 0 && leadOf(sn).reloadProgress === undefined && s.tick - 1 >= ps1.reassembleUntilTick && !ps1.jammed) emptyNoReloadWhileAssembled++;
       for (const ev of sn.events) if (ev.kind === 'playerShot' && !seen.has(ev.seq)) { seen.add(ev.seq); shots++; }
     }
     R.ok(`«Шар»: Отказ на тике ${failTick} (H ${failHeat}) с пустой обоймой — перезарядка начата, пересборка её сняла; Отказ снят на тике ${liftTick} = ${failTick} + ${jamTicks}`,
@@ -237,7 +239,7 @@ export async function runAutoReload(R, m) {
       `старт перезарядки ${reloadStart}, выстрелов ${shots}, кадров «0 без хода» ${emptyNoReloadWhileAssembled}`);
     // Доводим без ввода: перезарядка завершается, обойма полная — и только после этого клик стреляет.
     while (ps1.reloadEndTick >= 0) stepSim(s, IDLE);
-    const ammoAfter = snapshotOf(s).player.ammo;
+    const ammoAfter = leadOf(snapshotOf(s)).ammo;
     stepSim(s, [{ kind: 'fire' }]);
     const fired = snapshotOf(s).events.some((e) => e.kind === 'playerShot' && e.tick === s.tick);
     R.ok('…перезарядка завершилась без ввода (обойма полной), клик после неё — выстрел тем же тиком', ammoAfter === PERSEUS_SCHEMES.stream.magazine && fired, `обойма ${ammoAfter}, выстрел ${fired}`);
@@ -254,17 +256,17 @@ export async function runAutoReload(R, m) {
     const switchTick = s.tick;
     stepSim(s, [{ kind: 'select', slot: 2 }]); // обратно к «Судье» с пустой обоймой
     const sn = snapshotOf(s);
-    R.ok(`смена уводит перезарядку (шла до reloadEndTick ${relBefore}, под кинжалом снята), возврат на тике ${switchTick} стартует её без курка: ход ${sn.player.reloadProgress?.toFixed(4)}, ammo ${sn.player.ammo}, ствол ${sn.player.weaponId}, reloadEndTick ${weaponOf(s, 'judge').reloadEndTick}`,
-      relBefore === 144 && sn.player.weaponId === 'judge' && sn.player.ammo === 0 && Math.abs(sn.player.reloadProgress - 1 / judge.reloadTicks) < 1e-9,
-      `ход ${sn.player.reloadProgress}`);
-    R.ok('…перезарядка идёт параллельно задержке смены (О-8): weaponSwitchProgress показан тем же кадром', sn.player.weaponSwitchProgress !== undefined && sn.player.weaponSwitchProgress < 1,
-      `ход смены ${sn.player.weaponSwitchProgress?.toFixed(3)}`);
+    R.ok(`смена уводит перезарядку (шла до reloadEndTick ${relBefore}, под кинжалом снята), возврат на тике ${switchTick} стартует её без курка: ход ${leadOf(sn).reloadProgress?.toFixed(4)}, ammo ${leadOf(sn).ammo}, ствол ${leadOf(sn).weaponId}, reloadEndTick ${weaponOf(s, 'judge').reloadEndTick}`,
+      relBefore === 144 && leadOf(sn).weaponId === 'judge' && leadOf(sn).ammo === 0 && Math.abs(leadOf(sn).reloadProgress - 1 / judge.reloadTicks) < 1e-9,
+      `ход ${leadOf(sn).reloadProgress}`);
+    R.ok('…перезарядка идёт параллельно задержке смены (О-8): weaponSwitchProgress показан тем же кадром', leadOf(sn).weaponSwitchProgress !== undefined && leadOf(sn).weaponSwitchProgress < 1,
+      `ход смены ${leadOf(sn).weaponSwitchProgress?.toFixed(3)}`);
     let emptyNoReload = 0;
     let shots = 0;
     const seen = new Set(sn.events.filter((e) => e.kind === 'playerShot').map((e) => e.seq));
     while (weaponOf(s, 'judge').reloadEndTick >= 0) {
       stepSim(s, IDLE);
-      const p = snapshotOf(s).player;
+      const p = leadOf(snapshotOf(s));
       if (p.ammo === 0 && p.reloadProgress === undefined) emptyNoReload++;
       for (const ev of snapshotOf(s).events) if (ev.kind === 'playerShot' && !seen.has(ev.seq)) { seen.add(ev.seq); shots++; }
     }
@@ -276,7 +278,7 @@ export async function runAutoReload(R, m) {
     play(s2, 60 * 60, () => HELD); // «Шквал»: 100 выстрелов, запас 0, «пусто»
     stepSim(s2, [{ kind: 'select', slot: 2 }]);
     stepSim(s2, [{ kind: 'select', slot: WEAPONS.shkval.slot }]);
-    const p2 = snapshotOf(s2).player;
+    const p2 = leadOf(snapshotOf(s2));
     R.ok('…запас исчерпан — возврат к стволу с пустой обоймой перезарядку НЕ начинает: «пусто» честно (startReload → false)', p2.weaponId === 'shkval' && p2.ammo === 0 && p2.reloadProgress === undefined && weaponOf(s2, 'shkval').reloadEndTick === -1,
       `ствол ${p2.weaponId}, ammo ${p2.ammo}, ход ${p2.reloadProgress}`);
 
@@ -293,7 +295,7 @@ export async function runAutoReload(R, m) {
     const w3 = weaponOf(s3, 'shkval');
     const light = () => s3.players[0].arsenal.reserve.light;
     while (w3.ammo !== 0 || w3.reloadEndTick >= 0 || light() !== 0) stepSim(s3, HELD); // 100 выстрелов → честное «пусто»
-    const pre = snapshotOf(s3).player;
+    const pre = leadOf(snapshotOf(s3));
     let crateEmptyNoReload = 0;
     let crateShots = 0;
     const seenShot = new Set(snapshotOf(s3).events.filter((e) => e.kind === 'playerShot').map((e) => e.seq));
@@ -301,7 +303,7 @@ export async function runAutoReload(R, m) {
     const idleFrame = () => {
       stepSim(s3, IDLE);
       const sn = snapshotOf(s3);
-      if (sn.player.ammo === 0 && sn.player.reloadProgress === undefined) crateEmptyNoReload++;
+      if (leadOf(sn).ammo === 0 && leadOf(sn).reloadProgress === undefined) crateEmptyNoReload++;
       for (const ev of sn.events) if (ev.kind === 'playerShot' && !seenShot.has(ev.seq)) { seenShot.add(ev.seq); crateShots++; }
       return sn;
     };
@@ -309,21 +311,21 @@ export async function runAutoReload(R, m) {
     const t3 = s3.tick;
     const sn3 = idleFrame(); // тик подбора
     const rel3 = w3.reloadEndTick;
-    R.ok(`ящик патронов при честном «пусто» («Шквал»: ammo ${pre.ammo}, запас 0, хода нет): подбор на тике ${t3} — запас light 0 → ${light()}, перезарядка начата ТЕМ ЖЕ ТИКОМ без курка: ammo ${sn3.player.ammo}, ход ${sn3.player.reloadProgress?.toFixed(4)} = 1/${shkval.reloadTicks}, reloadEndTick ${rel3} = тик подбора + ${shkval.reloadTicks}; событие ammoPicked`,
-      pre.ammo === 0 && pre.reloadProgress === undefined && sn3.player.weaponId === 'shkval' && sn3.player.ammo === 0 && light() === AMMO.light.crate
-        && Math.abs(sn3.player.reloadProgress - 1 / shkval.reloadTicks) < 1e-9 && rel3 === t3 + shkval.reloadTicks
+    R.ok(`ящик патронов при честном «пусто» («Шквал»: ammo ${pre.ammo}, запас 0, хода нет): подбор на тике ${t3} — запас light 0 → ${light()}, перезарядка начата ТЕМ ЖЕ ТИКОМ без курка: ammo ${leadOf(sn3).ammo}, ход ${leadOf(sn3).reloadProgress?.toFixed(4)} = 1/${shkval.reloadTicks}, reloadEndTick ${rel3} = тик подбора + ${shkval.reloadTicks}; событие ammoPicked`,
+      pre.ammo === 0 && pre.reloadProgress === undefined && leadOf(sn3).weaponId === 'shkval' && leadOf(sn3).ammo === 0 && light() === AMMO.light.crate
+        && Math.abs(leadOf(sn3).reloadProgress - 1 / shkval.reloadTicks) < 1e-9 && rel3 === t3 + shkval.reloadTicks
         && sn3.events.some((e) => e.kind === 'ammoPicked' && e.tick === t3 + 1),
-      `до ящика: ammo ${pre.ammo}, ход ${pre.reloadProgress}; после: ход ${sn3.player.reloadProgress}, кадров «0 без хода» ${crateEmptyNoReload} (до правки: ход undefined, «пусто» до первого курка)`);
+      `до ящика: ammo ${pre.ammo}, ход ${pre.reloadProgress}; после: ход ${leadOf(sn3).reloadProgress}, кадров «0 без хода» ${crateEmptyNoReload} (до правки: ход undefined, «пусто» до первого курка)`);
     for (let i = 0; i < 10; i++) idleFrame();
-    const rp10 = snapshotOf(s3).player.reloadProgress;
+    const rp10 = leadOf(snapshotOf(s3)).reloadProgress;
     s3.players[0].x = 7.5; // ящик №2 — перезарядка идёт
     const t4 = s3.tick;
     const sn4 = idleFrame();
-    R.ok(`повторный ящик в ходе перезарядки (тик ${t4}): запас light ${AMMO.light.crate} → ${light()}, перезарядка НЕ перезапущена — reloadEndTick ${w3.reloadEndTick} прежний, ход ${rp10?.toFixed(4)} → ${sn4.player.reloadProgress?.toFixed(4)} растёт, ammo ${sn4.player.ammo}`,
-      light() === 2 * AMMO.light.crate && w3.reloadEndTick === rel3 && rp10 !== undefined && sn4.player.ammo === 0
-        && Math.abs(sn4.player.reloadProgress - (1 - (rel3 - (t4 + 1)) / shkval.reloadTicks)) < 1e-9 && sn4.player.reloadProgress > rp10
+    R.ok(`повторный ящик в ходе перезарядки (тик ${t4}): запас light ${AMMO.light.crate} → ${light()}, перезарядка НЕ перезапущена — reloadEndTick ${w3.reloadEndTick} прежний, ход ${rp10?.toFixed(4)} → ${leadOf(sn4).reloadProgress?.toFixed(4)} растёт, ammo ${leadOf(sn4).ammo}`,
+      light() === 2 * AMMO.light.crate && w3.reloadEndTick === rel3 && rp10 !== undefined && leadOf(sn4).ammo === 0
+        && Math.abs(leadOf(sn4).reloadProgress - (1 - (rel3 - (t4 + 1)) / shkval.reloadTicks)) < 1e-9 && leadOf(sn4).reloadProgress > rp10
         && sn4.events.some((e) => e.kind === 'ammoPicked' && e.tick === t4 + 1),
-      `reloadEndTick ${w3.reloadEndTick} (старт ${rel3}), ход ${sn4.player.reloadProgress}`);
+      `reloadEndTick ${w3.reloadEndTick} (старт ${rel3}), ход ${leadOf(sn4).reloadProgress}`);
     while (w3.reloadEndTick >= 0) idleFrame();
     R.ok(`…без ввода перезарядка завершилась: обойма ${w3.ammo} = ${shkval.magazine} (${AMMO.light.crate} + ${AMMO.light.crate} из двух ящиков), запас ${light()}, выстрелов ${crateShots}, кадров «0 без хода» с тика подбора — ${crateEmptyNoReload}`,
       w3.ammo === shkval.magazine && light() === 0 && w3.reloadEndTick === -1 && crateShots === 0 && crateEmptyNoReload === 0,
@@ -335,7 +337,7 @@ export async function runAutoReload(R, m) {
     const run = () => {
       const s = quiet('operator');
       const r = play(s, 60 * 20, (t) => (t % 97 < 70 ? HELD : IDLE));
-      return JSON.stringify([r.shots, r.fails, snapshotOf(s).player.hp, snapshotOf(s).player.ammo]);
+      return JSON.stringify([r.shots, r.fails, leadOf(snapshotOf(s)).hp, leadOf(snapshotOf(s)).ammo]);
     };
     R.ok('детерминизм: два прогона «Персея» под рваным курком дают те же выстрелы, Отказы, HP и обойму', run() === run(), '');
   }
@@ -374,7 +376,7 @@ export async function runAutoReload(R, m) {
           jam.push(t);
           if (jamStart === null) jamStart = { t, mag: ps.magazine.ball, reloadEnd: ps.reloadEndTick };
         }
-        if (hpLog.length === 0 || hpLog[hpLog.length - 1].hp !== sn.player.hp) hpLog.push({ t, hp: sn.player.hp });
+        if (hpLog.length === 0 || hpLog[hpLog.length - 1].hp !== leadOf(sn).hp) hpLog.push({ t, hp: leadOf(sn).hp });
         for (const ev of sn.events) {
           if (seen.has(ev.seq)) continue;
           seen.add(ev.seq);
@@ -382,7 +384,7 @@ export async function runAutoReload(R, m) {
           if (ev.kind === 'perseusFailed') fails.push(ev.tick - 1);
         }
       }
-      return { shots, fails, jam, jamStart, hpLog, hp: snapshotOf(s).player.hp };
+      return { shots, fails, jam, jamStart, hpLog, hp: leadOf(snapshotOf(s)).hp };
     };
     const contiguous = (a) => a.every((t, i) => i === 0 || t === a[i - 1] + 1);
     const shotsLine = (r, n) => r.shots.slice(0, n).map((x) => `${x.t}:${x.h}/mag${x.mag}`).join(' ');

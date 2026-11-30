@@ -37,7 +37,7 @@
  */
 import { FrameBuffer } from '../../render/engine/frame';
 import { P } from '../../render/palette';
-import type { Snapshot } from '../../sim/types';
+import { leadOf, type Snapshot } from '../../sim/types';
 import { TICKS_PER_SEC, TIMER } from '../../sim/data/stats';
 import type { DrawTextOptions } from '../../render/engine';
 import type { FrameText } from '../../render/canvas-renderer';
@@ -202,7 +202,7 @@ function drawTimerCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void 
 /** Ячейка 2 «Здоровье»: число 0–100 2×; ≤ 10 % — мигание, 0 — пусто (§4.9.2). */
 function drawHealthCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
   const c = cell(1);
-  const p = snap.player;
+  const p = leadOf(snap);
   const state = valueState(p.maxHp > 0 ? p.hp / p.maxHp : 1);
   const alarm = p.maxHp > 0 && p.hp / p.maxHp <= HP_ALARM_RATIO;
   if (state === 'empty') {
@@ -237,7 +237,7 @@ function drawWarnCell(
 function drawPassCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
   const c = cell(4);
   const glyph = ft.icons.get('icon:pass');
-  const tiers = snap.player.passTiers;
+  const tiers = leadOf(snap).passTiers;
   const count = Math.min(3, tiers.length);
   if (glyph === undefined || count === 0) return;
   const width = count * 8;
@@ -255,7 +255,7 @@ function drawPassCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
  * ест силуэт от краёв, оставляя выражение лица (§4.9.2).
  */
 function drawPortraitCell(frame: FrameBuffer, snap: Snapshot, reducedMotion: boolean): void {
-  const classId = snap.player.classId;
+  const classId = leadOf(snap).classId;
   if (!KNOWN_CLASSES.has(classId)) return; // класс не задан (фикстуры) — ячейка пустая
   blitBust(frame, PORTRAIT_X, PORTRAIT_Y, busts.tall(classId, portraitFace(snap)));
   const stage = pelenaStage(snap);
@@ -266,7 +266,7 @@ function drawPortraitCell(frame: FrameBuffer, snap: Snapshot, reducedMotion: boo
 
 /** Гримаса по состоянию здоровья (§4.9.2): тревога и пусто — как критичное. */
 function portraitFace(snap: Snapshot): BustFace {
-  const p = snap.player;
+  const p = leadOf(snap);
   const state = valueState(p.maxHp > 0 ? p.hp / p.maxHp : 1);
   if (state === 'norm') return 'calm';
   return state === 'attention' ? 'hurt' : 'critical';

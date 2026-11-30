@@ -271,11 +271,11 @@ console.log('\n== A. Точка сборки: зоны A/B/C на настоящ
   sim.update(DT);
   const base = sim.getSnapshot();
   const openAll = (snap) => ({ ...snap, doors: snap.doors.map((d) => ({ ...d, openness: 1, state: 'open' })) });
-  // Позу задаём Ведущему: камера читает players[leadPlayerId], а не player (SUMWOLF-153,
-  // ADR-0007 п. 4); Отряд из одного — обе записи ведут одного оперативника.
+  // Позу задаём Ведущему: камера читает players[leadPlayerId] (SUMWOLF-153, ADR-0007 п. 4);
+  // Отряд из одного — Ведущий место 0. Поля player в снапшоте нет (SUMWOLF-163).
   const at = (x, y, angle) => {
-    const pose = { ...base.player, x, y, angle };
-    return openAll({ ...base, player: pose, players: [pose], entities: [], events: [] });
+    const pose = { ...base.players[base.leadPlayerId], x, y, angle };
+    return openAll({ ...base, players: [pose], entities: [], events: [] });
   };
   const planesOnly = new FrameBuffer(W, H);
   const withWalls = new FrameBuffer(W, H);

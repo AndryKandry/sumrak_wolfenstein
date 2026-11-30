@@ -143,6 +143,9 @@ export const PARAMS = { pan: 0, dist: 0, intensity: 1 };
 
 export const r3 = (x) => Math.round(x * 1000) / 1000;
 
+/** Ведущий снапшота — оперативник кадра (слушатель аудио), players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
+export const leadOf = (sn) => sn.players[sn.leadPlayerId];
+
 /** Сигнатура источника-записи: вид/волна, длительность по плановому stop(), f0. */
 export const sigOf = (s) =>
   `${s.kind}${s.wave !== 'sine' ? '/' + s.wave : ''}:${r3((s.stops[0] ?? s.stop) - s.start - 0.04)}${s.kind === 'osc' && s.f0 !== null ? '@' + s.f0 : ''}`;
@@ -202,12 +205,12 @@ export function run(m, classId, script, maxTicks = 900, repeatFrames = false) {
       i,
       tick: snap.tick,
       now: ctx.currentTime,
-      ammo: snap.player.ammo,
-      heat: snap.player.resource,
-      weapon: snap.player.weaponId,
-      scheme: snap.player.schemeId,
-      rp: snap.player.reloadProgress,
-      jam: snap.player.perseusJammed,
+      ammo: leadOf(snap).ammo,
+      heat: leadOf(snap).resource,
+      weapon: leadOf(snap).weaponId,
+      scheme: leadOf(snap).schemeId,
+      rp: leadOf(snap).reloadProgress,
+      jam: leadOf(snap).perseusJammed,
       events: snap.events.filter((e) => e.tick === snap.tick).map((e) => e.kind),
       srcs: ctx.sources.slice(before).filter((s) => !s.loop),
     });

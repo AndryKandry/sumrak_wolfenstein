@@ -34,6 +34,8 @@ const TICKS = 1800;
 
 export async function runDeterminism(R, m, T) {
   const { Sim, createSimState, snap, stepSim, activePuppetCount } = T;
+  /** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
+  const leadOf = (sn) => sn.players[sn.leadPlayerId];
 
   /** Прогон ядра: cmds(t, s) — команды тика t; onTick — проверка после шага. */
   const run = (seed, cmds, onTick) => {
@@ -100,7 +102,7 @@ export async function runDeterminism(R, m, T) {
     const sim = new Sim(REID);
     const x = sim.getSnapshot();
     const y = sim.getSnapshot();
-    R.ok('каждый getSnapshot() — новые объекты (entities, doors, player, events); карта — одна ссылка', x.entities !== y.entities && x.doors !== y.doors && x.player !== y.player && x.events !== y.events && x.map === y.map);
+    R.ok('каждый getSnapshot() — новые объекты (entities, doors, запись Отряда, events); карта — одна ссылка', x.entities !== y.entities && x.doors !== y.doors && leadOf(x) !== leadOf(y) && x.events !== y.events && x.map === y.map);
   }
 
   // ── A: статичный сценарий — тот же сид, те же команды ──
@@ -125,7 +127,7 @@ export async function runDeterminism(R, m, T) {
     const st = { damaged: 0, alerted: 0, maxActive: 0 };
     for (let t = 1; t <= TICKS; t++) {
       const sn = JSON.parse(r.log[t]);
-      if (sn.player.hp < sn.player.maxHp) st.damaged++;
+      if (leadOf(sn).hp < leadOf(sn).maxHp) st.damaged++;
       if (sn.entities.some((e) => e.alerted)) st.alerted++;
     }
     st.maxActive = activePuppetCount(r.s);
@@ -152,7 +154,9 @@ export async function runDeterminism(R, m, T) {
     R.ok('другой сид → другие маршруты врагов; хеши различаются', JSON.stringify(ea) !== JSON.stringify(ec) && sha(c.log.join('\n')) !== hashA);
     const q1 = run(REID, quietScript);
     const q2 = run(REID + 1, quietScript);
-    const playerSame = q1.log.every((j, t) => JSON.stringify(JSON.parse(j).player) === JSON.stringify(JSON.parse(q2.log[t]).player));
+    /** Строка журнала — JSON снапшота: Ведущий через players[leadPlayerId], как в живом снапшоте. */
+    const leadJson = (line) => JSON.stringify(leadOf(JSON.parse(line)));
+    const playerSame = q1.log.every((j, t) => leadJson(j) === leadJson(q2.log[t]));
     R.ok('другой сид → состав и порядок id те же; игрок без контакта с врагами (не берёт из rng) идёт той же траекторией', ea.map((e) => e.id).join() === ec.map((e) => e.id).join() && playerSame);
   }
 

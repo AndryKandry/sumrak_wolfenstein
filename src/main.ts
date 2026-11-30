@@ -57,7 +57,7 @@ import type { Renderer } from './render/renderer';
 import { Sim } from './sim/sim';
 import { createRaidMap } from './sim/data/raid-map';
 import type { ClassId } from './sim/data/stats';
-import type { PlayerId, RaidOutcome, Snapshot } from './sim/types';
+import { leadOf, type PlayerId, type RaidOutcome, type Snapshot } from './sim/types';
 import { createHudOverlay } from './ui/hud/overlay';
 import { mountScreens } from './ui/screens';
 import type { OutcomeData, SquadEntry } from './ui/types';
@@ -173,20 +173,21 @@ interface Raid {
 /**
  * Данные экрана исхода — из снапшота последнего тика Рейда (OutcomeData, ui).
  * Время Рейда — по Таймеру необратимости: сколько из него истекло; Таймер и
- * секреты — общие на Отряд (корень снапшота). «Класс» и «Убито» — оперативника
- * 0: строки по игрокам (ADR-0007 п. 9, `OutcomeData.players`) — контракт ui,
- * которого в OutcomeData ещё нет (SUMWOLF-221); поле появится — здесь читается
- * `snap.players`, а не `snap.player`.
+ * секреты — общие на Отряд (корень снапшота). «Класс», «Убито» и пропуска —
+ * Ведущего последнего кадра, players[leadPlayerId] (ADR-0007 п. 4): в сингле
+ * это единственный оперативник. Временно — до SUMWOLF-221: строки по игрокам
+ * (ADR-0007 п. 9, `OutcomeData.players`), контракта ui в OutcomeData ещё нет.
  */
 function outcomeDataOf(snap: Snapshot, outcome: RaidOutcome): OutcomeData {
+  const lead = leadOf(snap);
   return {
     outcome,
-    classId: snap.player.classId,
+    classId: lead.classId,
     elapsedMs: snap.timerTotalMs - snap.timerRemainMs,
-    kills: snap.player.kills,
+    kills: lead.kills,
     secretsFound: snap.secretsFound,
     secretsTotal: snap.secretsTotal,
-    passTiers: snap.player.passTiers,
+    passTiers: lead.passTiers,
   };
 }
 

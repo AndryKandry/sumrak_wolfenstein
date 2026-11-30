@@ -68,7 +68,8 @@ section('1. Старт Рейда: статы и ресурс класса — C
 for (const [id, c] of Object.entries(C.CLASSES)) {
   const s = createSimState(REID, raid(), id);
   const p = s.players[0];
-  const snap = snapshotOf(s).player;
+  const sn0 = snapshotOf(s);
+  const snap = sn0.players[sn0.leadPlayerId]; // Отряд из одного: Ведущий — место 0 (ADR-0007 п. 4)
   ok(`${id}: HP ${c.maxHp}, Броня ${c.armorPct} %, скорость ${c.speedPerSec}, ресурс ${c.resourceStart}/${c.resourceMax} (${c.resource}) — в состоянии и в снапшоте`,
     p.hp === c.maxHp && p.maxHp === c.maxHp && p.armorPct === c.armorPct && p.speedPerSec === c.speedPerSec
     && p.resource === c.resourceStart && p.resourceMax === c.resourceMax && snap.resource === c.resourceStart && snap.resourceMax === c.resourceMax

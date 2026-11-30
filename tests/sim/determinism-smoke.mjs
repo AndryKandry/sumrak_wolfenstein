@@ -191,6 +191,8 @@ function spriteKeyOk(e) {
 
 // ---------- управление sim через публичный API ----------
 const tickOf = (s) => s.getSnapshot().tick;
+/** Ведущий снапшота — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
+const leadOf = (sn) => sn.players[sn.leadPlayerId];
 
 /** Ровно n тиков. Рейд с наступившим исходом не шагает — это ошибка теста. */
 function stepTicks(s, n) {
@@ -417,12 +419,12 @@ function newAcc() {
 
 /** Инварианты кадра: никто в стене, твёрдые тела не пересекаются. */
 function checkFrame(snap, acc) {
-  for (const b of [snap.player, ...snap.entities]) {
+  for (const b of [leadOf(snap), ...snap.entities]) {
     const d = wallClearance(snap.map, b.x, b.y);
     acc.minWall = Math.min(acc.minWall, d);
     if (d < BODY_RADIUS - EPS) acc.inWall.push(snap.tick);
   }
-  const solids = [snap.player, ...snap.entities.filter(isEnemy)];
+  const solids = [leadOf(snap), ...snap.entities.filter(isEnemy)];
   for (let i = 0; i < solids.length; i++) {
     for (let j = i + 1; j < solids.length; j++) {
       const d = Math.hypot(solids[i].x - solids[j].x, solids[i].y - solids[j].y);
@@ -468,13 +470,14 @@ function checkEntities(prev, snap, acc) {
 
 /** Оперативник и Таймер необратимости кадра. */
 function checkPlayer(prev, snap, acc) {
-  const p = snap.player;
+  const p = leadOf(snap); // Ведущий кадра — тот же оперативник, что был «player» сингла
   acc.weaponSlots.add(p.weaponSlot);
-  if (prev && p.hp < prev.player.hp) acc.hpDrops++;
-  if (prev) {
-    const step = Math.hypot(p.x - prev.player.x, p.y - prev.player.y);
+  const was = prev ? leadOf(prev) : undefined; // Ведущий прошлого кадра
+  if (was && p.hp < was.hp) acc.hpDrops++;
+  if (was) {
+    const step = Math.hypot(p.x - was.x, p.y - was.y);
     if (step > 3 / TICK_HZ + EPS) acc.tooFast.push(`${snap.tick}:player:${step}`);
-    if (step > EPS && (p.x === prev.player.x || p.y === prev.player.y)) acc.playerOneAxis++;
+    if (step > EPS && (p.x === was.x || p.y === was.y)) acc.playerOneAxis++;
   }
   // Формула контракта (types.ts): целые мс из номера тика, без накопления.
   const expect = timerRemainMsAt(TIMER_TOTAL_TICKS, snap.tick);
@@ -552,7 +555,7 @@ console.log('\n== 2. Снапшот на тике 0: форма и старто�
       && evac.spriteKey === 'item:evac-closed' && evac.x === 2.5 && evac.y === 1.5,
     evac ? `#${evac.id} ${evac.spriteKey} (${evac.x}; ${evac.y})` : 'нет');
 
-  const p = s0.player;
+  const p = leadOf(s0);
   near('игрок в Точке входа (x)', p.x, 1.5);
   near('игрок в Точке входа (y)', p.y, 1.5);
   near('игрок смотрит на восток', p.angle, 0);
@@ -577,7 +580,7 @@ console.log('\n== 2. Снапшот на тике 0: форма и старто�
   const keys = Object.keys(s0).sort();
   isTrue('события — пустой массив (в фикстуре ничего не происходит)', Array.isArray(s0.events) && s0.events.length === 0, String(s0.events.length));
   isTrue('секреты: найдено 0 из 0 в фикстуре', s0.secretsFound === 0 && s0.secretsTotal === 0, `${s0.secretsFound}/${s0.secretsTotal}`);
-  isTrue('все необязательные поля Snapshot выдаются', ['doors', 'entities', 'events', 'map', 'player', 'secretsFound', 'secretsTotal', 'tick', 'timerRemainMs', 'timerTotalMs'].every((k) => keys.includes(k)), keys.join(','));
+  isTrue('все обязательные поля Snapshot выдаются (Отряд и Ведущий; сокращения сингла player нет — SUMWOLF-163)', ['doors', 'entities', 'events', 'leadPlayerId', 'map', 'players', 'secretsFound', 'secretsTotal', 'tick', 'timerRemainMs', 'timerTotalMs'].every((k) => keys.includes(k)) && !keys.includes('player'), keys.join(','));
   const pk = Object.keys(p).sort();
   isTrue('все необязательные поля PlayerSnapshot выдаются', ['ammo', 'ammoReserve', 'angle', 'classId', 'hp', 'kills', 'maxHp', 'passIds', 'passTiers', 'resource', 'resourceMax', 'weaponId', 'weaponSlot', 'weapons', 'x', 'y'].every((k) => pk.includes(k)), pk.join(','));
 }
@@ -589,17 +592,17 @@ console.log('\n== 3. Снапшот без живых ссылок ==');
   const s1 = s.getSnapshot();
   const s2 = s.getSnapshot();
   const before = JSON.stringify(s.getSnapshot());
-  isTrue('каждый getSnapshot() — новые объекты (entities, doors, player)', s1.entities !== s2.entities && s1.doors !== s2.doors && s1.player !== s2.player);
+  isTrue('каждый getSnapshot() — новые объекты (entities, doors, записи Отряда)', s1.entities !== s2.entities && s1.doors !== s2.doors && leadOf(s1) !== leadOf(s2));
   isTrue('сущности — новые объекты, содержимое то же', s1.entities.length > 0 && s1.entities.every((e, i) => e !== s2.entities[i] && JSON.stringify(e) === JSON.stringify(s2.entities[i])));
-  isTrue('passIds — новый массив', s1.player.passIds !== s2.player.passIds);
+  isTrue('passIds — новый массив', leadOf(s1).passIds !== leadOf(s2).passIds);
   isTrue('карта — одна неизменяемая ссылка (адаптер движка опознаёт её)', s1.map === s2.map);
   // Портим возвращённый снапшот: sim этого не должен заметить.
   s1.entities[0].x = 123;
   s1.entities.push({ id: 999 });
   s1.entities.length = 0;
   s1.doors.push({ x: 0 });
-  s1.player.hp = 1;
-  s1.player.passIds.push('x');
+  leadOf(s1).hp = 1;
+  leadOf(s1).passIds.push('x');
   isTrue('мутация возвращённого снапшота не влияет на sim', JSON.stringify(s.getSnapshot()) === before);
 }
 
@@ -686,7 +689,7 @@ console.log('\n== 5. Другой сид → другие маршруты вр�
     // Траектория (позиция и взгляд): hp в сравнение не входит — урон врагов
     // зависит от сида и к траектории оперативника отношения не имеет.
     const flat = (p) => JSON.stringify([p.x, p.y, p.angle, p.weaponSlot]);
-    if (flat(a.player) === flat(b.player)) playerSame++;
+    if (flat(leadOf(a)) === flat(leadOf(b))) playerSame++;
     if (JSON.stringify(a.entities) !== JSON.stringify(b.entities)) entitiesDiffer++;
   });
   isTrue('игрок не берёт ничего из rng: на свободном пути его траектория не зависит от сида', playerSame === 61, `${playerSame}/61`);
@@ -739,7 +742,7 @@ console.log('\n== 7. Движение игрока: стены и скольже
     stepTicks(s, 1);
     snaps.push(s.getSnapshot());
   }
-  const P = (t) => snaps[t].player;
+  const P = (t) => leadOf(snaps[t]);
   near('поворот 20 тиков = 90° по часовой', P(20).angle, Math.PI / 2);
   near('поворот 40 тиков = 180°', P(40).angle, Math.PI);
   near('без команды move стоит (x)', P(40).x, 1.5);
@@ -755,26 +758,26 @@ console.log('\n== 7. Движение игрока: стены и скольже
   const b = new Sim(REID, STUB_RAID);
   b.apply({ kind: 'move', dir: -1 });
   stepTicks(b, 3);
-  near('назад 3 тика: x = 1.5 − 3 × 0.05', b.getSnapshot().player.x, 1.35);
+  near('назад 3 тика: x = 1.5 − 3 × 0.05', leadOf(b.getSnapshot()).x, 1.35);
   const f = new Sim(REID, STUB_RAID);
   f.apply({ kind: 'move', dir: 1 });
   stepTicks(f, 10);
-  near('вперёд 10 тиков: x = 1.5 + 10 × 0.05', f.getSnapshot().player.x, 2.0);
+  near('вперёд 10 тиков: x = 1.5 + 10 × 0.05', leadOf(f.getSnapshot()).x, 2.0);
   const l = new Sim(REID, STUB_RAID);
   l.apply({ kind: 'turn', dir: -1 });
   stepTicks(l, 20);
-  near('поворот против часовой: −90°', l.getSnapshot().player.angle, -Math.PI / 2);
+  near('поворот против часовой: −90°', leadOf(l.getSnapshot()).angle, -Math.PI / 2);
   const sw = new Sim(REID, STUB_RAID);
   const slots = [];
   for (let i = 0; i < 7; i++) {
     sw.apply({ kind: 'switch' });
     stepTicks(sw, 1);
-    slots.push(sw.getSnapshot().player.weaponSlot);
+    slots.push(leadOf(sw.getSnapshot()).weaponSlot);
   }
   // Боёвка SUMWOLF-5: switch идёт по кругу только по имеющимся стволам. У
   // заглушки без класса их два — кинжал в слоте 1 и «Судья» в слоте 2, пустые
   // слоты 3..6 цикл пропускает.
-  const owned = new Sim(REID, STUB_RAID).getSnapshot().player.weapons.length;
+  const owned = leadOf(new Sim(REID, STUB_RAID).getSnapshot()).weapons.length;
   isTrue(
     'switch циклит только по имеющимся стволам (слоты 1 ↔ 2), пустые слоты пропускает',
     owned === 2 && slots.join() === '1,2,1,2,1,2,1' && slots.every((s) => s === 1 || s === 2),
@@ -793,22 +796,24 @@ function pursuit(seed, ticks) {
   for (let t = 1; t <= ticks; t++) {
     if (s.getSnapshot().outcome !== undefined) break; // исход: мир заморожен
     const p = s.getSnapshot();
+    const pl = leadOf(p); // Ведущий до шага
     const target = p.entities
       .filter(isEnemy)
-      .map((e) => ({ e, d: Math.hypot(e.x - p.player.x, e.y - p.player.y) }))
+      .map((e) => ({ e, d: Math.hypot(e.x - pl.x, e.y - pl.y) }))
       .sort((u, v) => u.d - v.d)[0];
-    const desired = Math.atan2(target.e.y - p.player.y, target.e.x - p.player.x);
-    let diff = desired - p.player.angle;
+    const desired = Math.atan2(target.e.y - pl.y, target.e.x - pl.x);
+    let diff = desired - pl.angle;
     diff = Math.atan2(Math.sin(diff), Math.cos(diff));
     s.apply({ kind: 'turn', dir: diff > 0.02 ? 1 : diff < -0.02 ? -1 : 0 });
     s.apply({ kind: 'move', dir: 1 });
     stepTicks(s, 1);
     const q = s.getSnapshot();
-    const along = (q.player.x - p.player.x) * Math.cos(desired) + (q.player.y - p.player.y) * Math.sin(desired);
-    const d = Math.hypot(target.e.x - q.player.x, target.e.y - q.player.y);
+    const ql = leadOf(q); // Ведущий после шага
+    const along = (ql.x - pl.x) * Math.cos(desired) + (ql.y - pl.y) * Math.sin(desired);
+    const d = Math.hypot(target.e.x - ql.x, target.e.y - ql.y);
     minDist = Math.min(minDist, d);
     // Стена в радиусе шага не может быть причиной: путь на шаг свободен от стен.
-    const wallFar = wallClearance(q.map, q.player.x, q.player.y) >= BODY_RADIUS + 3 / TICK_HZ + EPS;
+    const wallFar = wallClearance(q.map, ql.x, ql.y) >= BODY_RADIUS + 3 / TICK_HZ + EPS;
     if (Math.abs(diff) < 0.05 && d < PLAYER_ENEMY_CONTACT + 0.02 && along < 0.005 && wallFar) events++;
     checkFrame(q, acc);
     checkEntities(prev, q, acc);
@@ -817,7 +822,7 @@ function pursuit(seed, ticks) {
   }
   const end = s.getSnapshot();
   isTrue(`сид ${seed}: игрок не заходит в тело врага (давит вплотную и стоит)`, events >= 10 && minDist >= PLAYER_ENEMY_CONTACT - EPS, `событий ${events}, мин. дистанция ${minDist.toFixed(4)} (норма ≥ ${PLAYER_ENEMY_CONTACT.toFixed(1)})`);
-  isTrue(`сид ${seed}: враги наносят урон до исхода «death»`, end.player.hp === 0 && end.outcome === 'death', `hp ${end.player.hp}, outcome ${end.outcome}, тик ${end.tick}`);
+  isTrue(`сид ${seed}: враги наносят урон до исхода «death»`, leadOf(end).hp === 0 && end.outcome === 'death', `hp ${leadOf(end).hp}, outcome ${end.outcome}, тик ${end.tick}`);
   isTrue(`сид ${seed}: Таймер не виноват (исход раньше 43 200)`, end.tick < TIMER_TOTAL_TICKS, `${end.tick} < ${TIMER_TOTAL_TICKS}`);
   reportAcc(acc, `сид ${seed}: инварианты`);
 }
@@ -853,7 +858,7 @@ console.log('\n== 8b. Вид field: Силовое поле Инженера —
     w.apply({ kind: 'move', dir: 1 });
     stepTicks(w, 1);
     const snap = w.getSnapshot();
-    if (entered < 0 && f !== undefined && Math.floor(snap.player.x) === Math.floor(f.x) && Math.floor(snap.player.y) === Math.floor(f.y)) entered = snap.tick;
+    if (entered < 0 && f !== undefined && Math.floor(leadOf(snap).x) === Math.floor(f.x) && Math.floor(leadOf(snap).y) === Math.floor(f.y)) entered = snap.tick;
     checkFrame(snap, acc);
     if (prev !== null) {
       checkEntities(prev, snap, acc);

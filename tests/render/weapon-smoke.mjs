@@ -19,6 +19,8 @@ const tokenName = (c) => TOKEN.get(c) ?? `0x${c.toString(16)}`;
 const DT = 1000 / 60;
 const raid = (classId) => new Sim(20261126, createRaidMap(), classId);
 const step = (sim, n) => { for (let i = 0; i < n; i++) sim.update(DT); return sim.getSnapshot(); };
+/** Ведущий снапшота — оперативник кадра (оружие от первого лица), players[leadPlayerId] (ADR-0007 п. 4); поля player в снапшоте нет (SUMWOLF-163). */
+const leadOf = (sn) => sn.players[sn.leadPlayerId];
 const newGame = () => {
   const { canvas, state } = makeCanvas();
   const game = new CanvasRenderer(canvas);
@@ -357,7 +359,7 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
   const sim2 = raid('assault');
   let sn2 = step(sim2, 5);
   g2.game.draw(sn2);
-  const before = sn2.player.weaponId;
+  const before = leadOf(sn2).weaponId;
   sim2.apply({ kind: 'switch' });
   const seq = [];
   const switchFrames = [];
@@ -365,11 +367,11 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
     sn2 = step(sim2, 1);
     g2.game.draw(sn2);
     const wv = g2.game.weaponView;
-    const p = sn2.player.weaponSwitchProgress;
+    const p = leadOf(sn2).weaponSwitchProgress;
     seq.push(`${p === undefined ? ' -  ' : p.toFixed(2)}:${wv.weaponId}/${wv.frameName}`);
     if (p !== undefined) switchFrames.push({ p, id: wv.weaponId, pixels: copy(shown(g2.state)) });
   }
-  const after = sn2.player.weaponId;
+  const after = leadOf(sn2).weaponId;
   const first = switchFrames.filter((f) => f.p < 0.5);
   const second = switchFrames.filter((f) => f.p >= 0.5);
   check(
@@ -417,7 +419,7 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
   sim4.apply({ kind: 'scheme' });
   let sn = step(sim4, 1);
   frameOf(sn);
-  const rebuilding = perseusView.frameName === 'lower' && sn.player.schemeProgress !== undefined;
+  const rebuilding = perseusView.frameName === 'lower' && leadOf(sn).schemeProgress !== undefined;
   sn = step(sim4, 62);
   frameOf(sn);
   const rebuilt = perseusView.frameName === 'idle';
@@ -428,7 +430,7 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
   for (let i = 0; i < 1200 && jammedFrame === null; i++) {
     sn = step(sim4, 1);
     g4.game.draw(sn);
-    if (sn.player.perseusJammed === true) jammedFrame = perseusView.frameName;
+    if (leadOf(sn).perseusJammed === true) jammedFrame = perseusView.frameName;
   }
   sim4.apply({ kind: 'trigger', held: false });
   check(jammedFrame === 'lower', 'A4 …Отказ по Перегреву — «Персей» опущен (lower), пока Отказ держится', `${jammedFrame}`);
@@ -455,7 +457,7 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
   // Сам этап оружия на пути (ходьба, стрельба, отдача, покачивание): 0 GC.
   const onlyView = () => {
     const sn = path[k++ % path.length];
-    view5.draw(frame5, sn.player, sn.tick, 1);
+    view5.draw(frame5, leadOf(sn), sn.tick, 1);
   };
   const gcsView = await gcsDuring(onlyView, 20000);
   check(gcsView === 0, 'A5 этап оружия на пути (240 снапшотов: ходьба, стрельба): 0 GC за 20 000 вызовов', `${gcsView} GC`);
@@ -526,7 +528,7 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
     sim7.apply({ kind: 'select', slot: 6 });
     let sn7 = step(sim7, 30);
     // Пересборка до нужной Схемы — по кругу, в порядке словаря (stream → arc → bolt → ball).
-    for (let guard = 0; sn7.player.schemeId !== schemeId && guard < 6; guard++) {
+    for (let guard = 0; leadOf(sn7).schemeId !== schemeId && guard < 6; guard++) {
       sim7.apply({ kind: 'scheme' });
       sn7 = step(sim7, 70);
     }
@@ -555,7 +557,7 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
       const age = shotEv === undefined ? -1 : sn7.tick - shotEv.tick;
       if (age === 0) {
         shots++;
-        if (sn7.player.ammo === 0 && emptyTick < 0) emptyTick = sn7.tick;
+        if (leadOf(sn7).ammo === 0 && emptyTick < 0) emptyTick = sn7.tick;
       }
       if (age < 0 || age > RECOIL_TICKS) continue;
       if (emptyTick < 0) {
@@ -563,7 +565,7 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
         continue;
       }
       g7.game.draw(sn7);
-      const rec = { age, frame: view7.frameName, rp: sn7.player.reloadProgress, c: coilOf(shown(g7.state)) };
+      const rec = { age, frame: view7.frameName, rp: leadOf(sn7).reloadProgress, c: coilOf(shown(g7.state)) };
       if (schemeId === 'bolt') emptyFrames.push(copy(shown(g7.state)));
       rec.flash = flashPx(sn7);
       trace.push(rec);
@@ -605,7 +607,7 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
     const age = shotEv === undefined ? -1 : sn.tick - shotEv.tick;
     if (age === 0) {
       shots8++;
-      if (sn.player.ammo === 0 && emptyTick8 < 0) emptyTick8 = sn.tick;
+      if (leadOf(sn).ammo === 0 && emptyTick8 < 0) emptyTick8 = sn.tick;
     }
     if (emptyTick8 >= 0 && age >= 0 && age <= RECOIL_TICKS) {
       const flash8 = g8.game.muzzleFlash;
@@ -617,7 +619,7 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
       const withFlash = shown(g8.state);
       let n = 0;
       for (let k = 0; k < W * H; k++) if (withFlash[k] !== noFlash[k]) n++;
-      trace8.push({ age, frame: g8.game.weaponView.frameName, rp: sn.player.reloadProgress, flash: n });
+      trace8.push({ age, frame: g8.game.weaponView.frameName, rp: leadOf(sn).reloadProgress, flash: n });
     }
     if (emptyTick8 >= 0 && sn.tick >= emptyTick8 + RECOIL_TICKS) break;
   }

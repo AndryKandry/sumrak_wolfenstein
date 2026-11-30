@@ -61,7 +61,7 @@ import {
   type SoundSpec,
   type SynthEnv,
 } from './synth';
-import type { EntitySnapshot, PlayerId, PlayerSnapshot, RaidOutcome, SimEvent, Snapshot } from '../sim/types';
+import { leadOf, type EntitySnapshot, type PlayerId, type PlayerSnapshot, type RaidOutcome, type SimEvent, type Snapshot } from '../sim/types';
 
 /** Общая громкость до mute: по умолчанию, ui меняет ползунком. */
 const DEFAULT_VOLUME = 0.8;
@@ -406,11 +406,11 @@ export class AudioEngine implements AudioHandle {
    */
   onSnapshot(snap: Snapshot): void {
     this.frameNo++;
-    // players[leadPlayerId] — по инварианту players[i].id === i (sim/types.ts).
-    // Фолбэк на сокращение сингла — типовой гвард от пропуска индекса
-    // (noUncheckedIndexedAccess) и от кадра вне контракта; путь снимается
-    // вместе с полем player в SUMWOLF-163.
-    const lead = snap.players[snap.leadPlayerId] ?? snap.player;
+    // Слушатель — Ведущий, players[leadPlayerId] (по инварианту players[i].id
+    // === i, sim/types.ts). Снапшот без Ведущего — ошибка данных снапшота с
+    // именем поля, как в render и ui (leadOf); сокращения сингла в контракте
+    // больше нет (SUMWOLF-163), фолбека ни на что не осталось.
+    const lead = leadOf(snap);
     // Смена Ведущего (гибель места): трекеры, привязанные к слушателю,
     // перебазируются ДО всех звуков кадра — их фронты принадлежали прежнему
     // месту (rebaseTrackerState).

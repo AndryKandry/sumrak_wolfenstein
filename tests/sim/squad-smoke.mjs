@@ -117,7 +117,7 @@ section('1. Состав Отряда: места, классы, Точки вх
   ok('классы по местам: место 0 — третий аргумент, 1.. — четвёртый', sn.players.map((p) => p.classId).join() === 'warrior,medic,scout', sn.players.map((p) => p.classId).join());
   ok('стартовые HP — класса каждого места: 100 / 90 / 70', sn.players.map((p) => p.hp).join() === '100,90,70', sn.players.map((p) => p.hp).join());
   ok('каждый на своей Точке входа (RaidMapData.playerSpawns[i])', s.players.every((p, i) => p.x === m.world.STUB_RAID.playerSpawns[i].x && p.y === m.world.STUB_RAID.playerSpawns[i].y && p.angle === m.world.STUB_RAID.playerSpawns[i].angle));
-  ok('Snapshot.player — тот же объект, что players[0] (сокращение сингла)', sn.player === sn.players[0]);
+  ok('поля player в корне снапшота нет (сокращение сингла снято, SUMWOLF-163): оперативник кадра — только players[leadPlayerId]', !('player' in sn) && sn.players[sn.leadPlayerId] !== undefined);
   ok('Ведущий — первый живой: leadPlayerId 0', sn.leadPlayerId === 0);
   ok('живые — цели: s.targets = [0, 1, 2]', s.targets.map((p) => p.id).join() === '0,1,2' && s.solids.slice(0, 3).every((b, i) => b === s.players[i]));
   ok('никто не погиб: dead false, кадр idle', sn.players.every((p) => !p.dead && p.anim === 'idle'));

@@ -570,9 +570,14 @@ const screenButton = (text) => {
   return undefined;
 };
 const snap = (index) => log.raids[index].sim.getSnapshot();
+/** Ведущий Рейда — оперативник кадра, players[leadPlayerId] (ADR-0007 п. 4); в интеграционном прогоне Отряд из одного. */
+const lead = (index) => {
+  const s = snap(index);
+  return s.players[s.leadPlayerId];
+};
 /** Поза оперативника — позиция и угол: сравнивать «до/после». */
 const pose = (index) => {
-  const p = snap(index).player;
+  const p = lead(index);
   return { x: p.x, y: p.y, angle: p.angle };
 };
 const samePose = (index, before) => {
@@ -719,9 +724,9 @@ const tick0 = snap(0).tick;
 step(60);
 eq('R7 60 кадров по 1/60 с → тики (fixed 60 Гц)', snap(0).tick - tick0, expectedTicks(60, TICK_MS));
 eq('R8 один putImageData на кадр', canvas.puts, 60);
-eq('R9 класс оперативника в снапшоте', snap(0).player.classId, 'assault');
-eq('R10 максимум здоровья — класса Штурмовик [К]', snap(0).player.maxHp, CLASSES.assault.maxHp);
-check('R11 Арсенал Штурмовика: «Марсельеза» в слоте 4', snap(0).player.weapons.some((w) => w.weaponId === 'marseleza' && w.slot === 4));
+eq('R9 класс оперативника в снапшоте', lead(0).classId, 'assault');
+eq('R10 максимум здоровья — класса Штурмовик [К]', lead(0).maxHp, CLASSES.assault.maxHp);
+check('R11 Арсенал Штурмовика: «Марсельеза» в слоте 4', lead(0).weapons.some((w) => w.weaponId === 'marseleza' && w.slot === 4));
 check('R12 зажатая в меню клавиша не перетекла в Рейд (W держали с N3)', samePose(0, spawn0), showPose(spawn0) + ' → ' + showPose(pose(0)));
 check('R13 HUD рисуется: статусбар (строки 160–199) залит', litPixels(160, 200) >= 320 * 40 * 0.9, `${litPixels(160, 200)} из ${320 * 40} px`);
 document.body.dispatchEvent(key('keyup', 'KeyW'));
@@ -753,13 +758,13 @@ check('I6 trigger → выстрел: событие playerShot «Судьёй»
 keyup(document.body, 'KeyF');
 eq('I7 F (keyup) → курок отпущен: trigger held=false', brief(commands()[log.commands.length - 1]), '{"kind":"trigger","held":false}');
 
-const angleBefore = snap(0).player.angle;
+const angleBefore = lead(0).angle;
 mark = log.commands.length;
 mouse('mousemove', { clientX: 100 });
 mouse('mousemove', { clientX: 140 });
 eq('I8 проводка мыши на 40 px → angleDelta 0.068 рад', brief(commands()[mark]), 'angleDelta 0.0680');
 step(2);
-check('I9 оперативник повернулся мышью', Math.abs(snap(0).player.angle - angleBefore - 0.068) < 1e-9, `${angleBefore.toFixed(4)} → ${snap(0).player.angle.toFixed(4)}`);
+check('I9 оперативник повернулся мышью', Math.abs(lead(0).angle - angleBefore - 0.068) < 1e-9, `${angleBefore.toFixed(4)} → ${lead(0).angle.toFixed(4)}`);
 mark = log.commands.length;
 mouse('mousedown', { button: 0 });
 eq('I10 ЛКМ → курок зажат', brief(commands()[mark]), '{"kind":"trigger","held":true}');
@@ -771,7 +776,7 @@ keydown(document.body, 'Digit4');
 keyup(document.body, 'Digit4');
 eq('I12 клавиша «4» → выбор слота 4 без пересчёта', brief(commands()[mark]), '{"kind":"select","slot":4}');
 step(180);
-eq('I13 в руках — ствол слота 4', snap(0).player.weaponId, 'marseleza');
+eq('I13 в руках — ствол слота 4', lead(0).weaponId, 'marseleza');
 
 console.log('\n== G. Вентиль: уход из Рейда с зажатой клавишей ==');
 keydown(document.body, 'KeyW'); // держим движение…
@@ -863,7 +868,7 @@ eq('O2 маршрут исхода → экран «Провал»', state(), 's
 check('O3 заголовок и текст экрана', uiText().includes('Необратимость') && uiText().includes('Таймер необратимости истёк'));
 eq('O4 «Класс» — Штурмовик', reportValue('Класс'), 'Штурмовик');
 eq('O5 «Время» — весь Таймер', reportValue('Время'), '12:00');
-eq('O6 «Убито» — из снапшота', reportValue('Убито'), String(snap(1).player.kills));
+eq('O6 «Убито» — из снапшота', reportValue('Убито'), String(lead(1).kills));
 const retryButton = button('Повторить Рейд');
 check('O7 «Повторить Рейд» разблокирован (setOutcomeActionsReady)', retryButton !== undefined && !retryButton.disabled);
 const outcomeTick = snap(1).tick;
