@@ -1,10 +1,14 @@
 // Точка сборки аудио-смоуков (tests/audio/): настоящий AudioEngine и настоящий
 // Sim в одном бандле — порядок и тайминги фронта перезарядки проверяются на
-// реальной цепочке Sim → Snapshot → AudioEngine (SUMWOLF-201).
+// реальной цепочке Sim → Snapshot → AudioEngine (SUMWOLF-201). Ядро sim
+// (state/sim/combat) — для сцен Отряда и гибели места (SUMWOLF-154): шаг с
+// командами с адресатом (ADR-0007), урон конкретному месту, снапшот ядра.
 export { AudioEngine } from '../../src/audio/engine';
-export { RELOAD_START, RELOAD_END } from '../../src/audio/derived-sounds';
+export { OPERATIVE_DOWN, RELOAD_START, RELOAD_END } from '../../src/audio/derived-sounds';
 export { shotSound } from '../../src/audio/weapon-sounds';
 export { EVENT_SOUNDS } from '../../src/audio/event-sounds';
-export { specTailSec } from '../../src/audio/synth';
-export { Sim } from '../../src/sim/sim';
+export { distanceGain, specTailSec } from '../../src/audio/synth';
+export { Sim, stepSim } from '../../src/sim/sim';
+export { createSimState, snapshotOf } from '../../src/sim/state';
+export { damagePlayer } from '../../src/sim/combat';
 export { createRaidMap } from '../../src/sim/data/raid-map';

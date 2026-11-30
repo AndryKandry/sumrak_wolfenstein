@@ -66,6 +66,12 @@ class FNode {
  * движок делает `new AudioContext()` один раз на экземпляр, каждый смоук-сцен
  * получает свой контекст и свою историю источников. `loop`-источники (эмбиент)
  * смоук не читает — фронт перезарядки играется разово.
+ *
+ * Панорамирование и дистанция (SUMWOLF-154) проверяются по состоянию графа:
+ * createStereoPanner держит `pan` (−1..1), createGain — огибающую слоя, чей
+ * пик (`linearRampToValueAtTime`) равен layer.gain × distanceGain(dist) ×
+ * intensity. На слой приходится ровно один источник, один gain и один panner,
+ * все трое — на одном индексе кадра.
  */
 export class RecordingCtx {
   constructor() {
@@ -75,17 +81,24 @@ export class RecordingCtx {
     this.destination = new FNode();
     /** Все источники по порядку создания, включая loop. */
     this.sources = [];
+    /**
+     * Gain- и StereoPanner-узлы в порядке создания (SUMWOLF-154): место звука
+     * (панорама и дистанция) проверяется по состоянию графа — у слоя спецификации
+     * источник, gain-огибающая и panner стоят на одном индексе кадра.
+     */
+    this.gains = [];
+    this.panners = [];
   }
   resume() { return Promise.resolve(); }
   close() { return Promise.resolve(); }
-  createGain() { const n = new FNode(); n.gain = new Param(1); return n; }
+  createGain() { const n = new FNode(); n.gain = new Param(1); this.gains.push(n); return n; }
   createDynamicsCompressor() {
     const n = new FNode();
     for (const k of ['threshold', 'knee', 'ratio', 'attack', 'release']) n[k] = new Param();
     return n;
   }
   createBiquadFilter() { const n = new FNode(); n.type = 'lowpass'; n.Q = new Param(1); n.frequency = new Param(350); return n; }
-  createStereoPanner() { const n = new FNode(); n.pan = new Param(0); return n; }
+  createStereoPanner() { const n = new FNode(); n.pan = new Param(0); this.panners.push(n); return n; }
   createBuffer(ch, len, rate) {
     const d = new Float32Array(len);
     return { getChannelData: () => d, length: len, duration: len / rate, sampleRate: rate };
