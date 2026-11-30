@@ -10,6 +10,9 @@
  *    последнего события, историю не проигрывают. Курсор ведётся даже без
  *    контекста: включившийся жест не ретранслирует прошлое.
  *  - ПРОИЗВОДНЫЕ ЗВУКИ: фронты полей и края списков снапшота (derived-sounds).
+ *  - ПОРЯДОК ЗВУКОВ: клик перезарядки, начавшейся тем же тиком sim, что выстрел
+ *    (О-19b), планируется за хвостом выстрела/Отказа — AudioContext-время
+ *    `start(when)`, без таймеров DOM (SUMWOLF-196).
  *  - ПРОИЗВОДИТЕЛЬНОСТЬ: события группируются по стволу и цели за разбор
  *    снапшота (автомат даёт несколько playerShot за кадр, «Марсельеза» —
  *    до пяти enemyHit), бюджет голосов, общий буфер шума; в горячем пути нет
@@ -37,6 +40,7 @@ import { shotSound, shotSoundKey } from './weapon-sounds';
 import {
   createNoiseBuffer,
   renderSpec,
+  specTailSec,
   VoiceBudget,
   type SoundParams,
   type SoundSpec,
@@ -122,6 +126,17 @@ export class AudioEngine implements AudioHandle {
   private timerWarned = false;
   private lastTimerTickSec = -Infinity;
   private reloading = false;
+  /**
+   * Клик перезарядки ждёт хвоста выстрела, начавшего её тем же тиком sim
+   * (О-19b; находка гейта SUMWOLF-194): событие шага видно с tick + 1, поэтому
+   * если в разборе фронта выстрела не оказалось, клик не планируется вовсе —
+   * ждёт соседний тик (reloadWaiting). Без выстрела (страховка пустой обоймы
+   * без запаса, ящик патронов) клик уходит со следующим тиком как есть.
+   * Время — только AudioContext (start(when)), таймеров нет.
+   */
+  private reloadWaiting = false;
+  /** Тик снапшота, где фронт перезарядки ждал события выстрела. */
+  private reloadWaitingTick = 0;
   private stepCell = '';
   private lastStepSec = -Infinity;
   private outcomeShown: RaidOutcome | '' = '';
@@ -296,6 +311,7 @@ export class AudioEngine implements AudioHandle {
     this.timerWarned = false;
     this.lastTimerTickSec = -Infinity;
     this.reloading = false;
+    this.reloadWaiting = false;
     this.stepCell = '';
     this.lastStepSec = -Infinity;
     this.outcomeShown = '';
@@ -331,7 +347,50 @@ export class AudioEngine implements AudioHandle {
     this.trackDoors(snap);
     this.trackProjectiles(snap);
     this.trackOutcome(snap);
+    // ДО playEvents: хвост выстрела берётся из событий правее курсора, а курсор
+    // двигает playEvents — позже в этом же разборе хвост уже не виден.
+    this.settleReload(snap);
     this.playEvents(snap);
+  }
+
+  /**
+   * Хвост (с) звуков выстрела и Отказа, которые этот разбор только заводит:
+   * события с seq правее курсора (курсор двигает playEvents, поэтому на фронте
+   * перезарядки он ещё не двигался) своего оперативника. Максимум по событиям:
+   * у «Персея» выстрел и perseusFailed идут одной парой (sim/weapons.ts).
+   * Дорожий путь: зовётся только на фронте перезарядки и на разрешении её
+   * ожидания — на обычном кадре скана и аллокаций нет.
+   */
+  private shotTailOf(snap: Snapshot): number {
+    const cursor = this.seqCursor;
+    if (cursor === null) return 0;
+    let tail = 0;
+    for (const event of snap.events) {
+      if (event.seq <= cursor) continue;
+      if (event.kind === 'playerShot') {
+        if (event.playerId !== snap.player.id) continue;
+        tail = Math.max(tail, specTailSec(shotSound(event.weaponId, event.schemeId)(NEUTRAL_PARAMS)));
+      } else if (event.kind === 'perseusFailed') {
+        if (event.playerId !== snap.player.id) continue;
+        tail = Math.max(tail, specTailSec(EVENT_SOUNDS.perseusFailed(NEUTRAL_PARAMS, event)));
+      }
+    }
+    return tail;
+  }
+
+  /**
+   * Отложенный клик перезарядки (reloadWaiting): в соседнем тике был выстрел —
+   * клик уходит за его хвост; выстрела нет (страховка пустой обоймы, ящик
+   * патронов) — клик звучит как есть. Пока снапшот на том же тике (кадр без
+   * нового тика сима), ждём дальше: событие шага видно с tick + 1, и решать
+   * раньше — значит вернуть наложение.
+   */
+  private settleReload(snap: Snapshot): void {
+    if (!this.reloadWaiting) return;
+    const tail = this.shotTailOf(snap);
+    if (tail <= 0 && snap.tick <= this.reloadWaitingTick) return;
+    this.reloadWaiting = false;
+    this.play(RELOAD_START, NEUTRAL_PARAMS, tail);
   }
 
   // ── Производные: эмбиент, Таймер, оперативник, мир ───────────────────────
@@ -367,13 +426,32 @@ export class AudioEngine implements AudioHandle {
     }
   }
 
-  /** Перезарядка — по фронту поля reloadProgress (sim/types.ts). */
+  /**
+   * Перезарядка — по фронту поля reloadProgress (sim/types.ts). О-19b: выстрел,
+   * опустошивший обойму, начинает перезарядку тем же тиком sim — событие
+   * playerShot (и perseusFailed «Персея») видно в том же снапшоте. Поэтому клик
+   * старта либо сразу планируется за хвостом выстрела (`start(when)`, см.
+   * shotTailOf), либо ждёт соседний тик (settleReload): наложение «клик поверх
+   * выстрела» не собирается. Конец перезарядки с выстрелом не совпадает —
+   * стрелять ствол готов со следующего тика (sim/weapons.ts).
+   */
   private trackReload(snap: Snapshot): void {
     const reloading = snap.player.reloadProgress !== undefined;
     if (reloading === this.reloading) return;
     this.reloading = reloading;
     if (this.ctx === null) return;
-    this.play(reloading ? RELOAD_START : RELOAD_END);
+    if (!reloading) {
+      this.reloadWaiting = false;
+      this.play(RELOAD_END);
+      return;
+    }
+    const tail = this.shotTailOf(snap);
+    if (tail > 0) {
+      this.play(RELOAD_START, NEUTRAL_PARAMS, tail);
+      return;
+    }
+    this.reloadWaiting = true;
+    this.reloadWaitingTick = snap.tick;
   }
 
   /** Шаги — смена ячейки оперативника; частота ограничена. */
@@ -583,11 +661,16 @@ export class AudioEngine implements AudioHandle {
 
   // ── Исполнение ───────────────────────────────────────────────────────────
 
-  /** Спецификация в мастер; без контекста — тишина, без ошибок. */
-  private play(spec: SoundSpec, params: SoundParams = NEUTRAL_PARAMS): void {
+  /**
+   * Спецификация в мастер; без контекста — тишина, без ошибок. `offsetSec` —
+   * сдвиг старта от текущего AudioContext-времени (`start(when)`, synth.ts):
+   * звук, который обязан прозвучать после другого, планируется в будущее без
+   * таймеров DOM.
+   */
+  private play(spec: SoundSpec, params: SoundParams = NEUTRAL_PARAMS, offsetSec = 0): void {
     const env = this.env;
     if (env === null) return;
-    renderSpec(env, spec, params);
+    renderSpec(env, spec, params, offsetSec);
   }
 }
 

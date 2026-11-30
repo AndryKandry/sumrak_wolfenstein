@@ -64,6 +64,21 @@ export interface SoundLayer {
 export type SoundSpec = readonly SoundLayer[];
 
 /**
+ * Хвост спецификации, с: конец последнего слоя (delay + dur). Читатель
+ * дорожек решает по нему, когда зазвучит СЛЕДУЮЩИЙ звук — например, клик
+ * перезарядки, начавшейся тем же тиком sim, что выстрел (SUMWOLF-196).
+ * Чистая функция от данных: смоук проверяет детерминизм.
+ */
+export function specTailSec(spec: SoundSpec): number {
+  let tail = 0;
+  for (const layer of spec) {
+    const end = (layer.delay ?? 0) + layer.dur;
+    if (end > tail) tail = end;
+  }
+  return tail;
+}
+
+/**
  * Шум — целочисленное перемешивание, без состояния (ADR-0003). Возвращает
  * −1..1. `salt` — константа места вызова: разводит буферы разного назначения.
  */
@@ -168,13 +183,24 @@ export interface SynthEnv {
  * узлов — по одному набору на слой, без пула: WebAudio не позволяет
  * переигрывать узел, экономия — в общем буфере шума и отсутствии таймеров.
  * Перегруз по голосам не роняет ничего: лишний слой молча пропадает.
+ *
+ * `offsetSec` — сдвиг старта всей спецификации от текущего AudioContext-времени
+ * (`start(when)`): звук, который обязан прозвучать ПОСЛЕ другого (клик
+ * перезарядки за хвостом выстрела, SUMWOLF-196), планируется в будущее сразу,
+ * без таймеров DOM. Часы — только AudioContext.
  */
-export function renderSpec(env: SynthEnv, spec: SoundSpec, params: SoundParams): void {
+export function renderSpec(
+  env: SynthEnv,
+  spec: SoundSpec,
+  params: SoundParams,
+  offsetSec = 0,
+): void {
   const now = env.ctx.currentTime;
   env.voices.reclaim(now);
+  const at = now + Math.max(0, offsetSec);
   for (const layer of spec) {
     if (layer.dur <= 0 || layer.gain <= 0) continue;
-    const start = now + Math.max(0, layer.delay ?? 0);
+    const start = at + Math.max(0, layer.delay ?? 0);
     const peak = layerGain(layer, params);
     if (!env.voices.tryTake(start + layer.dur + 0.05)) continue;
 
