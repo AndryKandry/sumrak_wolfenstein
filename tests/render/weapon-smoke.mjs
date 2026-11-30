@@ -1,5 +1,6 @@
 // Смоук view-слоя оружия (SUMWOLF-66): выбор кадра, отдача, смена, взмах, покачивание,
-// «Персей», дуло и вспышка, порядок кадра, аллокации; дампы — tmp/engine-66-116/weapon-*.png
+// «Персей», дуло и вспышка, опустошающий выстрел (SUMWOLF-196), порядок кадра, аллокации;
+// дампы — tmp/engine-66-116/weapon-*.png
 //   npm run test:weapon   (или node tests/render/weapon-smoke.mjs)
 // Перенос из tmp/engine-66-116/weapon-smoke.mjs (SUMWOLF-127), хелперы — ./lib.mjs.
 import {
@@ -246,6 +247,29 @@ console.log('\n== P. «Персей»: опущен, окно катушки, в
   v.setReducedMotion(false);
   const againC = coil(drawOne(v, player('perseus'), t++, 0));
   check(againC.p3 === 36, 'P4 …настройка снята — ядро plasma3 снова зажигается');
+
+  // SUMWOLF-196: опустошивший обойму выстрел начинает перезарядку ТЕМ ЖЕ тиком
+  // (О-19b) — reloadProgress в кадре возраста 0 уже есть. Ядро окна живёт всю
+  // отдачу, как вспышка у дула; покой — после неё. Ядро plasma3 — те же 36 px.
+  const reloading = (age) => coil(drawOne(v, player('perseus', { reloadProgress: 1 / 72 }), t++, age));
+  const fireDuring = [0, 1, 2, 3, 4].map((age) => reloading(age).p3);
+  check(fireDuring.every((p3) => p3 === 36) && reloading(0).p2 > 0, 'P5 опустошающий выстрел: в окне отдачи (возрасты 0–4) окно катушки в выстреле — ядро plasma3, несмотря на начатую перезарядку', fireDuring.join('/'));
+  const restAfter = reloading(RECOIL_TICKS);
+  check(restAfter.p3 === 0 && restAfter.p2 === 0 && restAfter.p1 > 0, 'P5 …с возраста recoilTicks (отдача кончилась, перезарядка идёт) — покой (plasma1, слоя нет)', JSON.stringify(restAfter));
+  // Reduced motion: ядра нет — окно сразу показывает перезарядку (покой), не готовность.
+  v.setReducedMotion(true);
+  const rmReload = reloading(0);
+  check(rmReload.p3 === 0 && rmReload.p2 === 0 && rmReload.p1 > 0, 'P5 …reduced motion при перезарядке — покой (не готовность): вспышки нет, перезарядка видна', JSON.stringify(rmReload));
+  v.setReducedMotion(false);
+  // Опущенное оружие не атакует: Отказ на опустошающем выстреле — lower и покой окна.
+  const jammedC = coil(drawOne(v, player('perseus', { reloadProgress: 0.1, perseusJammed: true }), t++, 0));
+  check(v.frameName === 'lower' && jammedC.p3 === 0 && jammedC.p2 === 0, 'P5 …Отказ на опустошающем выстреле — «Персей» опущен (lower), окно в покое: пункты 1–2 сильнее выстрела', `${v.frameName} ${JSON.stringify(jammedC)}`);
+  // Обычный ствол: слоя катушки нет — начатая перезарядка отдачу и дуло не трогают.
+  // Дуло кадра fire «Судьи» — (41, 33) против (40, 32) у idle (A1): точка (265.5, 122).
+  drawOne(v, player('judge', { reloadProgress: 0.5 }), t++, 0);
+  const judgeFire = v.frameName === 'fire' && v.flashAnchor('judge') && v.flashX === 265.5 && v.flashY === 122;
+  drawOne(v, player('judge', { reloadProgress: 0.5 }), t++, RECOIL_TICKS);
+  check(judgeFire && v.frameName === 'idle', 'P5 «Судья» (обычный ствол): при начатой перезарядке возраст 0 — кадр fire и дуло кадра fire для вспышки (265.5, 122), с возраста recoilTicks — idle', `${judgeFire} → ${v.frameName}`);
 }
 
 console.log('\n== M. Вспышка выстрела: у дула, запасная точка, границы (§2.8) ==');
@@ -472,6 +496,135 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
   let pelenaOnWeapon = 0;
   for (let y = 88; y < 160; y++) for (let x = 224; x < 320; x++) if (calm2[y * W + x] !== deg[y * W + x]) pelenaOnWeapon++;
   check(pelenaOnWeapon > 0, 'A6 Деградация ложится на оружие от первого лица', `${pelenaOnWeapon} px в зоне оружия`);
+
+  // SUMWOLF-196: настоящая цепочка — опустошивший обойму выстрел «Персея». О-19b:
+  // перезарядка начинается тем же тиком, reloadProgress в снапшоте возраста 0 уже
+  // есть. Окно катушки и вспышка у дула живут всю отдачу; покой — после неё.
+  // Схема → обойма (stats.ts): «Болт» 3, «Шар» 2, «Поток» 20.
+  const coilOf = (pixels) => {
+    const c = new Map();
+    for (let y = 64; y < 160; y++) for (let x = 192 + 60; x < 192 + 120; x++) {
+      const v = pixels[y * W + x];
+      if (v === 0) continue;
+      const rgb = pixelToRgb(v);
+      c.set(rgb, (c.get(rgb) ?? 0) + 1);
+    }
+    return { p1: c.get(P.PLASMA1) ?? 0, p2: c.get(P.PLASMA2) ?? 0, p3: c.get(P.PLASMA3) ?? 0 };
+  };
+  const emptyFrames = [];
+  for (const [schemeId, magazine] of [['bolt', 3], ['ball', 2], ['stream', 20]]) {
+    const g7 = newGame();
+    const sim7 = raid('operator');
+    sim7.apply({ kind: 'select', slot: 6 });
+    let sn7 = step(sim7, 30);
+    // Пересборка до нужной Схемы — по кругу, в порядке словаря (stream → arc → bolt → ball).
+    for (let guard = 0; sn7.player.schemeId !== schemeId && guard < 6; guard++) {
+      sim7.apply({ kind: 'scheme' });
+      sn7 = step(sim7, 70);
+    }
+    const view7 = g7.game.weaponView;
+    const flash7 = g7.game.muzzleFlash;
+    // Вспышка у дула — разница с кадром без неё (как в A1).
+    const flashPx = (snap) => {
+      g7.game.muzzleFlash = { draw() {} };
+      g7.game.draw(snap);
+      const noFlash = copy(shown(g7.state));
+      g7.game.muzzleFlash = flash7;
+      g7.game.draw(snap);
+      const withFlash = shown(g7.state);
+      let n = 0;
+      for (let k = 0; k < W * H; k++) if (withFlash[k] !== noFlash[k]) n++;
+      return n;
+    };
+    let shots = 0;
+    let emptyTick = -1;
+    let firstFlash = -1;
+    const trace = [];
+    for (let i = 0; i < 1400 && (emptyTick < 0 || sn7.tick < emptyTick + RECOIL_TICKS); i++) {
+      sim7.apply({ kind: 'fire', down: true });
+      sn7 = step(sim7, 1);
+      const shotEv = sn7.events.filter((e) => e.kind === 'playerShot').sort((a, b) => b.tick - a.tick)[0];
+      const age = shotEv === undefined ? -1 : sn7.tick - shotEv.tick;
+      if (age === 0) {
+        shots++;
+        if (sn7.player.ammo === 0 && emptyTick < 0) emptyTick = sn7.tick;
+      }
+      if (age < 0 || age > RECOIL_TICKS) continue;
+      if (emptyTick < 0) {
+        if (age === 0) firstFlash = flashPx(sn7);
+        continue;
+      }
+      g7.game.draw(sn7);
+      const rec = { age, frame: view7.frameName, rp: sn7.player.reloadProgress, c: coilOf(shown(g7.state)) };
+      if (schemeId === 'bolt') emptyFrames.push(copy(shown(g7.state)));
+      rec.flash = flashPx(sn7);
+      trace.push(rec);
+    }
+    const during = trace.filter((r) => r.age < RECOIL_TICKS);
+    const after = trace[trace.length - 1];
+    const fmt = trace.map((r) => `${r.age}:${r.frame}${r.rp === undefined ? '' : ' рз'}${r.c.p3 ? '!' : '-'}${r.flash}`).join(' ');
+    check(
+      shots === magazine && emptyTick >= 0 && during.length === RECOIL_TICKS && during.every((r) => r.rp !== undefined),
+      `A7 «Персей»/${schemeId}: обойма ${magazine} — опустошающий выстрел #${shots} (тик ${emptyTick}); перезарядка начата тем же тиком (reloadProgress есть уже в кадре возраста 0)`,
+      fmt,
+    );
+    check(
+      during.every((r) => r.frame === 'fire' && r.c.p3 === 36 && r.c.p2 > 0) && during[0].flash === firstFlash && firstFlash > 0,
+      `A7 …в окне отдачи (возрасты 0–${RECOIL_TICKS - 1}) — кадр fire, ядро plasma3 (36 px), вспышка у дула как у первого выстрела (${firstFlash} px)`,
+      trace.map((r) => `${r.age}:${r.c.p1}/${r.c.p2}/${r.c.p3}`).join(' '),
+    );
+    check(
+      after !== undefined && after.age === RECOIL_TICKS && after.frame === 'idle' && after.c.p3 === 0 && after.c.p2 === 0 && after.c.p1 > 0 && after.rp !== undefined,
+      `A7 …с возраста recoilTicks — idle, окно в покое (перезарядка ещё идёт)`,
+      after === undefined ? 'нет кадра' : `${after.frame} рз ${after.rp.toFixed(3)} ${after.c.p1}/${after.c.p2}/${after.c.p3} flash ${after.flash}`,
+    );
+  }
+  console.log(writeSheet('weapon-perseus-empty-bolt', emptyFrames.map((p) => crop(rgbFrame(p, pixelToRgb), { x0: 176, x1: 320, y0: 56, y1: 160 }, 2)), 3), '— «Болт», опустошающий выстрел: возрасты 0–5 (окно катушки plasma3 → покой)');
+
+  // «Судья» — обычный ствол: О-19b действует и тут (перезарядка тем же тиком), но
+  // слоя катушки у пороха нет — кадр fire и вспышка у дула (числа канона A1) целы.
+  const g8 = newGame();
+  const sim8 = raid('assault');
+  sim8.apply({ kind: 'select', slot: 2 });
+  step(sim8, 30);
+  let shots8 = 0;
+  let emptyTick8 = -1;
+  const trace8 = [];
+  for (let i = 0; i < 400; i++) {
+    sim8.apply({ kind: 'fire', down: true });
+    const sn = step(sim8, 1);
+    const shotEv = sn.events.filter((e) => e.kind === 'playerShot').sort((a, b) => b.tick - a.tick)[0];
+    const age = shotEv === undefined ? -1 : sn.tick - shotEv.tick;
+    if (age === 0) {
+      shots8++;
+      if (sn.player.ammo === 0 && emptyTick8 < 0) emptyTick8 = sn.tick;
+    }
+    if (emptyTick8 >= 0 && age >= 0 && age <= RECOIL_TICKS) {
+      const flash8 = g8.game.muzzleFlash;
+      g8.game.muzzleFlash = { draw() {} };
+      g8.game.draw(sn);
+      const noFlash = copy(shown(g8.state));
+      g8.game.muzzleFlash = flash8;
+      g8.game.draw(sn);
+      const withFlash = shown(g8.state);
+      let n = 0;
+      for (let k = 0; k < W * H; k++) if (withFlash[k] !== noFlash[k]) n++;
+      trace8.push({ age, frame: g8.game.weaponView.frameName, rp: sn.player.reloadProgress, flash: n });
+    }
+    if (emptyTick8 >= 0 && sn.tick >= emptyTick8 + RECOIL_TICKS) break;
+  }
+  const during8 = trace8.filter((r) => r.age < RECOIL_TICKS);
+  const after8 = trace8[trace8.length - 1];
+  check(
+    shots8 === 5 && during8.length === RECOIL_TICKS && during8.every((r) => r.frame === 'fire' && r.rp !== undefined) && during8[0].flash === 711,
+    'A7 «Судья»: обойма 5 — опустошающий выстрел тоже под О-19b (reloadProgress с возраста 0), но кадр fire и вспышка у дула (711 px, числа A1) целы',
+    trace8.map((r) => `${r.age}:${r.frame}${r.rp === undefined ? '' : ' рз'}${r.flash}`).join(' '),
+  );
+  check(
+    after8 !== undefined && after8.age === RECOIL_TICKS && after8.frame === 'idle' && after8.flash === 0,
+    'A7 «Судья» …с возраста recoilTicks — idle, вспышки нет',
+    after8 === undefined ? 'нет кадра' : `${after8.frame} ${after8.flash}`,
+  );
 }
 
 console.log('\nДампы: tmp/engine-66-116/weapon-*.png');

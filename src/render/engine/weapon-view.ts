@@ -55,10 +55,13 @@
  * «ПЕРСЕЙ» (§4.9.4): окно катушки — покой → готовность → выстрел (plasma1 →
  * plasma2 → plasma3). Готовность — ствол поднят и не заблокирован (не Отказ, не
  * пересборка, не перезарядка): кулдаун показа не имеет (ADR-0004 п. 21). Выстрел —
- * возраст playerShot в пределах отдачи. Покой — перезарядка (reloadProgress) и
- * опущенное оружие. Вентиляция тепла — по Перегреву Оператора (resource /
- * resourceMax): холодная ниже ventWarmAt, греется от ventWarmAt, риск Отказа —
- * от ventHotAt.
+ * возраст playerShot в пределах отдачи, и он сильнее перезарядки: опустошивший
+ * обойму выстрел начинает перезарядку тем же тиком (О-19b), а ядро окна живёт
+ * ровно столько, сколько отдача и вспышка у дула, — иначе гасло бы на каждом
+ * последнем выстреле обоймы (SUMWOLF-196). Покой — опущенное оружие (сильнее
+ * выстрела: опущенное не атакует) и перезарядка (reloadProgress) вне окна отдачи.
+ * Вентиляция тепла — по Перегреву Оператора (resource / resourceMax): холодная
+ * ниже ventWarmAt, греется от ventWarmAt, риск Отказа — от ventHotAt.
  *
  * REDUCED MOTION (DESIGN.md §5.5 — правило боя: меняется только включение и
  * выключение, самый яркий токен не мигает темпом огня): взмах стоит кадром удара
@@ -501,11 +504,15 @@ export class WeaponViewRenderer {
     down: boolean,
   ): void {
     if (shown.coil !== undefined) {
-      // Готовность — ствол поднят и не перезаряжается; выстрел — возраст отдачи
-      // (при reduced motion ядро plasma3 не вспыхивает); остальное — покой.
+      // По старшинству: опущенное оружие (Отказ, пересборка — пункты 1–2 сильнее
+      // атаки) — покой; выстрел — возраст отдачи (при reduced motion ядро plasma3
+      // не вспыхивает) — сильнее перезарядки: опустошивший обойму выстрел начал
+      // перезарядку тем же тиком (О-19b), а вспышка окна живёт всю отдачу, как
+      // вспышка у дула (SUMWOLF-196); перезарядка — покой; остальное — готовность.
       let state: WeaponCoilState = 'ready';
-      if (down || player.reloadProgress !== undefined) state = 'rest';
+      if (down) state = 'rest';
       else if (!this.reducedMotion && shotAge >= 0 && shotAge < this.style.recoilTicks) state = 'fire';
+      else if (player.reloadProgress !== undefined) state = 'rest';
       const coil = view.layer(shown, 'coil', state);
       if (coil !== null) this.blit(buf, frameWidth, x, y, coil.texture, coil.x, coil.y);
     }
