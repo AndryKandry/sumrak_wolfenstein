@@ -256,27 +256,37 @@ ok('П-3', failTicks(200) === 162 && sec(failTicks(200)) === 2.7
 // сняты (SUMWOLF-70): H 250 достижим одним «Шаром» (пауза 105–107 после 2-го
 // выстрела) — свидетель даёт охлаждающую часть 192.
 // При О-19b (§4.7) перезарядка закрывает окно покоя: под зажатым курком «Шар» —
-// первый Отказ H 275 → 207, далее H 245 → 189 (3,15–3,45 с; «до выстрела» при
-// пустой обойме = Отказ + перезарядка в любом порядке — сумма прежняя). Худшая
-// дисциплина «Шара» при О-19b — пересчёт поиска SUMWOLF-70 на реализации
-// (tmp/gd-194/worst.mjs: BFS по состояниям, модель сверена с ядром на 720 000
-// тиков): H 305 → 225 тиков (3,75 с), паузы 90 / 104 после перезарядки / 123 / 0
-// (110 → 165 → 195 → 195 → 305: Перегрев переносится через пары «выстрел →
-// перезарядка без покоя → выстрел»). Это ВЫШЕ предела 222 (3,70 с): оценка спеки
-// «H ≤ 285 → 213» считала окно из трёх выстрелов с холодного и не учитывала
-// перенос. Предел 222 при любом режиме огня при О-19b НЕ держится — находка
-// SUMWOLF-194, решение за game-designer; пин 225 фиксирует измеренное, а не
-// критерий. Отказ с пустой обоймой при О-19b длится дольше на перезарядку
-// минус один тик (перезарядка идёт внутри Отказа, покой — после неё):
-// «Поток» 162 + 89 = 251 = 4,18 с до выстрела (до О-19b 162 + 90 = 252).
-const WORST_H = { bolt: 235, ball: 250, ballO19b: 305 }; // Перегрев выстрела-Отказа худшей дисциплины (§8, таблица П-3)
+// первый Отказ H 275 → 207, далее H 245 → 189 — простой 189–207 т (3,15–3,45 с;
+// «до выстрела» при пустой обойме = Отказ + перезарядка в любом порядке — сумма
+// прежняя). Худшая дисциплина «Шара» при О-19b — пересчёт поиска SUMWOLF-70 на
+// реализации (tmp/gd-194/worst.mjs: BFS по состояниям, модель сверена с ядром на
+// 720 000 тиков): H 305 → 225 тиков (3,75 с), паузы 90 / 104 после перезарядки /
+// 123 / 0 (110 → 165 → 195 → 195 → 305: Перегрев переносится через пары «выстрел
+// → перезарядка без покоя → выстрел»); оценка спеки «H ≤ 285 → 213» считала окно
+// из трёх выстрелов с холодного и не учитывала перенос — снята (SUMWOLF-195).
+// КРИТЕРИЙ (SUMWOLF-195, §8 П-3): предел Отказа в пределах одной Схемы при
+// О-19b — 225 тиков (3,75 с), H ≤ 195 + heatUnits Схемы (195 — наибольшее
+// значение шкалы ниже 200, кратное шагу охлаждения 5; предел выводится из поля,
+// при смене heatUnits пересчитывается сам); при переносе Перегрева через
+// пересборку предел прежний — 222 (H ≤ 194 + heatUnits, больше 304 перенос
+// не даёт). «До выстрела» при пустой обойме = Отказ + перезарядка − 1
+// (перезарядка идёт внутри Отказа, покой — после неё): в пределах одной Схемы
+// ≤ 281 тика (4,68 с), при переносе — ≤ 311 тиков (5,18 с = failTicks(304) +
+// перезарядка − 1; до О-19b 312). Поведенческие свидетели на sim —
+// tests/sim/ai/blocks/auto-reload.mjs, раздел 10.
+const WORST_H = { bolt: 235, ball: 250, ballO19b: 195 + PERSEUS_SCHEMES.ball.heatUnits }; // Перегрев выстрела-Отказа худшей дисциплины (§8, таблица П-3); «Шар» при О-19b — из поля
 const streamEmpty = failTicks(200) + PERSEUS_SCHEMES.stream.reloadTicks - 1;
+const ballEmpty = failTicks(WORST_H.ball) + PERSEUS_SCHEMES.ball.reloadTicks - 1;
+const boltEmpty = failTicks(WORST_H.bolt) + PERSEUS_SCHEMES.bolt.reloadTicks - 1;
+const crossEmpty = failTicks(194 + PERSEUS_SCHEMES.ball.heatUnits) + PERSEUS_SCHEMES.ball.reloadTicks - 1;
 ok('П-3b', failTicks(WORST_H.bolt) === 183 && sec(failTicks(WORST_H.bolt)) === 3.05
   && failTicks(WORST_H.ball) === 192 && sec(failTicks(WORST_H.ball)) === 3.2
   && failTicks(WORST_H.ballO19b) === 225 && sec(failTicks(WORST_H.ballO19b)) === 3.75
   && streamEmpty === 251 && Math.abs(sec(streamEmpty) - 4.18) < 0.005
+  && ballEmpty === 281 && Math.abs(sec(ballEmpty) - 4.68) < 0.005
+  && boltEmpty === 254 && crossEmpty === 311
   && failTicks(300) === 222 && sec(failTicks(300)) === 3.7,
-  `сверхмакс: «Болт» H ${WORST_H.bolt} → ${failTicks(WORST_H.bolt)} тика = ${sec(failTicks(WORST_H.bolt)).toFixed(2)} с; «Шар» H ${WORST_H.ball} (до О-19b) → ${failTicks(WORST_H.ball)} тика = ${sec(failTicks(WORST_H.ball)).toFixed(2)} с; «Шар» при О-19b H ${WORST_H.ballO19b} → ${failTicks(WORST_H.ballO19b)} тика = ${sec(failTicks(WORST_H.ballO19b)).toFixed(2)} с — выше предела 222 (перенос через пересборку, H 300 → ${failTicks(300)}): при О-19b предел НЕ держится, находка SUMWOLF-194; «Поток» с пустой обоймой при О-19b: Отказ с перезарядкой внутри ${failTicks(200)} + ${PERSEUS_SCHEMES.stream.reloadTicks - 1} = ${streamEmpty} тика = ${sec(streamEmpty).toFixed(2)} с до первого выстрела`);
+  `сверхмакс: «Болт» H ${WORST_H.bolt} → ${failTicks(WORST_H.bolt)} тика = ${sec(failTicks(WORST_H.bolt)).toFixed(2)} с; «Шар» H ${WORST_H.ball} (до О-19b) → ${failTicks(WORST_H.ball)} тика = ${sec(failTicks(WORST_H.ball)).toFixed(2)} с; «Шар» при О-19b H ${WORST_H.ballO19b} = 195 + heatUnits → ${failTicks(WORST_H.ballO19b)} тика = ${sec(failTicks(WORST_H.ballO19b)).toFixed(2)} с — КРИТЕРИЙ (SUMWOLF-195): предел Отказа в пределах одной Схемы при О-19b — 225 тиков (3,75 с), H ≤ 195 + heatUnits (выведен из поля: ${failTicks(WORST_H.ballO19b)}), паузы 90 / 104 / 123 / 0; при переносе через пересборку предел прежний — 222 (H 300 → ${failTicks(300)}, H ≤ 194 + heatUnits); «до выстрела» при пустой обойме = Отказ + перезарядка − 1: в пределах Схемы ≤ ${ballEmpty} (4,68 с; «Поток» ${streamEmpty} = ${sec(streamEmpty).toFixed(2)} с, «Болт» ${boltEmpty} = ${sec(boltEmpty).toFixed(2)} с), при переносе ≤ ${crossEmpty} = ${sec(crossEmpty).toFixed(2)} с (до О-19b 312); свидетели — tests/sim/ai/blocks/auto-reload.mjs`);
 const s80 = Object.fromEntries(Object.entries(PERSEUS_SCHEMES).map(([k, s]) => [k, heatSim(s, 120, 160, 40)]));
 ok('П-4', s80.stream.dps >= 50 && s80.arc.dps >= 35 && s80.bolt.dps >= 40 && s80.ball.dps >= 40 && s80.stream.dps < sus.persival, `устойчивый DPS (политика 80/20, 120 с; перезарядка Схемы стартует выстрелом — О-19b): ${Object.entries(s80).map(([k, v]) => `${k} ${v.dps.toFixed(1)} (отказов ${v.fails})`).join('; ')}; «Дуга» ×3 цели ≈ ${(s80.arc.dps * 78 / 36).toFixed(0)}, «Шар» ×3 ≈ ${(s80.ball.dps * 242 / 110).toFixed(0)}; «Персиваль» ${sus.persival.toFixed(1)}; бот 80/20 на sim при О-19b (спека §8): 52,8 / 37,5 / 47,1 / 39,4`);
 ok('П-5', sec(PERSEUS.schemeSwitchTicks) === 1, `пересборка Схемы ${sec(PERSEUS.schemeSwitchTicks)} с`);

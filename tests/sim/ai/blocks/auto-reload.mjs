@@ -5,10 +5,15 @@
  * ящик патронов (подбор тем же тиком стартует перезарядку без курка); урон Отказа 10
  * и метрика «с 85 HP до 1 — ≥ 9 Отказов» под зажатым курком.
  *
+ * П-3b (SUMWOLF-195, §8 П-3 / §4.5): поведенческие свидетели худшей дисциплины
+ * курка «Шара» при О-19b — предел Отказа в пределах одной Схемы 225 тиков (3,75 с),
+ * H ≤ 195 + heatUnits; «до выстрела» при пустой обойме 281 тик (4,68 с).
+ *
  * Постановка — tmp/gd-180/rig.mjs (прототип game-designer), повторена на
  * реализации в tmp/gd-194/rig.mjs: тихий Рейд (все враги мертвы), курок зажат с
  * тика 0, замер по снапшотам и событиям; ожидания — таблица О-19b §4.7 и
- * таблица «Отказы под зажатым курком» §4.5. Работает с ядром sim напрямую.
+ * таблица «Отказы под зажатым курком» §4.5. Свидетели П-3b —
+ * tmp/gd-194/worst.mjs (BFS) и tmp/gd-195/witness.mjs. Работает с ядром sim напрямую.
  */
 export async function runAutoReload(R, m) {
   const { createSimState, snapshotOf } = m.state;
@@ -331,5 +336,104 @@ export async function runAutoReload(R, m) {
       return JSON.stringify([r.shots, r.fails, snapshotOf(s).player.hp, snapshotOf(s).player.ammo]);
     };
     R.ok('детерминизм: два прогона «Персея» под рваным курком дают те же выстрелы, Отказы, HP и обойму', run() === run(), '');
+  }
+
+  // ══ 10. П-3b: худшая дисциплина курка «Шара» при О-19b (SUMWOLF-195) ══
+  R.section('П-3b: худшая дисциплина курка «Шара» при О-19b — Отказ 225 тиков (3,75 с), «до выстрела» 281 (SUMWOLF-195)');
+  {
+    // Точная модель Отказа — та же формула, что в balance-smoke П-3/П-3b (спека §4.5):
+    // покой coolDelayTicks + шаги охлаждения по coolUnits раз в coolIntervalTicks;
+    // П-3b — критерий: в пределах одной Схемы при О-19b Отказ ≤ 225 тиков,
+    // H ≤ 195 + heatUnits (перенос через пересборку — прежний предел 222).
+    // Постановка — tmp/gd-194/worst.mjs (BFS по состояниям) и tmp/gd-195/witness.mjs
+    // (свидетели на ядре): одиночные FireCmd между паузами — курок отпущен, с тика
+    // после последнего нажатия зажат до конца.
+    const failTicks = (h) => PERSEUS.coolDelayTicks + (Math.ceil((h + 1 - PERSEUS.heatReleaseUnits) / PERSEUS.coolUnits) - 1) * PERSEUS.coolIntervalTicks;
+    const b = PERSEUS_SCHEMES.ball;
+    const secT = (t) => `${(t / 60).toFixed(2)} с`;
+    /** Прогон: одиночные FireCmd на тиках presses, с holdFrom курок зажат; тихий Рейд, «Шар». */
+    const runWorst = (presses, holdFrom, ticks) => {
+      const s = quiet('operator');
+      const ps = s.players[0].arsenal.perseus;
+      ps.scheme = 'ball';
+      const fire = new Set(presses);
+      const seen = new Set();
+      const shots = []; // { t, h, mag } — тик выстрела, Перегрев и обойма в кадре выстрела
+      const fails = [];
+      const jam = []; // тики, в кадре которых Схема в Отказе
+      const hpLog = []; // { t, hp } — смена HP
+      let jamStart = null;
+      for (let t = 0; t < ticks; t++) {
+        stepSim(s, fire.has(t) || t >= holdFrom ? [{ kind: 'fire' }] : IDLE);
+        const sn = snapshotOf(s);
+        if (ps.jammed) {
+          jam.push(t);
+          if (jamStart === null) jamStart = { t, mag: ps.magazine.ball, reloadEnd: ps.reloadEndTick };
+        }
+        if (hpLog.length === 0 || hpLog[hpLog.length - 1].hp !== sn.player.hp) hpLog.push({ t, hp: sn.player.hp });
+        for (const ev of sn.events) {
+          if (seen.has(ev.seq)) continue;
+          seen.add(ev.seq);
+          if (ev.kind === 'playerShot') shots.push({ t: ev.tick - 1, h: s.players[0].resource, mag: ps.magazine.ball });
+          if (ev.kind === 'perseusFailed') fails.push(ev.tick - 1);
+        }
+      }
+      return { shots, fails, jam, jamStart, hpLog, hp: snapshotOf(s).player.hp };
+    };
+    const contiguous = (a) => a.every((t, i) => i === 0 || t === a[i - 1] + 1);
+    const shotsLine = (r, n) => r.shots.slice(0, n).map((x) => `${x.t}:${x.h}/mag${x.mag}`).join(' ');
+    // Предел — из поля: 195 — наибольшее значение шкалы ниже 200, кратное шагу
+    // охлаждения 5, + heatUnits «Шара»; при смене heatUnits пересчитывается сам.
+    const worstH = 195 + b.heatUnits;
+    const worst = failTicks(worstH);
+    const hpAfterFail = CLASSES.operator.maxHp - PERSEUS.failSelfDamage;
+
+    // Свидетель 1 (§8 П-3): нажатия 0, 90, 284, 407, 497 (паузы 90 / 104 после
+    // перезарядки / 123 / 0) — Перегрев переносится через пары «выстрел →
+    // перезарядка без покоя → выстрел», 5-й выстрел достигает H 305.
+    const P1 = [0, 90, 284, 407, 497];
+    const H1 = [b.heatUnits, 165, 195, 195, worstH];
+    const r1 = runWorst(P1, P1[P1.length - 1] + 1, 760);
+    R.ok(`свидетель 1 — нажатия ${P1.join(', ')} (между ними курок отпущен, с ${P1[P1.length - 1] + 1} зажат): выстрелы ${shotsLine(r1, 6)} — Перегрев ${H1.join(' → ')}`,
+      r1.shots.slice(0, 5).map((x) => x.t).join() === P1.join() && r1.shots.slice(0, 5).map((x) => x.h).join() === H1.join(),
+      `${shotsLine(r1, 6)}`);
+    R.ok(`…Отказ на тике ${r1.jamStart?.t} (H ${worstH}): обойма ${r1.jamStart?.mag} НЕ пуста — перезарядки нет (reloadEndTick ${r1.jamStart?.reloadEnd} < 0), jammed ровно тики ${r1.jam[0]}…${r1.jam[r1.jam.length - 1]} = ${r1.jam.length} тиков = ${secT(r1.jam.length)} — предел П-3b ${worst}`,
+      r1.fails.join() === '497' && r1.jamStart?.t === 497 && r1.jamStart?.mag === 1 && r1.jamStart?.reloadEnd < 0
+        && r1.jam.length === worst && r1.jam[0] === 497 && r1.jam[r1.jam.length - 1] === 497 + worst - 1 && contiguous(r1.jam),
+      `Отказы ${r1.fails.join(', ')}; jam ${r1.jam.length} кадров`);
+    R.ok(`…следующий выстрел на тике ${r1.shots[5]?.t} = 497 + ${worst} (снятие Отказа и выстрел тем же тиком); HP ${CLASSES.operator.maxHp} → ${hpAfterFail} (failSelfDamage ${PERSEUS.failSelfDamage}, Отказ один)`,
+      r1.shots[5]?.t === 497 + worst && r1.fails.length === 1 && r1.hp === hpAfterFail
+        && r1.hpLog.length === 2 && r1.hpLog[0].hp === CLASSES.operator.maxHp && r1.hpLog[1].t === 497 && r1.hpLog[1].hp === hpAfterFail,
+      `выстрел после Отказа ${r1.shots[5]?.t}; HP-лог ${r1.hpLog.map((x) => `${x.hp}@${x.t}`).join(', ')}`);
+
+    // Свидетель 2 — другой путь к тому же предельному Перегреву (BFS SUMWOLF-195):
+    // нажатия 0, 123, 317, 407, 497 ведут к тому же H 305 (траектория Перегрева
+    // своя: 110 → 110 → 140 → 195 → 305) и тому же Отказу с выстрелом на 722.
+    const P2 = [0, 123, 317, 407, 497];
+    const r2 = runWorst(P2, P2[P2.length - 1] + 1, 760);
+    R.ok(`свидетель 2 — нажатия ${P2.join(', ')}: другой путь к тому же предельному Перегреву — 5-й выстрел H ${r2.shots[4]?.h} = ${worstH}, Отказ на тике ${r2.fails.join(',')} с jammed ${r2.jam.length} тиков, следующий выстрел на тике ${r2.shots[5]?.t} = 497 + ${worst}`,
+      r2.shots.slice(0, 5).map((x) => x.t).join() === P2.join() && r2.shots[4]?.h === worstH && r2.fails.join() === '497'
+        && r2.jam.length === worst && r2.jam[0] === 497 && r2.shots[5]?.t === 497 + worst && r2.hp === hpAfterFail,
+      `выстрелы ${shotsLine(r2, 6)}; HP ${r2.hp}`);
+
+    // Свидетель «до выстрела» при пустой обойме (§8 П-3): нажатия 0, 90, 284, 374 —
+    // Отказ H 250 (= WORST_H.ball баланс-смоука, худшая дисциплина до О-19b) на
+    // выстреле, опустошившем обойму: перезарядка идёт ВНУТРИ Отказа, покой — после
+    // неё; «до выстрела» = Отказ + перезарядка − 1 = 192 + 90 − 1 = 281 тика (4,68 с).
+    const P3 = [0, 90, 284, 374];
+    const H3 = [b.heatUnits, 165, 195, 250];
+    const toShot = failTicks(250) + b.reloadTicks - 1;
+    const r3 = runWorst(P3, P3[P3.length - 1] + 1, 700);
+    R.ok(`свидетель «до выстрела» — нажатия ${P3.join(', ')} (с ${P3[P3.length - 1] + 1} зажат): выстрелы ${shotsLine(r3, 5)} — Отказ H 250 на выстреле, опустошившем обойму ${r3.jamStart?.mag}`,
+      r3.shots.slice(0, 4).map((x) => x.t).join() === P3.join() && r3.shots.slice(0, 4).map((x) => x.h).join() === H3.join()
+        && r3.fails.join() === '374' && r3.jamStart?.t === 374 && r3.jamStart?.mag === 0,
+      `${shotsLine(r3, 5)}; Отказы ${r3.fails.join(', ')}`);
+    R.ok(`…перезарядка начата тем же тиком (reloadEndTick ${r3.jamStart?.reloadEnd} = 374 + reloadTicks ${b.reloadTicks}), идёт внутри Отказа; jammed тики ${r3.jam[0]}…${r3.jam[r3.jam.length - 1]} = ${r3.jam.length} тика = ${secT(r3.jam.length)} = Отказ ${failTicks(250)} + перезарядка − 1`,
+      r3.jamStart?.reloadEnd === 374 + b.reloadTicks && r3.jam.length === toShot && r3.jam[0] === 374
+        && r3.jam[r3.jam.length - 1] === 374 + toShot - 1 && contiguous(r3.jam),
+      `reloadEnd ${r3.jamStart?.reloadEnd}; jam ${r3.jam.length} кадров`);
+    R.ok(`…следующий выстрел на тике ${r3.shots[4]?.t} = 374 + ${toShot} («до выстрела» ${toShot} тика = ${secT(toShot)} — предел П-3b 281); HP ${hpAfterFail} (Отказ один)`,
+      r3.shots[4]?.t === 374 + toShot && r3.fails.length === 1 && r3.hp === hpAfterFail,
+      `выстрел после Отказа ${r3.shots[4]?.t}; HP ${r3.hp}`);
   }
 }
