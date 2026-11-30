@@ -2,7 +2,9 @@
  * Вентиль ввода (ADR-0006 п. 5) — CommandSink, который стоит РАНЬШЕ транспорта
  * и знает один предикат: «Рейд идёт».
  *
- *   KeyboardController → вентиль → транспорт (LoopbackSink; в коопе — сеть) → Sim
+ *   KeyboardController ─┐
+ *   MouseController ────┼→ вентиль → транспорт (LoopbackSink; в коопе — сеть) → Sim
+ *   GamepadController ──┘
  *
  * Инвариант один: команды уходят в транспорт, только пока Рейд идёт. Вне Рейда
  * (меню, брифинг, пауза, экран исхода) команда отбрасывается и не копится — в
@@ -16,15 +18,41 @@
  * ввод обязан отпустить курок там же, где сбрасывает прочие намерения).
  * Нейтрализация — обычные команды: применяются на границе тика.
  *
+ * НЕЙТРАЛИЗАЦИЯ ВСЕХ МЕСТ (ADR-0007 п. 8; SUMWOLF-155). Вентиль один на все
+ * места Отряда (общий экран), поэтому он помнит, какие номера через него
+ * говорили, и закрытие подаёт тройку нейтрализации КАЖДОМУ говорившему месту —
+ * с его playerId: иначе зажатый стик места k переживал бы паузу, а его
+ * оперативник шёл бы с чужим «зажатым» уровнем. Место 0 (клавиатура и мышь
+ * Игрока 1, команды без номера) нейтрализуется всегда — и до первой команды:
+ * закрытие сразу после открытия (старт и тут же пауза) оставляет место 0
+ * нулевым, тройка идемпотентна. В сингле закрытие — те же три команды, что до
+ * Отряда. Порядок — по возрастанию номера: в коопе вентиль стоит перед
+ * клиентом lockstep, и порядок команд в пакете обязан быть одним у всех
+ * (ADR-0007 п. 3). Память мест живёт до закрытия; после него вентиль чист —
+ * новый Рейд не наследует долгов.
+ *
+ * Контроллер пада нейтрализует своё место сам (input/gamepad.ts: потеря
+ * активности, blur, пад пропал) — это обязанность ввода (commands.ts), и
+ * вентиль её не отменяет, а страхует с другой стороны: команда места,
+ * пришедшая уже после ухода из 'game', до транспорта не доходит, и то же
+ * закрытие гасит её место.
+ *
  * Вентиль ничего не знает о ui: состояние экранов приходит предикатом из точки
  * сборки (main.ts). Модуль без DOM — тестируется в node.
  */
-import type { Command } from '../sim/commands';
+import type { PlayerCommand } from '../sim/commands';
+import type { PlayerId } from '../sim/types';
 import type { CommandSink } from './sink';
 
 export class InputGate implements CommandSink {
   /** Транспорт, к которому вентиль открыт; null — закрыт (Рейда нет или он не идёт). */
   private transport: CommandSink | null = null;
+
+  /**
+   * Места, говорившие через открытый вентиль (ADR-0007 п. 8): закрытие
+   * нейтрализует каждое. Номер 0 в набор не попадает — он нейтрализуется всегда.
+   */
+  private readonly speakers = new Set<PlayerId>();
 
   /** @param raidIsRunning — «Рейд идёт»; единственный источник — экранная машина. */
   constructor(private readonly raidIsRunning: () => boolean) {}
@@ -32,14 +60,15 @@ export class InputGate implements CommandSink {
   /**
    * Открыть: команды идут в `transport` — старт Рейда или возврат в 'game'
    * тем же транспортом. Прежний транспорт, если был, закрывается по общему
-   * правилу (нейтрализация, отсоединение).
+   * правилу (нейтрализация всех говоривших мест, отсоединение).
    */
   open(transport: CommandSink): void {
     this.close();
     this.transport = transport;
   }
 
-  apply(cmd: Command): void {
+  /** Тип параметра — PlayerCommand, как у CommandSink: адресат читается ниже. */
+  apply(cmd: PlayerCommand): void {
     const transport = this.transport;
     if (transport === null) return; // вентиль закрыт: команда отбрасывается, не копится
     if (!this.raidIsRunning()) {
@@ -48,16 +77,27 @@ export class InputGate implements CommandSink {
       this.close();
       return;
     }
+    if (cmd.playerId !== undefined) this.speakers.add(cmd.playerId);
     transport.apply(cmd);
   }
 
-  /** Закрыть: нейтрализация в транспорт, затем отсоединение. Идемпотентно. */
+  /** Закрыть: нейтрализация места 0 и каждого говорившего места, затем отсоединение. Идемпотентно. */
   close(): void {
     const transport = this.transport;
     if (transport === null) return;
     this.transport = null;
+    // Место 0 — всегда, и той же формой, что до Отряда: команды без номера
+    // (клавиатура и мышь Игрока 1).
     transport.apply({ kind: 'move', dir: 0 });
     transport.apply({ kind: 'turn', dir: 0 });
     transport.apply({ kind: 'trigger', held: false });
+    // Остальные — только говорившие, по возрастанию номера.
+    const seats = [...this.speakers].sort((a, b) => a - b);
+    this.speakers.clear();
+    for (const seat of seats) {
+      transport.apply({ kind: 'move', dir: 0, playerId: seat });
+      transport.apply({ kind: 'turn', dir: 0, playerId: seat });
+      transport.apply({ kind: 'trigger', held: false, playerId: seat });
+    }
   }
 }

@@ -13,9 +13,12 @@
  * Рейд» и «Новый Рейд» — новый Sim тем же путём, сброса состояния внутри Sim
  * нет. Рендер, ввод и экранная машина переживают Рейд; HUD-оверлей — нет.
  *
- * Прово́ды ввода: клавиатура и мышь → вентиль → транспорт (LoopbackSink; в
- * коопе его заменит сеть) → Sim. Замена транспорта не трогает sim и input.
- * Пауза — тот же Рейд: цикл стоит, «Продолжить» лишь переоткрывает вентиль.
+ * Прово́ды ввода (общий экран, ADR-0007 п. 5–6): клавиатура и мышь Игрока 1
+ * (место 0, команды без номера) и геймпады мест 1..4 (адрес — место →
+ * оперативник) идут через ОДИН вентиль → транспорт (LoopbackSink; в коопе его
+ * заменит сеть) → Sim. Замена транспорта не трогает sim и input. Пауза — тот же
+ * Рейд: цикл стоит, вентиль закрывается и нейтрализует каждое место (gate.ts),
+ * «Продолжить» лишь переоткрывает его.
  *
  * Звук (SUMWOLF-12): аудио читает тот же снапшот кадра, что и рендер. Пока
  * Рейд идёт — события и эмбиент Пелены; вне 'game' Рейд молчит, звуки
@@ -51,7 +54,6 @@ import { InputGate } from './net/gate';
 import { LoopbackSink, type CommandSink } from './net/sink';
 import { CanvasRenderer, frameText } from './render/canvas-renderer';
 import type { Renderer } from './render/renderer';
-import type { PlayerCommand } from './sim/commands';
 import { Sim } from './sim/sim';
 import { createRaidMap } from './sim/data/raid-map';
 import type { ClassId } from './sim/data/stats';
@@ -170,7 +172,11 @@ interface Raid {
 
 /**
  * Данные экрана исхода — из снапшота последнего тика Рейда (OutcomeData, ui).
- * Время Рейда — по Таймеру необратимости: сколько из него истекло.
+ * Время Рейда — по Таймеру необратимости: сколько из него истекло; Таймер и
+ * секреты — общие на Отряд (корень снапшота). «Класс» и «Убито» — оперативника
+ * 0: строки по игрокам (ADR-0007 п. 9, `OutcomeData.players`) — контракт ui,
+ * которого в OutcomeData ещё нет (SUMWOLF-221); поле появится — здесь читается
+ * `snap.players`, а не `snap.player`.
  */
 function outcomeDataOf(snap: Snapshot, outcome: RaidOutcome): OutcomeData {
   return {
@@ -214,20 +220,13 @@ function main(): void {
   const operativeOfSeat = new Map<number, PlayerId>();
   const padSink: CommandSink = {
     apply(cmd) {
-      // Защитная ветка на случай будущего контроллера: сейчас недостижима —
-      // GamepadController каждую команду места ведёт через seatSinkOf (playerId
-      // ставится безусловно). Команда без номера — оперативнику 0, как с
-      // клавиатуры и мыши.
-      if (cmd.playerId === undefined) {
-        gate.apply(cmd);
-        return;
-      }
+      // Номер места ставит seatSinkOf безусловно (gamepad.ts): команда пада без
+      // номера — ошибка проводки контроллера, она отбрасывается, а не ведёт
+      // оперативника 0, как клавиатура.
+      if (cmd.playerId === undefined) return;
       const operative = operativeOfSeat.get(cmd.playerId);
       if (operative === undefined) return; // место вне этого Рейда — как номер вне Отряда в sim
-      // Место → оперативник. Тип локали — PlayerCommand: apply вентиля объявлен
-      // уже, чем CommandSink (Command), и литерал с playerId туда не проходит.
-      const addressed: PlayerCommand = { ...cmd, playerId: operative };
-      gate.apply(addressed); // вентиль пропускает команду с номером в транспорт как есть
+      gate.apply({ ...cmd, playerId: operative }); // место → оперативник; вентиль пропускает команду с номером как есть
     },
   };
   // Геймпады мест 1–4 (SUMWOLF-150, ADR-0007 п. 5): опрос — раз в кадр в

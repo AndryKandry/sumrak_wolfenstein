@@ -14,6 +14,9 @@
  *  - sink-probe: лог команд, дошедших до транспорта (то, что вентиль пропустил);
  *  - gamepad-probe: экземпляр GamepadController — привязать месту пад и дать
  *    ввод лобби (D-крест, A) без Gamepad API (секция H).
+ * Секция K (SUMWOLF-155) ставит фейковый `navigator.getGamepads` (два пада с
+ * id привязок H) — контроллер опрашивает их сам: команды мест через вентиль,
+ * пауза по Start, blur, отключение и возврат пада на другом индексе.
  *
  * Бандл и пробы пишутся в tmp/ (gitignore): в tests/ остаётся только смоук.
  * Статикой (секция W) проверяется то, что мини-DOM не видит, — CSS-каскад
@@ -1064,6 +1067,235 @@ eq('H19 Отряд — три оперативника', snap(7).players.length,
   log.pads.channel(1).setTrigger(false);
 }
 
+// ============================================================================
+// SUMWOLF-155. Вентиль ОДИН на все места (ADR-0007 п. 5–6, 8): закрытие
+// нейтрализует каждое место, которое через него говорило, место 0 — всегда.
+// До фикса gate.close() гасил только место 0: зажатый стик места k переживал
+// паузу (в Рейде это страховал контроллер — но его нейтрализация приходила уже
+// после ухода из 'game' и вентилем отбрасывалась). Здесь — Рейд из H17 (три
+// оперативника: 0 — клавиатура, 1 — пад места 2, 2 — пад места 3) и фейковый
+// Gamepad API: два пада с id привязок H, без браузера.
+// ============================================================================
+console.log('\n== K. Вентиль на все места: пад-заглушки, пауза Start, blur, отключение пада (SUMWOLF-155) ==');
+const fakePad = (id, index) => ({
+  id,
+  index,
+  connected: true,
+  axes: [0, 0, 0],
+  buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
+});
+const padB = fakePad('smoke-pad-B', 0); // место 2 → оперативник 1 (H8–H11)
+const padC = fakePad('smoke-pad-C', 1); // место 3 → оперативник 2 (H18–H21)
+let padsNow = [padB, padC];
+// До этого poll() выходил до чтения падов (navigator без getGamepads): команды
+// мест в H шли в каналы напрямую. С API контроллер начинает опрос сам.
+Object.defineProperty(globalThis, 'navigator', {
+  value: { getGamepads: () => padsNow },
+  configurable: true,
+  writable: true,
+});
+const stick = (pad, axis, value) => {
+  pad.axes[axis] = value;
+};
+const buttonState = (pad, index, pressed) => {
+  pad.buttons[index] = { pressed, value: pressed ? 1 : 0 };
+};
+const seatPose = (index, seat) => {
+  const p = snap(index).players[seat];
+  return { x: p.x, y: p.y, angle: p.angle };
+};
+const moved = (a, b) => a.x !== b.x || a.y !== b.y || a.angle !== b.angle;
+const still = (a, b) => !moved(a, b);
+const RAID_K = 7; // Рейд из H17
+const sixZeros = (seats) =>
+  seats.flatMap((seat) => [
+    { kind: 'move', dir: 0, playerId: seat },
+    { kind: 'turn', dir: 0, playerId: seat },
+    { kind: 'trigger', held: false, playerId: seat },
+  ]);
+
+// Первый опрос с падами: контроллер видит переход активности (его «прошлая»
+// активность — false, poll ни разу не дошёл до неё) и переэмиссирует уровни
+// мест — с номерами ОПЕРАТИВНИКОВ (1 и 2), а не мест (2 и 3): padSink.
+{
+  const mark = log.commands.length;
+  step(1);
+  const got = commands().slice(mark);
+  check(
+    'K1 опрос с падами: переэмиссия нулевых уровней мест 2 и 3 → вентиль → транспорт с playerId 1 и 2',
+    JSON.stringify(got) === JSON.stringify(sixZeros([1, 2])),
+    got.map(brief).join(' '),
+  );
+}
+// Стик места 2 вперёд (move), стик места 3 вправо (turn): каждая команда —
+// только своему оперативнику; оперативник 0 (клавиатура без ввода) стоит.
+stick(padB, 1, -1); // ось Y инвертирована: −1 — вперёд
+stick(padC, 0, 1);
+const posesK2 = [seatPose(RAID_K, 0), seatPose(RAID_K, 1), seatPose(RAID_K, 2)];
+{
+  const mark = log.commands.length;
+  step(1);
+  eq(
+    'K2 команды мест за кадр: move 1 → playerId 1, turn 1 → playerId 2 (до шага sim этого кадра)',
+    JSON.stringify(commands().slice(mark)),
+    JSON.stringify([
+      { kind: 'move', dir: 1, playerId: 1 },
+      { kind: 'turn', dir: 1, playerId: 2 },
+    ]),
+  );
+}
+step(30);
+check(
+  'K3 двигаются оперативники 1 (место 2) и 2 (место 3), оперативник 0 стоит',
+  moved(seatPose(RAID_K, 1), posesK2[1]) && moved(seatPose(RAID_K, 2), posesK2[2]) && still(seatPose(RAID_K, 0), posesK2[0]),
+  `0: ${showPose(posesK2[0])} → ${showPose(seatPose(RAID_K, 0))} | 1: ${showPose(posesK2[1])} → ${showPose(seatPose(RAID_K, 1))} | 2: ${showPose(posesK2[2])} → ${showPose(seatPose(RAID_K, 2))}`,
+);
+
+// Start пада места 2 — пауза: не команда (зовёт ui), кадр уходит из 'game',
+// вентиль закрывается и гасит ВСЕ места: место 0 (без номера, как в сингле) и
+// говорившие 1 и 2 — по возрастанию номера.
+buttonState(padB, 9, true);
+{
+  const mark = log.commands.length;
+  step(1);
+  eq('K4 Start (9) пада места 2 → пауза (колбэк контроллера в ui, не команда)', state(), 'sw-screen sw-pause');
+  const got = commands().slice(mark);
+  const expected = [
+    { kind: 'move', dir: 0 },
+    { kind: 'turn', dir: 0 },
+    { kind: 'trigger', held: false },
+    ...sixZeros([1, 2]),
+  ];
+  check(
+    'K5 вентиль закрылся и нейтрализовал все места: тройка места 0 + тройки оперативников 1 и 2',
+    JSON.stringify(got) === JSON.stringify(expected),
+    got.map(brief).join(' '),
+  );
+}
+buttonState(padB, 9, false);
+const frozenK = snap(RAID_K).tick;
+const putsK = canvas.puts;
+const posesK6 = [seatPose(RAID_K, 0), seatPose(RAID_K, 1), seatPose(RAID_K, 2)];
+step(30);
+check('K6 пауза: тики и кадр стоят', snap(RAID_K).tick === frozenK && canvas.puts === putsK, `тик ${snap(RAID_K).tick}, putImageData ${canvas.puts}`);
+{
+  // Стики всё ещё зажаты, A нажата: в паузе pollRaid не идёт, вентиль закрыт —
+  // транспорт молчит (само-нейтрализация контроллера вентилем отброшена: место
+  // уже погашено K5).
+  const mark = log.commands.length;
+  buttonState(padC, 0, true);
+  step(5);
+  buttonState(padC, 0, false);
+  eq('K7 в паузе команды пада не доходят до транспорта (вентиль отсоединён)', log.commands.length - mark, 0);
+}
+// Игрок отпустил стики под паузей → «Продолжить»: уровни переэмиссируются
+// нулевыми — ни одно место не «залипает»; Sim и транспорт те же.
+stick(padB, 1, 0);
+stick(padC, 0, 0);
+{
+  const mark = log.commands.length;
+  button('Продолжить').click();
+  eq('K8 «Продолжить» → game; Рейд тот же (Sim не пересоздан)', `${state()}/${log.raids.length}`, `game/${log.raids.length}`);
+  step(30);
+  const got = commands().slice(mark);
+  check(
+    'K9 возврат в game: шесть нулей мест 1 и 2 через reopened-вентиль, ничего больше',
+    JSON.stringify(got) === JSON.stringify(sixZeros([1, 2])),
+    got.map(brief).join(' '),
+  );
+  check(
+    'K10 ни одно место не залипло: оперативники 0, 1, 2 стоят, где встали на паузу; тики пошли',
+    [0, 1, 2].every((seat) => still(seatPose(RAID_K, seat), posesK6[seat])) && snap(RAID_K).tick > frozenK,
+    `тик ${frozenK} → ${snap(RAID_K).tick}`,
+  );
+}
+// Отключение пада места 2: getGamepads() больше не отдаёт пад → место
+// нейтрализуется его же номером, оперативник стоит и остаётся в Отряде живым;
+// место 3 продолжает ввод — мир идёт.
+stick(padB, 1, -1);
+stick(padC, 0, 1);
+step(1);
+const posesK11 = [seatPose(RAID_K, 1), seatPose(RAID_K, 2)]; // [0] — оперативник 1, [1] — оперативник 2
+padsNow = [null, padC];
+{
+  const mark = log.commands.length;
+  step(1);
+  eq(
+    'K11 пад места 2 пропал → move 0 с playerId 1 (нейтрализация места), место 3 молчит (уровень тот же)',
+    JSON.stringify(commands().slice(mark)),
+    JSON.stringify([{ kind: 'move', dir: 0, playerId: 1 }]),
+  );
+}
+step(30);
+check(
+  'K12 оперативник 1 стоит (место молчит), оперативник 2 продолжает поворачиваться',
+  still(seatPose(RAID_K, 1), posesK11[0]) && moved(seatPose(RAID_K, 2), posesK11[1]),
+  `1: ${showPose(posesK11[0])} → ${showPose(seatPose(RAID_K, 1))} | 2: ${showPose(posesK11[1])} → ${showPose(seatPose(RAID_K, 2))}`,
+);
+check(
+  'K13 отключившийся — в Отряде, жив и остаётся целью: players.length 3, dead false, Ведущий 0',
+  snap(RAID_K).players.length === 3 && snap(RAID_K).players[1].dead === false && snap(RAID_K).leadPlayerId === 0,
+  `players ${snap(RAID_K).players.length}, dead ${snap(RAID_K).players[1].dead}, Ведущий ${snap(RAID_K).leadPlayerId}`,
+);
+eq('K14 привязка сохраняется за тем же id (ADR-0007 п. 8)', log.pads.seats[2]?.id, 'smoke-pad-B');
+// Возврат пада — на другом индексе: место ищет его по id, тот же оперативник.
+padsNow = [padC, padB]; // B теперь индекс 1
+{
+  const mark = log.commands.length;
+  step(1);
+  const got = commands().slice(mark);
+  check(
+    'K15 тот же пад на другом индексе → тот же оперативник: стик всё ещё вперёд → move 1 с playerId 1',
+    got.some((c) => c.kind === 'move' && c.dir === 1 && c.playerId === 1),
+    got.map(brief).join(' '),
+  );
+  step(30);
+  check('K16 оперативник 1 снова идёт вводом места 2', moved(seatPose(RAID_K, 1), posesK11[0]), showPose(posesK11[0]) + ' → ' + showPose(seatPose(RAID_K, 1)));
+}
+// Отвал фокуса окна (blur) при зажатых стиках: каждое место нейтрализуется
+// немедленно — через ОТКРЫТЫЙ вентиль (Рейд идёт), с номером места.
+{
+  const mark = log.commands.length;
+  window.dispatchEvent(new FakeEvent('blur'));
+  eq(
+    'K17 blur: нейтрализация мест 2 и 3 через открытый вентиль (клавиатура молчала — места 0 нет)',
+    JSON.stringify(commands().slice(mark)),
+    JSON.stringify([
+      { kind: 'move', dir: 0, playerId: 1 },
+      { kind: 'turn', dir: 0, playerId: 2 },
+    ]),
+  );
+  step(1);
+  const after = commands().slice(mark + 2);
+  check(
+    'K18 стики физически всё ещё зажаты — следующий опрос восстанавливает уровни (ввод читает пад, а не память паузы)',
+    after.length === 2 && after.some((c) => c.kind === 'move' && c.dir === 1 && c.playerId === 1) && after.some((c) => c.kind === 'turn' && c.dir === 1 && c.playerId === 2),
+    after.map(brief).join(' '),
+  );
+}
+// Esc при зажатых стиках — та же пауза, что по Start: вентиль помнит места
+// и после переоткрытия (память очищается только закрытием).
+stick(padB, 1, 0);
+stick(padC, 0, 0);
+step(1);
+stick(padB, 1, -1);
+stick(padC, 0, 1);
+step(1);
+{
+  const mark = log.commands.length;
+  keydown(document.body, 'Escape');
+  keyup(document.body, 'Escape');
+  step(1);
+  eq('K19 Esc из Рейда с зажатыми стиками → пауза', state(), 'sw-screen sw-pause');
+  const got = commands().slice(mark);
+  check(
+    'K20 нейтрализация всех мест снова полная (память мест пережила переоткрытие вентиля)',
+    JSON.stringify(got) === JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'turn', dir: 0 }, { kind: 'trigger', held: false }, ...sixZeros([1, 2])]),
+    got.map(brief).join(' '),
+  );
+}
+padsNow = [];
+
 console.log('\n== V. Вентиль вне сборки (unit) ==');
 const transport = () => {
   const got = [];
@@ -1102,6 +1334,41 @@ const transport = () => {
   check('V8 open нового транспорта закрывает прежний (нейтрализация ушла в него)', JSON.stringify(t.got.slice(4)) === JSON.stringify(neutral) && next.got.length === 0, JSON.stringify(t.got.slice(4)));
   gate.apply({ kind: 'switch' });
   eq('V9 команды идут только в новый транспорт', `${t.got.length}/${next.got.length}`, '7/1');
+}
+{
+  // SUMWOLF-155: вентиль помнит говорившие места и закрытие гасит каждое.
+  const t = transport();
+  const gate = new InputGate(() => true);
+  gate.open(t);
+  gate.apply({ kind: 'move', dir: 1, playerId: 2 }); // говорили 2, затем 1 —
+  gate.apply({ kind: 'move', dir: 1, playerId: 1 }); // порядок закрытия — по номеру
+  gate.close();
+  check(
+    'V10 close нейтрализует каждое говорившее место (тройка на место, по возрастанию) + место 0 всегда',
+    JSON.stringify(t.got.slice(2)) === JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'turn', dir: 0 }, { kind: 'trigger', held: false }, ...sixZeros([1, 2])]),
+    JSON.stringify(t.got.slice(2)),
+  );
+  gate.open(t);
+  gate.close();
+  check(
+    'V11 память мест очищена закрытием: повторный open/close без команд — только тройка места 0',
+    t.got.length === 14 && JSON.stringify(t.got.slice(11)) === JSON.stringify(neutral),
+    JSON.stringify(t.got.slice(11)),
+  );
+}
+{
+  const t = transport();
+  let running = true;
+  const gate = new InputGate(() => running);
+  gate.open(t);
+  gate.apply({ kind: 'move', dir: 1, playerId: 1 });
+  running = false;
+  gate.apply({ kind: 'move', dir: 1, playerId: 2 }); // Рейд не идёт: место 2 не говорило — мимо транспорта
+  check(
+    'V12 команда после ухода из game закрывает вентиль: нейтрализация места 0 и говорившего 1; команда места 2 отброшена',
+    JSON.stringify(t.got) === JSON.stringify([{ kind: 'move', dir: 1, playerId: 1 }, { kind: 'move', dir: 0 }, { kind: 'turn', dir: 0 }, { kind: 'trigger', held: false }, ...sixZeros([1])]),
+    JSON.stringify(t.got),
+  );
 }
 
 console.log('\n== U. Дефекты src/ui, найденные сборкой (статика исходников) ==');
