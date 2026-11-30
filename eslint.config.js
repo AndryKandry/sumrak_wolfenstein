@@ -4,15 +4,24 @@
  * любое обращение к DOM/браузерному окружению.
  *
  * Намеренно МИНИМАЛЬНЫЙ конфиг: стилистика и типы — зона `tsc --noEmit`
- * (npm run build), здесь только инварианты чистоты (sim, движок и net).
- * Запуск: npm run lint:sim, npm run lint:engine, npm run lint:net.
- * См. docs/adr/ (ADR-0002, ADR-0001 «Живой мир», ADR-0007 п. 7), docs/GLOSSARY.md.
+ * (npm run build), здесь только инварианты чистоты (sim, движок, net и audio).
+ * Запуск: npm run lint:sim, npm run lint:engine, npm run lint:net, npm run lint:audio.
+ * См. docs/adr/ (ADR-0002, ADR-0001 «Живой мир», ADR-0007 п. 7, ADR-0006),
+ * docs/GLOSSARY.md.
  *
  * Гвард net-слоя (ADR-0007 п. 7, SUMWOLF-158): тот же список, что у sim, плюс
  * performance.now() — время в контур приходит ТОЛЬКО инъекцией Clock
  * (src/net/clock.ts — единственный файл, где чтение среды разрешено). Транспорт
  * двух вкладок (local-room.ts) пользуется BroadcastChannel и crypto — это
  * среда доставки и код комнаты, не время и не случайность sim.
+ *
+ * Гвард audio-слоя (ADR-0006 «Звук (SUMWOLF-12)», находка гейта SUMWOLF-196,
+ * SUMWOLF-200): время звука — только AudioContext.currentTime (`start(when)`),
+ * таймеры DOM, Date/performance и Math.random запрещены; шум — чистый хеш
+ * (synth.ts). Среда разрешена точечно и только в src/audio/engine.ts: window —
+ * лишь слушатели жеста автоплея (addEventListener/removeEventListener, их движок
+ * вешает сам по ADR-0006), localStorage — mute/громкость. Документ, воркеры,
+ * сеть, хранилища и globalThis — запрещены во всём слое.
  *
  * Парсер: в проекте typescript@7 (нативный tsgo) — он не даёт JS-компиляторное
  * API, поэтому @typescript-eslint/parser с ним несовместим (peers: <6.1.0;
@@ -22,8 +31,8 @@
  *
  * ОБХОД ЧЕРЕЗ globalThis (находка гейта SUMWOLF-158): `globalThis.performance.now()`
  * не ловится ни no-restricted-properties (там object — Identifier, а здесь
- * MemberExpression), ни no-restricted-globals. Поэтому во всех трёх гвардах
- * (sim, engine, net) запрещено любое упоминание идентификатора `globalThis`:
+ * MemberExpression), ни no-restricted-globals. Поэтому во всех четырёх гвардах
+ * (sim, engine, net, audio) запрещено любое упоминание идентификатора `globalThis`:
  * в этих слоях нет причин его писать — среда приходит инъекцией (Clock,
  * снапшот). Селектор по Identifier покрывает и синоним `const g = globalThis`,
  * который MemberExpression[object.name] пропустил бы. Проверяется негативной
@@ -41,19 +50,20 @@ const tsParser = {
 };
 
 /**
- * Запрет globalThis — для всех трёх гвардов (см. шапку): no-restricted-syntax по
- * идентификатору. `adr` — ADR слоя, `hint` — что использовать вместо среды.
+ * Селектор запрета globalThis — общий для всех гвардов (см. шапку):
+ * no-restricted-syntax по идентификатору. `adr` — ADR слоя, `hint` — что
+ * использовать вместо среды.
  */
-function noGlobalThis(adr, hint) {
+function globalThisSelector(adr, hint) {
   return {
-    'no-restricted-syntax': [
-      'error',
-      {
-        selector: 'Identifier[name="globalThis"]',
-        message: `${adr}: обращение globalThis запрещено — это обход гварда (globalThis.performance.now(), globalThis.Date.now()…). ${hint}`,
-      },
-    ],
+    selector: 'Identifier[name="globalThis"]',
+    message: `${adr}: обращение globalThis запрещено — это обход гварда (globalThis.performance.now(), globalThis.Date.now()…). ${hint}`,
   };
+}
+
+/** Запрет globalThis одним правилом — для гвардов без других селекторов. */
+function noGlobalThis(adr, hint) {
+  return { 'no-restricted-syntax': ['error', globalThisSelector(adr, hint)] };
 }
 
 /**
@@ -95,6 +105,94 @@ function netRules(allowPerformance) {
   }
   return {
     ...noGlobalThis('ADR-0007', 'Время — Clock (src/net/clock.ts), случайность — crypto.getRandomValues (local-room.ts).'),
+    'no-restricted-properties': ['error', ...restricted],
+    'no-restricted-globals': ['error', ...globals],
+  };
+}
+
+/**
+ * `window` в src/audio/engine.ts — только слушатели жеста автоплея
+ * (ADR-0006: «жест автоплея движок вешает сам»): addEventListener/removeEventListener
+ * на window, снимаются первым же срабатыванием. Любое другое свойство window
+ * (setTimeout, setInterval, performance, document, innerWidth…) — тот же запрет,
+ * что и глобалом: `window.setTimeout` иначе обходит no-restricted-globals.
+ * Алиас `const w = window` / `w = window` тоже запрещён; прокинуть window
+ * аргументом/return селектором не покрыть — это зона ревью.
+ */
+function windowOnlyGestureListeners(adr) {
+  return [
+    {
+      selector: 'MemberExpression[object.name="window"]:not([property.name="addEventListener"]):not([property.name="removeEventListener"])',
+      message: `${adr}: window в src/audio/engine.ts — только addEventListener/removeEventListener (слушатели жеста автоплея). Таймеры, performance, document через window — тот же запрет, что и глобалом; время — AudioContext.currentTime.`,
+    },
+    {
+      selector: 'VariableDeclarator[init.name="window"]',
+      message: `${adr}: алиас window в src/audio/engine.ts запрещён — window используется напрямую и только для слушателей жеста.`,
+    },
+    {
+      selector: 'AssignmentExpression[right.name="window"]',
+      message: `${adr}: алиас window в src/audio/engine.ts запрещён — window используется напрямую и только для слушателей жеста.`,
+    },
+  ];
+}
+
+/**
+ * Правила гварда audio-слоя (ADR-0006 «Звук», SUMWOLF-196): время звука —
+ * только AudioContext.currentTime (планирование `start(when)`), без таймеров
+ * DOM и часов среды; шум и варианты — чистый хеш (synth.ts), без Math.random.
+ * Сеть, воркеры, хранилища, document и globalThis запрещены во всём слое.
+ * @param engineEnv — true только для src/audio/engine.ts: localStorage
+ *   (mute/громкость переживают страницу) и window — только слушатели жеста.
+ */
+function audioRules(engineEnv) {
+  const adr = 'ADR-0006';
+  const restricted = [
+    {
+      object: 'Math',
+      property: 'random',
+      message: `${adr}: Math.random() в src/audio запрещён — шум и варианты звука — чистый хеш (synth.ts).`,
+    },
+    {
+      object: 'Date',
+      property: 'now',
+      message: `${adr}: Date.now() в src/audio запрещён — время звука только AudioContext.currentTime.`,
+    },
+    {
+      object: 'performance',
+      property: 'now',
+      message: `${adr}: performance.now() в src/audio запрещён — время звука только AudioContext.currentTime (start(when)), без таймеров DOM.`,
+    },
+  ];
+  const globals = [
+    { name: 'document', message: `${adr}: обращение к DOM (document) в src/audio запрещено.` },
+    { name: 'navigator', message: `${adr}: обращение к браузерному окружению в src/audio запрещено.` },
+    { name: 'sessionStorage', message: `${adr}: обращение к браузерному хранилищу в src/audio запрещено — mute/громкость (localStorage) живут только в engine.ts.` },
+    { name: 'indexedDB', message: `${adr}: обращение к браузерному хранилищу (indexedDB) в src/audio запрещено.` },
+    { name: 'requestAnimationFrame', message: `${adr}: rAF в src/audio запрещён — звук планируется на AudioContext.currentTime, не по кадру.` },
+    { name: 'setTimeout', message: `${adr}: таймеры реального времени в src/audio запрещены (SUMWOLF-196) — планирование только start(when) на AudioContext.currentTime.` },
+    { name: 'setInterval', message: `${adr}: таймеры реального времени в src/audio запрещены (SUMWOLF-196) — планирование только start(when) на AudioContext.currentTime.` },
+    { name: 'setImmediate', message: `${adr}: таймеры реального времени в src/audio запрещены — планирование только start(when) на AudioContext.currentTime.` },
+    { name: 'performance', message: `${adr}: часы среды в src/audio запрещены — время звука только AudioContext.currentTime.` },
+    { name: 'Worker', message: `${adr}: new Worker в src/audio запрещён — звук считается в основном контуре из снапшота.` },
+    { name: 'WebSocket', message: `${adr}: сеть (WebSocket) в src/audio запрещена — аудио слушает только снапшот.` },
+    { name: 'XMLHttpRequest', message: `${adr}: сеть (XMLHttpRequest) в src/audio запрещена — звуки процедурные (ADR-0003), загрузок нет.` },
+    { name: 'fetch', message: `${adr}: сеть (fetch) в src/audio запрещена — звуки процедурные (ADR-0003), загрузок нет.` },
+    { name: 'eval', message: `${adr}: eval в src/audio запрещён.` },
+    { name: 'process', message: `${adr}: обращение к окружению процесса (process) в src/audio запрещено.` },
+    { name: 'self', message: `${adr}: обращение к self (синоним window/globalThis) в src/audio запрещено — это обход гварда.` },
+  ];
+  if (!engineEnv) {
+    // engine.ts — единственное место слоя, где window (только слушатели жеста,
+    // см. windowOnlyGestureListeners) и localStorage (mute/громкость) разрешены.
+    globals.push(
+      { name: 'window', message: `${adr}: обращение к DOM/window в src/audio запрещено — слушатели жеста автоплея вешает только engine.ts.` },
+      { name: 'localStorage', message: `${adr}: обращение к браузерному хранилищу в src/audio запрещено — mute/громкость (localStorage) живут только в engine.ts.` },
+    );
+  }
+  const syntax = [globalThisSelector(adr, 'Время — AudioContext.currentTime, случайность — хеш (synth.ts).')];
+  if (engineEnv) syntax.push(...windowOnlyGestureListeners(adr));
+  return {
+    'no-restricted-syntax': ['error', ...syntax],
     'no-restricted-properties': ['error', ...restricted],
     'no-restricted-globals': ['error', ...globals],
   };
@@ -221,5 +319,22 @@ export default [
     files: ['src/net/clock.ts'],
     languageOptions: { parser: babelParser, parserOptions: tsParser },
     rules: netRules(true),
+  },
+
+  // Гвард audio-слоя (ADR-0006 «Звук», находка гейта SUMWOLF-196, SUMWOLF-200):
+  // время звука — только AudioContext.currentTime (start(when)), без таймеров
+  // DOM, Date/performance и Math.random; DOM, сеть, воркеры, хранилища и
+  // globalThis запрещены во всём слое. Среда разрешена точечно и только в
+  // engine.ts: window — лишь слушатели жеста автоплея, localStorage — mute/громкость.
+  {
+    files: ['src/audio/**/*.ts'],
+    ignores: ['src/audio/engine.ts'], // локальный ignores (при files) действует только на этот объект
+    languageOptions: { parser: babelParser, parserOptions: tsParser },
+    rules: audioRules(false),
+  },
+  {
+    files: ['src/audio/engine.ts'],
+    languageOptions: { parser: babelParser, parserOptions: tsParser },
+    rules: audioRules(true),
   },
 ];
