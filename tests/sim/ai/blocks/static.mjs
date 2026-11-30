@@ -3,7 +3,8 @@
  * частота тика не дублирована, spawnEntities бракует неверные данные, фикстура
  * world.ts жива и на ней собирается Sim; команды боёвки SUMWOLF-5 применяются,
  * special (SUMWOLF-6) применяется классам со способностью, а без класса — no-op
- * по решению: шаг не ломает.
+ * по решению: шаг не ломает; граница angleDelta в applyCommand — второй рубеж
+ * за транспортом (SUMWOLF-192): недопустимое приращение отбрасывается.
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,7 +22,7 @@ function walk(dir) {
 }
 
 export async function runStatic(R, m, T) {
-  const { Sim, createSimState, snap, stepSim, step } = T;
+  const { Sim, createSimState, snap, stepSim, step, SIM_TICK_MS } = T;
   const { spawnEntities, isSolidBody, ENEMY_WALK_SPEED } = m.entities;
   const { makeRng } = m.rng;
   const { STUB_MAP, MAP_W, MAP_H, PLAYER_SPAWN, STUB_SPAWNS, STUB_RAID } = m.world;
@@ -169,5 +170,76 @@ export async function runStatic(R, m, T) {
     // дальше оба прогона (с командами и ref без них) шагают одинаково, поэтому
     // расхождение угла остаётся ровно 0.1 — состояние отличимо, шаг не сломан.
     R.ok('команды боёвки SUMWOLF-5 (trigger/fire/angleDelta; scheme без Персея и select пустого слота — нет) применяются: шаг не ломает, состояние отличимо от прогона без команд', after.tick > 200 && after.outcome === undefined && JSON.stringify(after) !== JSON.stringify(ref.getSnapshot()) && Math.abs(after.player.angle - ref.getSnapshot().player.angle - 0.1) < 1e-9, `тик ${after.tick}, исход ${after.outcome}, Δугла ${(after.player.angle - ref.getSnapshot().player.angle).toFixed(6)}`);
+  }
+
+  // ── 4. Граница angleDelta в applyCommand — второй рубеж (SUMWOLF-192) ──
+  // Транспорт отвергает NaN/±Inf/|delta| > ANGLE_DELTA_MAX на входе (codec.ts,
+  // ADR-0007 §7.1), но sim не доверяет транспорту: applyCommand держит ту же
+  // границу сам (sim.ts ANGLE_DELTA_MAX — дубль константы net, sim её не
+  // импортирует). Отбрасывается, а не clamp: прогон с недопустимой командой
+  // побайтно равен прогону без неё — угол не изменился, остальные команды того
+  // же тика применились. Постановка — публичный API Sim на STUB_RAID; каждый
+  // прогон — новый экземпляр, так что сверка с опорным прогоном — ещё и
+  // детерминизм отбраковки.
+  {
+    const { ANGLE_DELTA_MAX } = m.sim;
+    const run = (cmds) => {
+      const sim = new Sim(REID, STUB_RAID);
+      for (const c of cmds) sim.apply(c);
+      sim.update(SIM_TICK_MS);
+      return sim.getSnapshot();
+    };
+    R.ok('ANGLE_DELTA_MAX в sim = 100 рад/тик — та же величина, что net/protocol.ts (ADR-0007 §7.1; tests/net/lockstep-smoke.mjs C9 держит 100 с той стороны): оба уровня границы согласованы', ANGLE_DELTA_MAX === 100, String(ANGLE_DELTA_MAX));
+
+    // Остальные команды тика: шаг вперёд и выстрел «Судьёй» (обойма 5 → 4).
+    const OTHERS = [{ kind: 'move', dir: 1 }, { kind: 'fire' }];
+    const refSnap = run(OTHERS);
+    const ref = JSON.stringify(refSnap);
+    R.ok('постановка: без angleDelta остальные команды тика применяются (шаг, выстрел), угол 0', refSnap.player.x > 1.5 && refSnap.player.ammo === 4 && refSnap.player.angle === 0, `x ${refSnap.player.x.toFixed(3)}, обойма ${refSnap.player.ammo}, угол ${refSnap.player.angle}`);
+
+    // 1e300 — конечное: прежняя проверка (только isFinite) его пропускала, угол
+    // улетал; Number.MAX_VALUE дважды за тик — сценарий ADR-0007 §7.1 (Infinity
+    // навсегда). Не число — данные без типов из транспорта.
+    const BAD = [
+      ['1e300', 1e300],
+      ['−1e300', -1e300],
+      ['Number.MAX_VALUE', Number.MAX_VALUE],
+      ['−Number.MAX_VALUE', -Number.MAX_VALUE],
+      ['100 + 1e-12 (первое за границей)', ANGLE_DELTA_MAX + 1e-12],
+      ['−100 − 1e-12', -ANGLE_DELTA_MAX - 1e-12],
+      ['NaN', NaN],
+      ['Infinity', Infinity],
+      ['−Infinity', -Infinity],
+      ["'0.5' (строка)", '0.5'],
+      ['null', null],
+      ['undefined (поля нет)', undefined],
+      ['{} (объект)', {}],
+    ];
+    const spoiled = [];
+    const threw = [];
+    for (const [label, delta] of BAD) {
+      // До и после остальных команд тика: отбраковка не трогает соседей.
+      for (const cmds of [[{ kind: 'angleDelta', delta }, ...OTHERS], [...OTHERS, { kind: 'angleDelta', delta }]]) {
+        try {
+          const got = JSON.stringify(run(cmds));
+          if (got !== ref) spoiled.push(`${label}: угол ${JSON.parse(got).player.angle}`);
+        } catch (err) {
+          threw.push(`${label}: ${err && err.message}`);
+        }
+      }
+    }
+    R.ok(`${BAD.length} недопустимых delta × 2 положения в тике (до и после остальных команд): без исключения, снапшот побайтно равен прогону без angleDelta — угол не изменился, шаг и выстрел применены`, spoiled.length === 0 && threw.length === 0, spoiled.concat(threw).join('; ') || `${BAD.length * 2} прогонов`);
+    const twice = run([{ kind: 'angleDelta', delta: Number.MAX_VALUE }, { kind: 'angleDelta', delta: Number.MAX_VALUE }]);
+    R.ok('сценарий ADR-0007 §7.1: Number.MAX_VALUE дважды за тик — угол остаётся конечным нулём (без границы — Infinity необратимо)', Number.isFinite(twice.player.angle) && twice.player.angle === 0, String(twice.player.angle));
+
+    // Граница включительно (≤, как в кодировщике и декодере). Старт: угол 0,
+    // поворота клавишами нет → угол = delta точно; −0 в сумме даёт +0.
+    const GOOD = [ANGLE_DELTA_MAX, -ANGLE_DELTA_MAX, ANGLE_DELTA_MAX - 1e-12, 0, -0, 5e-324, 0.0031];
+    const missed = [];
+    for (const delta of GOOD) {
+      const angle = run([{ kind: 'angleDelta', delta }]).player.angle;
+      if (!(angle === (delta === 0 ? 0 : delta) && Number.isFinite(angle))) missed.push(`${delta} → ${angle}`);
+    }
+    R.ok('граница включительно: ±100 и 100 − 1e-12 применяются; 0, −0, денормал 5e-324 и типичное приращение мыши 0.0031 — точно (угол = delta), сингл не меняется', missed.length === 0, missed.join('; ') || GOOD.map(String).join(' '));
   }
 }

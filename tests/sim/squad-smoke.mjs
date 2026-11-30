@@ -164,6 +164,11 @@ section('2. Команды с адресатом: маршрут, отбрако
   stepSim(t, [{ kind: 'teleport' }]);
   stepSim(t, [{ kind: 'angleDelta', delta: 0.5, playerId: 99 }]);
   ok('адресат вне Отряда / не число / чужой вид команды — без исключения и без эффекта', P(t, 0).x === tx0 && P(t, 1).x === tx1 && t.outcome === undefined);
+  // Граница данных в applyCommand (SUMWOLF-192): 1e300 конечное, транспорт его
+  // отвергает, sim — тоже (вторая линия): команде месту 1 угол не меняет.
+  const a1 = P(t, 1).angle;
+  stepSim(t, [{ kind: 'angleDelta', delta: 1e300, playerId: 1 }]);
+  ok('недопустимый angleDelta (1e300) месту 1 — отброшен на границе sim: угол не изменился, тик прошёл', P(t, 1).angle === a1 && t.outcome === undefined, `угол ${P(t, 1).angle}`);
 
   // Одна и та же команда с разными номерами меняет только своего оперативника.
   const a = arena(20, 6, [], 'medic', ['medic']);
