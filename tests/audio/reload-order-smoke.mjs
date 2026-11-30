@@ -253,6 +253,7 @@ const emptyingTick = (log) => {
   const downI = log.findIndex((r) => r.weapon === 'judge');
   const before = downI > 0 ? log[downI - 1] : undefined;
   console.log(`\n[8] смена на полный «Судью»: фронт вниз i=${downI}, ${before?.weapon}/ammo=${before?.ammo} → judge/ammo=${log[downI]?.ammo}: START ${dump(starts)} | END ${dump(ends)}`);
+  check(!!before && before.rp !== undefined && log[downI]?.rp === undefined, '8.0 пин фронта: поле живо на «Марсельезе» и пропало у «Судьи» (иначе сцена прошла бы и без фронта)', `rp ${before?.rp} → ${log[downI]?.rp}`);
   check(starts.length === 1, '8.1 перезарядка была и её клик звучал до смены: ровно один START', `${starts.length}`);
   check(ends.length === 0, '8.2 END снятой не играется, хотя обойма на фронте вниз изменилась (0→5): правило по ключу, не по ammo (регресс на «правило только по ammo»)', `${ends.length} END`);
 }
@@ -279,6 +280,7 @@ const emptyingTick = (log) => {
   const downI = log.findIndex((r) => r.scheme === 'ball');
   const before = downI > 0 ? log[downI - 1] : undefined;
   console.log(`\n[9] пересборка Схемы «Персея»: фронт вниз i=${downI}, ${before?.weapon}/${before?.scheme} ammo=${before?.ammo} → ${log[downI]?.weapon}/${log[downI]?.scheme} ammo=${log[downI]?.ammo}: START ${dump(starts)} | END ${dump(ends)}`);
+  check(!!before && before.rp !== undefined && log[downI]?.rp === undefined, '9.0 пин фронта: поле живо у «Болта» и пропало у «Шара» (иначе сцена прошла бы и без фронта)', `rp ${before?.rp} → ${log[downI]?.rp}`);
   check(starts.length === 1, '9.1 перезарядка «Болта» стартовала: ровно один START', `${starts.length}`);
   check(ends.length === 0, '9.2 END снятой не играется: weaponId тот же, ключ различает Схему «Болт»→«Шар» (регресс на ключ без schemeId)', `${ends.length} END`);
 }
@@ -315,6 +317,43 @@ const emptyingTick = (log) => {
   check(!!s0 && s0.group.every(silenced), '10.2 первый клик заглушен сменой на «Судью»: stop до старта, disconnect (снятая перезарядка молчит)', s0 === undefined ? 'нет START' : dmp(s0.group.map((g) => [g.stops.map(r3), g.disconnected])));
   check(!!s2 && Math.abs(s2.at - s2.now) < 1e-9 && !s2.events.includes('playerShot'), '10.3 клик новой перезарядки — путь ожидания: offset 0, выстрела в разборе нет', s2 === undefined ? 'нет третьего START' : `offset=${r3(s2.at - s2.now)}, события=${dmp(s2.events)}`);
   check(ends.length === 1 && !!e0 && e0.i > (s2?.i ?? Infinity) && Math.abs(e0.at - e0.now) < 1e-9, '10.4 END один — завершившейся «Марсельезе»: END снятой перезарядки «Судьи» (её START звучал) не играется', `всего END=${ends.length}, i=${e0?.i}`);
+}
+
+// ── 11. Снятие сменой на пустой ствол БЕЗ запаса — честное «пусто» ──────────
+// «Судья» в перезарядке (ammo 0) → выбор «Марсельезы» с обоймой 0 и запасом 0:
+// поле ПРОПАЛО (rp=undefined), ключ другой, ammo 0→0 — END снятой нет; за
+// прогон END один — прежней завершившейся автоперезарядки «Марсельезы».
+{
+  const log = run(m, 'assault', (sim, i, snap, st) => {
+    if (i === 0) sim.apply({ kind: 'select', slot: 4 }); // «Марсельеза» — в честное «пусто» (обойма + запас)
+    const pl = snap.player;
+    if (st.phase === undefined) st.phase = 'dryMars';
+    if (st.phase === 'dryMars') {
+      const ready = pl.weaponSwitchProgress === undefined && pl.reloadProgress === undefined && pl.ammo > 0;
+      if (pl.weaponId === 'marseleza' && ready) sim.apply({ kind: 'fire', down: true });
+      // 0/0 и поля нет — автоперезарядки при пустом запасе нет: честное «пусто»
+      if (pl.weaponId === 'marseleza' && pl.ammo === 0 && pl.ammoReserve === 0 && pl.reloadProgress === undefined) st.phase = 'judge';
+      return;
+    }
+    if (st.phase === 'judge') {
+      if (st.went === undefined) { st.went = i; sim.apply({ kind: 'select', slot: 2 }); return; }
+      const ready = pl.weaponId === 'judge' && pl.weaponSwitchProgress === undefined && pl.reloadProgress === undefined && pl.ammo > 0;
+      if (ready) sim.apply({ kind: 'fire', down: true });
+      if (pl.weaponId === 'judge' && pl.ammo === 0 && pl.reloadProgress !== undefined && st.front === undefined) { st.front = i; st.phase = 'wait'; }
+      return;
+    }
+    if (st.phase === 'wait' && i === st.front + 7) { sim.apply({ kind: 'select', slot: 4 }); st.phase = 'done'; } // +7 тиков: клик «Судьи» уже звучал (хвост 0.100)
+  }, 700);
+  const starts = collect(log, SIG.reloadStart);
+  const ends = collect(log, SIG.reloadEnd);
+  const swapI = log.findIndex((r, k) => k > 0 && r.weapon === 'marseleza' && r.rp === undefined && r.ammo === 0 && log[k - 1].weapon === 'judge' && log[k - 1].rp !== undefined && log[k - 1].ammo === 0);
+  const before = swapI > 0 ? log[swapI - 1] : undefined;
+  const s0 = starts[0];
+  const e0 = ends[0];
+  console.log(`\n[11] смена на пустой без запаса: сдвоенный кадр i=${swapI} (${before?.weapon}/rp=${r3(before?.rp ?? -1)}/ammo=${before?.ammo} → ${log[swapI]?.weapon}/rp=${log[swapI]?.rp}/ammo=${log[swapI]?.ammo}): START ${dump(starts)} | END ${dump(ends)}`);
+  check(swapI > 0 && before?.rp !== undefined && log[swapI]?.rp === undefined, '11.1 пин фронта: поле живо у «Судьи» (ammo 0) и пропало у пустой «Марсельезы» (ammo 0→0)', swapI <= 0 ? 'кадр смены не найден' : `rp ${before?.rp} → ${log[swapI]?.rp}`);
+  check(starts.length === 2, '11.2 две перезарядки стартовали: автоперезарядка «Марсельезы» и снятая автоперезарядка «Судьи»', `${starts.length}`);
+  check(ends.length === 1 && !!e0 && Math.abs(e0.at - e0.now) < 1e-9 && !!s0 && e0.i > s0.i, '11.3 END один — прежней завершившейся: END снятой «Судьи» (смена на пустой без запаса) не играется', `всего END=${ends.length}, i=${e0?.i}`);
 }
 
 finish();
