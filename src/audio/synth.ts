@@ -186,7 +186,7 @@ export interface SynthEnv {
  * бюджета) либо захвата не было.
  */
 export interface ScheduledSpec {
-  /** Абсолютное AudioContext-время старта первого слоя, с. */
+  /** Абсолютное AudioContext-время начала спецификации (now + offsetSec), с; слои с delay стартуют позже. */
   atSec: number;
   /**
    * Источники спецификации. stop() ДО времени старта не даёт источнику

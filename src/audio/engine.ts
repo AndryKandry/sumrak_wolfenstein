@@ -429,7 +429,9 @@ export class AudioEngine implements AudioHandle {
           source.stop(ctx.currentTime);
           source.disconnect();
         } catch {
-          // контекст уже закрыт (dispose) или узел погашен — звук всё равно не идёт
+          // InvalidStateError: узел погашен (уже остановлен) — звук всё равно
+          // не идёт. disconnect() под тем же try — страховка, путь недостижим:
+          // dispose идёт через clearRaidState до ctx.close().
         }
       }
     }
