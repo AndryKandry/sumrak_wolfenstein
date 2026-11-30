@@ -48,7 +48,7 @@ import type { FrameBuffer } from '../../render/engine/frame';
 import type { FrameText } from '../../render/canvas-renderer';
 import { fillRect } from './geometry';
 import { hudOpts } from './options';
-import { squadViewHeight } from './squad-row';
+import { SEAT_DIGITS, squadViewHeight } from './squad-row';
 import type { HudBlockSink } from './view';
 
 /** Фокус проекции — тот же расчёт, что у движка (camera.ts, ADR-0005 п. 4). */
@@ -85,8 +85,10 @@ interface EdgeMark {
   dist: number;
 }
 
-/** Пул маркеров по кромкам 0..3: длина сбрасывается на кадре, записи живут. */
+/** Пул маркеров по кромкам 0..3: записи живут всю игру, ведро — счётчиком. */
 const EDGE_POOL: EdgeMark[][] = [[], [], [], []];
+/** Число маркеров в ведре на этом кадре; записи за счётчиком — пул (SUMWOLF-84). */
+const EDGE_LEN: number[] = [0, 0, 0, 0];
 
 /**
  * Запись из пула кромки по индексу: запись по индексу сама удлиняет массив —
@@ -122,7 +124,7 @@ export function drawSquadPointers(
   const centerY = height / 2;
   const innerB = height - INNER_T; // внутренняя кромка: y 18…H−18
 
-  for (let edge = 0; edge < EDGE_POOL.length; edge++) EDGE_POOL[edge]!.length = 0;
+  for (let edge = 0; edge < EDGE_POOL.length; edge++) EDGE_LEN[edge] = 0; // ведро не усаживается — записи пула живут
   const players = snap.players;
   for (let i = 0; i < players.length; i++) {
     const mate = players[i]!;
@@ -130,7 +132,8 @@ export function drawSquadPointers(
     const projected = projectMark(lead, mate, width, centerX, centerY, innerB, height);
     if (projected !== null) {
       const bucket = EDGE_POOL[projected.edge]!;
-      const mark = takeMark(bucket, bucket.length); // запись по индексу удлиняет ведро
+      const at = EDGE_LEN[projected.edge]!++;
+      const mark = takeMark(bucket, at);
       mark.seat = mate.id;
       mark.along = projected.along;
       mark.dist = projected.dist;
@@ -140,19 +143,24 @@ export function drawSquadPointers(
   // Кромки рисуются по одной: раздвижка с зазором 2 px в порядке мест (§4.12.3).
   for (let edge = 0; edge < EDGE_POOL.length; edge++) {
     const marks = EDGE_POOL[edge]!;
-    if (marks.length === 0) continue;
-    sortBySeat(marks);
+    const count = EDGE_LEN[edge]!;
+    if (count === 0) continue;
+    sortBySeat(marks, count);
     const horizontal = edge >= 2; // верх и низ: вдоль кромки движется x
     const spanMin = horizontal ? INNER_L : INNER_T;
     const spanMax = horizontal ? INNER_R : innerB;
     const half = horizontal ? HALF_W : HALF_H;
     const size = horizontal ? MARK_W : MARK_H;
+    // Конец маркера — c+half−1 (плашка [c−half, c+half−1]); предел конца —
+    // spanMax + half − 1, иначе маркер, раздвинутый к концу кромки,
+    // скрывался бы раньше, чем выходил бы за допустимые 12 px от края.
+    const spanMaxEnd = spanMax + half - 1;
     let prevLast = spanMin - 1 - GAP; // первый маркер ничем не связан
-    for (let k = 0; k < marks.length; k++) {
+    for (let k = 0; k < count; k++) {
       const mark = marks[k]!;
       const want = Math.max(spanMin, Math.min(spanMax, mark.along));
       const start = Math.max(want - half, prevLast + 1 + GAP);
-      if (start + size - 1 > spanMax) break; // не помещается — скрывается и старшие места (§4.12.3)
+      if (start + size - 1 > spanMaxEnd) break; // не помещается — скрывается и старшие места (§4.12.3)
       prevLast = start + size - 1;
       drawMark(frame, ft, blocks, edge, horizontal, start, mark, width, height, innerB);
     }
@@ -166,9 +174,16 @@ interface ProjectedMark {
   dist: number;
 }
 
-/** Сортировка вставками по месту: порядок раздвижки и приоритет кромки — места 0…4 (§4.12.3). */
-function sortBySeat(marks: EdgeMark[]): void {
-  for (let i = 1; i < marks.length; i++) {
+/**
+ * Запись результата проекции — ОДНА на модуль (SUMWOLF-84): литерал-объект в
+ * return аллоцировал бы по записи на союзника на кадр. Читатель копирует поля
+ * в пул ведра сразу после вызова, повторного вызова до копирования нет.
+ */
+const projected: ProjectedMark = { edge: 0, along: 0, dist: 0 };
+
+/** Сортировка вставками по месту в первых count записях ведра (§4.12.3: места 0…4). */
+function sortBySeat(marks: EdgeMark[], count: number): void {
+  for (let i = 1; i < count; i++) {
     const current = marks[i]!;
     let j = i - 1;
     while (j >= 0 && marks[j]!.seat > current.seat) {
@@ -208,7 +223,10 @@ function projectMark(
   if (forward <= MIN_DEPTH) {
     // За спиной Ведущего: проекции нет — кромка по знаку бокового смещения,
     // центр на середине кромки (луч «центр вида → союзник» в экране не живёт).
-    return { edge: right >= 0 ? 1 : 0, along: centerY, dist };
+    projected.edge = right >= 0 ? 1 : 0;
+    projected.along = centerY;
+    projected.dist = dist;
+    return projected;
   }
 
   const cameraX = right / (CAMERA_PLANE * forward);
@@ -256,7 +274,11 @@ function projectMark(
       along = Math.round(centerX + t * dirX);
     }
   }
-  return edge < 0 ? null : { edge, along, dist };
+  if (edge < 0) return null;
+  projected.edge = edge;
+  projected.along = along;
+  projected.dist = dist;
+  return projected;
 }
 
 /**
@@ -307,5 +329,5 @@ function drawBadge(frame: FrameBuffer, ft: FrameText, seat: PlayerId, x: number,
   fillRect(frame, P.G3, x, y + 9, 8, 1);
   fillRect(frame, P.G3, x, y, 1, 10);
   fillRect(frame, P.G3, x + 7, y, 1, 10);
-  ft.draw(frame, String(seat + 1), x + 1, y + 1, hudOpts(accent));
+  ft.draw(frame, SEAT_DIGITS[seat]!, x + 1, y + 1, hudOpts(accent));
 }

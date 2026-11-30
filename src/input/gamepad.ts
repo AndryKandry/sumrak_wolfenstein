@@ -260,6 +260,7 @@ export class GamepadController {
       return; // в лобби боевых команд нет: место только занимает пад
     }
     if (active) this.pollRaid(pads, dtMs);
+    else this.syncLost(pads);
   }
 
   /** Отвал фокуса окна: курки и стики всех мест отпущены (ADR-0007 п. 5). */
@@ -381,6 +382,19 @@ export class GamepadController {
     this.lost[seat] = lost;
     if (lost) this.deps.onSeatLost?.(seat);
     else this.deps.onSeatBack?.(seat);
+  }
+
+  /**
+   * Синхронизация отметок потери ВНЕ лобби и Рейда (меню, исходы, брифинг,
+   * пауза): вернувшийся там пад снимает отметку МОЛЧА, без колбэков — иначе на
+   * старте следующего Рейда ряд показал бы ложный крест, а возврат порождил бы
+   * плашку «подключился» без отключения в этом Рейде (§4.12.2: событие — на
+   * переходе состояния Рейда; переход вне Рейда не сообщается).
+   */
+  private syncLost(pads: readonly (Gamepad | null)[]): void {
+    for (const seat of this.boundSeats()) {
+      this.lost[seat] = this.padOfSeat(seat, pads) === null;
+    }
   }
 
   /** Занятые места (1..4) по возрастанию. */

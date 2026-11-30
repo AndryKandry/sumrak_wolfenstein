@@ -233,8 +233,10 @@ export function createHudOverlay(
     pending.splice(at, 0, entry);
     if (pending.length <= MSG_PENDING) return;
     // Переполнение (§4.12.2): уходит самое старое ожидающее наименьшего
-    // приоритета; P3 не удаляется никогда — место освобождается им же (ветка
-    // «все ожидающие P3» на практике недостижима: одна смена Ведущего за Рейд).
+    // приоритета. P3 не удаляется никогда — место для него освобождается по
+    // тем же правилам; ветка «все ожидающие — P3» на практике недостижима
+    // (одна смена Ведущего за Рейд), в ней канал временно держит девятую
+    // запись, ничего не отбрасывая: запрет канона важнее размера списка.
     let minPrio = PRIO_LEAD + 1;
     for (let i = 0; i < pending.length; i++) minPrio = Math.min(minPrio, pending[i]!.prio);
     let drop = -1;
@@ -246,7 +248,9 @@ export function createHudOverlay(
       }
     }
     if (drop >= 0) pending.splice(drop, 1);
-    else pending.splice(at, 1); // новое не выше всех ожидающих — не ставится
+    else if (entry.prio !== PRIO_LEAD) pending.splice(at, 1); // новое не выше всех ожидающих — не ставится
+    // Иначе (новое — P3, а все ожидающие тоже P3): не удаляем ничего —
+    // «погиб — кадр ведёт» не отбрасывается ни при переполнении (§4.12.2).
   };
 
   /** Строки видимых — тот же массив, перезапись по длине (без копии на кадр). */
@@ -303,21 +307,13 @@ export function createHudOverlay(
     }
     messageCursor = cursor;
 
-    // Возраст видимых растёт только пока они видимы; освободившиеся места —
-    // ожидающим по приоритету (§4.12.2).
-    for (let i = visible.length - 1; i >= 0; i--) {
-      if (visible[i]!.until <= tick) visible.splice(i, 1);
-    }
-    while (visible.length < MSG_ROWS && pending.length > 0) {
-      const entry = pending.shift()!;
-      entry.until = tick + entry.left;
-      insertVisible(entry);
-    }
-    syncRows();
-
-    // Плашки гибели и смены Ведущего (§4.12.2) — на переходе состояния.
+    // Плашки гибели и смены Ведущего (§4.12.2) — на переходе состояния, до
+    // нормировки канала: поставленная плашка видима уже в этом кадре.
     const players = snap.players;
-    if (prevLeadId < 0) {
+    if (prevLeadId < 0 || prevDead.length < players.length) {
+      // Первый снапшот оверлея (или Отряд шире прежнего — состав фиксируется
+      // на Рейд, ADR-0007 п. 11, защита на всякий случай): историю гибелей
+      // не проигрываем, текущее состояние — точка отсчёта переходов.
       prevLeadId = snap.leadPlayerId;
       for (let i = 0; i < players.length; i++) prevDead[i] = players[i]!.dead;
     } else {
@@ -340,6 +336,18 @@ export function createHudOverlay(
         prevDead[i] = mate.dead;
       }
     }
+
+    // Возраст видимых растёт только пока они видимы; освободившиеся места —
+    // ожидающим по приоритету (§4.12.2).
+    for (let i = visible.length - 1; i >= 0; i--) {
+      if (visible[i]!.until <= tick) visible.splice(i, 1);
+    }
+    while (visible.length < MSG_ROWS && pending.length > 0) {
+      const entry = pending.shift()!;
+      entry.until = tick + entry.left;
+      insertVisible(entry);
+    }
+    syncRows();
 
     // Фронт роста ресурса: сегмент добора Щита Сил мигает после роста (§4.9.3).
     if (prevResource >= 0 && p.resource > prevResource) lastGrowTick = snap.tick;

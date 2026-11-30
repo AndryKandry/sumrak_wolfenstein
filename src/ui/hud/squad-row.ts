@@ -73,6 +73,8 @@ const KNOWN_CLASSES: ReadonlySet<string> = new Set([
   'medic',
 ]);
 
+/** Цифры мест «М-8»: строки 1..5 один раз — String(seat+1) на кадре аллоцирует (SUMWOLF-84). */
+export const SEAT_DIGITS: readonly string[] = ['1', '2', '3', '4', '5'];
 /** Строки HP 0..100 — таблица один раз (SUMWOLF-84): число в ячейке — до трёх цифр. */
 const HP_TEXT: readonly string[] = Array.from({ length: 101 }, (_, hp) => String(hp));
 /** Строки «Убито» по месту — кэш по значению (значение растёт, строка одна). */
@@ -196,7 +198,7 @@ function drawSeatBadge(frame: FrameBuffer, ft: FrameText, seat: PlayerId, x: num
   fillRect(frame, border, x, y + 9, 8, 1);
   fillRect(frame, border, x, y, 1, 10);
   fillRect(frame, border, x + 7, y, 1, 10);
-  ft.draw(frame, String(seat + 1), x + 1, y + 1, hudOpts(inverted ? P.G0 : SEAT_ACCENTS[seat]!));
+  ft.draw(frame, SEAT_DIGITS[seat]!, x + 1, y + 1, hudOpts(inverted ? P.G0 : SEAT_ACCENTS[seat]!));
 }
 
 /**
@@ -230,11 +232,12 @@ function drawCompactResource(
       return;
     }
     case 'heat': {
-      // Зоны 1–5 plasma2, 6–8 amber, 9–10 pelena4; Отказ — все pelena4 (§4.12.1).
+      // Зоны 1–5 plasma2, 6–8 amber, 9–10 pelena4; Отказ — ВСЯ шкала pelena4
+      // (§4.12.1): иначе горящие зоны читались бы как полная шкала.
       const jammed = !dead && mate.perseusJammed === true;
       const lit = max > 0 ? Math.min(10, Math.ceil((value / max) * 10)) : 0;
       for (let i = 0; i < 10; i++) {
-        const color = jammed || i < lit ? heatZone(i) : P.G3;
+        const color = jammed ? P.PELENA4 : i < lit ? heatZone(i) : P.G3;
         fillRect(frame, color, x + i * 3, y, 2, 4);
       }
       return;

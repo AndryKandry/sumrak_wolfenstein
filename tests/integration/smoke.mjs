@@ -1325,13 +1325,21 @@ const ROW_Y = 132; // 200 − 40 (статусбар) − 28 (ряд), §4.12.1
     tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a) > 0 && amberAfter > amberBefore + 50,
     `крест ${tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a)}, amber в канале: до ${amberBefore} → после ${amberAfter}`,
   );
-  // Возврат пада (на другом индексе — как K15): крест снят тем же тиком.
+  // Возврат пада (на другом индексе — как K15): крест снят тем же тиком;
+  // плашка «подключился» g7 — дельтой к фону канала (как K25). Канал сначала
+  // дренируется (плашки живут ≤ 240 тиков), иначе P1 ушла бы в ожидание.
+  step(200);
+  const g7Before = tokCount(4, 35, 319, 64, 0xd8d5cd);
   padsNow = [padC, padB];
-  step(2);
+  let g7After = g7Before;
+  for (let f = 0; f < 60 && g7After <= g7Before + 50; f++) {
+    step(1);
+    g7After = tokCount(4, 35, 319, 64, 0xd8d5cd);
+  }
   check(
     'K26 возврат пада: крест снят, плашка «Игрок 2 подключился» g7 в канале (§4.12.1, §4.12.2)',
-    tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a) === 0 && tokCount(4, 35, 319, 64, 0xd8d5cd) > 50,
-    `крест ${tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a)}, g7 в канале ${tokCount(4, 35, 319, 64, 0xd8d5cd)}`,
+    tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a) === 0 && g7After > g7Before + 50,
+    `крест ${tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a)}, g7 в канале: до ${g7Before} → после ${g7After}`,
   );
 }
 

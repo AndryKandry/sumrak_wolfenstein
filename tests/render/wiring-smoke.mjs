@@ -2061,6 +2061,13 @@ const single220 = (pose, extra = {}) => ({
   const cell220 = (seat) => 64 * seat;
   const digRef = (sign, x, y, color) => referenceGlyph(atlas.glyphs.get(sign), x, y, color, 1);
   const textRef = (text, x, y, color) => referenceText(atlas, text, x, y, color, 1);
+  /** Токен в пикселях ТЕКУЩЕГО кадра (после последнего draw). */
+  const tokNow = (token, x0, y0, x1, y1) => {
+    const buf = shown(coopState.state);
+    let n = 0;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (buf[y * W + x] === toPixel(token)) n++;
+    return n;
+  };
 
   // Отряд сцены: Ведущий-воин жив; место 1 — оператор (шкала Перегрева 5/10);
   // место 2 — разведчик (Убито 12); место 3 — штурмовик ПОГИБ; место 4 — медик.
@@ -2164,6 +2171,18 @@ const single220 = (pose, extra = {}) => ({
       ['HP Ведущего 100: число g8 у правого края x+47', toks(buf, P.G8, cell220(0) + 30, ROW220_Y + 3, cell220(0) + 47, ROW220_Y + 9) > 0],
     ];
     allOf('R5 компактный ресурс ряда — те же токены и доли, что у ячейки 3 статусбара (сегменты 2×4 шаг 3, пипсы 4×4 шаг 5, «Убито»)', checks);
+  }
+
+  // ---- R5b: Отказ «Персея» — вся шкала Перегрева pelena4, не зоны (§4.12.1).
+  {
+    const jam = squad220Scene().map((m) => (m.id === 1 ? { ...m, perseusJammed: true, resource: 5, resourceMax: 10 } : m));
+    coopGame.draw(scene220(jam, 0, { tick: 750 }));
+    const buf = new Uint32Array(shown(coopState.state));
+    const checks = [
+      ['все 10 сегментов pelena4 (20 колонок × 4 ряда)', toks(buf, P.PELENA4, cell220(1) + 30, ROW220_Y + 20, cell220(1) + 58, ROW220_Y + 23) === 80],
+      ['зонных цветов нет: plasma2/amber — ноль', toks(buf, P.PLASMA2, cell220(1) + 30, ROW220_Y + 20, cell220(1) + 58, ROW220_Y + 23) === 0 && toks(buf, P.AMBER, cell220(1) + 30, ROW220_Y + 20, cell220(1) + 58, ROW220_Y + 23) === 0],
+    ];
+    allOf('R5b Отказ Оператора в ряду: вся шкала Перегрева pelena4, отдельной надписи нет (§4.12.1, DESIGN v1.5.7.1)', checks);
   }
 
   // ---- R6: погибший — HP 0, полоса и ресурс пусты, зачёркивание pelena4 (1,1)→(62,26).
@@ -2474,6 +2493,92 @@ const single220 = (pose, extra = {}) => ({
     const hasRowBlock = coopHud.getHudBlocks().some((b) => b.y === ROW220_Y && b.height === ROW220_H && b.width === W);
     isTrue('R16 …ряд отчитан сборщику блоком кадра (каймы и бейджи его не пишут)', hasRowBlock);
     seatsLost220.length = 0;
+  }
+  // ---- R17: переполнение ожидания (9+) — уходит старейшее ожидающее низшего
+  // приоритета; при равном приоритете уходит НОВОЕ (§4.12.2).
+  {
+    coopGame.draw(scene220(squad220Scene(), 0, { tick: 1000 })); // канал пуст: всё из R16 истекло
+    for (let i = 0; i < 11; i++) coopHud.seatBack(i % 4 + 1); // 11 P1: 3 видимых + 8 ожидающих
+    coopHud.seatBack(1); // двенадцатая, равного приоритета — не ставится
+    // Канал дренируется окнами по 3 ряда (срок плашки — 96 тиков от показа).
+    let shownPlates = 0;
+    for (let w = 0; w < 5; w++) {
+      coopGame.draw(scene220(squad220Scene(), 0, { tick: 1001 + w * 96 }));
+      for (let r = 0; r < 3; r++) {
+        const y = 36 + r * 10;
+        if (tokNow(P.G1, 4, y, 5, y) === 2) shownPlates++;
+      }
+    }
+    equal('R17 переполнение ожидания (9+): при равном приоритете уходит НОВОЕ — в канале 11 плашек, не 12 (§4.12.2)', shownPlates, 11);
+  }
+
+  // ---- R18: P2 «Игрок N погиб» без смены Ведущего (§4.12.2).
+  {
+    const alive = squad220Scene();
+    coopGame.draw(scene220(alive, 0, { tick: 2000 })); // канал пуст
+    const lostMate = alive.map((m) => (m.id === 2 ? { ...m, hp: 0, dead: true, anim: 'death', animPhase: 1 } : m));
+    coopGame.draw(scene220(lostMate, 0, { tick: 2001 }));
+    const buf = new Uint32Array(shown(coopState.state));
+    const checks = [
+      ['«Игрок» pelena4 в верхней строке', [...textRef('Игрок', 6, 36, P.PELENA4)].every(([i, c]) => buf[i] === toPixel(c))],
+      ['цифра «3» токеном места 2 (plasma2)', [...digRef('3', 42, 36, P.PLASMA2)].every(([i, c]) => buf[i] === toPixel(c))],
+      ['« погиб» pelena4', [...textRef(' погиб', 48, 36, P.PELENA4)].every(([i, c]) => buf[i] === toPixel(c))],
+      ['это не P3-плашка: «кадр ведёт» (g8) в строке нет', toks(buf, P.G8, 6, 36, 200, 42) === 0],
+    ];
+    allOf('R18 гибель без смены Ведущего: P2 «Игрок 3 погиб» pelena4 180 тиков, без хвоста «кадр ведёт» (§4.12.2)', checks);
+  }
+
+  // ---- R19: равный приоритет не вытесняет видимое (§4.12.2).
+  {
+    const alive = squad220Scene();
+    coopGame.draw(scene220(alive, 0, { tick: 3000 })); // канал пуст
+    coopHud.seatBack(1);
+    coopHud.seatBack(2);
+    coopHud.seatBack(3);
+    coopGame.draw(scene220(alive, 0, { tick: 3001 }));
+    const before = new Uint32Array(shown(coopState.state));
+    coopHud.seatBack(4); // четвёртая P1 — равного приоритета
+    coopGame.draw(scene220(alive, 0, { tick: 3002 }));
+    const after = new Uint32Array(shown(coopState.state));
+    let same = true;
+    for (let y = 35; y <= 64 && same; y++) {
+      for (let x = 4; x <= 319 && same; x++) same = before[y * W + x] === after[y * W + x];
+    }
+    isTrue('R19 новое событие равного приоритета не вытесняет видимое — идёт в ожидание: полоса сообщений побайтно та же (§4.12.2)', same);
+  }
+
+  // ---- A13: оверлей + 4 союзника вне кадра — пул маркеров без аллокаций.
+  {
+    const away4 = [
+      Mate220(0, { x: 2.5, y: 4.5, angle: 0 }),
+      Mate220(1, { x: 1.5, y: 6.5 }), // за спиной
+      Mate220(2, { x: 1.5, y: 2.5 }), // левая кромка
+      Mate220(3, { x: 3.5, y: 6.5 }), // правая кромка
+      Mate220(4, { x: 3.5, y: 2.5 }), // правая кромка, дальняя
+    ];
+    const snapA13 = scene220(away4, 0, { tick: 4000 });
+    coopGame.draw(snapA13);
+    seatsLost220.length = 0;
+    // A13 — ДЕЛЬТА к базовой линии оверлея: сцена с 4 указателями против той же
+    // кооп-сцены с союзниками в кадре (ряд, статусбар, канал — те же, маркеров
+    // нет). Прямое «0 GC» в смоук-среде меряет и ДО-220-базу HUD (статусбар/
+    // view при оверлее ни разу не измерялись — A-секция меряет рендер без
+    // оверлея): под --max-semi-space-size=1 она даёт ~2 GC/1000 сама по себе.
+    const inview = [
+      Mate220(0, { x: 2.5, y: 4.5, angle: 0 }),
+      Mate220(1, { x: 4.5, y: 4.5 }),
+      Mate220(2, { x: 4.5, y: 5.5 }),
+      Mate220(3, { x: 4.5, y: 3.5 }),
+      Mate220(4, { x: 4.5, y: 6.5 }),
+    ];
+    const snapBase = scene220(inview, 0, { tick: 4001 });
+    const withPtr = await gcsDuring((n) => {
+      for (let i = 0; i < n; i++) coopGame.draw(snapA13);
+    }, 1000);
+    const base = await gcsDuring((n) => {
+      for (let i = 0; i < n; i++) coopGame.draw(snapBase);
+    }, 1000);
+    report(withPtr <= base, 'A13 оверлей + 4 указателя вне кадра: дельта к базовой линии оверлея без маркеров — 0 GC за 1000 кадров (пул маркеров, SUMWOLF-84)', `с маркерами ${withPtr} GC, без ${base} GC`);
   }
   console.log('     кадры ряда Отряда и указателей: 2');
 }
