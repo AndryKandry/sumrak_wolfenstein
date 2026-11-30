@@ -129,10 +129,9 @@ const emptyingTick = (log) => {
   const starts = collect(log, SIG.reloadStart);
   const ends = collect(log, SIG.reloadEnd);
   const s0 = starts[0];
-  const e0 = ends[0];
   console.log(`\n[4] смена@+30 (START давно звучал): START ${dump(starts)} stops=${dmp(s0?.group.map((g) => g.stops.map(r3)))} disconnect=${dmp(s0?.group.map((g) => g.disconnected))} | END ${dump(ends)}`);
   check(!!s0 && s0.group.every((g) => g.stops.length === 1 && g.disconnected === 0), '4.1 прозвучавший START не глушится: плановый stop один, disconnect 0', s0 === undefined ? 'нет START' : dmp(s0.group.map((g) => [g.stops.map(r3), g.disconnected])));
-  check(ends.length === 1 && !!e0 && Math.abs(e0.at - e0.now) < 1e-9 && e0.at > s0.at, '4.2 END играется (START звучал) — один, offset 0, позже START', `${ends.length} END`);
+  check(ends.length === 0, '4.2 END снятой не играется: за прогон END 0 — START звучал, но перезарядка не завершилась (SUMWOLF-206)', `${ends.length} END`);
 }
 
 // ── 5. dispose() при pending-старте (сцена B8) ─────────────────────────────
@@ -236,6 +235,86 @@ const emptyingTick = (log) => {
   check(!!s1 && Math.abs(s1.at - s1.now) < 1e-9 && !s1.events.includes('playerShot'), '7.1 клик без выстрела не смещается: offset 0, playerShot в разборе нет', s1 === undefined ? 'нет второго START' : `offset=${r3(s1.at - s1.now)}, события=${dmp(s1.events)}`);
   check(!!front && front.rp !== undefined && !front.events.includes('playerShot') && s1.i === front.i + 1, '7.2 путь ожидания: клик следующим тиком после фронта, во фронте выстрела нет', front === undefined ? 'нет фронта' : `фронт i=${front.i}, rp=${r3(front.rp)}`);
   check(ends.length === 1 && !!e0 && e0.i > s1.i && Math.abs(e0.at - e0.now) < 1e-9, '7.3 пара целая: END этой перезарядки один, offset 0 (END отменённого START нет)', `всего END=${ends.length}, i=${e0?.i}`);
+}
+
+// ── 8. Снятие выбором ПОЛНОГО «Судьи» — ammo на фронте вниз изменилось ──────
+// Проба B2 (SUMWOLF-206): «Марсельеза» в перезарядке (обойма 0) → выбор
+// «Судьи» с полной обоймой 5. Фронт вниз поля с ammo 0 → 5: правило «END по
+// изменению обоймы» дало бы ложный END. Ключ (ствол) различает — END 0.
+{
+  const log = run(m, 'assault', (sim, i, snap, st) => {
+    if (i === 0) sim.apply({ kind: 'select', slot: 4 });
+    if (i >= 30 && snap.player.weaponId === 'marseleza' && snap.player.ammo > 0 && st.empty === undefined) sim.apply({ kind: 'fire', down: true });
+    if (snap.player.weaponId === 'marseleza' && snap.player.ammo === 0 && st.empty === undefined) st.empty = i;
+    if (st.empty !== undefined && i === st.empty + 30) sim.apply({ kind: 'select', slot: 2 }); // «Судья», обойма 5
+  }, 300);
+  const starts = collect(log, SIG.reloadStart);
+  const ends = collect(log, SIG.reloadEnd);
+  const downI = log.findIndex((r) => r.weapon === 'judge');
+  const before = downI > 0 ? log[downI - 1] : undefined;
+  console.log(`\n[8] смена на полный «Судью»: фронт вниз i=${downI}, ${before?.weapon}/ammo=${before?.ammo} → judge/ammo=${log[downI]?.ammo}: START ${dump(starts)} | END ${dump(ends)}`);
+  check(starts.length === 1, '8.1 перезарядка была и её клик звучал до смены: ровно один START', `${starts.length}`);
+  check(ends.length === 0, '8.2 END снятой не играется, хотя обойма на фронте вниз изменилась (0→5): правило по ключу, не по ammo (регресс на «правило только по ammo»)', `${ends.length} END`);
+}
+
+// ── 9. Снятие пересборкой Схемы «Персея» — weaponId не меняется ─────────────
+// Проба C (SUMWOLF-206): «Персей», Схема «Болт», обойма в ноль → +10 тиков
+// SchemeCmd («Болт» → «Шар»). Фронт вниз поля, weaponId тот же, ammo 0 → 2:
+// без schemeId в ключе это неотличимо от завершения — ложный END.
+{
+  const log = run(m, 'operator', (sim, i, snap, st) => {
+    if (i === 0) sim.apply({ kind: 'select', slot: 6 }); // «Персей», Схема «Болт»
+    const pl = snap.player;
+    if (pl.weaponId !== 'perseus') return;
+    if (st.empty === undefined) {
+      const ready = pl.reloadProgress === undefined && pl.schemeProgress === undefined && !pl.perseusJammed && pl.ammo > 0;
+      if (ready) sim.apply({ kind: 'trigger', held: true });
+      if (pl.ammo === 0) { st.empty = i; sim.apply({ kind: 'trigger', held: false }); }
+      return;
+    }
+    if (i === st.empty + 10) sim.apply({ kind: 'scheme' }); // пересборка снимает перезарядку
+  }, 200);
+  const starts = collect(log, SIG.reloadStart);
+  const ends = collect(log, SIG.reloadEnd);
+  const downI = log.findIndex((r) => r.scheme === 'ball');
+  const before = downI > 0 ? log[downI - 1] : undefined;
+  console.log(`\n[9] пересборка Схемы «Персея»: фронт вниз i=${downI}, ${before?.weapon}/${before?.scheme} ammo=${before?.ammo} → ${log[downI]?.weapon}/${log[downI]?.scheme} ammo=${log[downI]?.ammo}: START ${dump(starts)} | END ${dump(ends)}`);
+  check(starts.length === 1, '9.1 перезарядка «Болта» стартовала: ровно один START', `${starts.length}`);
+  check(ends.length === 0, '9.2 END снятой не играется: weaponId тот же, ключ различает Схему «Болт»→«Шар» (регресс на ключ без schemeId)', `${ends.length} END`);
+}
+
+// ── 10. Снятие и старт одним тиком: смена на пустой ствол с запасом (сцена D) ─
+// Проба D (SUMWOLF-206): перезаряжающийся «Судья» → пустая «Марсельеза» с
+// запасом. Поле reloadProgress НЕ пропадает (судьи нет — марсельеза уже
+// идёт): фронта вниз у снятой перезарядки нет, но ключ сменился. Это новая
+// перезарядка: клик — новой (путь ожидания, offset 0), END снятому не
+// играется, END один — за завершившейся «Марсельезой».
+{
+  const log = run(m, 'assault', (sim, i, snap, st) => {
+    if (i === 0) sim.apply({ kind: 'select', slot: 4 });
+    const pl = snap.player;
+    if (st.phase === undefined && pl.weaponId === 'marseleza' && i >= 30) {
+      if (pl.ammo > 0) sim.apply({ kind: 'fire', down: true }); else st.phase = 'toJudge';
+    }
+    if (st.phase === 'toJudge') { sim.apply({ kind: 'select', slot: 2 }); st.phase = 'judge'; return; }
+    if (st.phase === 'judge') {
+      if (pl.weaponId === 'judge' && pl.weaponSwitchProgress === undefined && pl.ammo > 0) sim.apply({ kind: 'fire', down: true });
+      if (pl.weaponId === 'judge' && pl.ammo === 0) { st.empty = i; st.phase = 'wait'; }
+    }
+    if (st.phase === 'wait' && i === st.empty + 10) { sim.apply({ kind: 'select', slot: 4 }); st.phase = 'done'; }
+  }, 520);
+  const starts = collect(log, SIG.reloadStart);
+  const ends = collect(log, SIG.reloadEnd);
+  const swapI = log.findIndex((r, k) => k > 0 && r.weapon === 'marseleza' && r.rp !== undefined && log[k - 1].weapon === 'judge' && log[k - 1].rp !== undefined);
+  const silenced = (g) => g.stops.length === 2 && g.stops[1] < g.start && g.disconnected >= 1;
+  const s0 = starts[0];
+  const s2 = starts[2];
+  const e0 = ends[0];
+  console.log(`\n[10] сдвоенный тик i=${swapI} (${log[swapI - 1]?.weapon}/rp=${r3(log[swapI - 1]?.rp ?? -1)} → ${log[swapI]?.weapon}/rp=${r3(log[swapI]?.rp ?? -1)}): START ${dump(starts)} | END ${dump(ends)}`);
+  check(starts.length === 3, '10.1 три клика запланировано: авто «Марсельезы», авто «Судьи», новая после сдвоенного тика — поле не пропадало, а ключ сменился', `${starts.length}`);
+  check(!!s0 && s0.group.every(silenced), '10.2 первый клик заглушен сменой на «Судью»: stop до старта, disconnect (снятая перезарядка молчит)', s0 === undefined ? 'нет START' : dmp(s0.group.map((g) => [g.stops.map(r3), g.disconnected])));
+  check(!!s2 && Math.abs(s2.at - s2.now) < 1e-9 && !s2.events.includes('playerShot'), '10.3 клик новой перезарядки — путь ожидания: offset 0, выстрела в разборе нет', s2 === undefined ? 'нет третьего START' : `offset=${r3(s2.at - s2.now)}, события=${dmp(s2.events)}`);
+  check(ends.length === 1 && !!e0 && e0.i > (s2?.i ?? Infinity) && Math.abs(e0.at - e0.now) < 1e-9, '10.4 END один — завершившейся «Марсельезе»: END снятой перезарядки «Судьи» (её START звучал) не играется', `всего END=${ends.length}, i=${e0?.i}`);
 }
 
 finish();
