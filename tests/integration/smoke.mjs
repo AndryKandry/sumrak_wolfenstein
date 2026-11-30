@@ -487,7 +487,7 @@ await build({
     minify: false,
     lib: {
       // classCards/raidmap — ожидаемые значения секции H (ростер классов и
-      // Точки входа отряда) из тех же данных, что читает игра, не из констант.
+      // Точки входа Отряда) из тех же данных, что читает игра, не из констант.
       entry: {
         main: 'src/main.ts',
         gate: 'src/net/gate.ts',
@@ -613,7 +613,7 @@ console.log('\n== N. Экранная машина: меню → лобби → 
 const startButton = button('Начать Рейд');
 check('N1 в меню кнопка «Начать Рейд» доступна', startButton !== undefined && !startButton.disabled);
 startButton.click();
-eq('N2 «Начать Рейд» → лобби отряда', state(), 'sw-screen sw-lobby');
+eq('N2 «Начать Рейд» → лобби Отряда', state(), 'sw-screen sw-lobby');
 // Клавиша вне Рейда — как реальное нажатие: цель Node (body), bubbles до
 // window (SUMWOLF-92: синтетический keydown на window даёт target = window —
 // не Node, capture-гард экранов в браузере падает с TypeError).
@@ -661,7 +661,7 @@ check(
   seatRows.slice(1).map((row) => row.textContent).join(' | '),
 );
 screenButton('Начать Рейд').click(); // хост (место 0) подтвердил состав — SUMWOLF-151
-eq('N7 хост подтвердил отряд → брифинг', state(), 'sw-screen sw-briefing');
+eq('N7 хост подтвердил Отряд → брифинг', state(), 'sw-screen sw-briefing');
 check('N8 брифинг показывает класс места 0', uiText().includes('Штурмовик МИСП'));
 const enterButton = button('Вход в пузырь');
 check('N9 «Вход в пузырь» разблокирован (setRaidAvailable)', enterButton !== undefined && !enterButton.disabled);
@@ -806,8 +806,8 @@ button('Начать Рейд').click();
 eq('P1 лобби: прежний выбор места 0 сохранён', cards[1]?.getAttribute('aria-selected'), 'true');
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
-screenButton('Начать Рейд').click(); // хост подтвердил состав отряда
-eq('P1b хост подтвердил отряд → брифинг', state(), 'sw-screen sw-briefing');
+screenButton('Начать Рейд').click(); // хост подтвердил состав Отряда
+eq('P1b хост подтвердил Отряд → брифинг', state(), 'sw-screen sw-briefing');
 button('Вход в пузырь').click();
 eq('P2 создан новый Sim (старый не переиспользуется)', log.raids.length, 2);
 eq('P3 класс тот же — assault', log.raids[1]?.classId, 'assault');
@@ -867,6 +867,10 @@ console.log('\n== D. Исход death через полный стек: «сол
 /** Смертельный удар месту: как атака в упор (репро SUMWOLF-208, B3). */
 const killSeat = (index, seat) => log.hitSeat(log.raids[index].sim, seat, 100000);
 const seatRowsNow = () => all((el) => el.classList.contains('sw-seat'));
+// Класс места 0 — вторая карточка рейла (N4: один шаг ↓ от первой): ожидаемые
+// значения D7/D11 — из тех же данных, что читает игра, не из констант (как
+// секция H).
+const hostCard = buildClassCards()[1];
 button('Начать Рейд').click();
 eq('D1 меню → лобби', state(), 'sw-screen sw-lobby');
 {
@@ -885,7 +889,7 @@ eq('D3 «Вход в пузырь» → game, создан новый Sim', `${s
 eq('D4 конструктор Sim получил 4 аргумента', log.raids[3]?.args.length, 4);
 eq('D5 args[3] — классы мест 1..N−1: пуст (в лобби только место 0)', JSON.stringify(log.raids[3]?.squad), '[]');
 eq('D6 Отряд в состоянии — один оперативник (snap.players)', snap(3).players.length, 1);
-eq('D7 args[2] — класс места 0 (хост)', log.raids[3]?.classId, 'assault');
+eq('D7 args[2] — класс места 0 (хост): id карточки 1 ростера', log.raids[3]?.classId, hostCard.id);
 step(60);
 const deathTick = snap(3).tick;
 const deathTimer = snap(3).timerRemainMs;
@@ -894,7 +898,7 @@ step(3);
 eq('D8 гибель места 0 → outcome', String(snap(3).outcome), 'death');
 eq('D9 маршрут исхода → экран «Оперативник погиб»', state(), 'sw-screen sw-outcome sw-death');
 check('D10 заголовок экрана', uiText().includes('Оперативник погиб'));
-eq('D11 «Класс» — Штурмовик', reportValue('Класс'), 'Штурмовик');
+eq(`D11 «Класс» — ${hostCard.shortName}`, reportValue('Класс'), hostCard.shortName);
 {
   const puts = canvas.puts;
   step(30);
@@ -948,7 +952,7 @@ log.pads.emitLobby(2, 'confirm');
   );
 }
 screenButton('Начать Рейд').click();
-eq('H5 хост подтвердил отряд → брифинг', state(), 'sw-screen sw-briefing');
+eq('H5 хост подтвердил Отряд → брифинг', state(), 'sw-screen sw-briefing');
 button('Вход в пузырь').click();
 eq('H6 «Вход в пузырь» → game, создан новый Sim', `${state()}/${log.raids.length}`, 'game/6');
 eq('H7 args[2] — класс места 0 (хост)', log.raids[5]?.classId, 'assault');
@@ -983,6 +987,19 @@ eq('H9 Отряд — два оперативника', snap(5).players.length, 
     `(${before.x.toFixed(4)}, ${before.y.toFixed(4)}) → (${after.x.toFixed(4)}, ${after.y.toFixed(4)})`,
   );
 }
+// «Повторить Рейд» с дырой (0, 2) — как D13 для «соло»: исход death (погибли
+// оба), новый Sim тем же путём — args[3] снова только класс места 2 (первый
+// подтверждённый не-нулевой класс), Отряд из двух.
+killSeat(5, 0);
+killSeat(5, 1);
+step(3);
+const deathScreen = state();
+button('Повторить Рейд').click();
+eq(
+  'H12b «Повторить Рейд» с дырой (0, 2): экран смерти → новый Sim, args[3] — класс места 2, Отряд из двух',
+  `${deathScreen} → ${state()}/${log.raids.length}/${JSON.stringify(log.raids[6]?.squad)}/${snap(6).players.length}`,
+  `sw-screen sw-outcome sw-death → game/7/${JSON.stringify([seat2Class])}/2`,
+);
 // Три подтверждённых места с дырой (0, 2, 3): места 1..N−1 — по возрастанию
 // номера, каждый на своей Точке входа подряд.
 keydown(document.body, 'Escape');
@@ -1013,18 +1030,18 @@ log.pads.emitLobby(3, 'confirm');
   );
 }
 screenButton('Начать Рейд').click();
-eq('H16 хост подтвердил отряд → брифинг', state(), 'sw-screen sw-briefing');
+eq('H16 хост подтвердил Отряд → брифинг', state(), 'sw-screen sw-briefing');
 button('Вход в пузырь').click();
-eq('H17 «Вход в пузырь» → game, создан новый Sim', `${state()}/${log.raids.length}`, 'game/7');
+eq('H17 «Вход в пузырь» → game, создан новый Sim', `${state()}/${log.raids.length}`, 'game/8');
 eq(
   'H18 args[3] — классы мест 2 и 3 по возрастанию номера',
-  JSON.stringify(log.raids[6]?.squad),
+  JSON.stringify(log.raids[7]?.squad),
   JSON.stringify([seat2Class, cards2[1].id]),
 );
-eq('H19 Отряд — три оперативника', snap(6).players.length, 3);
+eq('H19 Отряд — три оперативника', snap(7).players.length, 3);
 {
-  const p1 = snap(6).players[1];
-  const p2 = snap(6).players[2];
+  const p1 = snap(7).players[1];
+  const p2 = snap(7).players[2];
   check(
     'H20 места 1 и 2 — классы мест 2 и 3 на Точках входа [1] и [2]',
     p1?.id === 1 && p1?.classId === seat2Class && p1?.x === spawns[1].x && p1?.y === spawns[1].y &&
@@ -1033,7 +1050,7 @@ eq('H19 Отряд — три оперативника', snap(6).players.length,
   );
 }
 // Адресация по таблице этого Рейда: место 3 → оперативник 2; место 1 (свободно,
-// вне Рейда) — отбрасывается без исключения, как номер вне отряда в sim.
+// вне Рейда) — отбрасывается без исключения, как номер вне Отряда в sim.
 {
   const mark = log.commands.length;
   log.pads.channel(3).setTurn(1);
