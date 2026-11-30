@@ -54,7 +54,7 @@ import type { Renderer } from './render/renderer';
 import { Sim } from './sim/sim';
 import { createRaidMap } from './sim/data/raid-map';
 import type { ClassId } from './sim/data/stats';
-import type { RaidOutcome, Snapshot } from './sim/types';
+import type { PlayerId, RaidOutcome, Snapshot } from './sim/types';
 import { createHudOverlay } from './ui/hud/overlay';
 import { mountScreens } from './ui/screens';
 import type { OutcomeData, SquadEntry } from './ui/types';
@@ -199,12 +199,37 @@ function main(): void {
   const gate = new InputGate(raidIsRunning);
   // Слушатели window, живут со страницей.
   new KeyboardController(gate);
+  /**
+   * Адресация ввода падов (SUMWOLF-208): приёмник места в контроллере ставит
+   * команде номер МЕСТА ЛОББИ (seatSinkOf: «команду места k ведёт
+   * оперативник k»), а Отряд стартует плотно — номер оперативника в Рейде
+   * может быть меньше номера места (в лобби дыра: место 2 подтверждено при
+   * свободном месте 1). Таблица «место → оперативник» заполняется в startRaid
+   * тем же уплотнением, что составляет классы мест 1..N−1; пока Рейда нет —
+   * пуста. Команда места вне Рейда отбрасывается без исключения — то же
+   * правило, что в sim для номера вне отряда. Клавиатура и мышь идут мимо:
+   * их команды без номера ведёт оперативник 0.
+   */
+  const operativeOfSeat = new Map<number, PlayerId>();
+  const gateSink: CommandSink = gate; // вентиль принимает и команды с номером (PlayerCommand)
+  const padSink: CommandSink = {
+    apply(cmd) {
+      if (cmd.playerId === undefined) {
+        gate.apply(cmd);
+        return;
+      }
+      const operative = operativeOfSeat.get(cmd.playerId);
+      if (operative === undefined) return; // место вне этого Рейда — как номер вне отряда в sim
+      gateSink.apply({ ...cmd, playerId: operative });
+    },
+  };
   // Геймпады мест 1–4 (SUMWOLF-150, ADR-0007 п. 5): опрос — раз в кадр в
-  // игровом цикле ниже, до шага sim; команды мест идут через тот же вентиль
-  // (playerId каждой команде ставит seatSinkOf внутри контроллера). Start
-  // пада — пауза, как Esc: не команда, зовёт ui (ADR-0007 п. 5).
+  // игровом цикле ниже, до шага sim; команды мест идут через padSink (номер
+  // места → оперативник) и тот же вентиль (playerId ставит seatSinkOf внутри
+  // контроллера). Start пада — пауза, как Esc: не команда, зовёт ui
+  // (ADR-0007 п. 5).
   const gamepads = new GamepadController({
-    sink: gate,
+    sink: padSink,
     isActive: raidIsRunning,
     inLobby: () => screens.state === 'lobby',
     onPause: () => {
@@ -249,17 +274,48 @@ function main(): void {
   let raid: Raid | null = null;
 
   /**
-   * Состав отряда из лобби (SUMWOLF-151): места и классы, место 0 первым.
-   * Приходит перед onStartRaid на том же «Входе в пузырь»; «Повторить Рейд»
-   * ведёт тот же состав — как и тот же класс.
+   * Состав отряда из лобби (SUMWOLF-151): места и классы, ВКЛЮЧАЯ место 0
+   * (хост). Приходит перед onStartRaid на том же «Входе в пузырь»;
+   * «Повторить Рейд» ведёт тот же состав — как и тот же класс (состав
+   * обновится только на следующем «Входе в пузырь» через лобби).
+   *
+   * Контракт Sim (sim.ts, state.ts activateSquad): 3-й аргумент — класс
+   * места 0, 4-й — ТОЛЬКО места 1..N−1 по возрастанию номера. Здесь лобби
+   * отдаёт состав целиком, поэтому место 0 из 4-го аргумента исключается
+   * (SUMWOLF-208: «соло» из лобби давало Отряд из двух — место 0 и фантом
+   * места 1 того же класса на Точке входа [1]; гибель места 0 не была
+   * исходом).
    */
   let pendingSquad: readonly SquadEntry[] = [];
   screens.onStartSquad((squad) => {
     pendingSquad = squad;
   });
 
+  /**
+   * Классы мест 1..N−1 для конструктора Sim — из состава лобби: без места 0
+   * (его класс идёт 3-м аргументом), по возрастанию номера места, БЕЗ
+   * пропусков. Лобби допускает подтверждённое место 2 при свободном месте 1
+   * (пад занял место 2 после того, как место 1 освободили по B), а Sim
+   * нумерует Отряд плотно — мест без пропусков быть не может. Решение: при
+   * старте подтверждённые места упаковываются подряд по номеру (состав — кто
+   * с каким классом — тот же; номер места в Рейде у игрока с «дырой» меньше
+   * номера в лобби), и ввод падов адресуется по той же таблице (padSink).
+   * Упаковка — здесь, в точке сборки, лобби-UI не трогаем; сама дыра в лобби
+   * — отдельная задача [game] (SUMWOLF-208, находка диагностики).
+   */
+  const packedSquad = (): readonly SquadEntry[] =>
+    pendingSquad
+      .filter((entry) => entry.seat !== 0)
+      .sort((a, b) => a.seat - b.seat);
+
   /** Начать Рейд с классом — единственная точка, где возникает Sim. */
   const startRaid = (classId: ClassId): void => {
+    // Отряд стартует плотно: подтверждённые места 1..N−1 по возрастанию номера
+    // становятся оперативниками 1..N−1. Таблица адресации ввода падов — из
+    // того же порядка (padSink выше).
+    const mates = packedSquad();
+    operativeOfSeat.clear();
+    mates.forEach((entry, index) => operativeOfSeat.set(entry.seat, (index + 1) as PlayerId));
     // Класс и состав отряда входят в sim один раз — здесь (ADR-0006 п. 4,
     // ADR-0007 п. 3). Ошибка данных Рейда не глотается: до show('game') дело
     // не доходит, UI остаётся на брифинге.
@@ -267,7 +323,7 @@ function main(): void {
       RAID_SEED,
       createRaidMap(),
       classId,
-      pendingSquad.map((entry) => entry.classId),
+      mates.map((entry) => entry.classId),
     );
     const transport = new LoopbackSink(sim);
     raid = { sim, classId, transport };

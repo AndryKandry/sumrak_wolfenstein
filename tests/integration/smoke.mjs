@@ -8,8 +8,12 @@
  * он не проверяет — это e2e на preview (SUMWOLF-13).
  *
  * Пробы — подмены на этапе бандла (alias), без правок src:
- *  - sim-probe: перехват конструктора Sim — сид, класс, карта, экземпляр;
- *  - sink-probe: лог команд, дошедших до транспорта (то, что вентиль пропустил).
+ *  - sim-probe: перехват конструктора Sim — ВСЕ аргументы (сид, карта, класс
+ *    места 0, состав мест 1..N−1), экземпляр; hitSeat — смертельный урон месту
+ *    (damagePlayer, единственный путь к HP = 0);
+ *  - sink-probe: лог команд, дошедших до транспорта (то, что вентиль пропустил);
+ *  - gamepad-probe: экземпляр GamepadController — привязать месту пад и дать
+ *    ввод лобби (D-крест, A) без Gamepad API (секция H).
  *
  * Бандл и пробы пишутся в tmp/ (gitignore): в tests/ остаётся только смоук.
  * Статикой (секция W) проверяется то, что мини-DOM не видит, — CSS-каскад
@@ -360,25 +364,36 @@ const eq = (label, actual, expected) =>
 // ============================================================================
 // Бандл: main.ts + вентиль + данные баланса; пробы — подменой модулей.
 // ============================================================================
-const log = { raids: [], sinks: [], commands: [] };
+const log = { raids: [], sinks: [], commands: [], pads: null };
 globalThis.__smoke = log;
 
 mkdirSync(PROBE, { recursive: true });
+// Проба Sim принимает ВСЕ аргументы и передаёт их в base как есть: сужение до
+// (seed, raid, classId) отбрасывало бы 4-й — состав мест 1..N−1 — и смоук
+// всегда видел сингл, каким бы Отряд ни построил main.ts (SUMWOLF-208).
 writeFileSync(
   resolve(PROBE, 'sim-probe.ts'),
   `export * from '${ROOT}/src/sim/sim';
 import { Sim as BaseSim } from '${ROOT}/src/sim/sim';
+import { damagePlayer } from '${ROOT}/src/sim/combat';
 import { createRaidMap } from '${ROOT}/src/sim/data/raid-map';
 const log = globalThis.__smoke;
 export class Sim extends BaseSim {
-  constructor(seed: number, raid?: unknown, classId = '') {
-    super(seed, raid as never, classId as string);
+  constructor(...args) {
+    super(...args);
+    const [seed, raid, classId, squad] = args;
     log.raids.push({
-      sim: this, seed, classId,
+      sim: this, args, seed, classId, squad,
       mapIsRaidMap: raid !== undefined && JSON.stringify(raid) === JSON.stringify(createRaidMap()),
     });
   }
 }
+/** Смертельный урон месту: как удар врага в упор (fromX/fromY — центр цели + 1). */
+log.hitSeat = (sim, seat, damage) => {
+  const s = sim.s; // private в TS, в рантиме — обычное поле
+  const p = s.players[seat];
+  return damagePlayer(s, p, damage, false, p.x + 1, p.y, false);
+};
 `,
 );
 writeFileSync(
@@ -389,6 +404,20 @@ const log = globalThis.__smoke;
 export class LoopbackSink extends BaseLoopbackSink {
   constructor(target) { super(target); log.sinks.push(this); }
   apply(cmd) { log.commands.push({ sink: this, cmd }); super.apply(cmd); }
+}
+`,
+);
+// Проба геймпадов: экземпляр контроллера — смоуку. Без Gamepad API мини-DOM
+// poll() выходит до чтения падов, поэтому привязка, записанная в seats[seat]
+// напрямую, живёт; ввод места — emitLobby (то, что даёт pollLobby по фронту
+// кнопки). Так смоук занимает места 1..4, не подменяя src/ui.
+writeFileSync(
+  resolve(PROBE, 'gamepad-probe.ts'),
+  `export * from '${ROOT}/src/input/gamepad';
+import { GamepadController as BaseGamepadController } from '${ROOT}/src/input/gamepad';
+const log = globalThis.__smoke;
+export class GamepadController extends BaseGamepadController {
+  constructor(deps) { super(deps); log.pads = this; }
 }
 `,
 );
@@ -449,6 +478,7 @@ await build({
     alias: [
       { find: /^\.\/sim\/sim$/, replacement: resolve(PROBE, 'sim-probe.ts') },
       { find: /^\.\/net\/sink$/, replacement: resolve(PROBE, 'sink-probe.ts') },
+      { find: /^\.\/input\/gamepad$/, replacement: resolve(PROBE, 'gamepad-probe.ts') },
     ],
   },
   build: {
@@ -456,7 +486,15 @@ await build({
     emptyOutDir: true,
     minify: false,
     lib: {
-      entry: { main: 'src/main.ts', gate: 'src/net/gate.ts', stats: 'src/sim/data/stats.ts' },
+      // classCards/raidmap — ожидаемые значения секции H (ростер классов и
+      // Точки входа отряда) из тех же данных, что читает игра, не из констант.
+      entry: {
+        main: 'src/main.ts',
+        gate: 'src/net/gate.ts',
+        stats: 'src/sim/data/stats.ts',
+        classCards: 'src/ui/class-cards.ts',
+        raidmap: 'src/sim/data/raid-map.ts',
+      },
       formats: ['es'],
       fileName: (_format, entryName) => `${entryName}.mjs`,
     },
@@ -469,6 +507,8 @@ const { window, document, canvas } = installDom();
 await load('main'); // main() исполняется при импорте — сборка игры
 const { InputGate } = await load('gate');
 const { CLASSES, TIMER } = await load('stats');
+const { buildClassCards } = await load('classCards');
+const { createRaidMap } = await load('raidmap');
 
 const TICK_MS = 1000 / 60;
 
@@ -814,6 +854,198 @@ check('M2 в паузе есть пункт «В главное меню»', pau
 pauseMenuButton.click();
 step(1);
 eq('M3 «В главное меню» из паузы → меню', state(), 'sw-screen sw-menu');
+
+// ============================================================================
+// SUMWOLF-208. Лобби отдаёт состав С местом 0 (ScreensHandle.onStartSquad),
+// конструктор Sim ждёт классы мест 1..N−1 (sim.ts, state.ts activateSquad).
+// До фикса main.ts передавал весь список: «соло» из лобби строило Отряд из
+// двух — место 0 и фантом того же класса на Точке входа [1]; гибель места 0
+// не была исходом (killOperative: исход — когда погибли все) — меню смерти
+// нет, Таймер идёт, движение блокировано. Здесь — путь игрока целиком.
+// ============================================================================
+console.log('\n== D. Исход death через полный стек: «соло» из лобби — Отряд из одного (SUMWOLF-208) ==');
+/** Смертельный удар месту: как атака в упор (репро SUMWOLF-208, B3). */
+const killSeat = (index, seat) => log.hitSeat(log.raids[index].sim, seat, 100000);
+const seatRowsNow = () => all((el) => el.classList.contains('sw-seat'));
+button('Начать Рейд').click();
+eq('D1 меню → лобби', state(), 'sw-screen sw-lobby');
+{
+  const rows = seatRowsNow();
+  check(
+    'D2 в лобби только место 0 (подтверждено прежним выбором), места 1–4 свободны',
+    rows[0]?.classList.contains('sw-seat--ready') === true &&
+      rows[0]?.textContent.includes('Штурмовик') === true &&
+      rows.slice(1).every((row) => row.classList.contains('sw-seat--free')),
+    rows.map((row) => row.className.replace('sw-seat ', '').trim()).join(' | '),
+  );
+}
+screenButton('Начать Рейд').click();
+button('Вход в пузырь').click();
+eq('D3 «Вход в пузырь» → game, создан новый Sim', `${state()}/${log.raids.length}`, 'game/4');
+eq('D4 конструктор Sim получил 4 аргумента', log.raids[3]?.args.length, 4);
+eq('D5 args[3] — классы мест 1..N−1: пуст (в лобби только место 0)', JSON.stringify(log.raids[3]?.squad), '[]');
+eq('D6 Отряд в состоянии — один оперативник (snap.players)', snap(3).players.length, 1);
+eq('D7 args[2] — класс места 0 (хост)', log.raids[3]?.classId, 'assault');
+step(60);
+const deathTick = snap(3).tick;
+const deathTimer = snap(3).timerRemainMs;
+killSeat(3, 0);
+step(3);
+eq('D8 гибель места 0 → outcome', String(snap(3).outcome), 'death');
+eq('D9 маршрут исхода → экран «Оперативник погиб»', state(), 'sw-screen sw-outcome sw-death');
+check('D10 заголовок экрана', uiText().includes('Оперативник погиб'));
+eq('D11 «Класс» — Штурмовик', reportValue('Класс'), 'Штурмовик');
+{
+  const puts = canvas.puts;
+  step(30);
+  check(
+    'D12 после исхода Рейд заморожен: тики, Таймер и кадр стоят',
+    snap(3).tick === deathTick && snap(3).timerRemainMs === deathTimer && canvas.puts === puts,
+    `тик ${deathTick} → ${snap(3).tick}, Таймер ${deathTimer} → ${snap(3).timerRemainMs} мс`,
+  );
+}
+button('Повторить Рейд').click();
+eq(
+  'D13 «Повторить Рейд» → новый Sim: args[3] по-прежнему пуст, Отряд из одного',
+  `${log.raids.length}/${JSON.stringify(log.raids[4]?.squad)}/${snap(4).players.length}`,
+  '5/[]/1',
+);
+eq('D14 экранная машина снова в game', state(), 'game');
+
+console.log('\n== H. Дыра мест: подтверждены места 0 и 2 при свободном месте 1 — состав уплотняется (SUMWOLF-208) ==');
+// Лобби допускает подтверждённое место 2 при свободном месте 1 (пад занял
+// место 2 после того, как место 1 освободили по B), а activateSquad нумерует
+// Отряд плотно (squad[seat-1]). Точка сборки упорядочивает подтверждённые
+// места по номеру и отдаёт места 1..N−1 без пропусков: класс места 2
+// становится местом 1, Точка входа — playerSpawns[1].
+const cards2 = buildClassCards();
+const spawns = createRaidMap().playerSpawns;
+keydown(document.body, 'Escape');
+keyup(document.body, 'Escape');
+step(1);
+eq('H1 Esc из Рейда → пауза', state(), 'sw-screen sw-pause');
+button('В главное меню').click();
+step(1);
+eq('H2 «В главное меню» → меню', state(), 'sw-screen sw-menu');
+button('Начать Рейд').click();
+eq('H3 меню → лобби', state(), 'sw-screen sw-lobby');
+// Место 2 занимает пад (проба контроллера, см. gamepad-probe): два шага
+// D-креста вниз от первой карточки и A — подтвердить. Место 1 никто не занял.
+const seat2Class = cards2[2].id;
+log.pads.seats[2] = { id: 'smoke-pad-B', index: 0 };
+log.pads.emitLobby(2, 'down');
+log.pads.emitLobby(2, 'down');
+log.pads.emitLobby(2, 'confirm');
+{
+  const rows = seatRowsNow();
+  check(
+    'H4 места 0 и 2 готовы, место 1 свободно (дыра)',
+    rows[0]?.classList.contains('sw-seat--ready') === true &&
+      rows[1]?.classList.contains('sw-seat--free') === true &&
+      rows[2]?.classList.contains('sw-seat--ready') === true &&
+      rows[2]?.textContent.includes(cards2[2].shortName) === true,
+    rows.map((row) => `${row.className.replace('sw-seat ', '').trim()}: «${row.textContent}»`).join(' || '),
+  );
+}
+screenButton('Начать Рейд').click();
+eq('H5 хост подтвердил отряд → брифинг', state(), 'sw-screen sw-briefing');
+button('Вход в пузырь').click();
+eq('H6 «Вход в пузырь» → game, создан новый Sim', `${state()}/${log.raids.length}`, 'game/6');
+eq('H7 args[2] — класс места 0 (хост)', log.raids[5]?.classId, 'assault');
+eq('H8 args[3] — классы мест 1..N−1: только класс места 2, без пропусков', JSON.stringify(log.raids[5]?.squad), JSON.stringify([seat2Class]));
+eq('H9 Отряд — два оперативника', snap(5).players.length, 2);
+{
+  const mate = snap(5).players[1];
+  check(
+    'H10 класс места 2 уехал на место 1 — Точка входа playerSpawns[1]',
+    mate?.id === 1 && mate?.classId === seat2Class && mate?.x === spawns[1].x && mate?.y === spawns[1].y,
+    `место ${mate?.id}: ${mate?.classId} @ (${mate?.x}, ${mate?.y}); ожидалось 1: ${seat2Class} @ (${spawns[1].x}, ${spawns[1].y})`,
+  );
+}
+// Ввод пада места 2 адресуется оперативнику 1 (padSink: «место → оперативник»
+// из того же уплотнения): приёмник места ставит номер МЕСТА (2), а номера 2 в
+// Отряде из двух нет — без таблицы команда отбрасывалась бы в sim.
+{
+  const mark = log.commands.length;
+  const before = snap(5).players[1];
+  log.pads.channel(2).setMove(1); // стик места 2: вперёд
+  eq(
+    'H11 команда пада места 2 пришла в транспорт с playerId 1 (номер оперативника, не места)',
+    JSON.stringify(commands().slice(mark)),
+    JSON.stringify([{ kind: 'move', dir: 1, playerId: 1 }]),
+  );
+  step(30);
+  log.pads.channel(2).setMove(0);
+  const after = snap(5).players[1];
+  check(
+    'H12 оперативник 1 (класс места 2) сдвинулся вводом пада места 2',
+    after.x !== before.x || after.y !== before.y,
+    `(${before.x.toFixed(4)}, ${before.y.toFixed(4)}) → (${after.x.toFixed(4)}, ${after.y.toFixed(4)})`,
+  );
+}
+// Три подтверждённых места с дырой (0, 2, 3): места 1..N−1 — по возрастанию
+// номера, каждый на своей Точке входа подряд.
+keydown(document.body, 'Escape');
+keyup(document.body, 'Escape');
+step(1);
+button('В главное меню').click();
+step(1);
+button('Начать Рейд').click();
+eq('H13 снова лобби: места 0 и 2 готовы, место 1 свободно', state(), 'sw-screen sw-lobby');
+{
+  const rows = seatRowsNow();
+  check(
+    'H14 подтверждение мест пережило выход в меню: 0 и 2 готовы, 1 свободно',
+    [0, 2].every((seat) => rows[seat]?.classList.contains('sw-seat--ready')) && rows[1]?.classList.contains('sw-seat--free') === true,
+    rows.map((row) => row.className.replace('sw-seat ', '').trim()).join(' | '),
+  );
+}
+// Третье подтверждённое место — 3 (пад C): один шаг D-креста вниз и A.
+log.pads.seats[3] = { id: 'smoke-pad-C', index: 1 };
+log.pads.emitLobby(3, 'down');
+log.pads.emitLobby(3, 'confirm');
+{
+  const rows = seatRowsNow();
+  check(
+    'H15 строки мест: 0, 2, 3 — готовы; 1 — свободно',
+    [0, 2, 3].every((seat) => rows[seat]?.classList.contains('sw-seat--ready')) && rows[1]?.classList.contains('sw-seat--free') === true,
+    rows.map((row) => row.className.replace('sw-seat ', '').trim()).join(' | '),
+  );
+}
+screenButton('Начать Рейд').click();
+eq('H16 хост подтвердил отряд → брифинг', state(), 'sw-screen sw-briefing');
+button('Вход в пузырь').click();
+eq('H17 «Вход в пузырь» → game, создан новый Sim', `${state()}/${log.raids.length}`, 'game/7');
+eq(
+  'H18 args[3] — классы мест 2 и 3 по возрастанию номера',
+  JSON.stringify(log.raids[6]?.squad),
+  JSON.stringify([seat2Class, cards2[1].id]),
+);
+eq('H19 Отряд — три оперативника', snap(6).players.length, 3);
+{
+  const p1 = snap(6).players[1];
+  const p2 = snap(6).players[2];
+  check(
+    'H20 места 1 и 2 — классы мест 2 и 3 на Точках входа [1] и [2]',
+    p1?.id === 1 && p1?.classId === seat2Class && p1?.x === spawns[1].x && p1?.y === spawns[1].y &&
+      p2?.id === 2 && p2?.classId === cards2[1].id && p2?.x === spawns[2].x && p2?.y === spawns[2].y,
+    `место ${p1?.id}: ${p1?.classId} @ (${p1?.x}, ${p1?.y}) | место ${p2?.id}: ${p2?.classId} @ (${p2?.x}, ${p2?.y})`,
+  );
+}
+// Адресация по таблице этого Рейда: место 3 → оперативник 2; место 1 (свободно,
+// вне Рейда) — отбрасывается без исключения, как номер вне отряда в sim.
+{
+  const mark = log.commands.length;
+  log.pads.channel(3).setTurn(1);
+  log.pads.channel(1).setTrigger(true); // места 1 в Отряде нет
+  eq(
+    'H21 команда пада места 3 → playerId 2; команда места 1 (вне Рейда) отброшена',
+    JSON.stringify(commands().slice(mark)),
+    JSON.stringify([{ kind: 'turn', dir: 1, playerId: 2 }]),
+  );
+  log.pads.channel(3).setTurn(0);
+  log.pads.channel(1).setTrigger(false);
+}
 
 console.log('\n== V. Вентиль вне сборки (unit) ==');
 const transport = () => {
