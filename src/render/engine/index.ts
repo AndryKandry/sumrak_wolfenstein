@@ -49,6 +49,18 @@
  * Снапшот:     SnapshotWorld (snapshot-world.ts) — адаптер снапшота sim:
  *              карта, двери, спрайты сущностей и снарядов по SpriteTable; кадр
  *              врага — по состоянию записи снапшота (dead, animPhase, hp/maxHp).
+ * Общий экран: SUMWOLF-153, ADR-0007 п. 4. Камера — глаза Ведущего
+ *              (Snapshot.players[leadPlayerId]; задаёт сборщик, движок о
+ *              Ведущем не знает). Остальные оперативники Отряда — спрайты в том
+ *              же списке (SnapshotWorld.sprites, пятый-шестой аргументы) по
+ *              OperativeTable (класс → по местам, sprite-table.ts): кадр — по
+ *              dead/anim/animPhase, запись несёт место (EngineSprite.seat).
+ *              SpriteRenderer считает силуэты видимых текселов (silhouettes:
+ *              обрезка о стены — та же, что у спрайта). SeatBadges
+ *              (seat-badges.ts) — бейдж места над видимым силуэтом союзника
+ *              (DESIGN §2.10): слой HUD, блок для keep-out кайм и Деградации.
+ *              События боя (combat-events.ts) фильтруются по месту Ведущего:
+ *              оружие, вспышка у дула и каймы — только оперативника кадра.
  */
 export { FOV_DEG, CAMERA_PLANE, projectionFocal, Camera } from './camera';
 export { VIEW_W, VIEW_H, FrameBuffer } from './frame';
@@ -59,8 +71,10 @@ export type { DistanceSample } from './shading';
 export type { Pixel, Rgb } from './pixel';
 export { castRay, createRay, createRayHit, traceRay } from './raycast';
 export type { Ray, RayHit } from './raycast';
-export { onFloor, SpriteRenderer } from './sprites';
+export { onFloor, SpriteRenderer, SILHOUETTE_HIDDEN, SILHOUETTE_STRIDE } from './sprites';
 export type { EngineSprite } from './sprites';
+export { SeatBadges, SEAT_BADGE_HEIGHT, SEAT_BADGE_WIDTH } from './seat-badges';
+export type { SeatBadgeOptions, SeatBadgeStyle } from './seat-badges';
 export { NEUTRAL_STYLE, sameStyle } from './style';
 export type { RenderStyle, ZonePlaneStyle } from './style';
 export { TEX_SIZE, createTexture } from './texture';
@@ -99,6 +113,6 @@ export { NO_STARTLE_ENTITY, PhantomStartle } from './phantom-startle';
 export type { PhantomStartleStyle } from './phantom-startle';
 export { SnapshotWorld } from './snapshot-world';
 export type { SpriteOverride } from './snapshot-world';
-export type { SpriteAsset, SpriteFrameAsset, SpriteFrames, SpriteTable } from './sprite-table';
+export type { OperativeAssetSource, OperativeTable, SpriteAsset, SpriteFrameAsset, SpriteFrames, SpriteTable } from './sprite-table';
 export { drawGlyph, drawText, measureText } from './text';
 export type { DrawTextOptions, Glyph, GlyphAtlas, TextScaleOptions } from './text';

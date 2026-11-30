@@ -25,6 +25,14 @@
  * тика — «Урон» сильнее. Сторона, откуда пришли, — не здесь: её по любому
  * попаданию показывает индикатор направления урона HUD (§4.9.6).
  *
+ * ЧЬИ события (SUMWOLF-153, ADR-0007 п. 4): отклики боя на Общем экране —
+ * только оперативника кадра, Ведущего (players[leadPlayerId]). Задан
+ * `leadPlayerId` — выстрел (playerShot) и попадание (playerHit) чужого места
+ * адаптер пропускает: оружие в руках, вспышка у дула и кайма «Урона» /
+ * «Щит Сил» показывают Ведущего, а не того, кто стрелял рядом. Попадания по
+ * врагам (enemyHit) — событие мира: вспышка на враге видна всем, кто бы ни
+ * стрелял. Не задан — фильтра нет (смоуки, сингл-вызовы).
+ *
  * Единственное исключение — предел 2,5 Гц вспышки попадания (EnemyHitIndex):
  * канон считает его от начала предыдущей вспышки на этом враге, а цепочку
  * включений из окна в 60 тиков не восстановить (под автоматическим огнём она
@@ -304,7 +312,10 @@ const NO_HIT_RIM_STYLES: HitRimStyles = Object.freeze({ damage: NO_FLASH_STYLE, 
 
 /** События боя текущего кадра — перезаписывается на каждый scanCombatAges. */
 export interface CombatAges {
-  /** Возраст самого свежего выстрела оперативника (playerShot), тиков; NO_EVENT_AGE — выстрела нет. */
+  /**
+   * Возраст самого свежего выстрела оперативника кадра (playerShot места
+   * Ведущего, SUMWOLF-153), тиков; NO_EVENT_AGE — выстрела нет.
+   */
   shotAge: number;
   /** Стиль вспышки по стволу свежего выстрела — индекс в списке стилей сборщика; NO_FLASH_STYLE — вспышки нет. */
   shotStyle: number;
@@ -316,7 +327,10 @@ export interface CombatAges {
    * '' — выстрела в окне нет или событие без weaponId (ошибка данных снапшота).
    */
   shotWeapon: string;
-  /** Возраст самого свежего попадания по оперативнику (playerHit), тиков; NO_EVENT_AGE — попадания нет. */
+  /**
+   * Возраст самого свежего попадания по оперативнику кадра (playerHit места
+   * Ведущего, SUMWOLF-153), тиков; NO_EVENT_AGE — попадания нет.
+   */
   hitAge: number;
   /**
    * Стиль каймы свежего попадания по оперативнику — индекс в списках сборщика
@@ -367,6 +381,9 @@ export function createCombatAges(hitRepeatTicks = 0): CombatAges {
  *            попаданий — тот помнит цепочку включений (EnemyHitIndex.begin)
  * @param hitRimStyles стили каймы попадания по оперативнику, по потере HP
  *                     события playerHit (hpLost); не заданы — каймы нет
+ * @param leadPlayerId место Ведущего (Snapshot.leadPlayerId): выстрел и
+ *                     попадание другого места не показываются (SUMWOLF-153);
+ *                     не задан — показываются все
  */
 export function scanCombatAges(
   events: readonly SimEvent[] | undefined,
@@ -374,6 +391,7 @@ export function scanCombatAges(
   shotStyles: ReadonlyMap<string, number> | undefined,
   out: CombatAges,
   hitRimStyles?: HitRimStyles,
+  leadPlayerId?: number,
 ): void {
   let shotAge = NO_EVENT_AGE;
   let shotStyle = NO_FLASH_STYLE;
@@ -391,11 +409,13 @@ export function scanCombatAges(
       if (age < 0) continue;
       const kind = event.kind;
       if (kind === 'playerShot') {
+        if (leadPlayerId !== undefined && event.playerId !== leadPlayerId) continue; // чужой выстрел
         if (age >= shotAge) continue;
         shotAge = age;
         shotStyle = shotStyles?.get(event.weaponId) ?? NO_FLASH_STYLE;
         shotWeapon = typeof event.weaponId === 'string' ? event.weaponId : '';
       } else if (kind === 'playerHit') {
+        if (leadPlayerId !== undefined && event.playerId !== leadPlayerId) continue; // удар по союзнику, не по Ведущему
         // Стиль каймы — по потере HP этого удара (ADR-0004 п. 19): 0 — удар
         // целиком принял Щит Сил, здоровье не пострадало. Поле обязательное,
         // ветки «поля нет» у потребителя нет: 0 — единственный признак Щита.

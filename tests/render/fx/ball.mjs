@@ -74,7 +74,9 @@ check(differing === framesWithBall.length || differing > 0, 'A1 …кадры с
 // ---------- 2. Сортировка по глубине: «Шар» против сущности на одной линии взгляда ----------
 console.log('\n== B. Общая сортировка по глубине с сущностями ==');
 const corridor = { width: 7, height: 3, cells: [...'#######', '#.....#', '#######'].map((c) => (c === '#' ? 1 : 0)), zones: [] };
-const base = { ...flying[0], map: corridor, doors: [], player: { ...flying[0].player, x: 1.5, y: 1.5, angle: 0 } };
+/** Позу задаём Ведущему: камера читает players[leadPlayerId], а не player (SUMWOLF-153, ADR-0007 п. 4). */
+const withLead = (snap, pose) => ({ ...snap, player: pose, players: snap.players.map((mate, i) => (i === snap.leadPlayerId ? pose : mate)) });
+const base = withLead({ ...flying[0], map: corridor, doors: [] }, { ...flying[0].player, x: 1.5, y: 1.5, angle: 0 });
 const at = (x) => ({ id: 777, kind: 'item', x, y: 1.5, angle: 0, spriteKey: 'raider', anim: 'idle', animPhase: 0, dead: false });
 const ball = (x) => ({ id: 5000, x, y: 1.5, spriteKey: 'projectile:ball' });
 const drawCase = (entities, projectiles) => { game.draw({ ...base, entities, projectiles }); return copy(shown(state)); };
@@ -104,7 +106,7 @@ check(raiderVisibleOutsideBall > 0, 'B3 …рейдер за «Шаром» ви
 {
   const bare = new CanvasRenderer(makeCanvas().canvas);
   const ascii = ['#'.repeat(32), `#${'.'.repeat(30)}#`, '#'.repeat(32)];
-  const farBase = { ...base, map: { width: 32, height: 3, cells: ascii.flatMap((row) => [...row].map((c) => (c === '#' ? 1 : 0))), zones: [] }, player: { ...base.player, x: 1.5, y: 1.5, angle: 0 } };
+  const farBase = { ...base, map: { width: 32, height: 3, cells: ascii.flatMap((row) => [...row].map((c) => (c === '#' ? 1 : 0))), zones: [] } }; // поза Ведущего — та же, что в base
   bare.draw({ ...farBase, entities: [], projectiles: [] });
   const e = copy(bare.frame.pixels);
   bare.draw({ ...farBase, entities: [], projectiles: [{ id: 1, x: 21.5, y: 1.5, spriteKey: 'projectile:ball' }] }); // 20 клеток: за dark-far
@@ -164,7 +166,7 @@ if (seq.length > 0) {
   console.log(`дальний коридор карты: из (${best.x},${best.y}) по углу ${best.angle.toFixed(3)}, свободно ${best.n} клеток`);
   const pose = { ...pick.snap.player, x: best.x + 0.5, y: best.y + 0.5, angle: best.angle };
   const frames = [3, 6, 10].map((d) => {
-    game.draw({ ...pick.snap, player: pose, projectiles: [{ id: 9000 + d, x: pose.x + best.dx * d, y: pose.y + best.dy * d, spriteKey: 'projectile:ball' }] });
+    game.draw(withLead({ ...pick.snap, projectiles: [{ id: 9000 + d, x: pose.x + best.dx * d, y: pose.y + best.dy * d, spriteKey: 'projectile:ball' }] }, pose));
     const rgb = rgbFrame(shown(state), pixelToRgb);
     const cx = W >> 1;
     const cy = 80;

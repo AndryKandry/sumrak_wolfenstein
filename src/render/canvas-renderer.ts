@@ -4,17 +4,23 @@
  * средствами CSS (image-rendering: pixelated в index.html).
  *
  * Контракт sim↔render (SPEC.md): draw(snap) — чистая функция от снапшота.
- * Камера — позиция и угол оперативника, мир — карта, двери, сущности и снаряды
- * из снапшота. Никакого доступа к состоянию sim и ничего создающегося в кадре:
- * горячий цикл движка не аллоцирует ни в каком тире V8 (SUMWOLF-28).
+ * Камера — позиция и угол Ведущего (Snapshot.players[leadPlayerId], ADR-0007
+ * п. 4; SUMWOLF-153), мир — карта, двери, сущности, снаряды и остальные
+ * оперативники Отряда (спрайты в общем списке) из снапшота. Отклики боя —
+ * оружие от первого лица, вспышка у дула, каймы — только Ведущего. Никакого
+ * доступа к состоянию sim и ничего создающегося в кадре: горячий цикл движка
+ * не аллоцирует ни в каком тире V8 (SUMWOLF-28).
  *
  * Порядок кадра (ADR-0001; DESIGN.md §2.8 «Слои в 3D-виде»): 3D-вид →
- * оружие от первого лица → оверлей (Renderer.setOverlay — HUD и прочее поверх
- * вида) → эффекты кадра → putImageData. Это слои 3D-вида снизу вверх: эффекты
- * идут после оверлея и действуют на кадр поверх HUD. Оружие от первого лица
- * (SUMWOLF-66) — сразу за 3D-видом, до оверлея: оно не блок HUD, каймы
- * попадания и Деградация ложатся и на него («как Деградация», §2.8), а HUD —
- * прицел, подсказка над баром — читается поверх него. Вспышка попадания по
+ * оружие от первого лица → бейджи мест (§2.10, слой HUD) → оверлей
+ * (Renderer.setOverlay — HUD и прочее поверх вида) → эффекты кадра →
+ * putImageData. Это слои 3D-вида снизу вверх: эффекты идут после оверлея и
+ * действуют на кадр поверх HUD. Оружие от первого лица (SUMWOLF-66) — сразу за
+ * 3D-видом, до оверлея: оно не блок HUD, каймы попадания и Деградация ложатся
+ * и на него («как Деградация», §2.8), а HUD — прицел, подсказка над баром —
+ * читается поверх него. Бейджи мест — блок HUD этого кадра (§2.10): каймы
+ * попадания и Деградация их не пишут, индикатор направления урона, «Цель»,
+ * полоса Кукловода и плашки рисуются поверх (§4.9.6). Вспышка попадания по
  * врагу (SUMWOLF-100) — в самом 3D-виде, вместе со спрайтом: она раньше и
  * оружия, и HUD, и кайм попадания по оперативнику, и Деградации, как любой враг.
  * ЖИВОЙ МИР (SUMWOLF-116; ревью 111 §6.2, §6.4) — события самого 3D-вида, не
@@ -110,8 +116,15 @@
  *    сущностях снапшота), числа события — пауза, жизнь 6–12 тиков и периферия
  *    поля зрения по ревью 111 §6.3; кадры растворения движок собирает из
  *    текстуры фантом-тени и дописывает в таблицу текстур спрайтов;
+ *  - оперативники Отряда (SUMWOLF-153) — записи видов по местам из
+ *    createOperativeTable (src/assets/sprites.ts) по ключам operativeKey
+ *    (src/assets/operatives.ts), класс → по местам (createOperativeSeats);
+ *    токены мест — SEAT_ACCENTS оттуда же;
+ *  - бейдж места (SUMWOLF-153, DESIGN.md §2.10) — токены плашки (лицо `g0`,
+ *    рамка `g3`), зазор 2 px и токены мест SEAT_ACCENTS (цифра тем же токеном,
+ *    что нашивка спрайта); цифры — знаки того же шрифта «М-8», что и текст HUD;
  *  - блоки HUD для keep-out каймы — не здесь: их знает оверлей и отдаёт сам
- *    (HudBlocksSource).
+ *    (HudBlocksSource), плюс бейджи мест от SeatBadges.
  */
 import { VIEW_3D, type FrameOverlay, type Renderer } from './renderer';
 import {
@@ -123,6 +136,7 @@ import {
   NodeDischarge,
   PhantomStartle,
   Raycaster,
+  SeatBadges,
   SnapshotWorld,
   TEX_SIZE,
   VIEW_H,
@@ -148,6 +162,8 @@ import {
   type HitFlashStyle,
   type HitRimStyles,
   type MuzzleFlashStyle,
+  type OperativeAssetSource,
+  type OperativeTable,
   type PhantomStartleStyle,
   type RenderStyle,
   type Rgb,
@@ -161,9 +177,10 @@ import {
 } from './engine';
 import { createSpriteTextures, createWallTextures } from '../assets/textures';
 import { WALL_PELENA_SPARK, WALL_PELENA_SPARK2 } from '../assets/texture-ids';
-import { createSpriteTable } from '../assets/sprites';
+import { createOperativeTable, createSpriteTable } from '../assets/sprites';
 import { createFontM8, createHudIcons } from '../assets/font';
 import { MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS, createWeaponViews } from '../assets/weapon-view';
+import { OPERATIVE_CLASSES, SEAT_ACCENTS, operativeKey } from '../assets/operatives';
 import { P } from './palette';
 import { TICKS_PER_SEC, TIMER, WEAPONS, type WeaponId } from '../sim/data/stats';
 import type { Snapshot, ZoneId } from '../sim/types';
@@ -613,6 +630,48 @@ const HIT_FLASH_STYLE: HitFlashStyle = Object.freeze({
  */
 const HIT_FLASH_REPEAT_TICKS = 24;
 
+/**
+ * Стиль бейджа места (DESIGN.md §2.10, SUMWOLF-153) — канонические токены и
+ * числа. Заморожен: сборщик не аллоцирует на кадр.
+ *
+ * Плашка 8×10 px: лицо `g0`, рамка 1 px `g3`, зазор 2 px над видимым силуэтом;
+ * цифра «М-8» 1× — токеном места из SEAT_ACCENTS (src/assets/operatives.ts):
+ * тот же токен, что нашивка на плечах спрайта этого места, — набор ратифицирован
+ * §2.10 в том же порядке (misp2, amber, plasma2, g8, rust3). Отдельной таблицы
+ * цветов здесь нет: цифра и нашивка расходиться не должны.
+ */
+const SEAT_BADGE_STYLE = Object.freeze({
+  face: P.G0,
+  frame: P.G3,
+  gapPx: 2,
+  seatColors: SEAT_ACCENTS,
+});
+
+/** Ведущего ещё не было: первый кадр — смена с «никого», оружие от первого лица начинается с чистого состояния. */
+const NO_LEAD = -1;
+
+/**
+ * Оперативники Отряда для адаптера (OperativeTable): класс → записи по местам
+ * из createOperativeTable() (src/assets) — ключ вида класса на месте собирает
+ * operativeKey. Собирается один раз на рендер; на кадр адаптер читает запись по
+ * classId и месту без строк и аллокаций.
+ */
+function createOperativeSeats(): OperativeTable {
+  const records = createOperativeTable();
+  const seats = new Map<string, readonly OperativeAssetSource[]>();
+  for (const classId of OPERATIVE_CLASSES) {
+    seats.set(
+      classId,
+      SEAT_ACCENTS.map((_, seat) => {
+        const record = records.get(operativeKey(classId, seat));
+        if (record === undefined) throw new Error(`словарь оперативников: нет записи «${operativeKey(classId, seat)}»`);
+        return record;
+      }),
+    );
+  }
+  return seats;
+}
+
 /** Текст и глифы кадра — собранный шрифт «М-8», иконки HUD и операции движка. */
 export interface FrameText {
   /** Атлас шрифта «М-8»: знаки по одному символу, метрики клетки 6×8. */
@@ -687,6 +746,21 @@ const NO_HUD_BLOCKS: readonly Viewport[] = Object.freeze([]);
 function hudBlocksOf(overlay: FrameOverlay): readonly Viewport[] {
   const source = overlay as FrameOverlay & Partial<HudBlocksSource>;
   return typeof source.getHudBlocks === 'function' ? source.getHudBlocks() : NO_HUD_BLOCKS;
+}
+
+/**
+ * Неприкосновенные блоки HUD этого кадра для кайм попадания: блоки оверлея
+ * (HudBlocksSource) плюс бейджи мест (§2.10, SUMWOLF-153). Бейджей нет —
+ * список оверлея как есть; иначе ссылки сливаются в `out` — тот же массив
+ * рендера на все кадры, без аллокаций. Читать до следующего draw().
+ */
+function keepOutWith(out: Viewport[], hudBlocks: readonly Viewport[], badges: readonly Viewport[]): readonly Viewport[] {
+  if (badges.length === 0) return hudBlocks;
+  let n = 0;
+  for (let i = 0; i < hudBlocks.length; i++) out[n++] = hudBlocks[i]!;
+  for (let i = 0; i < badges.length; i++) out[n++] = badges[i]!;
+  if (out.length !== n) out.length = n;
+  return out;
 }
 
 /**
@@ -772,6 +846,25 @@ export class CanvasRenderer implements Renderer {
    */
   private readonly weaponView: WeaponViewRenderer;
   /**
+   * Бейджи мест (SUMWOLF-153, DESIGN.md §2.10): цифра Игрока над видимым
+   * спрайтом оперативника-союзника — слой HUD после оружия от первого лица,
+   * до оверлея (§4.9.6: после прицела, до направления урона). Прямоугольники
+   * бейджей — блоки HUD кадра: их не пишут каймы попадания и Деградация.
+   */
+  private readonly seatBadges: SeatBadges;
+  /**
+   * Место Ведущего прошлого кадра (ADR-0007 п. 4) — презентационное состояние:
+   * смена Ведущего (погиб — кадр перешёл следующему) сбрасывает оружие от
+   * первого лица, чтобы прыжок камеры с чужой позиции не качал его и в кадре
+   * не опускался ствол погибшего.
+   */
+  private leadSeen: number = NO_LEAD;
+  /**
+   * Неприкосновенные блоки HUD текущего кадра для кайм попадания — блоки
+   * оверлея плюс бейджи мест; тот же массив на все кадры, без аллокаций.
+   */
+  private readonly keepOut: Viewport[] = [];
+  /**
    * События боя текущего кадра — возраст и стиль свежих playerShot и playerHit
    * и включений вспышки попадания по врагам (enemyHit; предел 2,5 Гц —
    * HIT_FLASH_REPEAT_TICKS); запись переиспользуется.
@@ -811,7 +904,9 @@ export class CanvasRenderer implements Renderer {
     const phantom = phantomStartleOf(spriteTable, baseSpriteTextures);
     const spriteTextures = phantom?.textures ?? baseSpriteTextures;
     this.phantom = phantom?.startle ?? null;
-    this.world = new SnapshotWorld(spriteTable, ZONE_PLANE_STYLES);
+    // Адаптер: та же таблица спрайтов, пары зон и записи оперативников по
+    // местам (SUMWOLF-153) — союзники Отряда встают в общий список спрайтов.
+    this.world = new SnapshotWorld(spriteTable, ZONE_PLANE_STYLES, createOperativeSeats());
     this.raycaster = new Raycaster({
       width: VIEW_W,
       height: VIEW_H,
@@ -882,6 +977,15 @@ export class CanvasRenderer implements Renderer {
       atlas: createWeaponViews(),
       style: WEAPON_VIEW_STYLE,
     });
+    // Бейджи мест: тот же вьюпорт, что у движка (плашки целиком в 3D-виде),
+    // цифры — из того же шрифта «М-8», что и текст HUD (frameText).
+    this.seatBadges = new SeatBadges({
+      width: VIEW_W,
+      height: VIEW_H,
+      viewport: VIEW_3D,
+      atlas: frameText.atlas,
+      style: SEAT_BADGE_STYLE,
+    });
     this.motionAware = [
       this.degradation,
       this.damageFlash,
@@ -905,26 +1009,53 @@ export class CanvasRenderer implements Renderer {
   draw(snap: Snapshot): void {
     this.world.setMap(snap.map);
     this.world.setDoors(snap.doors);
-    this.camera.set(snap.player.x, snap.player.y, snap.player.angle);
+    // Камера общего экрана — глаза Ведущего (ADR-0007 п. 4, SUMWOLF-153): первый
+    // живой по номеру, Snapshot.leadPlayerId. snap.player (оперативник 0) —
+    // сокращение сингла, в Отряде он не «оперативник кадра»: иначе камера
+    // осталась бы в глазах места 0, а в руках оказался бы чужой ствол. Отряда
+    // в снапшоте нет — ошибка данных снапшота (фикстура без players), а не
+    // кадр из чьих попало глаз.
+    const leadId = snap.leadPlayerId;
+    const players = snap.players;
+    const lead = players?.[leadId];
+    if (players === undefined || players.length === 0) {
+      throw new Error('CanvasRenderer.draw: в снапшоте нет Отряда — Snapshot.players обязательно и не пуст (ADR-0007 п. 2)');
+    }
+    if (lead === undefined) {
+      throw new Error(`CanvasRenderer.draw: Ведущий ${String(leadId)} вне Отряда из ${players.length} (Snapshot.leadPlayerId)`);
+    }
+    this.camera.set(lead.x, lead.y, lead.angle);
+    // Смена Ведущего (погиб — кадр перешёл следующему живому): оружие от
+    // первого лица начинается с чистого состояния — прыжок камеры с чужой
+    // позиции не качает его, чужой ствол не опускается.
+    if (leadId !== this.leadSeen) {
+      this.weaponView.reset();
+      this.leadSeen = leadId;
+    }
     // События боя — по окну журнала снапшота: возраст и стиль свежего выстрела,
     // свежего попадания по оперативнику и включений вспышки попадания по
     // каждому врагу (предел 2,5 Гц), в тиках. Без курсора seq: кадр — функция
-    // снапшота (engine/combat-events.ts).
+    // снапшота (engine/combat-events.ts). Отклики боя — только Ведущего
+    // (ADR-0007 п. 4): выстрел и попадание другого места адаптер пропускает;
+    // вспышка на враге — событие мира, видна всем.
     const combat = this.combat;
-    scanCombatAges(snap.events, snap.tick, SHOT_FLASH_STYLES, combat, HIT_RIM_STYLES);
+    scanCombatAges(snap.events, snap.tick, SHOT_FLASH_STYLES, combat, HIT_RIM_STYLES, leadId);
     // Фантом-пугало (SUMWOLF-116, остаток): событие мира решает показ до
     // сборки спрайтов — в периферии поля зрения и не за стеной (карта и двери
     // уже подставлены), не больше одной тени. Решение — подмена вида: декор
     // скрыт, показанная запись рисуется кадром растворения по возрасту.
     const phantom = this.phantom;
     if (phantom !== null) phantom.select(snap.entities, this.camera, this.world, snap.tick);
-    // Сущности и снаряды («Шар» Персея) — один список спрайтов: общие сортировка
-    // по глубине и обрезка о стены (Snapshot.projectiles, ADR-0004 п. 18).
-    // Кадр врага — по состоянию записи снапшота: стадии урона живого, падение и
-    // труп убитого (SUMWOLF-139); врагу с включённой вспышкой моложе её жизни
-    // адаптер выставляет flashAge — спрайт рисуется вспышкой попадания
-    // (SUMWOLF-100), в том числе кадром смерти в тик смертельного удара.
-    const sprites = this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits, phantom?.override);
+    // Сущности, снаряды («Шар» Персея) и оперативники Отряда, кроме Ведущего,
+    // — один список спрайтов: общие сортировка по глубине и обрезка о стены
+    // (Snapshot.projectiles, ADR-0004 п. 18; ADR-0007 п. 4). Кадр врага — по
+    // состоянию записи снапшота: стадии урона живого, падение и труп убитого
+    // (SUMWOLF-139); врагу с включённой вспышкой моложе её жизни адаптер
+    // выставляет flashAge — спрайт рисуется вспышкой попадания (SUMWOLF-100),
+    // в том числе кадром смерти в тик смертельного удара. Союзник — по классу
+    // и месту, кадр по dead/anim/animPhase; его глаза — камера, спрайта нет.
+    // Отряд — в том же вызове: длина списка меняется один раз за кадр (SUMWOLF-28).
+    const sprites = this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits, phantom?.override, players, leadId);
     // Время кадра — тик снапшота: пульсация обрастания стен выбирает кадр
     // материала по клетке и тику. Стиль — тот, что применён (в v1 один на Рейд).
     this.raycaster.render(this.frame, this.world, this.camera, sprites, this.raycaster.style, snap.tick);
@@ -942,15 +1073,20 @@ export class CanvasRenderer implements Renderer {
     );
     // Оружие от первого лица — сразу за 3D-видом, до оверлея (§2.8): оно не
     // блок HUD, каймы попадания и Деградация ложатся и на него, а HUD читается
-    // поверх. Анимируется только выстрел СТВОЛА В РУКАХ: после смены выстрел
-    // прежнего ствола (ещё в окне журнала) нового оружия не касается.
-    const player = snap.player;
-    this.weaponView.draw(
-      this.frame,
-      player,
-      snap.tick,
-      combat.shotWeapon === player.weaponId ? combat.shotAge : NO_EVENT_AGE,
-    );
+    // поверх. В руках — ствол ВЕДУЩЕГО. Анимируется только выстрел СТВОЛА В
+    // РУКАХ: после смены выстрел прежнего ствола (ещё в окне журнала) нового
+    // оружия не касается.
+    this.weaponView.draw(this.frame, lead, snap.tick, combat.shotWeapon === lead.weaponId ? combat.shotAge : NO_EVENT_AGE);
+    // Бейджи мест (SUMWOLF-153, §2.10) — слой HUD после оружия, до оверлея:
+    // направление урона, «Цель», полоса Кукловода и плашки оверлей рисует
+    // ПОВЕРХ плашек — это порядок §4.9.6 (номера оперативников раньше них).
+    // Прицел оверлей тоже рисует позже; плашка стоит не ниже 68-й строки
+    // (низ — не ниже трёх строк над горизонтом), руки прицела — ряды 74–81 в
+    // трёх центральных столбцах, поэтому пересечение возможно только у
+    // союзника дальше ~14 клеток ровно под прицелом (до 4×3 px нижних рядов
+    // плашки) — принятая мелкая неточность порядка, см. SUMWOLF-153. Силуэты —
+    // того же кадра: спрайт за стеной целиком бейджа не получает.
+    this.seatBadges.draw(this.frame, sprites, this.raycaster.silhouettes);
     // Оверлей — до эффектов кадра. Слот читается один раз: смена оверлея
     // изнутри оверлея действует со следующего кадра. Оверлей, умеющий
     // отчитаться о блоках HUD (HudBlocksSource), отдаёт блоки этого кадра.
@@ -963,10 +1099,12 @@ export class CanvasRenderer implements Renderer {
     // Сначала кайма попадания по оперативнику — та, что выбрана по потере HP
     // свежего удара: «Щит Сил принимает удар» (hpLost 0) или «Урон» (1 и
     // больше). Попадания в окне нет — обе молчат: возраст вне жизни. Кайма
-    // лежит поверх HUD, но вне его блоков этого кадра (§2.8, SUMWOLF-85);
-    // поверх — вспышка выстрела: у дула она важнее отклика попадания.
-    if (combat.hitStyle === HIT_RIM_SHIELD) this.shieldFlash.draw(this.frame, combat.hitAge, hudBlocks);
-    else if (combat.hitStyle === HIT_RIM_DAMAGE) this.damageFlash.draw(this.frame, combat.hitAge, hudBlocks);
+    // лежит поверх HUD, но вне его блоков этого кадра (§2.8, SUMWOLF-85) —
+    // и вне бейджей мест (§2.10); поверх — вспышка выстрела: у дула она
+    // важнее отклика попадания.
+    const keepOut = keepOutWith(this.keepOut, hudBlocks, this.seatBadges.drawn);
+    if (combat.hitStyle === HIT_RIM_SHIELD) this.shieldFlash.draw(this.frame, combat.hitAge, keepOut);
+    else if (combat.hitStyle === HIT_RIM_DAMAGE) this.damageFlash.draw(this.frame, combat.hitAge, keepOut);
     // Вспышка выстрела — у дула показанного кадра оружия (§4.9.5); кадр без
     // дула — дуло кадра покоя стрелявшего ствола; нет и его (оружия в кадре
     // нет) — низ по центру вида. Незнакомый ствол и ближний бой — вспышки нет.
@@ -979,9 +1117,10 @@ export class CanvasRenderer implements Renderer {
     // последнего тика Рейда, и тот кадр рисуется уже без неё (DESIGN.md §5.3).
     // Эффекты боя на кадре исхода остаются, но кадр игроку не виден: main.ts
     // накрывает его экраном исхода в том же кадре (ADR-0006 п. 6); показ
-    // гибели (§4.10, §5.4) — отдельная задача (SUMWOLF-105).
+    // гибели (§4.10, §5.4) — отдельная задача (SUMWOLF-105). Неприкосновенны
+    // бейджи мест (§5.3, §2.10): Пелена их не пишет.
     if (snap.outcome === undefined) {
-      this.degradation.draw(this.frame, snap.timerRemainMs, snap.timerTotalMs, snap.tick);
+      this.degradation.draw(this.frame, snap.timerRemainMs, snap.timerTotalMs, snap.tick, this.seatBadges.drawn);
     }
     this.ctx.putImageData(this.image, 0, 0);
   }

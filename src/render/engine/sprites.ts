@@ -30,6 +30,14 @@
  * рендера; дистанция уходит в затемнение записью (factorAt), а не аргументом;
  * тексел затемняется как int32 (shadeInt32) и так же пишется в буфер:
  * непрозрачный пиксель в int32 — отрицательное число, это Smi.
+ *
+ * СИЛУЭТ ВИДИМЫХ ТЕКСЕЛОВ (SUMWOLF-153): для каждого спрайта рендер помнит
+ * верх и горизонтальный размах текселов, реально попавших в кадр после обрезки
+ * о стены (silhouettes, тройка на спрайт). Нужен бейджу места союзника
+ * (seat-badges.ts, DESIGN.md §2.10): он стоит над ВИДИМЫМ силуэтом с зазором,
+ * а спрайт, закрытый стеной целиком, силуэта не оставляет — нет и бейджа.
+ * Учёт — одна проверка на записанный тексел (первый в столбце) и одна на
+ * столбец, без отдельных проходов.
  */
 import type { Camera } from './camera';
 import { bakeHitFlash, type HitFlash, type HitFlashStyle } from './hit-flash';
@@ -38,7 +46,7 @@ import type { Texture } from './texture';
 import type { FrameBuffer, Viewport } from './frame';
 import type { DistanceSample, DistanceShading } from './shading';
 
-/** Спрайт в мире: враг, предмет, снаряд, декор. */
+/** Спрайт в мире: враг, предмет, снаряд, декор, оперативник Отряда. */
 export interface EngineSprite {
   /** Позиция центра в мире, клетки. */
   readonly x: number;
@@ -58,7 +66,19 @@ export interface EngineSprite {
    * enemyHit.
    */
   readonly flashAge?: number;
+  /**
+   * Место Отряда (PlayerId 0..4) — спрайт оперативника-союзника (ADR-0007
+   * п. 4); не задан или отрицателен — враг, предмет, снаряд или декор. По нему
+   * сборщик ставит бейдж места над видимым силуэтом (seat-badges.ts).
+   * Выставляет адаптер снапшота по PlayerSnapshot.id; у Ведущего спрайта нет.
+   */
+  readonly seat?: number;
 }
+
+/** Число значений силуэта на спрайт: верх, лево, право видимых текселов. */
+export const SILHOUETTE_STRIDE = 3;
+/** Верх силуэта спрайта, у которого в кадр не попал ни один тексел. */
+export const SILHOUETTE_HIDDEN = -1;
 
 /** Сдвиг vMove, при котором спрайт высотой height стоит на полу. */
 export function onFloor(height: number): number {
@@ -79,6 +99,12 @@ export class SpriteRenderer {
   private order = new Int32Array(0);
   /** Глубина спрайта — расстояние до плоскости камеры, ключ сортировки. */
   private depth = new Float64Array(0);
+  /**
+   * Силуэт видимых текселов по индексу спрайта в списке, SILHOUETTE_STRIDE
+   * значений: верх (строка первого записанного тексела; SILHOUETTE_HIDDEN —
+   * не нарисован), левый и правый столбец с записанным текселом. px кадра.
+   */
+  private silhouette = new Int32Array(0);
   /**
    * Обратный определитель камеры текущего кадра. Лежит в поле, а не идёт
    * аргументом в drawSprite: это double, на границе вызова он боксился бы.
@@ -128,6 +154,16 @@ export class SpriteRenderer {
     this.reducedMotion = reduced;
   }
 
+  /**
+   * Силуэты видимых текселов спрайтов последнего draw(), по индексу в списке
+   * переданных спрайтов, SILHOUETTE_STRIDE значений на спрайт: [верх, лево,
+   * право], px кадра; верх SILHOUETTE_HIDDEN — спрайт в кадр не попал (за
+   * спиной, закрыт стеной, вне вида). Читать до следующего draw().
+   */
+  get silhouettes(): Int32Array {
+    return this.silhouette;
+  }
+
   draw(
     frame: FrameBuffer,
     camera: Camera,
@@ -139,6 +175,10 @@ export class SpriteRenderer {
     this.reserve(count);
     const order = this.order;
     const depth = this.depth;
+    // Силуэт — только этого кадра: спрайт, которого не нарисовали, скрытым и
+    // остаётся (в прошлом кадре мог быть виден).
+    const silhouette = this.silhouette;
+    for (let i = 0; i < count; i++) silhouette[i * SILHOUETTE_STRIDE] = SILHOUETTE_HIDDEN;
 
     // Обратная матрица камеры [[planeX, dirX], [planeY, dirY]]: глубина —
     // расстояние до плоскости камеры, вычисляется тем же произведением,
@@ -174,6 +214,7 @@ export class SpriteRenderer {
     const capacity = Math.max(count, this.order.length * 2);
     this.order = new Int32Array(capacity);
     this.depth = new Float64Array(capacity);
+    this.silhouette = new Int32Array(capacity * SILHOUETTE_STRIDE);
   }
 
   /**
@@ -247,31 +288,57 @@ export class SpriteRenderer {
     // На кадр вспышки маска не действует: его текселы — обычные, затемняются все.
     const bright = flashPixels === null ? texture.fullbright : undefined;
 
+    // Силуэт видимых текселов (см. шапку): первый записанный тексел столбца
+    // даёт верх, столбцы с записью — размах. Спрайт, закрытый стеной целиком,
+    // остаётся скрытым (верх SILHOUETTE_HIDDEN) — бейджа над ним нет.
+    const silhouette = this.silhouette;
+    let silTop = SILHOUETTE_HIDDEN;
+    let silLeft = 0;
+    let silRight = SILHOUETTE_HIDDEN;
     for (let x = x0; x < x1; x++) {
       if (depth >= (zBuffer[x] ?? 0)) continue; // столбец закрыт стеной ближе
       const texX = Math.min(texW - 1, ((x + 0.5 - left) * stepX) | 0);
       let texY = (y0 + 0.5 - top) * stepY;
       let offset = y0 * width + x;
+      let firstY = -1; // строка первого записанного тексела столбца
       if (bright === undefined) {
         for (let y = y0; y < y1; y++) {
           // Тексел — как int32 (| 0): остаётся Smi, на границе вызова не боксится;
           // 0 — прозрачный и в этом виде.
           const texel = (texels[Math.min(texH - 1, texY | 0) * texW + texX] ?? 0) | 0;
-          if (texel !== 0) buf[offset] = shadeInt32(texel, factor);
+          if (texel !== 0) {
+            buf[offset] = shadeInt32(texel, factor);
+            if (firstY < 0) firstY = y;
+          }
           texY += stepY;
           offset += width;
         }
       } else {
         for (let y = y0; y < y1; y++) {
-          const index = Math.min(texH - 1, texY | 0) * texW + texX;
-          const texel = (texels[index] ?? 0) | 0;
+          const texelIndex = Math.min(texH - 1, texY | 0) * texW + texX;
+          const texel = (texels[texelIndex] ?? 0) | 0;
           // Прозрачность — первой и сильнее флага; светящийся тексел — своим
           // токеном, без затемнения по глубине; прочие — как прежде.
-          if (texel !== 0) buf[offset] = bright[index] !== 0 ? texel : shadeInt32(texel, factor);
+          if (texel !== 0) {
+            buf[offset] = bright[texelIndex] !== 0 ? texel : shadeInt32(texel, factor);
+            if (firstY < 0) firstY = y;
+          }
           texY += stepY;
           offset += width;
         }
       }
+      if (firstY < 0) continue; // столбец без текселов (прозрачный, за краем вида)
+      if (silTop < 0) {
+        silTop = firstY;
+        silLeft = x;
+      } else if (firstY < silTop) {
+        silTop = firstY;
+      }
+      silRight = x;
     }
+    const at = index * SILHOUETTE_STRIDE;
+    silhouette[at] = silTop;
+    silhouette[at + 1] = silLeft;
+    silhouette[at + 2] = silRight;
   }
 }

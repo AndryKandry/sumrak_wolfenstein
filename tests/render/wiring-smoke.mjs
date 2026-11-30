@@ -15,6 +15,12 @@
  * аллокации (число GC за большой прогон; чувствительность метода калибруется
  * эталоном 16 Б/вызов), H — HUD v1.5.5 (слот резерва ∞, ammoState, подпись
  * Отказа; отдельный рендер с оверлеем HUD — сборка main.ts, §4.9.1/§4.9.2/§4.9.4).
+ * Q — Общий экран (SUMWOLF-153, ADR-0007 п. 4): камера — глаза Ведущего
+ * (players[leadPlayerId], не snap.player), спрайты союзников в общем списке по
+ * классу и месту (эталон кадров — operativeFrameKey из src/assets), бейдж места
+ * (DESIGN §2.10: силуэт — независимый пересчёт проекции по lodev с чтением
+ * текселов, плашка — маска знака атласа «М-8»; блок HUD: кайма и Деградация его
+ * не пишут), отклики боя — только Ведущего; A11–A12 — аллокации с Отрядом.
  * Кадры для арт-директора: tmp/wiring-smoke/*.png
  */
 import { writeFileSync } from 'node:fs';
@@ -50,6 +56,7 @@ async function bundle() {
           font: 'src/assets/font.ts',
           palette: 'src/render/palette.ts',
           view: 'src/render/renderer.ts',
+          operatives: 'src/assets/operatives.ts',
           overlay: 'src/ui/hud/overlay.ts',
           hudWeapons: 'src/ui/hud/weapons.ts',
           hudView: 'src/ui/hud/view.ts',
@@ -69,6 +76,7 @@ async function bundle() {
     font: await load('font'),
     palette: await load('palette'),
     view: await load('view'),
+    operatives: await load('operatives'),
     overlay: await load('overlay'),
     hudWeapons: await load('hudWeapons'),
     hudView: await load('hudView'),
@@ -102,7 +110,7 @@ const throws = (fn) => {
   }
 };
 
-const { engine, renderer: rendererMod, sim: simMod, assets, sprites, font, palette, view, overlay: overlayMod, hudWeapons, hudView } = await bundle();
+const { engine, renderer: rendererMod, sim: simMod, assets, sprites, font, palette, view, operatives, overlay: overlayMod, hudWeapons, hudView } = await bundle();
 const { CanvasRenderer, frameText } = rendererMod;
 const { Sim } = simMod;
 const { P } = palette;
@@ -152,9 +160,20 @@ function makeCanvas() {
 /** Кадр последнего putImageData как Uint32 — тот же буфер, без копии. */
 const shown = (state) => new Uint32Array(state.image.data.buffer, state.image.byteOffset, W * H);
 
-const playerAt = (x, y, angle) => ({ x, y, angle, weaponSlot: 1, weaponId: '' });
+// id 0 — место Ведущего (players[i].id === i): иначе адаптер посчитал бы его союзником (SUMWOLF-153).
+const playerAt = (x, y, angle) => ({ id: 0, x, y, angle, weaponSlot: 1, weaponId: '' });
 const entity = (id, x, y, key) => ({ id, kind: 'item', x, y, angle: 0, spriteKey: key, anim: 'idle', animPhase: 0, dead: false });
-const snap = (map, player, doors, entities) => ({ tick: 0, map, doors, entities, player });
+/** Фикстура сингла: Отряд из одного (ADR-0007 п. 2) — player и players[0] одна запись, Ведущий — место 0. */
+const snap = (map, player, doors, entities) => ({ tick: 0, map, doors, entities, player, players: [player], leadPlayerId: 0 });
+/**
+ * Позу задаём Ведущему: камера читает players[leadPlayerId], а не player (SUMWOLF-153, ADR-0007 п. 4).
+ * Запись получает id места Ведущего (players[i].id === i) и поля кадра по умолчанию —
+ * иначе адаптер считал бы оперативника без id союзником (сзади камеры, заглушкой).
+ */
+const withLead = (s, player) => {
+  const lead = { dead: false, anim: 'idle', animPhase: 0, classId: '', ...player, id: s.leadPlayerId };
+  return { ...s, player: lead, players: s.players.map((mate, i) => (i === s.leadPlayerId ? lead : mate)) };
+};
 let MISSING; // текстура заглушки — из движка, ниже (шахматка §2.8)
 /** Номер задачи SUMWOLF о найденных аллокациях в WallRenderer.draw (справочная строка A). */
 const KNOWN_ALLOC_TASK = '28';
@@ -230,7 +249,7 @@ game.draw(real);
   // поэтому для строк берём вид на восток из коридора 15 (двери и стены дальше
   // dark-far; сущности — вне столбца). Вид — строки 0..159, горизонт — 80.
   state.puts = 0; // счётчик — только за этот кадр
-  game.draw({ ...real, player: playerAt(11.5, 15.5, 0) });
+  game.draw(withLead(real, playerAt(11.5, 15.5, 0)));
   const buf = shown(state);
   const checks = [];
   for (const row of [159, 150, 140, 135]) {
@@ -556,6 +575,54 @@ function cameraDepth(sprite, player) {
   const invDet = 1 / (planeX * sin - cos * planeY);
   return (-planeY * (sprite.x - player.x) + planeX * (sprite.y - player.y)) * invDet;
 }
+/**
+ * Независимый силуэт ВИДИМЫХ текселов спрайта (SUMWOLF-153; бейдж места, §2.10):
+ * проекция lodev и цикл спрайта — чтение текселов текстуры с обрезкой о z-буфер
+ * кадра (rc.zBuffer после draw). Возвращает верх (строка первого тексела; −1 —
+ * не виден), левый и правый столбец с текселом.
+ */
+function expectedSilhouette(texture, asset, player, sprite) {
+  const cos = Math.cos(player.angle);
+  const sin = Math.sin(player.angle);
+  const planeX = -sin * PLANE;
+  const planeY = cos * PLANE;
+  const invDet = 1 / (planeX * sin - cos * planeY);
+  const depth = (-planeY * (sprite.x - player.x) + planeX * (sprite.y - player.y)) * invDet;
+  const lateral = (sin * (sprite.x - player.x) - cos * (sprite.y - player.y)) * invDet;
+  const hpx = (FOCAL * asset.height) / depth;
+  const wpx = (FOCAL * asset.width) / depth;
+  const left = ((lateral / depth + 1) * W) / 2 - 0.5 - wpx / 2;
+  const top = HORIZON + (asset.vMove * FOCAL) / depth - hpx / 2;
+  const x0 = Math.max(VIEW_3D.x, Math.ceil(left));
+  const x1 = Math.min(VIEW_3D.x + VIEW_3D.width, Math.ceil(left + wpx));
+  const y0 = Math.max(VIEW_3D.y, Math.ceil(top));
+  const y1 = Math.min(VIEW_3D.y + VIEW_3D.height, Math.ceil(top + hpx));
+  const stepX = texture.width / wpx;
+  const stepY = texture.height / hpx;
+  let silTop = -1;
+  let silLeft = 0;
+  let silRight = -1;
+  for (let x = x0; x < x1; x++) {
+    if (depth >= rc.zBuffer[x]) continue; // столбец закрыт стеной ближе
+    const texX = Math.min(texture.width - 1, ((x + 0.5 - left) * stepX) | 0);
+    let texY = (y0 + 0.5 - top) * stepY;
+    for (let y = y0; y < y1; y++) {
+      const texel = texture.pixels[Math.min(texture.height - 1, texY | 0) * texture.width + texX];
+      if (texel !== 0) {
+        if (silTop < 0) {
+          silTop = y;
+          silLeft = x;
+        } else if (y < silTop) {
+          silTop = y;
+        }
+        silRight = x;
+        break;
+      }
+      texY += stepY;
+    }
+  }
+  return { top: silTop, left: silLeft, right: silRight };
+}
 /** Границы спрайта на экране (lodev) с запасом в пиксель. */
 function expectedBounds(sprite, asset, player, depth) {
   const cos = Math.cos(player.angle);
@@ -652,7 +719,7 @@ function poseAhead(map, doors, target, dist) {
   // расстановка спавнов карты Рейда — данные content, прежний литерал устарел.
   const raiderPose = poseAhead(real.map, real.doors, raider, 4);
   isTrue('S4 у рейдера есть свободная линия взгляда в 4 клетки', raiderPose !== null, raiderPose ? `поза (${raiderPose.x}, ${raiderPose.y})` : 'нет');
-  game.draw({ ...real, player: raiderPose, entities: [raider] });
+  game.draw(withLead({ ...real, entities: [raider] }, raiderPose));
   const raiderDepth = cameraDepth(raider, raiderPose);
   near('S4 …глубина рейдера по взгляду = 4', raiderDepth, 4, 1e-9);
   // Опорная строка — от середины проекции рейдера: первая, где эталонный тексел
@@ -691,7 +758,7 @@ const poseFrames = [];
     { name: 'незнакомый ключ', key: 'no-such-key', player: itemPose, target: unknown, entities: [unknown] },
   ];
   for (const pose of poses) {
-    const s = { ...real, player: pose.player, entities: pose.entities };
+    const s = withLead({ ...real, entities: pose.entities }, pose.player);
     game.draw(s);
     const asset = assetOf(pose.key);
     const depth = cameraDepth(pose.target, pose.player);
@@ -1395,6 +1462,44 @@ async function noGC(label, run, n) {
   equal('A10 …индекс после роста: 400 разных врагов за окно — все находятся со своим возрастом', found, 400);
   await noGC('A10 …тот же заполненный индекс, очистка и запись 400 ключей × 100 000 кадров', fillGrown, 100_000);
 
+  // Отряд на Общем экране (SUMWOLF-153): союзники в том же списке спрайтов —
+  // длина списка меняется один раз за кадр, записи пула те же.
+  const squadSim = new Sim(20261125, undefined, 'warrior', ['medic', 'scout', 'engineer', 'operator']);
+  const squadReal = squadSim.getSnapshot();
+  const squadPlayers = squadReal.players;
+  await noGC(
+    `A11 адаптер sprites(entities, …, players, leadPlayerId): 78 сущностей + Отряд из пяти (4 союзника) × ${N}`,
+    (n) => {
+      for (let i = 0; i < n; i++) world.sprites(entities, real.projectiles, undefined, undefined, squadPlayers, 0);
+    },
+    N,
+  );
+  const soloPlayers = [real.player]; // опора вне цикла: литерал в теле — мусор теста
+  await noGC(
+    `A11 …сингл с полем players (Отряд из одного — сам Ведущий, союзников нет) × ${N}`,
+    (n) => {
+      for (let i = 0; i < n; i++) world.sprites(entities, real.projectiles, undefined, undefined, soloPlayers, 0);
+    },
+    N,
+  );
+  await noGC(
+    `A11 …чередование сингл ↔ Отряд по кругу (как смена Ведущего и гибель) × ${N}`,
+    (n) => {
+      for (let i = 0; i < n; i++) world.sprites(entities, real.projectiles, undefined, undefined, i & 1 ? squadPlayers : undefined, 0);
+    },
+    N,
+  );
+  const squadGame = new CanvasRenderer(makeCanvas().canvas);
+  for (let i = 0; i < 3000; i++) squadGame.draw(squadReal);
+  const K_SQUAD = 1000;
+  const squadGcs = await gcsDuring(
+    (n) => {
+      for (let i = 0; i < n; i++) squadGame.draw(squadReal);
+    },
+    K_SQUAD,
+  );
+  report(squadGcs === 0, `A12 CanvasRenderer.draw с Отрядом из пяти (союзники, бейджи, силуэты): 0 GC за ${K_SQUAD} кадров`, `${squadGcs} GC`);
+
   // Справочно, вне итога этой задачи: целый кадр движка и его компоненты.
   world.setMap(real.map);
   for (let i = 0; i < 3000; i++) game.draw(real);
@@ -1483,12 +1588,9 @@ const hudPlaque = [];
   const baseW = base('warrior');
   const baseA = base('assault');
   const baseO = base('operator');
-  /** Снапшот с точечной правкой player (и того же ствола в списке Арсенала — пара ammo/ammoReserve та же, контракт). */
-  const withPlayer = (b, extra, tick = 0, events = b.events) => ({
-    ...b,
-    tick,
-    events,
-    player: {
+  /** Снапшот с точечной правкой Ведущего (player и players[0] — одна запись; и того же ствола в списке Арсенала — пара ammo/ammoReserve та же, контракт). */
+  const withPlayer = (b, extra, tick = 0, events = b.events) => {
+    const p = {
       ...b.player,
       reloadProgress: undefined,
       weapons: b.player.weapons.map((w) =>
@@ -1497,8 +1599,9 @@ const hudPlaque = [];
           : w,
       ),
       ...extra,
-    },
-  });
+    };
+    return withLead({ ...b, tick, events }, p);
+  };
   const judge = (ammo, extra = {}, tick = 0) => withPlayer(baseW, { weaponId: 'judge', ammo, ammoReserve: null, ...extra }, tick);
   const shotgun = (ammo, reserve, extra = {}, tick = 0) => withPlayer(baseA, { weaponId: 'marseleza', ammo, ammoReserve: reserve, ...extra }, tick);
   const keep = (buf) => {
@@ -1669,6 +1772,246 @@ const hudPlaque = [];
 }
 
 // ============================================================================
+console.log('\n== Q. Общий экран (SUMWOLF-153, ADR-0007 п. 4): камера Ведущего, спрайты союзников, бейдж места, отклики по Ведущему ==');
+// Настоящий Отряд из пяти (Sim с составом): классы мест — воин, медик, разведчик, инженер,
+// оператор. Позы задаём сами в комнате room: Ведущий в (2.5, 4.5) смотрит на восток,
+// союзники — по взгляду. Эталоны независимые: кадры — operativeFrameKey (src/assets),
+// силуэт — пересчёт проекции по lodev с чтением текселов текстуры, плашка — маска знака.
+const SEAT_COLORS = [P.MISP2, P.AMBER, P.PLASMA2, P.G8, P.RUST3]; // DESIGN §2.10, таблица мест
+const squadFrames = [];
+{
+  const squadSim = new Sim(20261125, undefined, 'warrior', ['medic', 'scout', 'engineer', 'operator']);
+  const five0 = squadSim.getSnapshot();
+  equal('Q0 Отряд из пяти (Sim с составом): players[i].id === i, Ведущий — место 0, снапшот несёт leadPlayerId', `${five0.players.map((p) => p.id).join(',')}/${five0.leadPlayerId}`, '0,1,2,3,4/0');
+  equal('Q0 токены мест — SEAT_ACCENTS в порядке таблицы §2.10 (misp2, amber, plasma2, g8, rust3)', operatives.SEAT_ACCENTS.map(rgbHex).join(','), SEAT_COLORS.map(rgbHex).join(','));
+  const Mate = (seat, over) => ({ ...five0.players[seat], ...over });
+  /** Сцена Общего экрана: Отряд в комнате, Ведущий — leadPlayerId, журнал — свой. */
+  const scene = (players, leadPlayerId, extra = {}) => ({ ...five0, tick: 0, map: room, doors: [], entities: [], projectiles: [], events: [], players, leadPlayerId, ...extra });
+  const frameKey = (p) => sprites.operativeFrameKey(p.classId, p.id, { dead: p.dead, anim: p.anim, animPhase: p.animPhase });
+  const frameAsset = (p) => table.get(frameKey(p));
+
+  // ---- Q1: адаптер — союзники в общем списке, кадры по эталону.
+  {
+    const lead = Mate(0, { x: 2.5, y: 4.5, angle: 0 });
+    const medic = Mate(1, { x: 4.5, y: 4.5, angle: Math.PI, anim: 'idle', animPhase: 0 });
+    const scout = Mate(2, { x: 5.5, y: 4.5, anim: 'walk', animPhase: 0.3 });
+    const engineer = Mate(3, { x: 6.5, y: 4.5, anim: 'attack' });
+    const operator = Mate(4, { x: 6.5, y: 4.5, dead: true, anim: 'death', animPhase: 0.5 });
+    const list = world.sprites([], [], undefined, undefined, [lead, medic, scout, engineer, operator], 0);
+    equal('Q1 Отряд из пяти, Ведущий — место 0: в списке 4 спрайта (у Ведущего спрайта нет)', list.length, 4);
+    equal('Q1 …места записей — по id оперативников', list.map((s) => s.seat).join(','), '1,2,3,4');
+    equal('Q1 …позиции — из записей снапшота', list.map((s) => `${s.x},${s.y}`).join(' '), '4.5,4.5 5.5,4.5 6.5,4.5 6.5,4.5');
+    const mates = [medic, scout, engineer, operator];
+    const checks = mates.map((p, i) => {
+      const a = frameAsset(p);
+      const s = list[i];
+      return [`${p.classId} ${p.anim}${p.dead ? '(dead)' : ''}`, s.texture === a.texture && s.width === a.width && s.height === a.height && s.vMove === a.vMove];
+    });
+    allOf('Q1 …кадры — эталон operativeFrameKey (idle, walk 0.3, attack, death 0.5): id текстуры, размер, vMove', checks);
+    equal('Q1 …цикл шага по фазе: walk 0.3 → walk0, walk 0.6 → walk1 (эталон)', [0.3, 0.6, 0.99].map((ph) => world.sprites([], [], undefined, undefined, [lead, { ...scout, animPhase: ph }], 0)[0].texture === frameAsset({ ...scout, animPhase: ph }).texture).join(','), 'true,true,true');
+    equal('Q1 …цикл покоя: idle 0 → базовый кадр, idle 0.5 → дыхание idle1 (эталон)', [0, 0.5, 0.9].map((ph) => world.sprites([], [], undefined, undefined, [lead, { ...medic, animPhase: ph }], 0)[0].texture === frameAsset({ ...medic, animPhase: ph }).texture).join(','), 'true,true,true');
+    equal('Q1 …смерть по прогрессу: 0 → death0, 0.5 → death1, 1 → corpse; NaN → corpse (эталон)', [0, 0.5, 1, Number.NaN].map((ph) => world.sprites([], [], undefined, undefined, [lead, { ...operator, animPhase: ph }], 0)[0].texture === frameAsset({ ...operator, animPhase: ph }).texture).join(','), 'true,true,true,true');
+    // Союзник — та же запись пула, что и враги: между кадрами перезаписывается, список тот же.
+    const again = world.sprites([], [], undefined, undefined, [lead, medic], 0);
+    report(again === list && again.length === 1 && again[0].seat === 1 && list[1] === undefined, 'Q1 …список тот же массив; союзник ушёл — длина и записи пула переиспользуются');
+    const none = world.sprites([], [], undefined, undefined, [lead], 0);
+    equal('Q1 сингл (Отряд из одного — сам Ведущий): список пуст', none.length, 0);
+    const stub = world.sprites([], [], undefined, undefined, [lead, Mate(1, { classId: 'no-such-class' }), Mate(2, { classId: '' })], 0);
+    equal('Q2 чужой classId и класс без записи — заглушка-ошибка (id −1, клетка на уровне глаз), союзник не исчезает тихо', stub.map((s) => `${s.texture} ${s.width}x${s.height} v${s.vMove} seat${s.seat}`).join(' | '), '-1 1x1 v0 seat1 | -1 1x1 v0 seat2');
+    const noTable = new engine.SnapshotWorld();
+    noTable.setMap(room);
+    const bare = noTable.sprites([], [], undefined, undefined, [lead, medic], 0);
+    equal('Q2 адаптер без таблицы оперативников: союзник — заглушка (таблицу объявляет src/assets)', `${bare.length} ${bare[0].texture} ${bare[0].seat}`, '1 -1 1');
+  }
+
+  // ---- Q3: камера — глаза Ведущего.
+  {
+    const poseA = Mate(0, { x: 2.5, y: 4.5, angle: 0 });
+    const poseB = Mate(1, { x: 4.5, y: 2.5, angle: Math.PI / 2 });
+    game.draw(scene([poseA, poseB], 0));
+    const frameA = new Uint32Array(shown(state));
+    equal('Q3 leadPlayerId = 0: камера — позиция и угол players[0]', `${game.camera.x},${game.camera.y},${game.camera.angle}`, '2.5,4.5,0');
+    game.draw(scene([poseA, poseB], 1));
+    const frameB = new Uint32Array(shown(state));
+    near('Q3 …leadPlayerId = 1 при живом месте 0: камера — глаза players[1] (x)', game.camera.x, 4.5, 1e-12);
+    near('Q3 …(y)', game.camera.y, 2.5, 1e-12);
+    near('Q3 …(угол)', game.camera.angle, Math.PI / 2, 1e-12);
+    // Сингл-эталон из той же позы: союзник за спиной Ведущего — не виден, бейджа нет.
+    game.draw(snap(room, Mate(0, { x: 4.5, y: 2.5, angle: Math.PI / 2 }), undefined, undefined));
+    report(frameB.every((v, i) => v === shown(state)[i]), 'Q3 …кадр Ведущего-1 побайтно равен сингл-кадру из той же позы (союзник за спиной: ни спрайта, ни бейджа)');
+    report(!frameA.every((v, i) => v === frameB[i]), 'Q3 …кадры из разных поз различаются (проверка не вырождена)');
+    // snap.player — сокращение сингла: на камеру не влияет. players[0] стоит в A, Ведущий 1 в B.
+    const stale = scene([poseA, poseB], 1);
+    game.draw({ ...stale, player: poseA });
+    near('Q3 …поле snap.player (легаси) камеру не ведёт: x = players[leadPlayerId].x', game.camera.x, poseB.x, 1e-12);
+    // Отряда в снапшоте нет — ошибка данных, не кадр из чужих глаз.
+    const noSquad = throws(() => game.draw({ ...scene([poseA], 0), players: undefined }));
+    isTrue('Q3 …снапшот без Отряда — исключение с именем поля (фикстура без players)', noSquad !== null && String(noSquad.message).includes('Snapshot.players'));
+    const badLead = throws(() => game.draw(scene([poseA], 3)));
+    isTrue('Q3 …leadPlayerId вне Отряда — исключение', badLead !== null && String(badLead.message).includes('Ведущий'));
+  }
+
+  // ---- Q4: гибель Ведущего — кадр переходит к следующему живому.
+  {
+    const leadMove = (t, x) => Mate(0, { x, y: 4.5, angle: 0, weaponId: 'judge' });
+    const mate = Mate(1, { x: 4.5, y: 2.5, angle: Math.PI / 2, weaponId: 'marseleza' });
+    // Три кадра шага Ведущего-0 — оружие качается (фаза от пути).
+    game.draw(scene([leadMove(1, 3.0), mate], 0, { tick: 1 }));
+    game.draw(scene([leadMove(2, 3.1), mate], 0, { tick: 2 }));
+    game.draw(scene([leadMove(3, 3.2), mate], 0, { tick: 3 }));
+    game.draw(scene([leadMove(4, 3.3), mate], 0, { tick: 4 }));
+    isTrue('Q4 Ведущий-0 идёт (четвёртый кадр шага): оружие от первого лица качается (проверка не вырождена)', game.weaponView.bobX !== 0 || game.weaponView.bobY !== 0, `bob ${game.weaponView.bobX},${game.weaponView.bobY}`);
+    const dead0 = Mate(0, { x: 3.3, y: 4.5, angle: 0, hp: 0, dead: true, anim: 'death', animPhase: 0.5, weaponId: 'judge' });
+    game.draw(scene([dead0, mate], 1, { tick: 5 }));
+    equal('Q4 Ведущий-0 погиб: камера перескочила к players[1] (leadPlayerId = 1)', `${game.camera.x},${game.camera.y}`, '4.5,2.5');
+    equal('Q4 …оружие от первого лица — ствол нового Ведущего', game.weaponView.weaponId, 'marseleza');
+    equal('Q4 …прыжок камеры с чужой позиции оружие не качает: bob 0 в кадре смены', `${game.weaponView.bobX},${game.weaponView.bobY}`, '0,0');
+    const corpse = world.spriteList.find((s) => s.seat === 0);
+    isTrue('Q4 …погибший Ведущий стал спрайтом-союзником (место 0) — труп остаётся в мире', corpse !== undefined);
+    equal('Q4 …кадр трупа — по прогрессу падения 0.5 (death1), эталон operativeFrameKey', corpse?.texture, frameAsset(dead0).texture);
+    const after = scene([dead0, mate], 1, { tick: 5 });
+    isTrue('Q4 …данные плашки «Игрок 1 погиб — кадр ведёт Игрок 2» в снапшоте есть: dead места 0, leadPlayerId = 1 (саму плашку рисует оверлей HUD — ui, SUMWOLF-153 вне engine)', after.players[0].dead === true && after.leadPlayerId === 1 && after.players[1].dead === false);
+    squadFrames.push(new Uint32Array(shown(state)));
+  }
+
+  // ---- Q5: отклики боя — только оперативник кадра.
+  {
+    const styles = new Map([['judge', 0], ['marseleza', 0]]);
+    const rims = { damage: 0, shield: 1 };
+    const out = engine.createCombatAges(24);
+    const ev = [
+      { kind: 'playerShot', tick: 95, seq: 1, playerId: 0, weaponId: 'judge' },
+      { kind: 'playerShot', tick: 97, seq: 2, playerId: 1, weaponId: 'marseleza' },
+      { kind: 'playerHit', tick: 99, seq: 3, playerId: 0, damage: 5, hpLost: 5, fromX: 1, fromY: 1 },
+      { kind: 'playerHit', tick: 98, seq: 4, playerId: 1, damage: 3, hpLost: 0, fromX: 1, fromY: 1 },
+      { kind: 'enemyHit', tick: 99, seq: 5, playerId: 1, entityId: 7, damage: 5 },
+    ];
+    engine.scanCombatAges(ev, 100, styles, out, rims, 0);
+    equal('Q5 scanCombatAges, Ведущий 0: свой выстрел (тик 95) и свой удар (99, «Урон»); вспышка на враге — событие мира', `${out.shotAge}/${out.shotWeapon}/${out.hitAge}/${out.hitStyle}/${out.enemyHits.ageOf(7)}`, '5/judge/1/0/1');
+    engine.scanCombatAges(ev, 100, styles, out, rims, 1);
+    equal('Q5 …Ведущий 1: выстрел места 0 пропущен — берётся свой (97); удар по месту 0 пропущен — свой (98, Щит); враг — тот же', `${out.shotAge}/${out.shotWeapon}/${out.hitAge}/${out.hitStyle}/${out.enemyHits.ageOf(7)}`, '3/marseleza/2/1/1');
+    engine.scanCombatAges(ev, 100, styles, out, rims);
+    equal('Q5 …без фильтра (смоуки, сингл) — как прежде: самые свежие события любого места', `${out.shotAge}/${out.hitAge}`, '3/1');
+    // Кадр: оба держат «Судья»; стреляет союзник — оружие Ведущего стоит, вспышки нет.
+    const leadJ = Mate(0, { x: 2.5, y: 4.5, angle: 0, weaponId: 'judge' });
+    const mateJ = Mate(1, { x: 4.5, y: 4.5, angle: Math.PI, weaponId: 'judge' });
+    game.draw(scene([leadJ, mateJ], 0));
+    const calm = new Uint32Array(shown(state));
+    const shot = (playerId) => ({ kind: 'playerShot', tick: 0, seq: 1, playerId, weaponId: 'judge' });
+    game.draw(scene([leadJ, mateJ], 0, { events: [shot(1)] }));
+    const mateShot = new Uint32Array(shown(state));
+    equal('Q5 выстрел союзника (место 1): оружие Ведущего не отдаёт — кадр idle', game.weaponView.frameName, 'idle');
+    report(mateShot.every((v, i) => v === calm[i]), 'Q5 …и вспышки у дула нет: кадр побайтно равен кадру без события');
+    game.draw(scene([leadJ, mateJ], 0, { events: [shot(0)] }));
+    const leadShot = new Uint32Array(shown(state));
+    equal('Q5 выстрел Ведущего: оружие отдаёт — кадр fire', game.weaponView.frameName, 'fire');
+    report(!leadShot.every((v, i) => v === calm[i]), 'Q5 …кадр с выстрелом Ведущего отличается (отдача, вспышка)');
+    const hit = (playerId, hpLost) => ({ kind: 'playerHit', tick: 0, seq: 2, playerId, damage: 5, hpLost, fromX: 2.5, fromY: 1.5 });
+    game.draw(scene([leadJ, mateJ], 0, { events: [hit(1, 5)] }));
+    report(shown(state).every((v, i) => v === calm[i]), 'Q5 удар по союзнику (место 1): каймы «Урона» нет — кадр равен спокойному');
+    game.draw(scene([leadJ, mateJ], 0, { events: [hit(0, 5)] }));
+    const leadHit = new Uint32Array(shown(state));
+    const rimRows = [12, 20, 27];
+    isTrue('Q5 удар по Ведущему: кайма «Урона» у края вида (строки полосы 12–27)', rimRows.some((r) => leadHit.subarray(r * W, (r + 1) * W).some((v, i) => v !== calm[r * W + i])));
+  }
+
+  // ---- Q6: бейдж места (DESIGN §2.10, §4.9.6).
+  {
+    const lead = Mate(0, { x: 2.5, y: 4.5, angle: 0 });
+    /** Плашка места 8×10: рамка g3, лицо g0, цифра «М-8» 1× токеном места — Map «индекс → Rgb». */
+    const plateRef = (seat) => {
+      const m = new Map();
+      for (let y = 0; y < 10; y++) for (let x = 0; x < 8; x++) m.set(y * 8 + x, x === 0 || x === 7 || y === 0 || y === 9 ? P.G3 : P.G0);
+      const g = atlas.glyphs.get(String(seat + 1));
+      for (let gy = 0; gy < g.height; gy++) for (let gx = 0; gx < g.width; gx++) if ((g.rows[gy] >>> gx) & 1) m.set((1 + gy) * 8 + (1 + gx), SEAT_COLORS[seat]);
+      return m;
+    };
+    const regionMismatches = (buf, ref, x0, y0, w, h) => {
+      let n = 0;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (buf[(y0 + y) * W + x0 + x] !== toPixel(ref.get(y * w + x))) n++;
+      return n;
+    };
+    /** Ожидаемая плашка по силуэту: центр размаха, зазор 2, целиком внутри вида. */
+    const expectBadge = (sil) => ({
+      x: Math.max(VIEW_3D.x, Math.min(VIEW_3D.x + VIEW_3D.width - 8, Math.floor((sil.left + sil.right) / 2) - 4)),
+      y: Math.max(VIEW_3D.y, Math.min(VIEW_3D.y + VIEW_3D.height - 10, sil.top - 2 - 10)),
+      width: 8,
+      height: 10,
+    });
+    const rect = (r) => `${r.x},${r.y} ${r.width}x${r.height}`;
+    /** Кадр с союзником: силуэт движка против независимого, плашка против маски. */
+    const checkBadge = (label, mate, map = room, seat = mate.id, extra = {}) => {
+      game.draw(scene([lead, mate], 0, { map, ...extra }));
+      const asset = frameAsset(mate);
+      const sil = expectedSilhouette(spriteTex[asset.texture], asset, lead, mate);
+      const got = rc.silhouettes;
+      const drawn = game.seatBadges.drawn;
+      equal(
+        `${label}: силуэт видимых текселов — независимый пересчёт (${sil.top < 0 ? 'верх −1: не виден' : 'верх, лево, право'})`,
+        sil.top < 0 ? `${got[0]}` : `${got[0]}/${got[1]}/${got[2]}`,
+        sil.top < 0 ? '-1' : `${sil.top}/${sil.left}/${sil.right}`,
+      );
+      if (sil.top < 0) {
+        equal(`${label}: спрайт не виден — бейджа нет`, `${drawn.length}/${game.seatBadges.count}`, '0/0');
+        return { sil, drawn, badge: null, mismatches: 0 };
+      }
+      const want = expectBadge(sil);
+      equal(`${label}: плашка 8×10 над силуэтом — центр размаха, зазор 2, внутри вида (блок HUD кадра)`, drawn.map(rect).join(' | ') || '(нет)', rect(want));
+      const n = regionMismatches(shown(state), plateRef(seat), want.x, want.y, 8, 10);
+      equal(`${label}: пиксели плашки — рамка g3, лицо g0, цифра «${seat + 1}» токеном места`, n, 0);
+      return { sil, drawn, badge: want, mismatches: n };
+    };
+    const near2 = checkBadge('Q6 медик в 2 клетках ровно по взгляду', Mate(1, { x: 4.5, y: 4.5, angle: Math.PI }));
+    isTrue('Q6 …плашка стоит над головой: низ плашки на 2 px выше верхнего тексела, силуэт ниже полосы каймы', near2.sil.top > 28 && near2.badge.y + 10 === near2.sil.top - 2, `верх силуэта ${near2.sil.top}, плашка y ${near2.badge.y}`);
+    checkBadge('Q6 медик в 4 клетках', Mate(1, { x: 6.5, y: 4.5, angle: Math.PI }));
+    equal('Q6 …размер плашки от дистанции не зависит (8×10 и там, и там)', `${game.seatBadges.drawn[0].width}x${game.seatBadges.drawn[0].height}`, '8x10');
+    checkBadge('Q6 разведчик в 3 клетках, левее взгляда', Mate(2, { x: 4.5, y: 3.9, angle: Math.PI }));
+    checkBadge('Q6 труп оператора в 4 клетках (бейдж остаётся у погибшего)', Mate(4, { x: 6.5, y: 4.5, dead: true, anim: 'death', animPhase: 1 }));
+    checkBadge('Q6 штурмовик в упор (0.7 клетки): голова выше вида — плашка прижата к верхнему краю', Mate(1, { x: 3.2, y: 4.5, classId: 'assault' }));
+    equal('Q6 …плашка у верхнего края вида (сдвиг внутрь минимально)', game.seatBadges.drawn[0].y, 0);
+    const edge = checkBadge('Q6 разведчик у правого края вида (видна левая кромка)', Mate(2, { x: 3.6, y: 5.5, classId: 'scout', angle: 0 }));
+    const edgeCenter = edge.sil.top < 0 ? -1 : Math.floor((edge.sil.left + edge.sil.right) / 2);
+    isTrue(
+      'Q6 …плашка прижата к правому краю (сдвиг внутрь минимально): центр силуэта за пределом, x = 312',
+      edge.badge !== null && edgeCenter - 4 > VIEW_3D.x + VIEW_3D.width - 8 && edge.badge.x === VIEW_3D.x + VIEW_3D.width - 8,
+      edge.badge ? `x ${edge.badge.x}, центр силуэта ${edgeCenter}` : 'спрайт не виден',
+    );
+    // За стеной целиком: ни спрайта, ни бейджа; кадр равен кадру без союзника.
+    const walled = mapFromAscii(['########', '#..#...#', '########']);
+    const hidden = Mate(1, { x: 5.5, y: 1.5, angle: Math.PI });
+    const wLead = Mate(0, { x: 1.5, y: 1.5, angle: 0 });
+    game.draw(scene([wLead], 0, { map: walled }));
+    const noAlly = new Uint32Array(shown(state));
+    game.draw(scene([wLead, hidden], 0, { map: walled }));
+    equal('Q6 союзник за стеной: силуэта нет (верх −1), бейджа нет', `${rc.silhouettes[0]}/${game.seatBadges.drawn.length}`, '-1/0');
+    report(shown(state).every((v, i) => v === noAlly[i]), 'Q6 …кадр побайтно равен кадру без союзника (сквозь стену не рисуется)');
+    // Блок HUD: кайма «Урона» и Деградация плашку не пишут.
+    const close = Mate(1, { x: 3.6, y: 4.5, angle: Math.PI });
+    const inBand = checkBadge('Q6 медик в 1.1 клетки — плашка в полосе каймы', close);
+    const inBandFrame = new Uint32Array(shown(state));
+    isTrue('Q6 …плашка внутри полосы каймы (строки 12–27), иначе проверка вырождена', inBand.badge !== null && inBand.badge.y >= 12 && inBand.badge.y + 10 <= 28, inBand.badge ? `y ${inBand.badge.y}` : '');
+    const hit = { kind: 'playerHit', tick: 0, seq: 1, playerId: 0, damage: 5, hpLost: 5, fromX: 2.5, fromY: 1.5 };
+    const rimmed = checkBadge('Q6 …с каймой «Урона» по Ведущему', close, room, 1, { events: [hit] });
+    equal('Q6 …кайма «Урона» плашку не пишет (блок HUD кадра, §2.10)', rimmed.mismatches, 0);
+    const rimFrame = new Uint32Array(shown(state));
+    isTrue('Q6 …кайма в кадре есть (строки 12–27 вне плашки затронуты)', rimmed.badge !== null && [12, 20, 27].some((r) => rimFrame.subarray(r * W, (r + 1) * W).some((v, i) => v !== inBandFrame[r * W + i] && (i < rimmed.badge.x || i >= rimmed.badge.x + 8))));
+    // Деградация: остаток 2 % — полоса «Необратимости» ложится на плашку, но не пишет её.
+    const low = { timerRemainMs: Math.round(five0.timerTotalMs * 0.02), timerTotalMs: five0.timerTotalMs };
+    const degraded = checkBadge('Q6 …с Деградацией (остаток 2 %)', close, room, 1, low);
+    equal('Q6 …Деградация плашку не пишет (неприкосновенно, §5.3)', degraded.mismatches, 0);
+    const degFrame = new Uint32Array(shown(state));
+    isTrue('Q6 …Деградация в кадре есть (полоса от краёв вне плашки)', degraded.badge !== null && [0, 30, 50].some((r) => degFrame.subarray(r * W, (r + 1) * W).some((v, i) => v !== inBandFrame[r * W + i] && (i < degraded.badge.x || i >= degraded.badge.x + 8))));
+    // Без видимых союзников список блоков пуст.
+    game.draw(scene([lead], 0));
+    equal('Q6 …союзников в кадре нет — блоков бейджей нет', `${game.seatBadges.drawn.length}/${game.seatBadges.count}`, '0/0');
+    // Плашка — не fullbright и не затемняется: цифра — точный токен места на любой дистанции (проверено выше пиксельно).
+    squadFrames.push(inBandFrame);
+    squadFrames.push(degFrame);
+  }
+  console.log(`     кадры Общего экрана: ${squadFrames.length}`);
+}
+
+// ============================================================================
 // Кадры для арт-директора
 const dumps = [];
 function dump(name, frames, scale = 3) {
@@ -1686,6 +2029,9 @@ game.draw(snap(room, playerAt(2.5, 4.5, 0), undefined, [entity(99, 4.5, 4.5, 'no
 dump('missing-texture', [missingWallFrame, new Uint32Array(shown(state))]);
 dump('doors-closed-half-open', doorFrames);
 dump('text-sumrak-2096', [textFramePixels]);
+// Общий экран (SUMWOLF-153): гибель Ведущего — кадр ведёт место 1, труп места 0 в мире;
+// союзник с бейджем в полосе каймы; то же с Деградацией (плашка неприкосновенна).
+if (squadFrames.length > 0) dump('squad-153-lead-switch-and-badges', squadFrames);
 // HUD v1.5.5: статусбары раздела H столбиком (320×40 каждый, зазор 4) и плашка Отказа — ×3.
 {
   const stack = (frames) => {
