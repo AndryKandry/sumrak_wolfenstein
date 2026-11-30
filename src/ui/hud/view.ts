@@ -34,15 +34,26 @@ import { VIEW_3D } from '../../render/renderer';
 import type { FrameBuffer, Viewport } from '../../render/engine/frame';
 import { toPixel, type Rgb } from '../../render/engine/pixel';
 import { P } from '../../render/palette';
-import { leadOf, type PlayerSnapshot, type SimEvent, type Snapshot } from '../../sim/types';
+import { SEAT_ACCENTS } from '../../assets/operatives';
+import { leadOf, type PlayerId, type PlayerSnapshot, type SimEvent, type Snapshot } from '../../sim/types';
 import type { FrameText } from '../../render/canvas-renderer';
 import { fillRect } from './geometry';
 import { hudOpts } from './options';
 
-/** Жизнь плашки сообщения: 1600 мс = 96 тиков (§4.8, §5.1). */
+/** Жизнь плашки P1: 1600 мс = 96 тиков (--t-msg, §4.12.2; прежние плашки — тот же срок). */
 export const MSG_TICKS = 96;
-/** Строк плашек на экране — не больше трёх (§4.9.6). */
+/** Жизнь плашки P2 (§4.12.2): «Игрок N погиб», «Игрок N отключился» — 3 с. */
+export const MSG_LOST_TICKS = 180;
+/** Жизнь плашки P3 (§4.12.2): «Игрок N погиб — кадр ведёт Игрок M» — 4 с. */
+export const MSG_LEAD_TICKS = 240;
+/** Строк плашек на экране — не больше трёх (§4.9.6, §4.12.2: 3 видимых + 8 ожидающих). */
 export const MSG_ROWS = 3;
+/** Ожидающих записей канала — не больше восьми (§4.12.2). */
+export const MSG_PENDING = 8;
+/** Приоритеты канона §4.12.2: смена Ведущего — гибель/отключение — остальные. */
+export const PRIO_LEAD = 3;
+export const PRIO_DEATH = 2;
+export const PRIO_LOW = 1;
 
 /**
  * Приёмник блоков HUD, нарисованных в кадре (DESIGN.md §2.8): кайма «Урона» не
@@ -107,11 +118,24 @@ export class HudBlocks implements HudBlockSink {
 
 /** Готовая строка плашки: очередь их держит в замыкании оверлея (см. overlay.ts). */
 export interface MsgRow {
+  /** Полный текст плашки (мера ширины и случай без частей). */
   readonly text: string;
+  /** Цвет строки — и цвет слов «Игрок» в персональной плашке (§4.12.2). */
   readonly color: Rgb;
   readonly icon?: string;
   readonly iconColor?: Rgb;
   readonly marker?: boolean;
+  /**
+   * Части строки с собственной окраской (§4.12.2): цифра Игрока N — токеном
+   * места, «погиб» — pelena4, «кадр ведёт» — g8. Конкатенация частей = text.
+   */
+  readonly parts?: readonly MsgPart[];
+}
+
+/** Часть строки плашки с собственным токеном (§4.12.2). */
+export interface MsgPart {
+  readonly text: string;
+  readonly color: Rgb;
 }
 /** Направление урона: 120 мс = 7 тиков (§4.9.6, срез — без Деградации). */
 export const DAMAGE_TICKS = 7;
@@ -271,38 +295,65 @@ export function drawMessages(
       if (glyph !== undefined) ft.drawGlyph(frame, glyph, penX, y, hudOpts(row.color));
       penX += 8;
     }
-    ft.draw(frame, row.text, penX, y, hudOpts(row.color));
+    if (row.parts !== undefined) {
+      // Части с собственной окраской (§4.12.2): «Игрок» цветом фразы, цифра —
+      // токеном места, «погиб»/«кадр ведёт» — своими токенами.
+      let partX = penX;
+      for (let k = 0; k < row.parts.length; k++) {
+        const part = row.parts[k]!;
+        partX += ft.draw(frame, part.text, partX, y, hudOpts(part.color));
+      }
+    } else {
+      ft.draw(frame, row.text, penX, y, hudOpts(row.color));
+    }
   }
 }
 
-/** Текст, цвет и глиф плашки по событию (слова — дело ui, §4.9.6). */
-export function messageOf(e: SimEvent): MsgRow | null {
+/**
+ * Текст, цвет и глиф плашки по событию (слова — дело ui, §4.9.6). coop —
+ * кооп (Отряд из двух и больше): персональные события называют «Игрок N»
+ * (§4.12.2); в сингле приставки нет — прежние тексты без изменений.
+ * Персональное — событие с playerId (подбор, инъектор, Схема, Отказ,
+ * секрет, запертая дверь); боевые события плашек не дают.
+ */
+export function messageOf(e: SimEvent, coop = false): MsgRow | null {
   switch (e.kind) {
     case 'medkitPicked':
-      return { text: `Аптечка +${e.heal}`, color: P.G7, icon: 'icon:medkit', iconColor: P.G7 };
+      return coop
+        ? playerRow(e.playerId, ` подобрал аптечку +${e.heal}`, P.G7, { icon: 'icon:medkit', iconColor: P.G7 })
+        : { text: `Аптечка +${e.heal}`, color: P.G7, icon: 'icon:medkit', iconColor: P.G7 };
     case 'passPicked':
-      return { text: 'Пропуск МИСП', color: P.MISP2, icon: 'icon:pass', iconColor: P.MISP2 };
+      return coop
+        ? playerRow(e.playerId, ' подобрал пропуск МИСП', P.MISP2, { icon: 'icon:pass', iconColor: P.MISP2 })
+        : { text: 'Пропуск МИСП', color: P.MISP2, icon: 'icon:pass', iconColor: P.MISP2 };
     case 'secretFound':
-      return { text: `Секрет ${e.found}/${e.total}`, color: P.AMBER_HI, marker: true };
+      return coop
+        ? playerRow(e.playerId, ` нашёл Секрет ${e.found}/${e.total}`, P.AMBER_HI, { marker: true })
+        : { text: `Секрет ${e.found}/${e.total}`, color: P.AMBER_HI, marker: true };
     case 'doorLocked':
-      return {
-        text: 'Заперто — нужен пропуск',
-        color: P.PELENA4,
-        icon: 'icon:lock',
-        iconColor: TIER_COLOR[e.tier] ?? P.MISP2,
-      };
+      return coop
+        ? playerRow(e.playerId, ': заперто — нужен пропуск', P.PELENA4, {
+            icon: 'icon:lock',
+            iconColor: TIER_COLOR[e.tier] ?? P.MISP2,
+          })
+        : {
+            text: 'Заперто — нужен пропуск',
+            color: P.PELENA4,
+            icon: 'icon:lock',
+            iconColor: TIER_COLOR[e.tier] ?? P.MISP2,
+          };
     case 'schemeSwitched':
-      return {
-        text: `Схема: ${SCHEME_NAME[e.schemeId] ?? e.schemeId}`,
-        color: P.PLASMA2,
-        marker: true,
-      };
+      return coop
+        ? playerRow(e.playerId, ` пересобрал Схему: ${SCHEME_NAME[e.schemeId] ?? e.schemeId}`, P.PLASMA2, { marker: true })
+        : { text: `Схема: ${SCHEME_NAME[e.schemeId] ?? e.schemeId}`, color: P.PLASMA2, marker: true };
     case 'perseusFailed':
       // Отказ — состояние, а не событие (§4.9.4 v1.5.5): плашка называет
       // слово «Отказ» и что происходит — «остывает»; оружие вернётся само.
       // Надписи на оружии и в окне катушки нет — текст живёт здесь и в
       // подписи ресурса («Остывает», resource.ts).
-      return { text: 'Отказ — остывает', color: P.PELENA4, marker: true };
+      return coop
+        ? playerRow(e.playerId, ': Отказ — остывает', P.PELENA4, { marker: true })
+        : { text: 'Отказ — остывает', color: P.PELENA4, marker: true };
     case 'puppeteerKilled':
       // Канон-инвариант: куклы не освобождаются — истребление логова тоже
       // убивает Кукловода, и игрок обязан знать, каким путём (контракт события).
@@ -310,10 +361,69 @@ export function messageOf(e: SimEvent): MsgRow | null {
         ? { text: 'Куклы уничтожены — Кукловод погиб', color: P.SIGNAL, marker: true }
         : null; // 'damage' — без плашки: смену цели показывает строка «Цель» (§5.4)
     case 'injectorUsed':
-      return { text: `Инъектор +${e.heal}`, color: P.G7, marker: true };
+      return coop
+        ? playerRow(e.playerId, ` ввёл инъектор +${e.heal}`, P.G7, { marker: true })
+        : { text: `Инъектор +${e.heal}`, color: P.G7, marker: true };
     default:
       return null; // боевые события — вспышки и звук, не плашки (ADR-0004 п. 19)
   }
+}
+
+/**
+ * Персональная плашка «Игрок N …» (§4.12.2): «Игрок» — цветом остальной
+ * фразы, цифра N — токеном места (§2.10); цвет места не подменяет фразу —
+ * даже в опасной плашке слово остаётся своим токеном.
+ */
+export function playerRow(
+  playerId: number,
+  rest: string,
+  color: Rgb,
+  extra: { icon?: string; iconColor?: Rgb; marker?: boolean } = {},
+): MsgRow {
+  const seat = seatOf(playerId);
+  const text = `Игрок ${seat + 1}${rest}`;
+  return {
+    text,
+    color,
+    icon: extra.icon,
+    iconColor: extra.iconColor,
+    marker: extra.marker,
+    parts: [
+      { text: 'Игрок ', color },
+      { text: String(seat + 1), color: SEAT_ACCENTS[seat]! },
+      { text: rest, color },
+    ],
+  };
+}
+
+/**
+ * Атомарная плашка смены Ведущего, P3 240 тиков (§4.12.2): «Игрок N погиб —
+ * кадр ведёт Игрок M». «погиб» — pelena4, «кадр ведёт» — g8, оба номера —
+ * своими токенами мест. Одна строка, не две плашки; если Ведущий не меняется,
+ * хвост «кадр ведёт…» запрещён — вызов только на смене.
+ */
+export function leadChangeRow(deadSeat: number, leadSeat: number): MsgRow {
+  const dead = seatOf(deadSeat);
+  const lead = seatOf(leadSeat);
+  const text = `Игрок ${dead + 1} погиб — кадр ведёт Игрок ${lead + 1}`;
+  return {
+    text,
+    color: P.G8,
+    marker: true,
+    parts: [
+      { text: 'Игрок ', color: P.PELENA4 },
+      { text: String(dead + 1), color: SEAT_ACCENTS[dead]! },
+      { text: ' погиб — ', color: P.PELENA4 },
+      { text: 'кадр ведёт ', color: P.G8 },
+      { text: 'Игрок ', color: P.G8 },
+      { text: String(lead + 1), color: SEAT_ACCENTS[lead]! },
+    ],
+  };
+}
+
+/** Номер места события 0..4 (PlayerId); чужой номер — место 0 (ошибка данных не падает). */
+function seatOf(playerId: number): PlayerId {
+  return playerId >= 0 && playerId < SEAT_ACCENTS.length ? (playerId as PlayerId) : 0;
 }
 
 /** Токены дизера, преобразованные один раз (см. шапку: без смешения «в третий»). */
