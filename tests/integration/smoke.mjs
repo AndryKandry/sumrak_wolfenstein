@@ -12,11 +12,14 @@
  *    места 0, состав мест 1..N−1), экземпляр; hitSeat — смертельный урон месту
  *    (damagePlayer, единственный путь к HP = 0);
  *  - sink-probe: лог команд, дошедших до транспорта (то, что вентиль пропустил);
+ *  - gate-probe: лог команд, пришедших в вентиль (до его решения);
  *  - gamepad-probe: экземпляр GamepadController — привязать месту пад и дать
- *    ввод лобби (D-крест, A) без Gamepad API (секция H).
+ *    ввод лобби (D-крест, A) без Gamepad API (секция H); счётчик поданного
+ *    контроллером в padSink — вместе с gate-probe даёт «отброшено padSink».
  * Секция K (SUMWOLF-155) ставит фейковый `navigator.getGamepads` (два пада с
- * id привязок H) — контроллер опрашивает их сам: команды мест через вентиль,
- * пауза по Start, blur, отключение и возврат пада на другом индексе.
+ * id привязок H; исходный дескриптор глобала возвращается в конце) —
+ * контроллер опрашивает их сам: команды мест через вентиль, пауза по Start,
+ * blur, отключение и возврат пада на другом индексе, негатив padSink.
  *
  * Бандл и пробы пишутся в tmp/ (gitignore): в tests/ остаётся только смоук.
  * Статикой (секция W) проверяется то, что мини-DOM не видит, — CSS-каскад
@@ -367,7 +370,7 @@ const eq = (label, actual, expected) =>
 // ============================================================================
 // Бандл: main.ts + вентиль + данные баланса; пробы — подменой модулей.
 // ============================================================================
-const log = { raids: [], sinks: [], commands: [], pads: null };
+const log = { raids: [], sinks: [], commands: [], pads: null, padOut: [], gateIn: [] };
 globalThis.__smoke = log;
 
 mkdirSync(PROBE, { recursive: true });
@@ -414,13 +417,32 @@ export class LoopbackSink extends BaseLoopbackSink {
 // poll() выходит до чтения падов, поэтому привязка, записанная в seats[seat]
 // напрямую, живёт; ввод места — emitLobby (то, что даёт pollLobby по фронту
 // кнопки). Так смоук занимает места 1..4, не подменяя src/ui.
+// Счётчик поданного (SUMWOLF-155): всё, что контроллер подал в свой sink
+// (padSink точки сборки; seatSinkOf ставит номер) — log.padOut. Вместе с
+// пробой вентиля (log.gateIn) даёт «отброшено padSink» = разность.
 writeFileSync(
   resolve(PROBE, 'gamepad-probe.ts'),
   `export * from '${ROOT}/src/input/gamepad';
 import { GamepadController as BaseGamepadController } from '${ROOT}/src/input/gamepad';
 const log = globalThis.__smoke;
 export class GamepadController extends BaseGamepadController {
-  constructor(deps) { super(deps); log.pads = this; }
+  constructor(deps) {
+    const sink = { apply(cmd) { log.padOut.push(cmd); deps.sink.apply(cmd); } };
+    super({ ...deps, sink });
+    log.pads = this;
+  }
+}
+`,
+);
+// Проба вентиля: всё, что пришло в InputGate.apply (до его собственного
+// решения пропустить/закрыть) — log.gateIn.
+writeFileSync(
+  resolve(PROBE, 'gate-probe.ts'),
+  `export * from '${ROOT}/src/net/gate';
+import { InputGate as BaseInputGate } from '${ROOT}/src/net/gate';
+const log = globalThis.__smoke;
+export class InputGate extends BaseInputGate {
+  apply(cmd) { log.gateIn.push(cmd); super.apply(cmd); }
 }
 `,
 );
@@ -481,6 +503,7 @@ await build({
     alias: [
       { find: /^\.\/sim\/sim$/, replacement: resolve(PROBE, 'sim-probe.ts') },
       { find: /^\.\/net\/sink$/, replacement: resolve(PROBE, 'sink-probe.ts') },
+      { find: /^\.\/net\/gate$/, replacement: resolve(PROBE, 'gate-probe.ts') },
       { find: /^\.\/input\/gamepad$/, replacement: resolve(PROBE, 'gamepad-probe.ts') },
     ],
   },
@@ -557,6 +580,19 @@ const samePose = (index, before) => {
   return p.x === before.x && p.y === before.y && p.angle === before.angle;
 };
 const showPose = ({ x, y, angle }) => `${x.toFixed(4)};${y.toFixed(4)};${angle.toFixed(4)}`;
+/** Тройка нейтрализации оперативника 0 (commands.ts: move 0, turn 0, курок отпущен) — команды без номера. */
+const neutral = [
+  { kind: 'move', dir: 0 },
+  { kind: 'turn', dir: 0 },
+  { kind: 'trigger', held: false },
+];
+/** Нейтрализация оперативников с номерами: та же тройка с playerId на каждого (SUMWOLF-155, gate.ts). */
+const neutralOf = (playerIds) =>
+  playerIds.flatMap((playerId) => [
+    { kind: 'move', dir: 0, playerId },
+    { kind: 'turn', dir: 0, playerId },
+    { kind: 'trigger', held: false, playerId },
+  ]);
 const commands = () => log.commands.map(({ cmd }) => cmd);
 const brief = (cmd) =>
   cmd.kind === 'angleDelta' ? `angleDelta ${cmd.delta.toFixed(4)}` : JSON.stringify(cmd);
@@ -743,11 +779,6 @@ keydown(document.body, 'Escape'); // …и уходим в паузу (SUMWOLF-7
 keyup(document.body, 'Escape');
 eq('G1 Esc в Рейде → пауза', state(), 'sw-screen sw-pause');
 step(1); // вентиль закрывается на первом же кадре вне 'game'
-const neutral = [
-  { kind: 'move', dir: 0 },
-  { kind: 'turn', dir: 0 },
-  { kind: 'trigger', held: false },
-];
 const neutralizeIndex = log.commands.findIndex(({ cmd }, i) => i > mark && cmd.kind === 'move' && cmd.dir === 0);
 check(
   'G2 в транспорт ушла нейтрализация move 0 / turn 0 / курок отпущен',
@@ -1088,7 +1119,10 @@ const padB = fakePad('smoke-pad-B', 0); // место 2 → оперативни
 const padC = fakePad('smoke-pad-C', 1); // место 3 → оперативник 2 (H18–H21)
 let padsNow = [padB, padC];
 // До этого poll() выходил до чтения падов (navigator без getGamepads): команды
-// мест в H шли в каналы напрямую. С API контроллер начинает опрос сам.
+// мест в H шли в каналы напрямую. С API контроллер начинает опрос сам. Исходный
+// дескриптор глобала сохраняется и возвращается в конце секции: фейк — только
+// на время K, дальше среда смоука как была.
+const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 Object.defineProperty(globalThis, 'navigator', {
   value: { getGamepads: () => padsNow },
   configurable: true,
@@ -1107,12 +1141,12 @@ const seatPose = (index, seat) => {
 const moved = (a, b) => a.x !== b.x || a.y !== b.y || a.angle !== b.angle;
 const still = (a, b) => !moved(a, b);
 const RAID_K = 7; // Рейд из H17
-const sixZeros = (seats) =>
-  seats.flatMap((seat) => [
-    { kind: 'move', dir: 0, playerId: seat },
-    { kind: 'turn', dir: 0, playerId: seat },
-    { kind: 'trigger', held: false, playerId: seat },
-  ]);
+/** Пришедшие в вентиль с номером (клавиатура и мышь идут без номера — не в счёт). */
+const gateAddressed = () => log.gateIn.filter((c) => c.playerId !== undefined).length;
+// Счётчики пробы на входе в секцию: «подано контроллером» (padOut) против
+// «пришло в вентиль с номером» — расхождение = отброшено padSink (K21/K22).
+const padOut0 = log.padOut.length;
+const gateAddressed0 = gateAddressed();
 
 // Первый опрос с падами: контроллер видит переход активности (его «прошлая»
 // активность — false, poll ни разу не дошёл до неё) и переэмиссирует уровни
@@ -1123,7 +1157,7 @@ const sixZeros = (seats) =>
   const got = commands().slice(mark);
   check(
     'K1 опрос с падами: переэмиссия нулевых уровней мест 2 и 3 → вентиль → транспорт с playerId 1 и 2',
-    JSON.stringify(got) === JSON.stringify(sixZeros([1, 2])),
+    JSON.stringify(got) === JSON.stringify(neutralOf([1, 2])),
     got.map(brief).join(' '),
   );
 }
@@ -1164,7 +1198,7 @@ buttonState(padB, 9, true);
     { kind: 'move', dir: 0 },
     { kind: 'turn', dir: 0 },
     { kind: 'trigger', held: false },
-    ...sixZeros([1, 2]),
+    ...neutralOf([1, 2]),
   ];
   check(
     'K5 вентиль закрылся и нейтрализовал все места: тройка места 0 + тройки оперативников 1 и 2',
@@ -1200,7 +1234,7 @@ stick(padC, 0, 0);
   const got = commands().slice(mark);
   check(
     'K9 возврат в game: шесть нулей мест 1 и 2 через reopened-вентиль, ничего больше',
-    JSON.stringify(got) === JSON.stringify(sixZeros([1, 2])),
+    JSON.stringify(got) === JSON.stringify(neutralOf([1, 2])),
     got.map(brief).join(' '),
   );
   check(
@@ -1273,6 +1307,28 @@ padsNow = [padC, padB]; // B теперь индекс 1
     after.map(brief).join(' '),
   );
 }
+// Проводка padSink (main.ts): всё, что контроллер подал (seatSinkOf ставит номер
+// всегда), доходит до вентиля — за секцию ни одна пронумерованная команда не
+// потеряна. Счётчики пробы: padOut (подано) против gateIn с номером (пришло).
+eq(
+  'K21 за секцию K контроллер подал N пронумерованных команд, вентиль принял те же N (padSink ничего не потерял)',
+  log.padOut.length - padOut0,
+  gateAddressed() - gateAddressed0,
+);
+{
+  // Негатив: «контроллер забыл номер» — команда без playerId в padSink (мимо
+  // seatSinkOf). Отбрасывается, а не ведёт оперативника 0: вентиль и транспорт
+  // её не видели; расхождение счётчиков = 1 — отброшенное посчитано, не молчит.
+  const mark = log.commands.length;
+  const gateBefore = gateAddressed();
+  log.pads.deps.sink.apply({ kind: 'move', dir: 1 });
+  const dropped = log.padOut.length - padOut0 - (gateAddressed() - gateAddressed0);
+  check(
+    'K22 команда пада без номера отброшена padSink: вентиль и транспорт не видели, расхождение счётчиков = 1',
+    gateAddressed() === gateBefore && log.commands.length === mark && dropped === 1,
+    `вентиль +${gateAddressed() - gateBefore}, транспорт +${log.commands.length - mark}, отброшено ${dropped}`,
+  );
+}
 // Esc при зажатых стиках — та же пауза, что по Start: вентиль помнит места
 // и после переоткрытия (память очищается только закрытием).
 stick(padB, 1, 0);
@@ -1290,11 +1346,17 @@ step(1);
   const got = commands().slice(mark);
   check(
     'K20 нейтрализация всех мест снова полная (память мест пережила переоткрытие вентиля)',
-    JSON.stringify(got) === JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'turn', dir: 0 }, { kind: 'trigger', held: false }, ...sixZeros([1, 2])]),
+    JSON.stringify(got) === JSON.stringify([...neutral, ...neutralOf([1, 2])]),
     got.map(brief).join(' '),
   );
 }
-padsNow = [];
+// Фейк Gamepad API — только на время секции: среда смоука как была.
+Object.defineProperty(globalThis, 'navigator', navigatorDescriptor);
+check(
+  'K23 фейк Gamepad API снят: navigator — исходный дескриптор среды, getGamepads снова нет',
+  navigatorDescriptor !== undefined && typeof navigator.getGamepads !== 'function',
+  `дескриптор ${navigatorDescriptor === undefined ? 'не был сохранён' : 'возвращён'}, getGamepads: ${typeof navigator.getGamepads}`,
+);
 
 console.log('\n== V. Вентиль вне сборки (unit) ==');
 const transport = () => {
@@ -1345,7 +1407,7 @@ const transport = () => {
   gate.close();
   check(
     'V10 close нейтрализует каждое говорившее место (тройка на место, по возрастанию) + место 0 всегда',
-    JSON.stringify(t.got.slice(2)) === JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'turn', dir: 0 }, { kind: 'trigger', held: false }, ...sixZeros([1, 2])]),
+    JSON.stringify(t.got.slice(2)) === JSON.stringify([...neutral, ...neutralOf([1, 2])]),
     JSON.stringify(t.got.slice(2)),
   );
   gate.open(t);
@@ -1366,8 +1428,22 @@ const transport = () => {
   gate.apply({ kind: 'move', dir: 1, playerId: 2 }); // Рейд не идёт: место 2 не говорило — мимо транспорта
   check(
     'V12 команда после ухода из game закрывает вентиль: нейтрализация места 0 и говорившего 1; команда места 2 отброшена',
-    JSON.stringify(t.got) === JSON.stringify([{ kind: 'move', dir: 1, playerId: 1 }, { kind: 'move', dir: 0 }, { kind: 'turn', dir: 0 }, { kind: 'trigger', held: false }, ...sixZeros([1])]),
+    JSON.stringify(t.got) === JSON.stringify([{ kind: 'move', dir: 1, playerId: 1 }, ...neutral, ...neutralOf([1])]),
     JSON.stringify(t.got),
+  );
+}
+{
+  // Явный playerId 0 — тот же оперативник 0, что команда без номера: в набор
+  // говоривших не идёт, закрытие подаёт ему ОДНУ тройку (без номера).
+  const t = transport();
+  const gate = new InputGate(() => true);
+  gate.open(t);
+  gate.apply({ kind: 'move', dir: 1, playerId: 0 });
+  gate.close();
+  check(
+    'V13 явный playerId 0 не удваивает тройку оперативника 0: close — ровно три команды',
+    JSON.stringify(t.got.slice(1)) === JSON.stringify(neutral) && t.got.length === 4,
+    JSON.stringify(t.got.slice(1)),
   );
 }
 
