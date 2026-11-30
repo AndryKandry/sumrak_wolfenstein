@@ -23,13 +23,15 @@
  *    же (труп номер держит, §2.10);
  *  - постоянный экранный размер: от дистанции не зависит;
  *  - целиком внутри 3D-вида: у края сдвигается внутрь минимально — в том
- *    числе в полосу индикатора направления урона (§4.9.6: индикатор рисуется
- *    поверх и неприкосновенен);
+ *    числе в полосу индикатора направления урона (§4.9.6);
  *  - блок HUD этого кадра (§2.8): прямоугольники бейджей отдаются сборщику —
  *    каймы «Урон» / «Щит Сил принимает удар» и Деградация их не пишут (§5.3);
  *  - слой HUD, не текстура спрайта: по дистанции не затемняется и fullbright-
- *    текселом не является (§2.7). Порядок §4.9.6 — после прицела, до
- *    направления урона; место в кадре выбирает сборщик (canvas-renderer.ts).
+ *    текселом не является (§2.7). Порядок §4.9.6 — номера позже прицела и раньше
+ *    «Цели», полосы Кукловода и сообщений; место в кадре выбирает сборщик
+ *    (canvas-renderer.ts): плашка рисует после оверлея, поэтому пиксели блоков
+ *    HUD, которые оверлей уже нарисовал (отчёт HudBlocksSource — параметр
+ *    avoid), плашка не пишет — блоки стоят поверх номера, как в каноне.
  *
  * Без аллокаций в цикле (SUMWOLF-28): плашки по местам собираются один раз при
  * создании (рамка, лицо и цифра — готовые строки Uint32), на кадр остаются
@@ -51,6 +53,9 @@ export const SEAT_BADGE_WIDTH = 8;
 export const SEAT_BADGE_HEIGHT = 10;
 /** Рамка плашки, px (§2.10: рамка 1 px). */
 const BORDER_PX = 1;
+
+/** Блоков HUD нет (оверлей не задан или без способности HudBlocksSource). */
+const NO_BLOCKS: readonly Viewport[] = Object.freeze([]);
 
 /** Первая цифра Игрока в кодовой точке: место 0 — «1». */
 const DIGIT_FIRST = 0x31;
@@ -112,6 +117,11 @@ export class SeatBadges {
   private readonly list: Viewport[] = [];
   /** Число бейджей, нарисованных последним draw. */
   private size = 0;
+  /**
+   * Столбцы плашки, закрытые блоками HUD текущей плашки — бит столбца по ряду;
+   * тот же массив на все кадры. Плашка 8×10: бит на столбец, ряд — индекс.
+   */
+  private readonly hidden = new Uint32Array(SEAT_BADGE_HEIGHT);
 
   constructor(options: SeatBadgeOptions) {
     const { width, height, viewport, style } = options;
@@ -155,8 +165,13 @@ export class SeatBadges {
    *        оперативник узнаётся по полю seat (место Отряда)
    * @param silhouettes силуэты видимых текселов того же кадра по индексу
    *        спрайта (Raycaster.silhouettes, sprites.ts)
+   * @param avoid блоки HUD, уже нарисованные оверлеем в этом кадре
+   *        (HudBlocksSource.getHudBlocks — блоки самого оверлея, без бейджей):
+   *        пиксели внутри них плашка не пишет — «Цель», полоса Кукловода и
+   *        плашки сообщений стоят поверх номера (§4.9.6). Не задано или пусто —
+   *        плашка пишется целиком
    */
-  draw(frame: FrameBuffer, sprites: readonly EngineSprite[], silhouettes: Int32Array): void {
+  draw(frame: FrameBuffer, sprites: readonly EngineSprite[], silhouettes: Int32Array, avoid?: readonly Viewport[]): void {
     if (frame.width !== this.width || frame.height !== this.height) {
       throw new Error(`Кадр ${frame.width}×${frame.height}, ${EFFECT.toLowerCase()} собран под ${this.width}×${this.height}`);
     }
@@ -166,6 +181,9 @@ export class SeatBadges {
     const buf = frame.pixels;
     const maxX = viewport.x + viewport.width - SEAT_BADGE_WIDTH;
     const maxY = viewport.y + viewport.height - SEAT_BADGE_HEIGHT;
+    const hidden = this.hidden;
+    const blocks = avoid ?? NO_BLOCKS;
+    const blockCount = blocks.length;
     let size = 0;
     for (let i = 0; i < sprites.length; i++) {
       const seat = sprites[i]!.seat;
@@ -180,8 +198,39 @@ export class SeatBadges {
       const right = silhouettes[at + 2] ?? left;
       const x = Math.max(viewport.x, Math.min(maxX, Math.floor((left + right) / 2) - (SEAT_BADGE_WIDTH >> 1)));
       const y = Math.max(viewport.y, Math.min(maxY, top - this.gapPx - SEAT_BADGE_HEIGHT));
-      for (let row = 0; row < SEAT_BADGE_HEIGHT; row++) {
-        buf.set(plate[row]!, (y + row) * frameW + x);
+      // Столбцы под блоками HUD оверлея — по рядам пересечения; маска — биты
+      // столбцов плашки, без промежуточных массивов.
+      let masked = false;
+      for (let b = 0; b < blockCount; b++) {
+        const block = blocks[b]!;
+        const row0 = Math.max(y, block.y) - y;
+        const row1 = Math.min(y + SEAT_BADGE_HEIGHT, block.y + block.height) - y;
+        const col0 = Math.max(x, block.x);
+        const col1 = Math.min(x + SEAT_BADGE_WIDTH, block.x + block.width);
+        if (row0 >= row1 || col0 >= col1) continue;
+        let cols = 0;
+        for (let col = col0; col < col1; col++) cols |= 1 << (col - x);
+        for (let row = row0; row < row1; row++) hidden[row] = (hidden[row] ?? 0) | cols;
+        masked = true;
+      }
+      if (masked) {
+        for (let row = 0; row < SEAT_BADGE_HEIGHT; row++) {
+          const cols = hidden[row]!;
+          const dst = (y + row) * frameW + x;
+          if (cols === 0) {
+            buf.set(plate[row]!, dst); // ряд вне блоков — строка целиком
+          } else {
+            const src = plate[row]!;
+            for (let col = 0; col < SEAT_BADGE_WIDTH; col++) {
+              if (((cols >>> col) & 1) === 0) buf[dst + col] = src[col]!;
+            }
+          }
+          hidden[row] = 0; // маска — на одну плашку
+        }
+      } else {
+        for (let row = 0; row < SEAT_BADGE_HEIGHT; row++) {
+          buf.set(plate[row]!, (y + row) * frameW + x);
+        }
       }
       this.block(size, x, y);
       size++;
