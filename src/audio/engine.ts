@@ -12,7 +12,8 @@
  *  - ПРОИЗВОДНЫЕ ЗВУКИ: фронты полей и края списков снапшота (derived-sounds).
  *  - ПОРЯДОК ЗВУКОВ: клик перезарядки, начавшейся тем же тиком sim, что выстрел
  *    (О-19b), планируется за хвостом выстрела/Отказа — AudioContext-время
- *    `start(when)`, без таймеров DOM (SUMWOLF-196).
+ *    `start(when)`, без таймеров DOM (SUMWOLF-196). Снятая до старта клика
+ *    перезарядка его глушит: пара START/END без призраков.
  *  - ПРОИЗВОДИТЕЛЬНОСТЬ: события группируются по стволу и цели за разбор
  *    снапшота (автомат даёт несколько playerShot за кадр, «Марсельеза» —
  *    до пяти enemyHit), бюджет голосов, общий буфер шума; в горячем пути нет
@@ -42,6 +43,7 @@ import {
   renderSpec,
   specTailSec,
   VoiceBudget,
+  type ScheduledSpec,
   type SoundParams,
   type SoundSpec,
   type SynthEnv,
@@ -137,6 +139,13 @@ export class AudioEngine implements AudioHandle {
   private reloadWaiting = false;
   /** Тик снапшота, где фронт перезарядки ждал события выстрела. */
   private reloadWaitingTick = 0;
+  /**
+   * Захват запланированного старта перезарядки (synth.ts, ScheduledSpec):
+   * переиспользуемый — старт один за перезарядку. Пустой список и время в
+   * прошлом означают «старт уже звучал»; время в будущем — старт ещё не играл и
+   * может быть заглушен, если перезарядку сняли (смена ствола, ADR-0004 п. 20).
+   */
+  private readonly reloadStartCapture: ScheduledSpec = { atSec: 0, sources: [] };
   private stepCell = '';
   private lastStepSec = -Infinity;
   private outcomeShown: RaidOutcome | '' = '';
@@ -312,6 +321,7 @@ export class AudioEngine implements AudioHandle {
     this.lastTimerTickSec = -Infinity;
     this.reloading = false;
     this.reloadWaiting = false;
+    this.cancelPendingReloadStart(); // запланированный старт чужого Рейда не звучит
     this.stepCell = '';
     this.lastStepSec = -Infinity;
     this.outcomeShown = '';
@@ -390,7 +400,51 @@ export class AudioEngine implements AudioHandle {
     const tail = this.shotTailOf(snap);
     if (tail <= 0 && snap.tick <= this.reloadWaitingTick) return;
     this.reloadWaiting = false;
-    this.play(RELOAD_START, NEUTRAL_PARAMS, tail);
+    this.playStartOfReload(tail);
+  }
+
+  /**
+   * Запланировать старт перезарядки со смещением и взять его под захват:
+   * снятая раньше старта перезарядка заглушит этот звук (cancelPendingReloadStart).
+   */
+  private playStartOfReload(offsetSec: number): void {
+    this.play(RELOAD_START, NEUTRAL_PARAMS, offsetSec, this.reloadStartCapture);
+  }
+
+  /**
+   * Заглушить запланированный в будущее старт перезарядки (SUMWOLF-196):
+   * перезарядку сняли (смена ствола, арсенал.ts) до того, как клик успел
+   * прозвучать. stop() до времени старта не даёт источнику играть,
+   * disconnect() размыкает его из цепи — тишина не зависит от трактовки stop()
+   * в конкретном браузере. Уже звучащий старт не трогаем. Захват чистится
+   * всегда: ссылки на узлы не переживают перезарядку.
+   */
+  private cancelPendingReloadStart(): boolean {
+    const ctx = this.ctx;
+    const capture = this.reloadStartCapture;
+    const future = ctx !== null && capture.sources.length > 0 && capture.atSec > ctx.currentTime;
+    if (future) {
+      for (const source of capture.sources) {
+        try {
+          source.stop(ctx.currentTime);
+          source.disconnect();
+        } catch {
+          // контекст уже закрыт (dispose) или узел погашен — звук всё равно не идёт
+        }
+      }
+    }
+    capture.sources.length = 0;
+    return future;
+  }
+
+  /** Старт этой перезарядки уже звучал — пара START/END должна закрыться END. */
+  private reloadStartPlayed(): boolean {
+    const capture = this.reloadStartCapture;
+    return (
+      capture.sources.length > 0 &&
+      this.ctx !== null &&
+      capture.atSec <= this.ctx.currentTime
+    );
   }
 
   // ── Производные: эмбиент, Таймер, оперативник, мир ───────────────────────
@@ -434,6 +488,11 @@ export class AudioEngine implements AudioHandle {
    * shotTailOf), либо ждёт соседний тик (settleReload): наложение «клик поверх
    * выстрела» не собирается. Конец перезарядки с выстрелом не совпадает —
    * стрелять ствол готов со следующего тика (sim/weapons.ts).
+   *
+   * Пара START/END держится парой: END играет только за стартом, который уже
+   * прозвучал. Перезарядку сняли до старта клика (смена ствола) — запланированный
+   * старт глушится и END не играется: призраков «END без START» и «START без
+   * перезарядки» нет (находка гейта SUMWOLF-196).
    */
   private trackReload(snap: Snapshot): void {
     const reloading = snap.player.reloadProgress !== undefined;
@@ -442,12 +501,15 @@ export class AudioEngine implements AudioHandle {
     if (this.ctx === null) return;
     if (!reloading) {
       this.reloadWaiting = false;
-      this.play(RELOAD_END);
+      const sounded = this.reloadStartPlayed();
+      this.cancelPendingReloadStart();
+      if (sounded) this.play(RELOAD_END);
       return;
     }
+    this.cancelPendingReloadStart(); // прошлой перезарядки захват не переживает
     const tail = this.shotTailOf(snap);
     if (tail > 0) {
-      this.play(RELOAD_START, NEUTRAL_PARAMS, tail);
+      this.playStartOfReload(tail);
       return;
     }
     this.reloadWaiting = true;
@@ -665,12 +727,18 @@ export class AudioEngine implements AudioHandle {
    * Спецификация в мастер; без контекста — тишина, без ошибок. `offsetSec` —
    * сдвиг старта от текущего AudioContext-времени (`start(when)`, synth.ts):
    * звук, который обязан прозвучать после другого, планируется в будущее без
-   * таймеров DOM.
+   * таймеров DOM. `capture` — захват источников (нужен только отменяемым
+   * звукам), обычным звукам не передаётся.
    */
-  private play(spec: SoundSpec, params: SoundParams = NEUTRAL_PARAMS, offsetSec = 0): void {
+  private play(
+    spec: SoundSpec,
+    params: SoundParams = NEUTRAL_PARAMS,
+    offsetSec = 0,
+    capture?: ScheduledSpec,
+  ): void {
     const env = this.env;
     if (env === null) return;
-    renderSpec(env, spec, params, offsetSec);
+    renderSpec(env, spec, params, offsetSec, capture);
   }
 }
 

@@ -179,6 +179,24 @@ export interface SynthEnv {
 }
 
 /**
+ * Захват исполненной спецификации — для отмены запланированного в будущее
+ * старта (SUMWOLF-196: снятая раньше старта перезарядка не должна звучать).
+ * Объект переиспользуется: renderSpec пишет в него поверх, аллокаций на звук
+ * нет. Пустой список — источников спецификация не создала (все слои мимо
+ * бюджета) либо захвата не было.
+ */
+export interface ScheduledSpec {
+  /** Абсолютное AudioContext-время старта первого слоя, с. */
+  atSec: number;
+  /**
+   * Источники спецификации. stop() ДО времени старта не даёт источнику
+   * прозвучать, disconnect() размыкает его из цепи — уже звучащий источник
+   * так гасить нельзя.
+   */
+  sources: AudioScheduledSourceNode[];
+}
+
+/**
  * Исполнить спецификацию: слои в узлы WebAudio. Единственный место аллокаций
  * узлов — по одному набору на слой, без пула: WebAudio не позволяет
  * переигрывать узел, экономия — в общем буфере шума и отсутствии таймеров.
@@ -188,16 +206,24 @@ export interface SynthEnv {
  * (`start(when)`): звук, который обязан прозвучать ПОСЛЕ другого (клик
  * перезарядки за хвостом выстрела, SUMWOLF-196), планируется в будущее сразу,
  * без таймеров DOM. Часы — только AudioContext.
+ *
+ * `capture` — куда записать источники (обычно не передаётся: захват нужен
+ * только звуку, который можно отменить до старта).
  */
 export function renderSpec(
   env: SynthEnv,
   spec: SoundSpec,
   params: SoundParams,
   offsetSec = 0,
+  capture?: ScheduledSpec,
 ): void {
   const now = env.ctx.currentTime;
   env.voices.reclaim(now);
   const at = now + Math.max(0, offsetSec);
+  if (capture !== undefined) {
+    capture.atSec = at;
+    capture.sources.length = 0;
+  }
   for (const layer of spec) {
     if (layer.dur <= 0 || layer.gain <= 0) continue;
     const start = at + Math.max(0, layer.delay ?? 0);
@@ -245,6 +271,7 @@ export function renderSpec(
     const out = routePanned(env.ctx, amp, clampUnit(params.pan, -1, 1));
     out.connect(env.dest);
 
+    if (capture !== undefined) capture.sources.push(source);
     source.start(start);
     source.stop(start + layer.dur + 0.04);
     source.onended = () => {
