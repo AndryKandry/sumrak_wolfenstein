@@ -19,6 +19,14 @@
  * остаётся именем сущности, а не состояния: sim зовёт вид именем (`raider`), а
  * кадр по полям снапшота выбирает адаптер (snapshot-world.ts) — чтением из
  * готовых массивов, без строк и аллокаций в кадре.
+ *
+ * ОПЕРАТИВНИКИ Отряда (SUMWOLF-153, ADR-0007 п. 4) — союзники на Общем экране:
+ * спрайты в общем списке с сущностями, но не по ключу из снапшота — по классу и
+ * месту (PlayerSnapshot.classId, id). Их записи с циклами покоя и шага и
+ * кадром атаки — OperativeAssetSource, а таблица «класс → по местам» —
+ * OperativeTable: её, как и SpriteTable, объявляет src/assets и передаёт
+ * адаптеру точка сборки. Ведущего (из чьих глаз кадр) адаптер спрайтом не
+ * ставит.
  */
 
 /** Вид сущности по canonical-ключу: те же поля, что EngineSprite, без позиции. */
@@ -64,3 +72,33 @@ export interface SpriteFrameAsset extends SpriteAsset {
 
 /** Canonical-ключ → запись вида. Ключи объявляет src/assets. */
 export type SpriteTable = ReadonlyMap<string, SpriteFrameAsset>;
+
+/**
+ * Запись вида ОПЕРАТИВНИКА Отряда (SUMWOLF-153, ADR-0007 п. 4): союзник в
+ * мире — спрайт, как враг, но кадров больше. Структурно совместима с записью
+ * src/assets (OperativeAsset, sprites.ts): движок его не импортирует, запись
+ * передаёт точка сборки.
+ *
+ *  - frames.death — стадии смерти погибшего (dead сильнее anim), то же
+ *    правило, что у убитого врага (EntitySnapshot.animPhase — прогресс
+ *    падения 0..1). Стадий повреждений нет: 'pain' оперативнику не выдаётся,
+ *    frames.damage пуст;
+ *  - idle — цикл покоя по animPhase (базовый кадр записи и кадр дыхания);
+ *  - walk — цикл шага по animPhase (зеркальная пара);
+ *  - attack — кадр атаки (тот же тик, что событие playerShot).
+ */
+export interface OperativeAssetSource extends SpriteFrameAsset {
+  readonly frames: SpriteFrames;
+  readonly idle: readonly SpriteAsset[];
+  readonly walk: readonly SpriteAsset[];
+  readonly attack: SpriteAsset;
+}
+
+/**
+ * Оперативники по местам: classId (PlayerSnapshot.classId) → записи по
+ * месту (индекс = PlayerId 0..4). Ключ вида складывает src/assets
+ * (operativeKey); адаптеру строка в кадре не нужна — он читает запись по
+ * классу и месту без аллокаций. Класса нет в таблице (чужой classId, ''
+ * у фикстур) или место вне таблицы — заглушка-ошибка (snapshot-world.ts).
+ */
+export type OperativeTable = ReadonlyMap<string, readonly OperativeAssetSource[]>;

@@ -1,6 +1,6 @@
 /**
- * Адаптер снапшота sim → движок: карта и двери (EngineWorld), спрайты сущностей
- * и снарядов (ADR-0004).
+ * Адаптер снапшота sim → движок: карта и двери (EngineWorld), спрайты сущностей,
+ * снарядов (ADR-0004) и оперативников Отряда (SUMWOLF-153, ADR-0007 п. 4).
  *
  * Контракт sim↔render (SPEC.md): рендер читает только снапшот и ничего в нём
  * не меняет. Здесь нет состояния игры — только производные от частей снапшота
@@ -30,7 +30,16 @@
  *  - подмена вида по ключу (SpriteOverride, фантом-пугало SUMWOLF-116) —
  *    четвёртый аргумент sprites(): записи одного ключа скрыты, кроме одной, и
  *    та рисуется названным кадром. Запись заводит эффект (phantom-startle.ts),
- *    адаптер её читает и не хранит.
+ *    адаптер её читает и не хранит;
+ *  - оперативники Отряда (SUMWOLF-153, ADR-0007 п. 4) — пятый и шестой
+ *    аргументы sprites(): Snapshot.players и leadPlayerId. Весь Отряд,
+ *    КРОМЕ Ведущего (из чьих глаз кадр), встаёт в тот же список спрайтов —
+ *    общие сортировка по глубине и обрезка о стены. Вида по ключу из снапшота
+ *    у них нет: запись выбирается по классу и месту (OperativeTable, класс →
+ *    по местам), кадр — по dead / anim / animPhase (правила — у
+ *    operativeFrameOf). Запись получает поле seat (место): по нему сборщик
+ *    ставит бейдж (seat-badges.ts). Адаптер по оперативнику между кадрами
+ *    не хранит ничего.
  *
  * Аллокаций в стационаре нет (смоук считает GC за большой прогон). Для этого
  * индекс дверей живёт в типизированных массивах, а length JS-массива спрайтов
@@ -57,12 +66,12 @@
  * sim двери пока не выдаёт (USE и карта с дверями — SUMWOLF-9): пустой список
  * означает «дверей нет».
  */
-import type { DoorSnapshot, EntitySnapshot, MapSnapshot, ProjectileSnapshot, ZoneRegion } from '../../sim/types';
+import type { DoorSnapshot, EntitySnapshot, MapSnapshot, PlayerSnapshot, ProjectileSnapshot, ZoneRegion } from '../../sim/types';
 import { NO_EVENT_AGE, type EnemyHitAges } from './combat-events';
 import type { ZonePlaneStyle } from './style';
 import type { Door, EngineWorld } from './world';
 import type { EngineSprite } from './sprites';
-import type { SpriteAsset, SpriteFrameAsset, SpriteTable } from './sprite-table';
+import type { OperativeAssetSource, OperativeTable, SpriteAsset, SpriteFrameAsset, SpriteTable } from './sprite-table';
 
 /** Незаданный id текстуры: слота с таким номером в таблице спрайтов нет → заглушка-ошибка. */
 const MISSING_TEXTURE_ID = -1;
@@ -80,18 +89,53 @@ const MISSING_ASSET: SpriteAsset = Object.freeze({
 
 /** Таблица без ключей: сборщик не передал таблицу — любая сущность попадает в кадр заглушкой. */
 const NO_TABLE: SpriteTable = new Map<string, SpriteAsset>();
+/** Таблицы оперативников нет: союзник — заглушка-ошибка, как всякий незнакомый вид. */
+const NO_OPERATIVES: OperativeTable = new Map<string, readonly OperativeAssetSource[]>();
 /** Таблицы пар нет: у зон карты номера нет — все клетки вне зон (базовая пара). */
 const NO_ZONE_STYLES: readonly ZonePlaneStyle[] = Object.freeze([]);
 const NO_ENTITIES: readonly EntitySnapshot[] = Object.freeze([]);
 const NO_PROJECTILES: readonly ProjectileSnapshot[] = Object.freeze([]);
+/** Отряда в аргументах sprites() нет — спрайтов союзников нет (смоуки, сингл-фикстуры). */
+const NO_PLAYERS: readonly PlayerSnapshot[] = Object.freeze([]);
+/** Место не задано: спрайт — не оперативник, поля seat не получает. */
+const NO_SEAT = -1;
+
+/**
+ * Стадия смерти по прогрессу падения 0..1 (PlayerSnapshot.animPhase погибшего;
+ * тот же договор sim, что у EntitySnapshot): прогресс меньше 1 — кадр i, пока
+ * прогресс < (i + 1) / (n − 1); прогресс 1 и фаза вне падения (NaN,
+ * отрицательная) — последний кадр, труп. Стадий меньше двух — последний.
+ */
+function deathStageOf(progress: number, stages: number): number {
+  const last = stages - 1;
+  const fall = stages - 1;
+  if (!(Number.isFinite(progress) && progress >= 0 && progress < 1) || fall < 1) return last;
+  return Math.min(fall - 1, Math.max(0, Math.floor(progress * fall)));
+}
+
+/**
+ * Номер кадра циклической анимации (шаг, покой) по фазе цикла 0..1 — то же
+ * правило, что walkStage в src/assets: ⌊фаза · n⌋ mod n. Фаза вне цикла (NaN,
+ * отрицательная) или кадров нет — первый кадр.
+ */
+function cycleStageOf(phase: number, frames: number): number {
+  if (!(Number.isFinite(phase) && phase >= 0) || frames < 1) return 0;
+  return Math.floor(phase * frames) % frames;
+}
+
+/** Позиция в мире, клетки, — всё, что запись спрайта читает из записи снапшота. */
+interface Position {
+  readonly x: number;
+  readonly y: number;
+}
 
 /**
  * То общее, что адаптер читает из записи сущности и из записи снаряда:
- * позиция и canonical-ключ спрайта.
+ * позиция и canonical-ключ спрайта. Оперативнику Отряда ключа из снапшота не
+ * нужно — его вид задаёт класс и место (OperativeTable), поэтому запись
+ * спрайта принимает одну позицию (Position).
  */
-interface PositionedSprite {
-  readonly x: number;
-  readonly y: number;
+interface PositionedSprite extends Position {
   readonly spriteKey: string;
 }
 
@@ -121,6 +165,8 @@ interface SpriteRecord {
   vMove: number;
   /** Возраст вспышки попадания, тиков; NO_EVENT_AGE — спрайт рисуется обычно. */
   flashAge: number;
+  /** Место Отряда оперативника-союзника; NO_SEAT — не оперативник. */
+  seat: number;
 }
 
 export class SnapshotWorld implements EngineWorld {
@@ -152,6 +198,8 @@ export class SnapshotWorld implements EngineWorld {
 
   /** Canonical-ключ → запись вида (с кадрами состояний у врагов); таблицу объявляет src/assets, передаёт точка сборки. */
   private readonly table: SpriteTable;
+  /** Оперативники Отряда: класс → записи по местам (OperativeTable); объявляет src/assets, передаёт точка сборки. */
+  private readonly operatives: OperativeTable;
   /** Все созданные записи спрайтов. Не сокращается: рост списка спрайтов не аллоцирует заново. */
   private readonly spritePool: SpriteRecord[] = [];
   /** Список для Raycaster.render(): та же ссылка на каждом кадре, длина = число нарисованных спрайтов. */
@@ -163,9 +211,18 @@ export class SnapshotWorld implements EngineWorld {
    * @param zoneStyles таблица пар «пол / потолок» по зонам заражения — та же,
    *        что у Raycaster (zoneStyles): по ней буква зоны карты получает
    *        номер записи. Не задана — зон нет: zoneAt любой клетке отвечает 0
+   * @param operatives класс оперативника → записи вида по местам Отряда
+   *        (OperativeTable, sprite-table.ts); таблицу объявляет src/assets.
+   *        Не задана — оперативник-союзник рисуется заглушкой-ошибкой, как
+   *        всякий незнакомый вид (SUMWOLF-153)
    */
-  constructor(spriteTable: SpriteTable = NO_TABLE, zoneStyles: readonly ZonePlaneStyle[] = NO_ZONE_STYLES) {
+  constructor(
+    spriteTable: SpriteTable = NO_TABLE,
+    zoneStyles: readonly ZonePlaneStyle[] = NO_ZONE_STYLES,
+    operatives: OperativeTable = NO_OPERATIVES,
+  ) {
     this.table = spriteTable;
+    this.operatives = operatives;
     const index = new Map<string, number>();
     for (let i = 0; i < zoneStyles.length; i++) {
       const zone = zoneStyles[i]!.zone;
@@ -302,18 +359,54 @@ export class SnapshotWorld implements EngineWorld {
    * Что за событие и какой кадр — решает эффект (phantom-startle.ts), адаптер
    * только исполняет: ключ сравнивается с spriteKey записи, показанная —
    * по id сущности. Не задан — каждая сущность рисуется своим кадром.
+   *
+   * ОТРЯД (SUMWOLF-153, ADR-0007 п. 4) — `players` и `leadPlayerId`, пятый и
+   * шестой аргументы: весь Отряд, кроме Ведущего (чьи глаза кадр), встаёт в тот
+   * же список после сущностей и снарядов — общие сортировка по глубине и
+   * обрезка о стены. Ведущий узнаётся по id записи (players[i].id === i —
+   * контракт снапшота), а не по позиции в списке. Вида по ключу из снапшота у
+   * оперативника нет: запись — по классу и месту из OperativeTable, кадр — по
+   * состоянию (operativeFrameOf). Класса нет в таблице (чужой classId, ''
+   * у фикстур) или место вне неё — заглушка-ошибка: союзник не пропадает
+   * тихо. Запись получает место (seat) — по нему сборщик ставит бейдж
+   * (seat-badges.ts). Вспышка попадания и подмена вида на оперативников не
+   * действуют. Не задан `players` — спрайтов союзников нет (сингл-фикстуры,
+   * прежние смоуки); не задан `leadPlayerId` — Ведущий на месте 0.
+   *
+   * Почему Отряд — в том же вызове, а не отдельным методом «добавить союзников»
+   * вслед: длина списка меняется один раз за кадр. Отдельный вызов каждый кадр
+   * укорачивал список (сущности) и отращивал обратно (союзники) — V8 подрезал
+   * backing store и выделял его заново, ~30 Б на союзника за кадр (замер
+   * tmp/render-153: 25 GC на 200 000 вызовов с Отрядом из пяти против 0).
+   *
+   * Две находки SUMWOLF-28 из этой же серии замеров (смоуки A1/A11):
+   *  - фикстура «оперативника» без id (players[i].id === i — контракт) не
+   *    узнаётся как Ведущий и встаёт в список союзником; лишняя карта записи в
+   *    месте чтения item.x функции place стоила 953 GC на 400 000 вызовов
+   *    sprites() — по две HeapNumber на каждого врага (вероятно, мегаморфный
+   *    доступ отдаёт дробную координату запакованной). Поэтому фикстуры
+   *    задают id явно;
+   *  - общая для врагов и союзников place() аллоцировала при двух callers
+   *    (1002 GC на 400 000 вызовов с Отрядом из пяти), при том что каждый путь
+   *    по отдельности чист, — союзник записывается своим кодом (placeOperative).
    */
   sprites(
     entities?: readonly EntitySnapshot[],
     projectiles?: readonly ProjectileSnapshot[],
     hits?: EnemyHitAges,
     override?: SpriteOverride,
+    players?: readonly PlayerSnapshot[],
+    leadPlayerId?: number,
   ): readonly EngineSprite[] {
     const source = entities ?? NO_ENTITIES;
     const shots = projectiles ?? NO_PROJECTILES;
+    const squad = players ?? NO_PLAYERS;
+    // Не задан — место 0 (сингл-фикстуры без поля: Ведущий — единственный).
+    const lead = leadPlayerId ?? 0;
     let count = 0;
     for (let i = 0; i < source.length; i++) count = this.placeEntity(source[i]!, count, hits, override);
     for (let i = 0; i < shots.length; i++) count = this.placeShot(shots[i]!, count);
+    for (let i = 0; i < squad.length; i++) count = this.placeOperative(squad[i]!, lead, count);
     const list = this.spriteList;
     // Длину меняем только при реальном изменении числа спрайтов: запись length
     // заставляет V8 выбросить backing store, и следующая запись в массив его
@@ -349,6 +442,60 @@ export class SnapshotWorld implements EngineWorld {
   private placeShot(item: PositionedSprite, slot: number): number {
     const asset = this.assetOf(item.spriteKey);
     return asset === null ? slot : this.place(item, slot, NO_EVENT_AGE, asset);
+  }
+
+  /**
+   * Записать оперативника Отряда — кроме Ведущего (его глаза, спрайта нет):
+   * вид по классу и месту, кадр — по состоянию (operativeFrameOf). Запись
+   * получает место: по нему сборщик ставит бейдж (seat-badges.ts).
+   */
+  private placeOperative(item: PlayerSnapshot, leadPlayerId: number, slot: number): number {
+    if (item.id === leadPlayerId) return slot;
+    const asset = this.operativeFrameOf(item);
+    // Свой код записи, не общая place(): причина — у place() (SUMWOLF-28).
+    const record = this.recordAt(slot);
+    record.x = item.x;
+    record.y = item.y;
+    record.texture = asset.texture;
+    record.width = asset.width;
+    record.height = asset.height;
+    record.vMove = asset.vMove;
+    record.flashAge = NO_EVENT_AGE;
+    record.seat = item.id;
+    this.spriteList[slot] = record;
+    return slot + 1;
+  }
+
+  /**
+   * Кадр оперативника по его состоянию (SUMWOLF-153; правила — контракт
+   * src/assets/operatives.ts, эталон для смоуков — operativeFrameKey в
+   * sprites.ts). Класса нет в таблице или место вне неё — заглушка-ошибка.
+   *
+   *  - Погибшему (dead сильнее anim) — стадии смерти по animPhase, прогрессу
+   *    падения 0..1: то же правило, что у убитого врага (frameOf), труп —
+   *    последний кадр навсегда;
+   *  - 'walk' — цикл шага по фазе: кадр ⌊animPhase · n⌋ mod n; фаза вне
+   *    цикла (NaN, отрицательная) — первый кадр;
+   *  - 'attack' — кадр атаки (один);
+   *  - 'idle' — цикл покоя по фазе (то же правило): базовый кадр и дыхание;
+   *  - остальное ('pain' оперативнику не выдаётся, 'death' без dead — ошибка
+   *    данных) — базовый кадр записи.
+   *
+   * Без строк и аллокаций: только чтение готовых массивов записи.
+   */
+  private operativeFrameOf(item: PlayerSnapshot): SpriteAsset {
+    const seats = this.operatives.get(item.classId);
+    const asset = seats === undefined ? undefined : seats[item.id];
+    if (asset === undefined) return MISSING_ASSET;
+    if (item.dead) {
+      const death = asset.frames.death;
+      return death[deathStageOf(item.animPhase, death.length)] ?? MISSING_ASSET;
+    }
+    const anim = item.anim;
+    if (anim === 'walk') return asset.walk[cycleStageOf(item.animPhase, asset.walk.length)] ?? asset;
+    if (anim === 'attack') return asset.attack;
+    if (anim === 'idle') return asset.idle[cycleStageOf(item.animPhase, asset.idle.length)] ?? asset;
+    return asset;
   }
 
   /**
@@ -415,17 +562,20 @@ export class SnapshotWorld implements EngineWorld {
   }
 
   /**
-   * Записать спрайт записи снапшота в позицию `slot` списка с возрастом
+   * Записать спрайт сущности или снаряда в позицию `slot` списка с возрастом
    * попадания `flashAge` и видом `asset`; `texture` — id текстуры вместо
-   * базового кадра вида (кадр подмены). Возвращает позицию следующего.
+   * базового кадра вида (кадр подмены). Не оперативник: место записи — NO_SEAT.
+   * Возвращает позицию следующего.
+   *
+   * Оперативник Отряда записывается СВОИМ кодом (placeOperative), а не через
+   * эту функцию — находка SUMWOLF-28 (замер tmp/render-153, смоук A11): при
+   * двух callers с разными картами записи (EntitySnapshot и PlayerSnapshot)
+   * и разными картами вида (таблица и записи оперативников) общая place()
+   * в оптимизированном коде аллоцировала — 1002 GC на 400 000 вызовов sprites()
+   * с Отрядом из пяти против 0, при том что каждый путь по отдельности чист.
    */
-  private place(item: PositionedSprite, slot: number, flashAge: number, asset: SpriteAsset, texture: number = asset.texture): number {
-    const pool = this.spritePool;
-    let record = pool[slot];
-    if (record === undefined) {
-      record = { x: 0, y: 0, texture: MISSING_TEXTURE_ID, width: 1, height: 1, vMove: 0, flashAge: NO_EVENT_AGE };
-      pool[slot] = record;
-    }
+  private place(item: Position, slot: number, flashAge: number, asset: SpriteAsset, texture: number = asset.texture): number {
+    const record = this.recordAt(slot);
     record.x = item.x;
     record.y = item.y;
     record.texture = texture;
@@ -433,8 +583,20 @@ export class SnapshotWorld implements EngineWorld {
     record.height = asset.height;
     record.vMove = asset.vMove;
     record.flashAge = flashAge;
+    record.seat = NO_SEAT;
     this.spriteList[slot] = record;
     return slot + 1;
+  }
+
+  /** Запись пула в позиции `slot`: создаётся при первом обращении, дальше перезаписывается. */
+  private recordAt(slot: number): SpriteRecord {
+    const pool = this.spritePool;
+    let record = pool[slot];
+    if (record === undefined) {
+      record = { x: 0, y: 0, texture: MISSING_TEXTURE_ID, width: 1, height: 1, vMove: 0, flashAge: NO_EVENT_AGE, seat: NO_SEAT };
+      pool[slot] = record;
+    }
+    return record;
   }
 
   /**

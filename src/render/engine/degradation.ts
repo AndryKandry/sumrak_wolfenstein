@@ -12,7 +12,10 @@
  * Правила (§5.3), которые держит движок:
  *  - пишет только внутри вьюпорта 3D-вида (ADR-0005): статусбар — владение
  *    оверлея, Пелена его не трогает. Прямоугольники keepOut стиля тоже
- *    неприкосновенны (центр вида с прицелом). Полоса при этом считается от
+ *    неприкосновенны (центр вида с прицелом), как и неприкосновенные
+ *    прямоугольники КАДРА — пятый аргумент draw (§5.3 «Неприкосновенно»:
+ *    цифровые бейджи мест, §2.10; SUMWOLF-153): они есть лишь в кадре, где
+ *    нарисованы, поэтому в стиль не входят. Полоса при этом считается от
  *    краёв кадра, не вида: нижняя уходит под статусбар и показывается над ним
  *    только на поздних стадиях;
  *  - источник шума — чистая функция hash(тик шума, кластер); тик шума — номер
@@ -534,8 +537,13 @@ export class Degradation {
    * @param remainMs остаток Таймера необратимости, мс (Snapshot.timerRemainMs)
    * @param totalMs длительность Таймера, мс (Snapshot.timerTotalMs)
    * @param tick номер тика sim — источник шума; тот же тик даёт тот же узор
+   * @param frameKeepOut неприкосновенные прямоугольники ЭТОГО кадра, px
+   *        (§5.3: цифровые бейджи мест, §2.10; SUMWOLF-153) — их Пелена не
+   *        пишет. Постоянные (центр вида) — в стиле; здесь — то, что есть
+   *        лишь в кадре, где нарисовано. Не заданы или пусто — кольцо цело.
+   *        Читаются только в этом вызове
    */
-  draw(frame: FrameBuffer, remainMs: number, totalMs: number, tick: number): void {
+  draw(frame: FrameBuffer, remainMs: number, totalMs: number, tick: number, frameKeepOut?: readonly Viewport[]): void {
     const style = this.style;
     if (style === null) return;
     if (frame.width !== this.width || frame.height !== this.height) {
@@ -586,6 +594,7 @@ export class Degradation {
     const bayer = this.bayer;
     const noise = this.noise;
     const material = this.material;
+    const keepOutCount = frameKeepOut?.length ?? 0;
     for (let n = 0; n < count; n++) {
       const c = ring[n] ?? 0;
       // q — на сколько кластер глубже границы полосы (px); вне полосы — пропуск.
@@ -597,11 +606,26 @@ export class Degradation {
       if ((bayer[c] ?? 0) * 256 + (noise[c] ?? 0) >= limit) continue;
       const pixel = material[c] ?? 0;
       const offset = ringOffset[n] ?? 0;
+      if (keepOutCount > 0 && this.blocked(offset, width, frameKeepOut!)) continue;
       // Кластер 2×2 пишется четырьмя пикселями одного материала.
       buf[offset] = pixel;
       buf[offset + 1] = pixel;
       buf[offset + width] = pixel;
       buf[offset + width + 1] = pixel;
     }
+  }
+
+  /**
+   * Кластер 2×2 с левым верхним пикселем `offset` пересекает один из
+   * прямоугольников кадра (перекрытие по обеим осям, края включительно).
+   */
+  private blocked(offset: number, width: number, rects: readonly Viewport[]): boolean {
+    const x = offset % width;
+    const y = (offset - x) / width;
+    for (let i = 0; i < rects.length; i++) {
+      const rect = rects[i]!;
+      if (x + 1 >= rect.x && x <= rect.x + rect.width - 1 && y + 1 >= rect.y && y <= rect.y + rect.height - 1) return true;
+    }
+    return false;
   }
 }

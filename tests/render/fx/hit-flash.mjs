@@ -159,8 +159,10 @@ const line = longestLine(real);
 const LINE_POSE = { ...real.player, x: line.x + 0.5, y: line.y + 0.5, angle: line.angle };
 const onLine = (dist) => ({ x: LINE_POSE.x + line.dx * dist, y: LINE_POSE.y + line.dy * dist });
 console.log(`коридор карты: из (${line.x}, ${line.y}) по углу ${line.angle.toFixed(3)}, свободно ${line.n} клеток`);
+/** Позу задаём Ведущему: камера читает players[leadPlayerId], а не player (SUMWOLF-153, ADR-0007 п. 4). */
+const withLead = (snap, pose) => ({ ...snap, player: pose, players: snap.players.map((mate, i) => (i === snap.leadPlayerId ? pose : mate)) });
 /** Сцена на коридоре: оперативник в его начале, сущности — по взгляду; журнал — свой. */
-const base = { ...real, tick: 0, player: LINE_POSE, projectiles: [] };
+const base = withLead({ ...real, tick: 0, projectiles: [] }, LINE_POSE);
 const hitEvent = (entityId, tick = 0, seq = 1) => ({ kind: 'enemyHit', tick, seq, playerId: 0, entityId, damage: 5 });
 
 /** Ядро sim (как смоук ИИ): настоящий Рейд, оперативник в начале коридора, рейдер в dist клетках по взгляду. */
@@ -307,8 +309,8 @@ const killFrames = [];
   const open = asciiMap(['#######', '#.....#', '#######']);
   const enemy = { ...raider0, x: 5.5, y: 1.5 };
   const pose = { ...real.player, x: 1.5, y: 1.5, angle: 0 };
-  const hidden = pair({ ...base, map: walled, doors: [], player: pose, entities: [enemy], events: [hitEvent(raider0.id)] });
-  const seen = pair({ ...base, map: open, doors: [], player: pose, entities: [enemy], events: [hitEvent(raider0.id)] });
+  const hidden = pair(withLead({ ...base, map: walled, doors: [], entities: [enemy], events: [hitEvent(raider0.id)] }, pose));
+  const seen = pair(withLead({ ...base, map: open, doors: [], entities: [enemy], events: [hitEvent(raider0.id)] }, pose));
   check(hidden.lit.length === 0 && seen.lit.length > 0, 'B9 за стеной вспышка не видна (обрезка о z-буфер), в открытом коридоре — видна', `${hidden.lit.length} / ${seen.lit.length} px`);
 }
 {
@@ -747,7 +749,7 @@ const unionRect = (bounds, pad) =>
     const enemy = real.entities.find((e) => e.spriteKey === key);
     const pose = [3, 2, 4].map((dist) => poseAhead(enemy, dist)).find((p) => p !== null) ?? null;
     if (pose === null) continue;
-    scenes.push({ enemy, scene: { ...base, player: pose, entities: [enemy], events: [] } });
+    scenes.push({ enemy, scene: withLead({ ...base, entities: [enemy], events: [] }, pose) });
     notes.push(`${key} с ${Math.hypot(pose.x - enemy.x, pose.y - enemy.y).toFixed(1)} кл`);
   }
   if (scenes.length > 0) {

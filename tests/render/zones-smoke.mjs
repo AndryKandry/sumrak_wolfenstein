@@ -271,7 +271,12 @@ console.log('\n== A. Точка сборки: зоны A/B/C на настоящ
   sim.update(DT);
   const base = sim.getSnapshot();
   const openAll = (snap) => ({ ...snap, doors: snap.doors.map((d) => ({ ...d, openness: 1, state: 'open' })) });
-  const at = (x, y, angle) => openAll({ ...base, player: { ...base.player, x, y, angle }, entities: [], events: [] });
+  // Позу задаём Ведущему: камера читает players[leadPlayerId], а не player (SUMWOLF-153,
+  // ADR-0007 п. 4); Отряд из одного — обе записи ведут одного оперативника.
+  const at = (x, y, angle) => {
+    const pose = { ...base.player, x, y, angle };
+    return openAll({ ...base, player: pose, players: [pose], entities: [], events: [] });
+  };
   const planesOnly = new FrameBuffer(W, H);
   const withWalls = new FrameBuffer(W, H);
   // Гистограмма видимого пола (не закрытого стенами и дверями): этап + стены поверх.
@@ -373,7 +378,8 @@ console.log('\n== A. Точка сборки: зоны A/B/C на настоящ
   };
   const bandA = bandOf(at(11.5, 3.5, 0));
   const bandC = bandOf(at(22.5, 24.5, Math.PI / 2));
-  check(game.degradation.draw.length === 4 && bandA.n > 2000 && bandC.n > 2000 && bandA.far === 0 && bandC.far === 0, 'A4 Деградация не зональна: draw(frame, remainMs, totalMs, tick) без мира и зон; полоса ложится полосой ≤ 44 + 8 px от краёв и в A, и в C', `A ${bandA.n} px, C ${bandC.n} px (в C пол сам pelena1 — точки Пелены pelena1 с ним сливаются, art-director)`);
+  // Пятый аргумент draw — неприкосновенные блоки кадра (бейджи мест, SUMWOLF-153): в сингле их нет.
+  check(game.degradation.draw.length === 5 && bandA.n > 2000 && bandC.n > 2000 && bandA.far === 0 && bandC.far === 0, 'A4 Деградация не зональна: draw(frame, remainMs, totalMs, tick[, keepOut]) без мира и зон; полоса ложится полосой ≤ 44 + 8 px от краёв и в A, и в C', `A ${bandA.n} px, C ${bandC.n} px (в C пол сам pelena1 — точки Пелены pelena1 с ним сливаются, art-director)`);
   // Замер: целые кадры из точки сборки, 7 точек.
   const path = shots.map(([, x, y, angle]) => at(x, y, angle));
   let k = 0;
