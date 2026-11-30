@@ -197,8 +197,12 @@ export function drawGlyph(
   }
 
   const buf = frame.pixels;
-  // Цвет преобразуется один раз на глиф, а не на пиксель.
-  const pixel = toPixel(options.color);
+  // Цвет преобразуется один раз на глиф, а не на пиксель. | 0 — те же биты
+  // в знаковом int32: toPixel отдаёт uint32 (>>> 0), значения выше 2³¹−1 не
+  // влезают в Smi и боксятся в HeapNumber на КАЖДЫЙ глиф (кадр HUD рисует
+  // десятки знаков); buf[offset] = pixel приводит int32 к uint32 без
+  // изменения рисунка (SUMWOLF-84 — та же арифметика, что в ui geometry).
+  const pixel = toPixel(options.color) | 0;
   let drawn = false;
   for (let gy = 0; gy < height; gy++) {
     const row = rows[gy] ?? 0;

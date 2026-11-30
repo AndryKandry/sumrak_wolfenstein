@@ -175,11 +175,11 @@ interface ProjectedMark {
 }
 
 /**
- * Запись результата проекции — ОДНА на модуль (SUMWOLF-84): литерал-объект в
+ * Результат проекции — ОДНА запись на модуль (SUMWOLF-84): литерал-объект в
  * return аллоцировал бы по записи на союзника на кадр. Читатель копирует поля
  * в пул ведра сразу после вызова, повторного вызова до копирования нет.
  */
-const projected: ProjectedMark = { edge: 0, along: 0, dist: 0 };
+const PROJECTED: ProjectedMark = { edge: 0, along: 0, dist: 0 };
 
 /** Сортировка вставками по месту в первых count записях ведра (§4.12.3: места 0…4). */
 function sortBySeat(marks: EdgeMark[], count: number): void {
@@ -223,10 +223,10 @@ function projectMark(
   if (forward <= MIN_DEPTH) {
     // За спиной Ведущего: проекции нет — кромка по знаку бокового смещения,
     // центр на середине кромки (луч «центр вида → союзник» в экране не живёт).
-    projected.edge = right >= 0 ? 1 : 0;
-    projected.along = centerY;
-    projected.dist = dist;
-    return projected;
+    PROJECTED.edge = right >= 0 ? 1 : 0;
+    PROJECTED.along = centerY;
+    PROJECTED.dist = dist;
+    return PROJECTED;
   }
 
   const cameraX = right / (CAMERA_PLANE * forward);
@@ -275,10 +275,10 @@ function projectMark(
     }
   }
   if (edge < 0) return null;
-  projected.edge = edge;
-  projected.along = along;
-  projected.dist = dist;
-  return projected;
+  PROJECTED.edge = edge;
+  PROJECTED.along = along;
+  PROJECTED.dist = dist;
+  return PROJECTED;
 }
 
 /**
@@ -314,6 +314,11 @@ function drawMark(
   fillRect(frame, P.G3, x, y, 1, MARK_H);
   fillRect(frame, P.G3, x + MARK_W - 1, y, 1, MARK_H);
   const accent = SEAT_ACCENTS[mark.seat]!;
+  fillRect(frame, P.G0, x, y, MARK_W, MARK_H);
+  fillRect(frame, P.G3, x, y, MARK_W, 1);
+  fillRect(frame, P.G3, x, y + MARK_H - 1, MARK_W, 1);
+  fillRect(frame, P.G3, x, y, 1, MARK_H);
+  fillRect(frame, P.G3, x + MARK_W - 1, y, 1, MARK_H);
   const arrow = ft.icons.get(ARROW_KEYS[edge]!);
   if (arrow !== undefined) ft.drawGlyph(frame, arrow, x + 2, y + 2, hudOpts(accent));
   drawBadge(frame, ft, mark.seat, x + 12, y + 1, accent);

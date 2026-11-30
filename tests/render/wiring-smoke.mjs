@@ -24,6 +24,7 @@
  * не пишут), отклики боя — только Ведущего; A11–A12 — аллокации с Отрядом.
  * Кадры для арт-директора: tmp/wiring-smoke/*.png
  */
+import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1524,6 +1525,29 @@ async function noGC(label, run, n) {
     console.log(`     ${name.padEnd(26)} ${String(await gcsDuring(body, K)).padStart(4)} GC`);
   };
   console.log(`     СПРАВОЧНО, вне итога (SUMWOLF-${KNOWN_ALLOC_TASK}): GC за ${K} вызовов`);
+  // A13 — путь маркеров изолированно (по образцу A11: прямой вызов компонента
+  // на готовых кадре и снапшоте, без рендера). Приёмник блоков — пул
+  // (HudBlocks), ведро маркеров — счётчик EDGE_LEN без усадки, результат
+  // проекции — модульная запись PROJECTED: ни одной аллокации на вызов.
+  // n = 100000 — как в эталоне A0 (16 Б/вызов × 400000): одна аллокация на
+  // вызов ловится гарантированно.
+  {
+    // Замер — в СВЕЖЕМ дочернем процессе на тех же бандлах (tmp/wiring-smoke/out,
+    // собраны выше): счёт GC в процессе смоука меряет и адаптивный размер young
+    // generation V8 (молодая куча сжимается под оценку аллокаций — счёт
+    // «плавает» независимо от кода: ре-гейт 220 поймал флейк ±1), в свежем
+    // процессе мера детерминирована. Сценарий — tests/render/gc-a13.mjs:
+    // прямой вызов drawSquadPointers на готовых кадре и снапшоте (по образцу
+    // A11), 4 маркера на двух кромках, приёмник блоков — пул HudBlocks,
+    // n = 100000 — как в эталоне A0 (16 Б/вызов × 400000).
+    const a13 = execFileSync(
+      process.execPath,
+      ['--max-semi-space-size=1', resolve(ROOT, 'tests/render/gc-a13.mjs')],
+      { cwd: ROOT, encoding: 'utf8', timeout: 120000 },
+    );
+    const a13Gc = Number(/A13_GC=(-?\d+)/.exec(a13)?.[1] ?? Number.NaN);
+    report(!Number.isNaN(a13Gc) && a13Gc === 0, 'A13 drawSquadPointers (4 маркера на двух кромках): 0 GC за 100000 вызовов — изолированный процесс', a13.trim());
+  }
   console.log(`     ${'CanvasRenderer.draw'.padEnd(26)} ${String(full).padStart(4)} GC`);
   await part('Raycaster.planes.draw', () => rc.planes.draw(game.frame, world, game.camera));
   await part('Raycaster.walls.draw', () => rc.walls.draw(game.frame, world, game.camera, rc.shading));
@@ -2546,24 +2570,21 @@ const single220 = (pose, extra = {}) => ({
     }
     isTrue('R19 новое событие равного приоритета не вытесняет видимое — идёт в ожидание: полоса сообщений побайтно та же (§4.12.2)', same);
   }
-
-  // ---- A13: оверлей + 4 союзника вне кадра — пул маркеров без аллокаций.
+  // СПРАВОЧНО, вне итога (до SUMWOLF-233): интегральная дельта полного кадра
+  // оверлея — кооп с 4 указателями против кооп-сцены с союзниками в кадре
+  // (ряд, статусбар, канал — те же). В смоук-процессе под
+  // --max-semi-space-size=1 счёт GC меряет и адаптивный размер young
+  // generation (до-220-база HUD-оверлея ~2 GC/1000 — SUMWOLF-233), поэтому
+  // это точка отсчёта для задачи, а не проверка.
   {
     const away4 = [
       Mate220(0, { x: 2.5, y: 4.5, angle: 0 }),
-      Mate220(1, { x: 1.5, y: 6.5 }), // за спиной
-      Mate220(2, { x: 1.5, y: 2.5 }), // левая кромка
-      Mate220(3, { x: 3.5, y: 6.5 }), // правая кромка
-      Mate220(4, { x: 3.5, y: 2.5 }), // правая кромка, дальняя
+      Mate220(1, { x: 1.5, y: 6.5 }),
+      Mate220(2, { x: 1.5, y: 2.5 }),
+      Mate220(3, { x: 3.5, y: 6.5 }),
+      Mate220(4, { x: 3.5, y: 2.5 }),
     ];
-    const snapA13 = scene220(away4, 0, { tick: 4000 });
-    coopGame.draw(snapA13);
-    seatsLost220.length = 0;
-    // A13 — ДЕЛЬТА к базовой линии оверлея: сцена с 4 указателями против той же
-    // кооп-сцены с союзниками в кадре (ряд, статусбар, канал — те же, маркеров
-    // нет). Прямое «0 GC» в смоук-среде меряет и ДО-220-базу HUD (статусбар/
-    // view при оверлее ни разу не измерялись — A-секция меряет рендер без
-    // оверлея): под --max-semi-space-size=1 она даёт ~2 GC/1000 сама по себе.
+    const snapPtr = scene220(away4, 0, { tick: 4000 });
     const inview = [
       Mate220(0, { x: 2.5, y: 4.5, angle: 0 }),
       Mate220(1, { x: 4.5, y: 4.5 }),
@@ -2573,12 +2594,13 @@ const single220 = (pose, extra = {}) => ({
     ];
     const snapBase = scene220(inview, 0, { tick: 4001 });
     const withPtr = await gcsDuring((n) => {
-      for (let i = 0; i < n; i++) coopGame.draw(snapA13);
+      for (let i = 0; i < n; i++) coopGame.draw(snapPtr);
     }, 1000);
     const base = await gcsDuring((n) => {
       for (let i = 0; i < n; i++) coopGame.draw(snapBase);
     }, 1000);
-    report(withPtr <= base, 'A13 оверлей + 4 указателя вне кадра: дельта к базовой линии оверлея без маркеров — 0 GC за 1000 кадров (пул маркеров, SUMWOLF-84)', `с маркерами ${withPtr} GC, без ${base} GC`);
+    console.log(`     СПРАВОЧНО, вне итога (SUMWOLF-233): полный кадр оверлея — с маркерами ${withPtr} GC, без ${base} GC за 1000 кадров`);
+    seatsLost220.length = 0;
   }
   console.log('     кадры ряда Отряда и указателей: 2');
 }
