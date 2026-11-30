@@ -39,6 +39,20 @@
  * снапшот). Селектор по Identifier покрывает и синоним `const g = globalThis`,
  * который MemberExpression[object.name] пропустил бы. Проверяется негативной
  * пробой (файл с globalThis.performance.now() → ошибка eslint).
+ *
+ * ОБХОД ЧЕРЕЗ self (находка аудита SUMWOLF-200, закрыт SUMWOLF-215): в браузере
+ * self === window === globalThis, поэтому `self.setTimeout(…)`,
+ * `self.performance.now()`, `self.Math.random()` и алиас `const s = self` шли
+ * мимо обоих правил. Во всех четырёх гвардах идентификатор `self` внесён в
+ * no-restricted-globals (audio — с гейта 200; sim, engine, net — SUMWOLF-215).
+ * Запрещён сам идентификатор, а не встроенная опция ESLint 10 checkGlobalObject:
+ * та ловит только `self.<имя из списка>` и пропускает `self.Math.random()` и
+ * алиас. Правило видит только неразрешённые ссылки глобальной области, поэтому
+ * локальная привязка имени (параметр `self: Body | null` в src/sim/collision.ts)
+ * не даёт срабатывания. Известное ложное срабатывание ESLint 10.16: ключ
+ * сигнатуры типа (`type T = { self: number }`, `interface B { self: number }`)
+ * считается ссылкой — в четырёх слоях таких свойств нет (grep чист); понадобится
+ * имя свойства self — переименовать. Проверяется негативной пробой в каждом слое.
  */
 import babelParser from '@babel/eslint-parser';
 
@@ -96,6 +110,7 @@ function netRules(allowPerformance) {
     { name: 'setInterval', message: 'ADR-0007: таймеры реального времени в src/net запрещены — время только через Clock.' },
     { name: 'setImmediate', message: 'ADR-0007: таймеры реального времени в src/net запрещены — время только через Clock.' },
     { name: 'process', message: 'ADR-0007: обращение к окружению процесса (process) в src/net запрещено.' },
+    { name: 'self', message: 'ADR-0007: обращение к self (синоним window/globalThis) в src/net запрещено — это обход гварда.' },
   ];
   if (!allowPerformance) {
     restricted.push({
@@ -280,6 +295,7 @@ export default [
         { name: 'setInterval', message: 'ADR-0002: таймеры реального времени в src/sim запрещены — события в тиках.' },
         { name: 'setImmediate', message: 'ADR-0002: таймеры реального времени в src/sim запрещены — события в тиках.' },
         { name: 'process', message: 'ADR-0002: обращение к окружению процесса (process) в src/sim запрещено.' },
+        { name: 'self', message: 'ADR-0002: обращение к self (синоним window/globalThis) в src/sim запрещено — это обход гварда.' },
       ],
     },
   },
@@ -337,6 +353,7 @@ export default [
         { name: 'setInterval', message: 'ADR-0001: таймеры реального времени в src/render/engine запрещены — события в тиках.' },
         { name: 'setImmediate', message: 'ADR-0001: таймеры реального времени в src/render/engine запрещены — события в тиках.' },
         { name: 'process', message: 'ADR-0001: обращение к окружению процесса (process) в src/render/engine запрещено.' },
+        { name: 'self', message: 'ADR-0001: обращение к self (синоним window/globalThis) в src/render/engine запрещено — это обход гварда.' },
       ],
     },
   },
