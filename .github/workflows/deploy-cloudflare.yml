@@ -1,0 +1,81 @@
+# Публикация игры на Cloudflare Pages (SUMWOLF-256, вместо GitHub Pages).
+#
+# Игра — статика без бэкенда (SPEC.md «Технологии»): сборка Vite целиком
+# живёт на Pages. Домен проекта: https://sumwolf-reid.pages.dev/ — Pages
+# отдаёт каталог dist от КОРНЯ домена, поэтому base подпапки из gh-pages
+# (--base=/sumrak_wolfenstein/) больше НЕ нужен и вреден: с ним ассеты
+# запрашивались бы с /sumrak_wolfenstein/assets/… и отдавали 404. Работает
+# vite.config.ts base './' — относительные пути (и `npm run preview` от корня).
+#
+# Релей (WebSocket, сетевой кооп) на Cloudflare НЕ хостится — это отдельный
+# процесс (ADR-0007 п. 7.2 «relay — труба», SUMWOLF-160, server/relay/,
+# деплой — server/deploy/README.md): Pages статику отдаёт, сокеты не держит.
+# Адрес релея игрок вводит вручную в сетевом лобби: ЛВС ws://<ip>:8099/relay
+# или туннель/VPS wss://<домен>/relay. ORIGINS прод-релея должен включать
+# домен страницы (server/relay/config.ts):
+#   ORIGINS=https://sumwolf-reid.pages.dev
+# иначе рукопожатие со страницы Pages получит 403. Инструкция владельцу —
+# docs/deploy-cloudflare.md.
+name: Deploy Cloudflare Pages
+
+on:
+  push:
+    branches: [develop]
+
+# wrangler-action создаёт deployment через API Pages: содержимое репо только
+# читаем (checkout), на deployments — write (рекомендация docs wrangler-action).
+permissions:
+  contents: read
+  deployments: write
+
+# Два быстрых пуша в develop подряд — гонка за деплой Pages; публикует
+# последний, незавершённый прогон отменяем.
+concurrency:
+  group: cf-pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Секреты прокидываются в env job'а, потому что в `if:` шага контекст
+    # `secrets` недоступен — проверяем пустоту через env (см. guard ниже).
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      # Guard: секретов нет → WARNING и выход без ошибки (job зелёный, деплой
+      # не выполняется). wrangler без токена упал бы с красным прогоном.
+      - name: Guard — секреты Cloudflare настроены?
+        id: guard
+        if: env.CLOUDFLARE_API_TOKEN == '' || env.CLOUDFLARE_ACCOUNT_ID == ''
+        run: |
+          echo "::warning::Cloudflare secrets не настроены — деплой пропущен"
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Checkout
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install deps
+        if: steps.guard.outputs.skip != 'true'
+        run: npm ci
+
+      - name: Build
+        if: steps.guard.outputs.skip != 'true'
+        run: npm run build
+
+      - name: Deploy dist → Cloudflare Pages
+        if: steps.guard.outputs.skip != 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=sumwolf-reid
