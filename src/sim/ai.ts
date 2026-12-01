@@ -123,6 +123,7 @@ import type { Rng } from './rng';
 import type { CellBlocks } from './world';
 import { circleAlongRay, lineClear, rayHitCell, rayHitsCircle } from './rays';
 import { startAnim } from './anim';
+import { acos, atan2, cos, sin } from './math';
 import { TICK_SEC } from './tick';
 import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, PLAYER, PUPPETEER, SOLDIER, type AttackBalance } from './data/stats';
 import { STEP_NONE, stepDx, stepDy } from './path';
@@ -484,9 +485,9 @@ export function seesTargetHimself(e: EntityState, ctx: AiContext, target: AiTarg
   if (dx * dx + dy * dy > range * range) return false;
   const fovDeg = alerted ? e.enemy.alertFovDeg : e.enemy.fovDeg;
   if (fovDeg < FULL_FOV_DEG) {
-    const diff = Math.atan2(dy, dx) - e.angle;
+    const diff = atan2(dy, dx) - e.angle;
     const half = (fovDeg * DEG_TO_RAD) / 2;
-    const turned = Math.atan2(Math.sin(diff), Math.cos(diff));
+    const turned = atan2(sin(diff), cos(diff));
     if (turned > half || turned < -half) return false;
   }
   return ctx.lineOfSightToTarget(target, e.x, e.y);
@@ -837,7 +838,7 @@ function advance(e: EntityState, ctx: AiContext, dirX: number, dirY: number): Ad
   for (let side = 1; side >= -1; side -= 2) {
     const along = tryStep(e, ctx, -dirY * side, dirX * side, x0, y0, step);
     if (along !== null) {
-      e.angle = Math.atan2(dirX * side, -dirY * side);
+      e.angle = atan2(dirX * side, -dirY * side);
       return along;
     }
   }
@@ -854,7 +855,7 @@ function stepDir(e: EntityState, ai: AiState, ctx: AiContext, dx: number, dy: nu
   if (len === 0) return 'blocked';
   const dirX = dx / len;
   const dirY = dy / len;
-  e.angle = Math.atan2(dy, dx);
+  e.angle = atan2(dy, dx);
   let result: Advance;
   if (slide) {
     result = advance(e, ctx, dirX, dirY);
@@ -1014,8 +1015,8 @@ function stepAroundBody(
     if (!pressed || allyAtGoal(e, other)) return false;
     return wedgeAside(e, ctx, other, aimX, aimY, first, step) || wedgeAside(e, ctx, other, aimX, aimY, -first, step);
   }
-  const half = Math.acos(Math.min(1, contact / toAim));
-  const base = Math.atan2(gy, gx);
+  const half = acos(Math.min(1, contact / toAim));
+  const base = atan2(gy, gx);
   const reach = contact + e.radius;
   // Без цели шага (патруль; с целью дугу зовут только идущие к ней — onBodyBlock
   // с pressed = goalSet и обход по полю пути) дуга строже: только своя сторона
@@ -1024,8 +1025,8 @@ function stepAroundBody(
   const sides = wander ? 1 : 2;
   for (let i = 0; i < sides; i++) {
     const side = i === 0 ? first : -first;
-    const wx = other.x + Math.cos(base + side * half) * reach;
-    const wy = other.y + Math.sin(base + side * half) * reach;
+    const wx = other.x + cos(base + side * half) * reach;
+    const wy = other.y + sin(base + side * half) * reach;
     if (!isFree(ctx.map, wx, wy, e.radius, wander ? ctx.solids : [], wander ? e : null, ctx.blockers)) {
       // Та сторона занята — стеной (патрульному — и чужим телом). Заперший шаг
       // союзник — клин: шаг боком в ту же сторону, если рядом с ним есть место
@@ -1177,7 +1178,7 @@ const GAZE_FREEZE_CELLS = 0.1;
  * alertFovDeg, она для него невидима, и повернуться к ней раньше он не может.
  */
 function faceTarget(e: EntityState, dx: number, dy: number): void {
-  if (dx * dx + dy * dy >= GAZE_FREEZE_CELLS * GAZE_FREEZE_CELLS) e.angle = Math.atan2(dy, dx);
+  if (dx * dx + dy * dy >= GAZE_FREEZE_CELLS * GAZE_FREEZE_CELLS) e.angle = atan2(dy, dx);
 }
 
 /**
@@ -1275,10 +1276,10 @@ function stepWander(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   const facing = e.angle;
   const x0 = e.x;
   const y0 = e.y;
-  const moved = stepDir(e, ai, ctx, Math.cos(w.heading), Math.sin(w.heading), true);
+  const moved = stepDir(e, ai, ctx, cos(w.heading), sin(w.heading), true);
   if (!isWalking(moved)) {
     e.angle = facing;
-    if (moved === 'body' && onBodyBlock(e, ai, ctx, e.x + Math.cos(w.heading), e.y + Math.sin(w.heading))) return true;
+    if (moved === 'body' && onBodyBlock(e, ai, ctx, e.x + cos(w.heading), e.y + sin(w.heading))) return true;
     // Упёрся (в стену или в союзника): стоит и через паузу передумывает.
     w.mode = 'stand';
     w.ticksLeft = randInt(rng, ENEMY_PATROL.blockedTicksMin, ENEMY_PATROL.blockedTicksMax);
@@ -1292,7 +1293,7 @@ function stepWander(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   // тик). А пока шаг боком шёл вдоль обеих осей, замысел оставался в стену —
   // качели «влево-вправо» на том же месте. Теперь шаг боком поворачивает
   // патруль вдоль себя: враг обходит угол, а не упирается в него лбом.
-  w.heading = Math.atan2(e.y - y0, e.x - x0);
+  w.heading = atan2(e.y - y0, e.x - x0);
   e.angle = w.heading;
   return true;
 }
@@ -1414,11 +1415,11 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
 
 /** Выстрел врага по его цели: луч с разбросом, модель спеки §3.3. */
 function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, target: AiTarget, dx: number, dy: number): void {
-  const base = Math.atan2(dy, dx);
+  const base = atan2(dy, dx);
   // Разброса нет — и вызова rng нет: число обращений зависит только от состояния.
   const theta = atk.spreadDeg > 0 ? (ctx.rng() - 0.5) * 2 * atk.spreadDeg * DEG_TO_RAD : 0;
-  const dirX = Math.cos(base + theta);
-  const dirY = Math.sin(base + theta);
+  const dirX = cos(base + theta);
+  const dirY = sin(base + theta);
   e.angle = base;
   // Удару, которому зрительный контакт не нужен, укрытие не помеха: та же
   // геометрия попадания, но луч не обрывается о стену.
@@ -1556,7 +1557,7 @@ function tryStartAttack(e: EntityState, ai: AiState, ctx: AiContext): void {
     }
   }
   if (atk === null) return;
-  e.angle = Math.atan2(dy, dx);
+  e.angle = atan2(dy, dx);
   const windup = windupTicksOf(e, ctx, atk);
   ai.attack = {
     kind,

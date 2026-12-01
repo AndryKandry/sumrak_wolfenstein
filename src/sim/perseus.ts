@@ -49,6 +49,7 @@
  */
 import { damageEnemy, firstTargetAlongRay, isEnemyTarget, makeNoise, targetsAlongRay, type HitOptions } from './combat';
 import type { EntityState } from './entities';
+import { atan2, cos, sin } from './math';
 import type { PlayerState } from './player';
 import { lineClear, rayDistance } from './rays';
 import type { SimState } from './state';
@@ -289,8 +290,8 @@ function fireScheme(s: SimState, p: PlayerState, scheme: SchemeId, balance: Sche
   // Один вызов rng на снаряд (спека §3.3): число обращений зависит только от Схемы.
   const u = s.rng();
   const theta = (u - 0.5) * 2 * balance.spreadDeg * DEG_TO_RAD;
-  const dirX = Math.cos(p.angle + theta);
-  const dirY = Math.sin(p.angle + theta);
+  const dirX = cos(p.angle + theta);
+  const dirY = sin(p.angle + theta);
   if (scheme === 'ball') {
     // «Шар» — обязательно снаряд (канон): медленный, взрывается при встрече.
     // Старт — из позиции стрелка: снапшот её не покажет, тот же тик его проводит
@@ -314,7 +315,7 @@ function fireScheme(s: SimState, p: PlayerState, scheme: SchemeId, balance: Sche
   // «Поток» бьёт первую цель по лучу, «Болт» прошивает насквозь всех до стены.
   // Дальность «Персея» — до первой стены: канонные 500 м (250 кл) длиннее
   // любой карты среза, отдельного [К] нет.
-  const range = Math.hypot(s.map.width, s.map.height);
+  const range = Math.sqrt(s.map.width * s.map.width + s.map.height * s.map.height);
   if (scheme === 'bolt') {
     for (const target of targetsAlongRay(s, p.x, p.y, dirX, dirY, range)) {
       damageEnemy(s, p, target, damage, PERSEUS_HIT);
@@ -333,7 +334,7 @@ function fireScheme(s: SimState, p: PlayerState, scheme: SchemeId, balance: Sche
  */
 function fireArc(s: SimState, p: PlayerState, balance: SchemeBalance): void {
   const half = balance.spreadDeg * DEG_TO_RAD;
-  const reach = Math.hypot(s.map.width, s.map.height);
+  const reach = Math.sqrt(s.map.width * s.map.width + s.map.height * s.map.height);
   const struck: EntityState[] = [];
   let fromX = p.x;
   let fromY = p.y;
@@ -348,8 +349,8 @@ function fireArc(s: SimState, p: PlayerState, balance: SchemeBalance): void {
       const dist = Math.sqrt(vx * vx + vy * vy);
       if (dist > best) continue;
       if (struck.length === 0) {
-        const diff = Math.atan2(vy, vx) - p.angle;
-        const turned = Math.atan2(Math.sin(diff), Math.cos(diff));
+        const diff = atan2(vy, vx) - p.angle;
+        const turned = atan2(sin(diff), cos(diff));
         if (Math.abs(turned) > half) continue;
       }
       if (!lineClear(s.map, s.doors, fromX, fromY, e.x, e.y)) continue;

@@ -87,6 +87,7 @@ import {
 import { startAnim } from './anim';
 import { damageEnemy, firstTargetAlongRay, isEnemyTarget, makeNoise, type HitOptions } from './combat';
 import { ADRENALINE, COMBAT, type WeaponBalance, type WeaponId } from './data/stats';
+import { atan2, cos, sin } from './math';
 import type { PlayerState } from './player';
 import { lineClear } from './rays';
 import { coolPerseus, nextScheme, stepPerseus } from './perseus';
@@ -241,12 +242,12 @@ function tryFire(s: SimState, p: PlayerState, a: ArsenalState, w: WeaponState): 
 /** Выстрел дальнего ствола: по снаряду — свой бросок разброса и своя первая цель по лучу. */
 function fireHitscan(s: SimState, p: PlayerState, weaponId: WeaponId, w: WeaponBalance): void {
   // Дальность — [К] rangeCells; «до стены» (null) бывает только у ближнего боя.
-  const range = w.rangeCells ?? Math.hypot(s.map.width, s.map.height);
+  const range = w.rangeCells ?? Math.sqrt(s.map.width * s.map.width + s.map.height * s.map.height);
   for (let pellet = 0; pellet < w.pellets; pellet++) {
     const u = s.rng();
     const theta = (u - 0.5) * 2 * w.spreadDeg * DEG_TO_RAD;
-    const dirX = Math.cos(p.angle + theta);
-    const dirY = Math.sin(p.angle + theta);
+    const dirX = cos(p.angle + theta);
+    const dirY = sin(p.angle + theta);
     const crit = weaponId === 'judge' && Math.abs(u - 0.5) * 200 <= COMBAT.judgeCritPct;
     const target = firstTargetAlongRay(s, p.x, p.y, dirX, dirY, range);
     if (target !== null) damageEnemy(s, p, target, crit ? w.damage * COMBAT.critMult : w.damage, hitOf(w));
@@ -263,8 +264,8 @@ function swingMelee(s: SimState, p: PlayerState, w: WeaponBalance): void {
     const vx = e.x - p.x;
     const vy = e.y - p.y;
     if (vx * vx + vy * vy > range * range) continue;
-    const diff = Math.atan2(vy, vx) - p.angle;
-    const turned = Math.atan2(Math.sin(diff), Math.cos(diff));
+    const diff = atan2(vy, vx) - p.angle;
+    const turned = atan2(sin(diff), cos(diff));
     if (Math.abs(turned) > half) continue;
     if (!lineClear(s.map, s.doors, p.x, p.y, e.x, e.y)) continue;
     damageEnemy(s, p, e, w.damage, hitOf(w));

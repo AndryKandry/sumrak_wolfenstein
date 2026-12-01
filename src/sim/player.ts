@@ -66,6 +66,7 @@ import { healPlayer } from './combat';
 import { CLASSES, COMBAT, INJECTORS, PICKUPS, PLAYER, SCOUT, type ClassBalance, type ResourceKind } from './data/stats';
 import type { RaidPlayerSpawn } from './data/raid-map';
 import { ITEM_KEY_PREFIX, type EntityState } from './entities';
+import { cos, sin } from './math';
 import { TICK_SEC } from './tick';
 import { SQUAD_MAX, type PlayerId } from './types';
 import type { SimState } from './state';
@@ -251,7 +252,7 @@ export function stepPlayer(s: SimState, p: PlayerState): void {
     // Всплеск Адреналина: скорость ×4/3 (+1 Действие из 3, спека §3.3).
     const rate = adrenalineBurstActive(p, s.tick) ? COMBAT.adrenalineRateNum / COMBAT.adrenalineRateDen : 1;
     const dist = p.moveIntent * p.speedPerSec * rate * TICK_SEC;
-    moved = slide(p, Math.cos(p.angle) * dist, Math.sin(p.angle) * dist, s.map, s.enemies, s.doors) !== MOVED_NONE;
+    moved = slide(p, cos(p.angle) * dist, sin(p.angle) * dist, s.map, s.enemies, s.doors) !== MOVED_NONE;
   }
   startAnim(p, moved ? 'walk' : 'idle', s.tick);
 }

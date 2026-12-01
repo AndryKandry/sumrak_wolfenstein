@@ -42,6 +42,7 @@
 import { BODY_RADIUS } from './collision';
 import { ENGINEER_DEVICE } from './data/stats';
 import { createFieldEntity, type EntityState } from './entities';
+import { cos, sin } from './math';
 import type { AiTarget } from './ai';
 import type { PlayerState } from './player';
 import type { VersionedBlocks } from './path';
@@ -149,8 +150,8 @@ function exitDistance(x: number, y: number, dirX: number, dirY: number): number 
  */
 export function fieldCellAhead(x: number, y: number, angle: number): Cell | null {
   if (!Number.isFinite(angle)) return null;
-  const dirX = Math.cos(angle);
-  const dirY = Math.sin(angle);
+  const dirX = cos(angle);
+  const dirY = sin(angle);
   if (dirX === 0 && dirY === 0) return null;
   let px = x + dirX * ENGINEER_DEVICE.placeCells;
   let py = y + dirY * ENGINEER_DEVICE.placeCells;

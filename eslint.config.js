@@ -53,6 +53,18 @@
  * сигнатуры типа (`type T = { self: number }`, `interface B { self: number }`)
  * считается ссылкой — в четырёх слоях таких свойств нет (grep чист); понадобится
  * имя свойства self — переименовать. Проверяется негативной пробой в каждом слое.
+ *
+ * Гвард математики sim (ADR-0007 п. 7 «Детерминизм между машинами», SUMWOLF-159):
+ * в src/sim запрещены Math.sin/cos/tan/asin/acos/atan/atan2, гиперболические,
+ * exp/expm1/log/log2/log10/log1p/pow/cbrt/hypot и оператор `**` — стандарт
+ * ECMAScript задаёт их как implementation-approximated (без бит в бит между
+ * движками), а lockstep считает один тик на разных движках. Замена —
+ * src/sim/math.ts (sin, cos, atan2, acos; полиномы на + − × ÷), длина —
+ * Math.sqrt(x*x + y*y) (sqrt стандарт задаёт точно). Файл math.ts из гварда НЕ
+ * исключён: детерминированная реализация не имеет права звать libm — иначе
+ * детерминизм держался бы на слове. Гиперболические и log* в sim не нужны —
+ * перечислены, чтобы гвард не протекал при появлении. Проверяется негативной
+ * пробой (tmp/, см. коммит SUMWOLF-159) и статикой math-smoke.
  */
 import babelParser from '@babel/eslint-parser';
 
@@ -80,6 +92,42 @@ function globalThisSelector(adr, hint) {
 /** Запрет globalThis одним правилом — для гвардов без других селекторов. */
 function noGlobalThis(adr, hint) {
   return { 'no-restricted-syntax': ['error', globalThisSelector(adr, hint)] };
+}
+
+/**
+ * Математика, которую стандарт ECMAScript НЕ задаёт бит в бит (implementation-
+ * approximated): тригонометрия, гиперболические, экспонента/логарифмы, степень,
+ * кубический корень, гипотенуза. В sim запрещены (ADR-0007 п. 7, SUMWOLF-159):
+ * одинаковый тик на разных движках обязан давать одинаковые биты.
+ */
+const UNSTABLE_MATH = [
+  'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
+  'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
+  'exp', 'expm1', 'log', 'log2', 'log10', 'log1p', 'pow', 'cbrt', 'hypot',
+];
+
+/**
+ * Свойства Math для no-restricted-properties гварда sim — по каждой функции из
+ * UNSTABLE_MATH.
+ */
+function unstableMathProperties(adr) {
+  return UNSTABLE_MATH.map((fn) => ({
+    object: 'Math',
+    property: fn,
+    message: `${adr}: Math.${fn}() в src/sim запрещён — стандарт не задаёт его бит в бит (implementation-approximated), lockstep считает тик на разных движках. Замена: src/sim/math.ts (sin, cos, atan2, acos), длина — Math.sqrt(x*x + y*y).`,
+  }));
+}
+
+/**
+ * Селекторы запрета оператора `**` / `**=` (Number::exponentiate — та же
+ * implementation-approximated степень, что Math.pow, но мимо списка свойств).
+ */
+function powOperatorSelectors(adr) {
+  const hint = `${adr}: оператор ** в src/sim запрещён — степень implementation-approximated как Math.pow; целые степени — умножением, иное — через architect (src/sim/math.ts).`;
+  return [
+    { selector: 'BinaryExpression[operator="**"]', message: hint },
+    { selector: 'AssignmentExpression[operator="**="]', message: hint },
+  ];
 }
 
 /**
@@ -264,9 +312,17 @@ export default [
       },
     },
     rules: {
-      ...noGlobalThis('ADR-0002', 'Случайность — ГПСЧ src/sim/rng.ts, время — snap.tick.'),
+      // no-restricted-syntax: globalThis (обход гварда) и оператор ** — степень
+      // без бит в бит между движками (ADR-0007 п. 7, шапка).
+      'no-restricted-syntax': [
+        'error',
+        globalThisSelector('ADR-0002', 'Случайность — ГПСЧ src/sim/rng.ts, время — snap.tick.'),
+        ...powOperatorSelectors('ADR-0007 п. 7'),
+      ],
       // Недетерминированный источник «случайности» — ломает lockstep-кооп
       // (ADR-0002): случайность только через seed-ГПСЧ src/sim/rng.ts.
+      // Математика без бит в бит между движками (ADR-0007 п. 7, SUMWOLF-159):
+      // sin/cos/atan2/… — только src/sim/math.ts; math.ts не исключён.
       'no-restricted-properties': [
         'error',
         {
@@ -279,6 +335,7 @@ export default [
           property: 'now',
           message: 'ADR-0002: Date.now() в src/sim запрещён — время симуляции только в тиках (snap.tick).',
         },
+        ...unstableMathProperties('ADR-0007 п. 7'),
       ],
 
       // Обращение к браузерному/внешнему окружению — DOM, часы, таймеры,

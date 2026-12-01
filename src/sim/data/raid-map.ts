@@ -699,7 +699,10 @@ function validateRaidData(
     }
     for (const other of playerSpawns) {
       if (other === spawn) continue;
-      const gap = Math.hypot(other.x - spawn.x, other.y - spawn.y) - 2 * OPERATIVE_BODY_RADIUS;
+      const gapX = other.x - spawn.x;
+      const gapY = other.y - spawn.y;
+      // Длина через Math.sqrt (IEEE 754 точно), не Math.hypot — гвард sim (SUMWOLF-159).
+      const gap = Math.sqrt(gapX * gapX + gapY * gapY) - 2 * OPERATIVE_BODY_RADIUS;
       if (gap < PLAYER_GAP_MIN) {
         throw new Error(
           `Точки входа (${spawn.x}, ${spawn.y}) и (${other.x}, ${other.y}) вплотную: зазор тел ${gap.toFixed(2)} кл, минимум ${PLAYER_GAP_MIN}`,
