@@ -334,7 +334,7 @@ console.log('\n== C. Кодек: protocol + codec ==');
     '{"t":"join","v":1,"from":"x","extra":1}',
     '{"t":"welcome","v":1,"to":"x","seat":2,"seats":2,"token":"0123456789abcdef"}', '{"t":"welcome","v":1,"to":"x","seat":5,"seats":5,"token":"0123456789abcdef"}', '{"t":"welcome","v":1,"to":"x","seat":0,"seats":0,"token":"0123456789abcdef"}',
     '{"t":"welcome","v":1,"to":"x","seat":0,"seats":6,"token":"0123456789abcdef"}', '{"t":"welcome","v":1,"to":"x","seat":0,"seats":5.5,"token":"0123456789abcdef"}', '{"t":"welcome","v":1,"seat":0,"seats":5,"token":"0123456789abcdef"}',
-    // v2 (SUMWOLF-160): welcome без token — форма v1, декодером v2 не разбирается; токен — ровно 16 hex.
+    // v2 (SUMWOLF-160): welcome без token — форма v1, декодером v ≥ 2 не разбирается; токен — ровно 16 hex.
     '{"t":"welcome","v":3,"to":"x","seat":1,"seats":3}', '{"t":"welcome","v":3,"to":"x","seat":1,"seats":3,"token":"0123456789abcde"}', '{"t":"welcome","v":3,"to":"x","seat":1,"seats":3,"token":"0123456789ABCDEF"}',
     '{"t":"rejoin","v":3,"from":"x","token":"0123456789abcdef","applied":-2}', '{"t":"rejoin","v":3,"from":"x","token":"0123456789abcdef"}',
     '{"t":"replay","v":3,"to":"x","first":5,"last":4}', '{"t":"desync","v":3}', '{"t":"kick","v":3,"seat":5}', '{"t":"pause","v":3,"from":"x"}',
