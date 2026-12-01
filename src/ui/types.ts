@@ -2,7 +2,10 @@ import type { PlayerId } from '../sim/types';
 
 /**
  * Состояния экранной машины UI (SUMWOLF-7/8, DESIGN §4.1, §4.10).
- * 'lobby' — Лобби: места отряда и выбор класса каждым местом (SUMWOLF-151).
+ * 'classSelect' — выбор класса (§4.5): сингл-путь «Одиночная игра» (SUMWOLF-257,
+ * канон §4.4) ведёт в него сразу из меню, без лобби Отряда. Локальное лобби
+ * общего экрана выведено из UI (решение владельца 2026-12-01); кооп — только
+ * Сетевой Рейд.
  * 'netlobby' — сетевое лобби (SUMWOLF-160): комната по коду, релей, состав
  * удалённых мест; из него точка сборки переводит в 'game' по старту Рейда.
  * 'game' — оверлей скрыт: кадр и HUD в работе, ввод идёт в CommandSink.
@@ -14,7 +17,7 @@ import type { PlayerId } from '../sim/types';
  */
 export type ScreenState =
   | 'menu'
-  | 'lobby'
+  | 'classSelect'
   | 'netlobby'
   | 'briefing'
   | 'game'
@@ -34,31 +37,11 @@ export interface NetRoomView {
 }
 
 /**
- * Действие пада в Лобби (SUMWOLF-151): D-крест ↑/↓ — шаг по классам, A —
- * подтвердить класс места. Тот же набор литералов объявлен в
- * input/gamepad.ts (LobbyPadAction): input и ui не импортируют друг друга,
- * совместимость — структурная.
- */
-export type LobbyPadAction = 'up' | 'down' | 'confirm';
-
-/**
- * Источник состояния геймпадов для Лобби (SUMWOLF-150/151). Подаёт точка
- * сборки (экземпляр GamepadController из input/gamepad.ts — сигнатуры
- * совпадают структурно); без него места 1–4 просто ждут пад («нажми A»).
- */
-export interface LobbyPadSource {
-  /** Индекс пада, привязанного к месту 1..4; null — место свободно. */
-  seatPad(seat: number): number | null;
-  /** Подписка: привязка мест сменилась (пад занял или освободил место). */
-  onSeatsChanged(listener: () => void): void;
-  /** Подписка: ввод пада места в Лобби (D-крест и A). */
-  onLobbyInput(listener: (seat: number, action: LobbyPadAction) => void): void;
-}
-
-/**
  * Одна строка состава отряда к старту Рейда (SUMWOLF-151): место (номер в
  * отряде, он же PlayerId оперативника) и выбранный класс. Подаётся точке
- * сборки слушателем onStartSquad — Sim строит отряд по нему.
+ * сборки слушателем onStartSquad — Sim строит отряд по нему. В сингл-пути
+ * (SUMWOLF-257) состав всегда одно место 0; строки мест 1–4 даёт только
+ * Сетевой Рейд — через комнату, а не через ui.
  */
 export interface SquadEntry {
   readonly seat: number;

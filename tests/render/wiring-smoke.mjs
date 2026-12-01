@@ -2875,7 +2875,7 @@ const changedBelow = (before, after, yFrom) => changedIn(before, after, 0, yFrom
 // расписание тиков концентратора детерминировано кадрами. Вторая сторона комнаты
 // в каждой сцене — напрямую (WsRoomHost/Guest + Sim + драйвер, как ws-room-smoke):
 // так проверяется проводка main.ts, а не комната.
-//   N1 — main.ts ХОСТ: комната из лобби → гость входит → «Начать Рейд» → драйвер
+//   N1 — main.ts ХОСТ: комната из сетевого лобби → гость входит → «Начать Рейд» → драйвер
 //        тикает по hub.poll в кадре, хеш чекпоинта гостя совпал (драйвер подписан
 //        раньше комнаты), Esc → pause всем, «Продолжить» → resume, молчание гостя →
 //        'disconnected' → seatsLost и крест в ряду → возврат; pagehide → ссылка
@@ -3108,16 +3108,17 @@ export class CanvasRenderer extends Base {
     for (const p of polls) p();
   };
   /**
-   * Брошенный локальный Рейд (путь игрока «поиграл — вышел — пошёл по сети»): меню → лобби →
-   * брифинг → «Вход в пузырь» → Esc → «В главное меню». Внутри main.ts Рейд остаётся (Sim не
-   * выбрасывается — ADR-0006 п. 3); сетевой старт обязан его сменить, а не молча отказать.
+   * Брошенный локальный Рейд (путь игрока «поиграл — вышел — пошёл по сети»): меню → «Одиночная
+   * игра» (выбор класса §4.5, SUMWOLF-257 — без лобби Отряда) → «Вход в пузырь» → Esc →
+   * «В главное меню». Внутри main.ts Рейд остаётся (Sim не выбрасывается — ADR-0006 п. 3);
+   * сетевой старт обязан его сменить, а не молча отказать.
    */
   const abandonedLocalRaid = async (b, label) => {
-    b.button('Начать Рейд').click();
+    b.button('Одиночная игра').click();
     b.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
     b.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
-    b.button('Начать Рейд').click();
-    equal(`${label} локальный путь цел: лобби → брифинг`, b.state(), 'sw-screen sw-briefing');
+    equal(`${label} локальный путь цел: выбор класса → брифинг`, b.state(), 'sw-screen sw-briefing');
+    b.button('Вход в пузырь').click();
     b.button('Вход в пузырь').click();
     equal(`${label} …«Вход в пузырь» → game`, b.state(), 'game');
     await run(b, 3);

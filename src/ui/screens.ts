@@ -1,8 +1,9 @@
 /**
- * Экранная машина UI (SUMWOLF-7): главное меню → Лобби отряда (SUMWOLF-151:
- * места и классы) → брифинг, 'game' — оверлей скрыт. Экраны — DOM-оверлеи
- * точно поверх кадра (DESIGN §4.1): доступны клавиатуре, скринридеру и
- * playwright.
+ * Экранная машина UI (SUMWOLF-7): главное меню → выбор класса (§4.5) →
+ * брифинг → Рейд с Отрядом из одного («Одиночная игра», SUMWOLF-257 — канон
+ * §4.4; лобби Отряда общего экрана выведено из UI, кооп — только Сетевой
+ * Рейд), 'game' — оверлей скрыт. Экраны — DOM-оверлеи точно поверх кадра
+ * (DESIGN §4.1): доступны клавиатуре, скринридеру и playwright.
  *
  * Границы модуля: UI не знает о сим — только о данных карточек (stats.ts)
  * и колбэках интеграции. Ввод: пока оверлей виден, игровые клавиши
@@ -50,7 +51,7 @@ import { buildClassCards } from './class-cards';
 import { el } from './dom';
 import { buildFullscreenButton, type FullscreenButton } from './fullscreen-button';
 import { buildMenuScreen, type MenuScreen } from './menu-screen';
-import { buildLobbyScreen, type LobbyScreen } from './lobby-screen';
+import { buildClassSelectScreen, type ClassSelectScreen } from './class-select-screen';
 import { buildNetLobbyScreen, type NetLobbyScreen } from './net-lobby-screen';
 import { buildBriefingScreen, type BriefingScreen } from './briefing-screen';
 import { buildPauseScreen, type PauseScreen } from './pause-screen';
@@ -68,7 +69,6 @@ import type {
   OutcomeData,
   FullscreenState,
   ScreenState,
-  LobbyPadSource,
   SquadEntry,
 } from './types';
 import type { UiAudio } from '../audio/api';
@@ -107,7 +107,7 @@ interface ScreenView {
 export interface ScreensHandle {
   /** Текущее состояние ('game' — оверлей скрыт). */
   readonly state: ScreenState;
-  /** Класс места 0 (хоста), подтверждённый в лобби. */
+  /** Класс места 0 (хоста), выбранный на экране выбора класса. */
   readonly selectedClass: ClassId;
   /** Показать экран; 'game' прячет оверлей и возвращает ввод симуляции. */
   show(state: ScreenState): void;
@@ -116,17 +116,13 @@ export interface ScreensHandle {
   /** Подписка: игрок подтвердил вход в пузырь (SUMWOLF-10). */
   onStartRaid(listener: (classId: ClassId) => void): void;
   /**
-   * Подписка: подтверждённый состав отряда (SUMWOLF-151) — места и классы,
+   * Подписка: состав отряда к старту Рейда (SUMWOLF-151) — места и классы,
    * место 0 первым. Зовётся перед onStartRaid на том же «Входе в пузырь»:
-   * Sim строится по составу, classId — класс хоста (squad[0]).
+   * Sim строится по составу, classId — класс хоста (squad[0]). Сингл-путь
+   * (SUMWOLF-257) всегда даёт один элемент — место 0; места 1–4 даёт только
+   * Сетевой Рейд, у точки сборки через комнату, не через этот колбэк.
    */
   onStartSquad(listener: (squad: readonly SquadEntry[]) => void): void;
-  /**
-   * Подать источник падов (GamepadController, input/gamepad.ts) лобби —
-   * места 1–4 привязываются по A и выбирают класс D-крестом. null (пада нет
-   * в среде) — места 1–4 «ждут»: экран остаётся рабочим на одной клавиатуре.
-   */
-  setLobbyPadSource(source: LobbyPadSource | null): void;
   /**
    * Показать экран исхода Рейда (SUMWOLF-8, DESIGN §4.10): 'death' | 'fail' |
    * 'evacuation' → «Смерть» / «Провал» / «Итоги». Данные — снапшот последнего
@@ -244,34 +240,30 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   };
   const menu: MenuScreen = buildMenuScreen(go, sounds, mute(), menuFullscreen);
   /**
-   * Лобби (SUMWOLF-151): места отряда и выбор класса каждым местом. Класс
-   * места 0 и состав отряда живут в лобби; хост («Начать Рейд») уводит в
-   * брифинг — состав фиксируется на момент подтверждения (ADR-0007 п. 3:
-   * состав входит один раз, при создании Рейда).
+   * Выбор класса (§4.5) — сингл-путь «Одиночная игра» (SUMWOLF-257): состав
+   * Отряда всегда одно место 0 (клавиатура и мышь), строк мест нет. Класс
+   * фиксируется «Подтвердить»-ом и уводит в брифинг — состав входит в Рейд
+   * один раз, при создании (ADR-0007 п. 3).
    */
   let hostClass: ClassId = cards[0]!.id;
-  let squad: readonly SquadEntry[] = [];
-  const lobby: LobbyScreen = buildLobbyScreen({
+  const classSelect: ClassSelectScreen = buildClassSelectScreen({
     cards,
     sounds,
-    start: () => {
-      squad = lobby.squad();
-      const host = squad.find((entry) => entry.seat === 0);
-      if (host !== undefined) {
-        const index = cards.findIndex((card) => card.id === host.classId);
-        if (index >= 0) hostClass = cards[index]!.id;
-      }
-      go('briefing');
+    selected: () => Math.max(cards.findIndex((card) => card.id === hostClass), 0),
+    select: (index) => {
+      hostClass = cards[index]!.id;
     },
+    confirm: () => go('briefing'),
     back: () => go('menu'),
   });
   const briefing: BriefingScreen = buildBriefingScreen({
     cards,
     selected: () => Math.max(cards.findIndex((card) => card.id === hostClass), 0),
-    back: () => go('lobby'),
+    back: () => go('classSelect'),
     raid: () => {
       // Состав отряда — раньше класса: точка сборки строит Sim по обоим.
-      squadListener?.(squad);
+      // Сингл (SUMWOLF-257): Отряд из одного — место 0, класс рейла.
+      squadListener?.([{ seat: 0, classId: hostClass }]);
       raidListener?.(hostClass);
     },
     sounds,
@@ -285,7 +277,8 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   });
   /**
    * Сетевое лобби (SUMWOLF-160, каркас волны 5): тот же рейл классов, что у
-   * лобби; кнопки — в слушатели точки сборки, комнату она же и ведёт.
+   * выбора класса §4.5; кнопки — в слушатели точки сборки, комнату она же и
+   * ведёт. Единственный вход в кооп (SUMWOLF-257, §4.4).
    */
   const netLobby: NetLobbyScreen = buildNetLobbyScreen({
     cards,
@@ -307,7 +300,7 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
 
   const screens = new Map<ScreenState, ScreenView>([
     ['menu', menu],
-    ['lobby', lobby],
+    ['classSelect', classSelect],
     ['netlobby', netLobby],
     ['briefing', briefing],
     ['pause', pause],
@@ -357,7 +350,9 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   // точки сборки (у которых Esc ведёт в меню — этот контракт заменён паузой).
   // На экранах исхода Esc — «назад», то есть в меню (§4.11, SUMWOLF-89): тот же
   // путь, что у кнопки «В меню». В сетевом лобби — «Назад» (выйти из комнаты,
-  // SUMWOLF-160). Вне перечисленного Esc не трогается.
+  // SUMWOLF-160). На выборе класса и брифинге — назад по сингл-маршруту
+  // (SUMWOLF-257: §4.4 «Esc — назад», §4.6 «Esc — то же» для «К выбору»).
+  // Вне перечисленного Esc не трогается.
   const escapeGuard = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape' || event.repeat) return; // автоповтор — не toggle
     if (state === 'game') {
@@ -376,6 +371,20 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
       event.preventDefault();
       event.stopPropagation();
       netBack();
+      return;
+    }
+    // Сингл-путь (SUMWOLF-257, §4.4/§4.6): Esc — назад. На выборе класса — в
+    // меню, на брифинге — «К выбору» (та же кнопка вторичных действий).
+    if (state === 'classSelect') {
+      event.preventDefault();
+      event.stopPropagation();
+      go('menu');
+      return;
+    }
+    if (state === 'briefing') {
+      event.preventDefault();
+      event.stopPropagation();
+      go('classSelect');
       return;
     }
     if (OUTCOME_STATES.has(state)) {
@@ -458,9 +467,6 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     },
     onStartSquad(listener: (squad: readonly SquadEntry[]) => void): void {
       squadListener = listener;
-    },
-    setLobbyPadSource(source: LobbyPadSource | null): void {
-      lobby.setPadSource(source);
     },
     showOutcome(data: OutcomeData): void {
       const screen: OutcomeScreen =

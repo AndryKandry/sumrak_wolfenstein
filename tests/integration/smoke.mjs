@@ -13,22 +13,23 @@
  *    (damagePlayer, единственный путь к HP = 0);
  *  - sink-probe: лог команд, дошедших до транспорта (то, что вентиль пропустил);
  *  - gate-probe: лог команд, пришедших в вентиль (до его решения);
- *  - gamepad-probe: экземпляр GamepadController — привязать месту пад и дать
- *    ввод лобби (D-крест, A) без Gamepad API (секция H); счётчик поданного
- *    контроллером в padSink — вместе с gate-probe даёт «отброшено padSink».
- * Секция K (SUMWOLF-155) ставит фейковый `navigator.getGamepads` (два пада с
- * id привязок H; исходный дескриптор глобала возвращается в конце) —
- * контроллер опрашивает их сам: команды мест через вентиль, пауза по Start,
- * blur, отключение и возврат пада на другом индексе, негатив padSink.
+ *  - gamepad-probe: экземпляр GamepadController + счётчик поданного контроллером
+ *    в padSink — вместе с gate-probe даёт «отброшено padSink» (секция H).
+ * Секция H (SUMWOLF-257) ставит фейковый `navigator.getGamepads` (два пада;
+ * исходный дескриптор глобала возвращается в конце) — после вывода локального
+ * лобби привязки нет: poll без привязок молчит, вручную созданная привязка
+ * (механика контроллера сохранена в коде) подтверждает guard padSink и паузу
+ * по Start.
  *
  * Бандл и пробы пишутся в tmp/ (gitignore): в tests/ остаётся только смоук.
  * Статикой (секция W) проверяется то, что мини-DOM не видит, — CSS-каскад
  * src/ui/styles.ts.
  *
  * Мини-DOM — общий модуль tests/lib/mini-dom.mjs (SUMWOLF-160: тот же DOM нужен
- * сетевой сцене wiring-смоука). Сумма SUMWOLF-160 (волна 5): меню получило
- * «Сетевой Рейд» → сетевое лобби (каркас) и «Назад»; выбор режима не ломает
- * локальный путь — секция N0 до прежнего маршрута, дальше всё как было.
+ * сетевой сцене wiring-смоука). SUMWOLF-257: пункт меню «Начать Рейд» заменён
+ * на «Одиночная игра» — сразу выбор класса (§4.5), без лобби Отряда (кооп —
+ * только Сетевой Рейд, секция N0). Состав Отряда в локальном пути — всегда
+ * одно место 0 (args[3] Sim пуст, HUD-ряд скрыт).
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -100,10 +101,9 @@ export class LoopbackSink extends BaseLoopbackSink {
 }
 `,
 );
-// Проба геймпадов: экземпляр контроллера — смоуку. Без Gamepad API мини-DOM
-// poll() выходит до чтения падов, поэтому привязка, записанная в seats[seat]
-// напрямую, живёт; ввод места — emitLobby (то, что даёт pollLobby по фронту
-// кнопки). Так смоук занимает места 1..4, не подменяя src/ui.
+// Проба геймпадов: экземпляр контроллера — смоуку. Привязка, записанная в
+// seats[seat] напрямую, живёт без Gamepad API — так секция H эмулирует то,
+// что раньше делало лобби (после SUMWOLF-257 привязки из UI не бывает).
 // Счётчик поданного (SUMWOLF-155): всё, что контроллер подал в свой sink
 // (padSink точки сборки; seatSinkOf ставит номер) — log.padOut. Вместе с
 // пробой вентиля (log.gateIn) даёт «отброшено padSink» = разность.
@@ -153,19 +153,6 @@ const UI_DEFECTS = [
         '  function show(next: ScreenState): void {\n    if (!plane.contains(menu.root)) for (const view of screens.values()) plane.appendChild(view.root); // SMOKE-PATCH\n    state = next;',
       ),
   },
-  {
-    id: 'UI-2',
-    file: 'src/ui/lobby-screen.ts',
-    title: 'return стоит посреди сборки: рейл и панель — мёртвый код, onShow падает по TDZ (rail)',
-    detect: (code) => {
-      const at = code.indexOf('return { root, onShow };');
-      return at >= 0 && /\brail\b/.test(code.slice(at));
-    },
-    patch: (code) =>
-      code
-        .replace('  return { root, onShow };\n\n', '')
-        .replace(/(\n  function onShow\(\): void \{[\s\S]*?\n  \})\n\}\n$/, '$1\n\n  return { root, onShow };\n}\n'),
-  },
 ];
 const defectsPresent = UI_DEFECTS.filter((d) => d.detect(readFileSync(resolve(ROOT, d.file), 'utf8')));
 
@@ -209,6 +196,7 @@ await build({
         outcome: 'src/ui/outcome-screen.ts',
         netlobby: 'src/ui/net-lobby-screen.ts',
         hudview: 'src/ui/hud/view.ts',
+        squadRow: 'src/ui/hud/squad-row.ts',
         palette: 'src/render/palette.ts',
         raidmap: 'src/sim/data/raid-map.ts',
       },
@@ -238,6 +226,7 @@ const {
   netDenyRow,
   pauseRequestRow,
 } = await load('hudview');
+const { squadRowVisible, squadViewHeight } = await load('squadRow');
 const { createRaidMap } = await load('raidmap');
 
 const TICK_MS = 1000 / 60;
@@ -425,11 +414,28 @@ document.body.dispatchEvent(key('keydown', 'Escape'));
 document.body.dispatchEvent(key('keyup', 'Escape'));
 eq('N0h Esc в сетевом лобби → меню', state(), 'sw-screen sw-menu');
 
-console.log('\n== N. Экранная машина: меню → лобби → брифинг ==');
-const startButton = button('Начать Рейд');
-check('N1 в меню кнопка «Начать Рейд» доступна', startButton !== undefined && !startButton.disabled);
+console.log('\n== N. Экранная машина: меню → выбор класса → брифинг (SUMWOLF-257, канон §4.4) ==');
+// Порядок пунктов фиксирован каноном: «Одиночная игра», «Сетевой Рейд», «Об игре».
+{
+  const menuItems = all((el) => el.classList.contains('sw-menu-items'))[0];
+  const labels = (menuItems?.children ?? []).map((el) => el.textContent.trim());
+  eq(
+    'N1 порядок пунктов меню: Одиночная игра → Сетевой Рейд → Об игре',
+    labels.slice(0, 3).join(' | '),
+    'Одиночная игра | Сетевой Рейд | Об игре',
+  );
+  // «Начать Рейд» остаётся только кнопкой хоста сетевого лобби (скрытый экран
+  // в DOM не считается) — пункта меню с таким именем больше нет.
+  check(
+    'N1b пункта «Начать Рейд» в меню больше нет (заменён «Одиночной игрой»)',
+    screenButton('Начать Рейд') === undefined,
+    screenButton('Начать Рейд') === undefined ? 'на видимом экране меню кнопки нет' : 'кнопка видима',
+  );
+}
+const startButton = button('Одиночная игра');
+check('N1c в меню пункт «Одиночная игра» доступен', startButton !== undefined && !startButton.disabled);
 startButton.click();
-eq('N2 «Начать Рейд» → лобби Отряда', state(), 'sw-screen sw-lobby');
+eq('N2 «Одиночная игра» → выбор класса (§4.5), без лобби Отряда', state(), 'sw-screen sw-class');
 // Клавиша вне Рейда — как реальное нажатие: цель Node (body), bubbles до
 // window (SUMWOLF-92: синтетический keydown на window даёт target = window —
 // не Node, capture-гард экранов в браузере падает с TypeError).
@@ -464,23 +470,28 @@ eq('N4 ↑/↓ рейла: выбрана вторая карточка (aria-se
 check('N5 выбранная карточка — Штурмовик', cards[1]?.getAttribute('aria-label')?.startsWith('Штурмовик МИСП') === true);
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
-const seatRows = all((el) => el.classList.contains('sw-seat')).filter(inVisibleScreen); // строки мест ЛОББИ (сетевое лобби считает свои — SUMWOLF-160)
-check(
-  'N6 Enter подтверждает класс места 0: строка места готова (планка + класс)',
-  seatRows[0]?.classList.contains('sw-seat--ready') === true &&
-    seatRows[0]?.textContent.includes('Штурмовик') === true,
-  `место 0: ${seatRows[0]?.className}, «${seatRows[0]?.textContent}»`,
+// Сингл-путь (SUMWOLF-257): Enter подтверждает класс СРАЗУ — экрана между
+// выбором класса и брифингом нет, строк мест (локальное лобби) не существует.
+// Скрытое сетевое лобби свои строки мест не считает (inVisibleScreen).
+eq(
+  'N6 строк мест на видимом экране выбора класса нет (лобби выведено из UI)',
+  all((el) => el.classList.contains('sw-seat')).filter(inVisibleScreen).length,
+  0,
 );
-check(
-  'N6b места 1–4 без Gamepad API ждут: «Нажми A на геймпаде»',
-  seatRows.slice(1).every((row) => row.textContent.includes('Нажми A на геймпаде')),
-  seatRows.slice(1).map((row) => row.textContent).join(' | '),
-);
-screenButton('Начать Рейд').click(); // хост (место 0) подтвердил состав — SUMWOLF-151
-eq('N7 хост подтвердил Отряд → брифинг', state(), 'sw-screen sw-briefing');
+eq('N7 Enter подтвердил класс → брифинг', state(), 'sw-screen sw-briefing');
 check('N8 брифинг показывает класс места 0', uiText().includes('Штурмовик МИСП'));
 const enterButton = button('Вход в пузырь');
 check('N9 «Вход в пузырь» разблокирован (setRaidAvailable)', enterButton !== undefined && !enterButton.disabled);
+// Esc — назад по сингл-маршруту (§4.6 «Esc — то же» для «К выбору», §4.4 «Esc —
+// назад» в меню): брифинг → выбор класса → меню → снова выбор класса.
+document.body.dispatchEvent(key('keydown', 'Escape'));
+document.body.dispatchEvent(key('keyup', 'Escape'));
+eq('N10 Esc из брифинга → выбор класса («К выбору», §4.6)', state(), 'sw-screen sw-class');
+document.body.dispatchEvent(key('keydown', 'Escape'));
+document.body.dispatchEvent(key('keyup', 'Escape'));
+eq('N11 Esc из выбора класса → меню (§4.4)', state(), 'sw-screen sw-menu');
+button('Одиночная игра').click();
+eq('N12 меню → выбор класса (путь снова открыт, выбор сохранён)', state(), 'sw-screen sw-class');
 
 console.log('\n== R. Старт Рейда: «Вход в пузырь» ==');
 enterButton.click();
@@ -491,12 +502,14 @@ check('R3 карта — createRaidMap()', raid0?.mapIsRaidMap === true);
 eq('R4 класс входит в Sim при создании', raid0?.classId, 'assault');
 check('R5 транспорт ровно один, его цель — созданный Sim', log.sinks.length === 1 && log.sinks[0]?.target === raid0?.sim);
 eq('R6 экранная машина перешла в game (оверлей скрыт)', state(), 'game');
+eq('R6b сингл-путь «Одиночная игра»: состав — только место 0 (args[3] пуст)', JSON.stringify(raid0?.squad), '[]');
 const spawn0 = pose(0);
 const tick0 = snap(0).tick;
 step(60);
 eq('R7 60 кадров по 1/60 с → тики (fixed 60 Гц)', snap(0).tick - tick0, expectedTicks(60, TICK_MS));
 eq('R8 один putImageData на кадр', canvas.puts, 60);
 eq('R9 класс оперативника в снапшоте', lead(0).classId, 'assault');
+eq('R9b Отряд из одного (HUD-ряд скрыт, §4.12)', snap(0).players.length, 1);
 eq('R10 максимум здоровья — класса Штурмовик [К]', lead(0).maxHp, CLASSES.assault.maxHp);
 check('R11 Арсенал Штурмовика: «Марсельеза» в слоте 4', lead(0).weapons.some((w) => w.weaponId === 'marseleza' && w.slot === 4));
 check('R12 зажатая в меню клавиша не перетекла в Рейд (W держали с N3)', samePose(0, spawn0), showPose(spawn0) + ' → ' + showPose(pose(0)));
@@ -613,12 +626,11 @@ eq('C10 Esc в Рейде → пауза (второй раз)', state(), 'sw-sc
 console.log('\n== P. Новый Рейд после паузы: зажатая клавиша не перетекает ==');
 button('В главное меню').click();
 eq('P0 «В главное меню» из паузы → меню', state(), 'sw-screen sw-menu');
-button('Начать Рейд').click();
-eq('P1 лобби: прежний выбор места 0 сохранён', cards[1]?.getAttribute('aria-selected'), 'true');
+button('Одиночная игра').click();
+eq('P1 выбор класса: прежний выбор сохранён', cards[1]?.getAttribute('aria-selected'), 'true');
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
-screenButton('Начать Рейд').click(); // хост подтвердил состав Отряда
-eq('P1b хост подтвердил Отряд → брифинг', state(), 'sw-screen sw-briefing');
+eq('P1b подтвердил класс → брифинг', state(), 'sw-screen sw-briefing');
 button('Вход в пузырь').click();
 eq('P2 создан новый Sim (старый не переиспользуется)', log.raids.length, 2);
 eq('P3 класс тот же — assault', log.raids[1]?.classId, 'assault');
@@ -667,34 +679,33 @@ step(1);
 eq('M3 «В главное меню» из паузы → меню', state(), 'sw-screen sw-menu');
 
 // ============================================================================
-// SUMWOLF-208. Лобби отдаёт состав С местом 0 (ScreensHandle.onStartSquad),
+// SUMWOLF-208 + 257. Экраны отдают состав С местом 0 (ScreensHandle.onStartSquad),
 // конструктор Sim ждёт классы мест 1..N−1 (sim.ts, state.ts activateSquad).
-// До фикса main.ts передавал весь список: «соло» из лобби строило Отряд из
-// двух — место 0 и фантом того же класса на Точке входа [1]; гибель места 0
-// не была исходом (killOperative: исход — когда погибли все) — меню смерти
-// нет, Таймер идёт, движение блокировано. Здесь — путь игрока целиком.
+// До фикса main.ts передавал весь список: «соло» с местом 0 в списке строило
+// Отряд из двух — место 0 и фантом того же класса на Точке входа [1]; гибель
+// места 0 не была исходом (killOperative: исход — когда погибли все) — меню
+// смерти нет, Таймер идёт, движение блокировано. Сингл-путь «Одиночной игры»
+// всегда отдаёт один элемент — место 0. Здесь — путь игрока целиком.
 // ============================================================================
-console.log('\n== D. Исход death через полный стек: «соло» из лобби — Отряд из одного (SUMWOLF-208) ==');
+console.log('\n== D. Исход death через полный стек: «Одиночная игра» — Отряд из одного (SUMWOLF-208/257) ==');
 /** Смертельный удар месту: как атака в упор (репро SUMWOLF-208, B3). */
 const killSeat = (index, seat) => log.hitSeat(log.raids[index].sim, seat, 100000);
-const seatRowsNow = () => all((el) => el.classList.contains('sw-seat')).filter(inVisibleScreen);
 // Класс места 0 — вторая карточка рейла (N4: один шаг ↓ от первой): ожидаемые
-// значения D7/D11 — из тех же данных, что читает игра, не из констант (как
-// секция H).
+// значения D7/D11 — из тех же данных, что читает игра, не из констант.
 const hostCard = buildClassCards()[1];
-button('Начать Рейд').click();
-eq('D1 меню → лобби', state(), 'sw-screen sw-lobby');
+button('Одиночная игра').click();
+eq('D1 меню → выбор класса', state(), 'sw-screen sw-class');
 {
-  const rows = seatRowsNow();
+  const rows = all((el) => el.classList.contains('sw-seat')).filter(inVisibleScreen);
   check(
-    'D2 в лобби только место 0 (подтверждено прежним выбором), места 1–4 свободны',
-    rows[0]?.classList.contains('sw-seat--ready') === true &&
-      rows[0]?.textContent.includes('Штурмовик') === true &&
-      rows.slice(1).every((row) => row.classList.contains('sw-seat--free')),
-    rows.map((row) => row.className.replace('sw-seat ', '').trim()).join(' | '),
+    'D2 сингл-путь: строк мест нет (лобби выведено из UI), выбор сохранён — Штурмовик',
+    rows.length === 0 && cards[1]?.getAttribute('aria-selected') === 'true',
+    `строк мест ${rows.length}, aria-selected карточки 1: ${cards[1]?.getAttribute('aria-selected')}`,
   );
 }
-screenButton('Начать Рейд').click();
+keydown(document.activeElement, 'Enter');
+keyup(document.activeElement, 'Enter');
+eq('D2b подтвердил класс → брифинг', state(), 'sw-screen sw-briefing');
 button('Вход в пузырь').click();
 eq('D3 «Вход в пузырь» → game, создан новый Sim', `${state()}/${log.raids.length}`, 'game/4');
 eq('D4 конструктор Sim получил 4 аргумента', log.raids[3]?.args.length, 4);
@@ -735,12 +746,16 @@ eq(
 );
 eq('D14 экранная машина снова в game', state(), 'game');
 
-console.log('\n== H. Дыра мест: подтверждены места 0 и 2 при свободном месте 1 — состав уплотняется (SUMWOLF-208) ==');
-// Лобби допускает подтверждённое место 2 при свободном месте 1 (пад занял
-// место 2 после того, как место 1 освободили по B), а activateSquad нумерует
-// Отряд плотно (squad[seat-1]). Точка сборки упорядочивает подтверждённые
-// места по номеру и отдаёт места 1..N−1 без пропусков: класс места 2
-// становится местом 1, Точка входа — playerSpawns[1].
+console.log('\n== H. Пады после 257: лобби выведено — привязки нет, padSink — guard (SUMWOLF-257) ==');
+// Локальное лобби выведено из UI (SUMWOLF-257): привязка пада к месту жила
+// только в 'lobby', экрана больше нет — точка сборки подаёт inLobby всегда
+// false. Контроллер сохранён в коде (ADR-0007 п. 5): здесь проверяем, что он
+// БЕЗ привязок тихо работает (никаких команд и исключений), а механика
+// «место → оперативник» осталась guard'ом padSink — номерная команда места не
+// ведёт оперативника. Кооп-механика сим (состав по местам, Точки входа,
+// команды по номеру) покрыта tests/sim/squad-smoke.mjs; HUD-ряд коопа —
+// tests/render/wiring-smoke.mjs (§4.12.1); строки исхода по игрокам —
+// секция L2 ниже (контракт OutcomeData.players).
 const cards2 = buildClassCards();
 const spawns = createRaidMap().playerSpawns;
 keydown(document.body, 'Escape');
@@ -750,149 +765,8 @@ eq('H1 Esc из Рейда → пауза', state(), 'sw-screen sw-pause');
 button('В главное меню').click();
 step(1);
 eq('H2 «В главное меню» → меню', state(), 'sw-screen sw-menu');
-button('Начать Рейд').click();
-eq('H3 меню → лобби', state(), 'sw-screen sw-lobby');
-// Место 2 занимает пад (проба контроллера, см. gamepad-probe): два шага
-// D-креста вниз от первой карточки и A — подтвердить. Место 1 никто не занял.
-const seat2Class = cards2[2].id;
-log.pads.seats[2] = { id: 'smoke-pad-B', index: 0 };
-log.pads.emitLobby(2, 'down');
-log.pads.emitLobby(2, 'down');
-log.pads.emitLobby(2, 'confirm');
-{
-  const rows = seatRowsNow();
-  check(
-    'H4 места 0 и 2 готовы, место 1 свободно (дыра)',
-    rows[0]?.classList.contains('sw-seat--ready') === true &&
-      rows[1]?.classList.contains('sw-seat--free') === true &&
-      rows[2]?.classList.contains('sw-seat--ready') === true &&
-      rows[2]?.textContent.includes(cards2[2].shortName) === true,
-    rows.map((row) => `${row.className.replace('sw-seat ', '').trim()}: «${row.textContent}»`).join(' || '),
-  );
-}
-screenButton('Начать Рейд').click();
-eq('H5 хост подтвердил Отряд → брифинг', state(), 'sw-screen sw-briefing');
-button('Вход в пузырь').click();
-eq('H6 «Вход в пузырь» → game, создан новый Sim', `${state()}/${log.raids.length}`, 'game/6');
-eq('H7 args[2] — класс места 0 (хост)', log.raids[5]?.classId, 'assault');
-eq('H8 args[3] — классы мест 1..N−1: только класс места 2, без пропусков', JSON.stringify(log.raids[5]?.squad), JSON.stringify([seat2Class]));
-eq('H9 Отряд — два оперативника', snap(5).players.length, 2);
-{
-  const mate = snap(5).players[1];
-  check(
-    'H10 класс места 2 уехал на место 1 — Точка входа playerSpawns[1]',
-    mate?.id === 1 && mate?.classId === seat2Class && mate?.x === spawns[1].x && mate?.y === spawns[1].y,
-    `место ${mate?.id}: ${mate?.classId} @ (${mate?.x}, ${mate?.y}); ожидалось 1: ${seat2Class} @ (${spawns[1].x}, ${spawns[1].y})`,
-  );
-}
-// Ввод пада места 2 адресуется оперативнику 1 (padSink: «место → оперативник»
-// из того же уплотнения): приёмник места ставит номер МЕСТА (2), а номера 2 в
-// Отряде из двух нет — без таблицы команда отбрасывалась бы в sim.
-{
-  const mark = log.commands.length;
-  const before = snap(5).players[1];
-  log.pads.channel(2).setMove(1); // стик места 2: вперёд
-  eq(
-    'H11 команда пада места 2 пришла в транспорт с playerId 1 (номер оперативника, не места)',
-    JSON.stringify(commands().slice(mark)),
-    JSON.stringify([{ kind: 'move', dir: 1, playerId: 1 }]),
-  );
-  step(30);
-  log.pads.channel(2).setMove(0);
-  const after = snap(5).players[1];
-  check(
-    'H12 оперативник 1 (класс места 2) сдвинулся вводом пада места 2',
-    after.x !== before.x || after.y !== before.y,
-    `(${before.x.toFixed(4)}, ${before.y.toFixed(4)}) → (${after.x.toFixed(4)}, ${after.y.toFixed(4)})`,
-  );
-}
-// «Повторить Рейд» с дырой (0, 2) — как D13 для «соло»: исход death (погибли
-// оба), новый Sim тем же путём — args[3] снова только класс места 2 (первый
-// подтверждённый не-нулевой класс), Отряд из двух.
-killSeat(5, 0);
-killSeat(5, 1);
-step(3);
-const deathScreen = state();
-button('Повторить Рейд').click();
-eq(
-  'H12b «Повторить Рейд» с дырой (0, 2): экран смерти → новый Sim, args[3] — класс места 2, Отряд из двух',
-  `${deathScreen} → ${state()}/${log.raids.length}/${JSON.stringify(log.raids[6]?.squad)}/${snap(6).players.length}`,
-  `sw-screen sw-outcome sw-death → game/7/${JSON.stringify([seat2Class])}/2`,
-);
-// Три подтверждённых места с дырой (0, 2, 3): места 1..N−1 — по возрастанию
-// номера, каждый на своей Точке входа подряд.
-keydown(document.body, 'Escape');
-keyup(document.body, 'Escape');
-step(1);
-button('В главное меню').click();
-step(1);
-button('Начать Рейд').click();
-eq('H13 снова лобби: места 0 и 2 готовы, место 1 свободно', state(), 'sw-screen sw-lobby');
-{
-  const rows = seatRowsNow();
-  check(
-    'H14 подтверждение мест пережило выход в меню: 0 и 2 готовы, 1 свободно',
-    [0, 2].every((seat) => rows[seat]?.classList.contains('sw-seat--ready')) && rows[1]?.classList.contains('sw-seat--free') === true,
-    rows.map((row) => row.className.replace('sw-seat ', '').trim()).join(' | '),
-  );
-}
-// Третье подтверждённое место — 3 (пад C): один шаг D-креста вниз и A.
-log.pads.seats[3] = { id: 'smoke-pad-C', index: 1 };
-log.pads.emitLobby(3, 'down');
-log.pads.emitLobby(3, 'confirm');
-{
-  const rows = seatRowsNow();
-  check(
-    'H15 строки мест: 0, 2, 3 — готовы; 1 — свободно',
-    [0, 2, 3].every((seat) => rows[seat]?.classList.contains('sw-seat--ready')) && rows[1]?.classList.contains('sw-seat--free') === true,
-    rows.map((row) => row.className.replace('sw-seat ', '').trim()).join(' | '),
-  );
-}
-screenButton('Начать Рейд').click();
-eq('H16 хост подтвердил Отряд → брифинг', state(), 'sw-screen sw-briefing');
-button('Вход в пузырь').click();
-eq('H17 «Вход в пузырь» → game, создан новый Sim', `${state()}/${log.raids.length}`, 'game/8');
-eq(
-  'H18 args[3] — классы мест 2 и 3 по возрастанию номера',
-  JSON.stringify(log.raids[7]?.squad),
-  JSON.stringify([seat2Class, cards2[1].id]),
-);
-eq('H19 Отряд — три оперативника', snap(7).players.length, 3);
-{
-  const p1 = snap(7).players[1];
-  const p2 = snap(7).players[2];
-  check(
-    'H20 места 1 и 2 — классы мест 2 и 3 на Точках входа [1] и [2]',
-    p1?.id === 1 && p1?.classId === seat2Class && p1?.x === spawns[1].x && p1?.y === spawns[1].y &&
-      p2?.id === 2 && p2?.classId === cards2[1].id && p2?.x === spawns[2].x && p2?.y === spawns[2].y,
-    `место ${p1?.id}: ${p1?.classId} @ (${p1?.x}, ${p1?.y}) | место ${p2?.id}: ${p2?.classId} @ (${p2?.x}, ${p2?.y})`,
-  );
-}
-// Адресация по таблице этого Рейда: место 3 → оперативник 2; место 1 (свободно,
-// вне Рейда) — отбрасывается без исключения, как номер вне Отряда в sim.
-{
-  const mark = log.commands.length;
-  log.pads.channel(3).setTurn(1);
-  log.pads.channel(1).setTrigger(true); // места 1 в Отряде нет
-  eq(
-    'H21 команда пада места 3 → playerId 2; команда места 1 (вне Рейда) отброшена',
-    JSON.stringify(commands().slice(mark)),
-    JSON.stringify([{ kind: 'turn', dir: 1, playerId: 2 }]),
-  );
-  log.pads.channel(3).setTurn(0);
-  log.pads.channel(1).setTrigger(false);
-}
-
-// ============================================================================
-// SUMWOLF-155. Вентиль ОДИН на все места (ADR-0007 п. 5–6, 8): закрытие
-// нейтрализует каждое место, которое через него говорило, место 0 — всегда.
-// До фикса gate.close() гасил только место 0: зажатый стик места k переживал
-// паузу (в Рейде это страховал контроллер — но его нейтрализация приходила уже
-// после ухода из 'game' и вентилем отбрасывалась). Здесь — Рейд из H17 (три
-// оперативника: 0 — клавиатура, 1 — пад места 2, 2 — пад места 3) и фейковый
-// Gamepad API: два пада с id привязок H, без браузера.
-// ============================================================================
-console.log('\n== K. Вентиль на все места: пад-заглушки, пауза Start, blur, отключение пада (SUMWOLF-155) ==');
+// Фейковый Gamepad API: два пада. Исходный дескриптор глобала возвращается в
+// конце секции — фейк только на время H.
 const fakePad = (id, index) => ({
   id,
   index,
@@ -900,13 +774,9 @@ const fakePad = (id, index) => ({
   axes: [0, 0, 0],
   buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
 });
-const padB = fakePad('smoke-pad-B', 0); // место 2 → оперативник 1 (H8–H11)
-const padC = fakePad('smoke-pad-C', 1); // место 3 → оперативник 2 (H18–H21)
+const padB = fakePad('smoke-pad-B', 0);
+const padC = fakePad('smoke-pad-C', 1);
 let padsNow = [padB, padC];
-// До этого poll() выходил до чтения падов (navigator без getGamepads): команды
-// мест в H шли в каналы напрямую. С API контроллер начинает опрос сам. Исходный
-// дескриптор глобала сохраняется и возвращается в конце секции: фейк — только
-// на время K, дальше среда смоука как была.
 const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 Object.defineProperty(globalThis, 'navigator', {
   value: { getGamepads: () => padsNow },
@@ -919,342 +789,175 @@ const stick = (pad, axis, value) => {
 const buttonState = (pad, index, pressed) => {
   pad.buttons[index] = { pressed, value: pressed ? 1 : 0 };
 };
-const seatPose = (index, seat) => {
-  const p = snap(index).players[seat];
-  return { x: p.x, y: p.y, angle: p.angle };
-};
-const moved = (a, b) => a.x !== b.x || a.y !== b.y || a.angle !== b.angle;
-const still = (a, b) => !moved(a, b);
-const RAID_K = 7; // Рейд из H17
-/** Пришедшие в вентиль с номером (клавиатура и мышь идут без номера — не в счёт). */
-const gateAddressed = () => log.gateIn.filter((c) => c.playerId !== undefined).length;
-// Счётчики пробы на входе в секцию: «подано контроллером» (padOut) против
-// «пришло в вентиль с номером» — расхождение = отброшено padSink (K21/K22).
-const padOut0 = log.padOut.length;
-const gateAddressed0 = gateAddressed();
-
-// Первый опрос с падами: контроллер видит переход активности (его «прошлая»
-// активность — false, poll ни разу не дошёл до неё) и переэмиссирует уровни
-// мест — с номерами ОПЕРАТИВНИКОВ (1 и 2), а не мест (2 и 3): padSink.
-{
-  const mark = log.commands.length;
-  step(1);
-  const got = commands().slice(mark);
-  check(
-    'K1 опрос с падами: переэмиссия нулевых уровней мест 2 и 3 → вентиль → транспорт с playerId 1 и 2',
-    JSON.stringify(got) === JSON.stringify(neutralOf([1, 2])),
-    got.map(brief).join(' '),
-  );
-}
-// Стик места 2 вперёд (move), стик места 3 вправо (turn): каждая команда —
-// только своему оперативнику; оперативник 0 (клавиатура без ввода) стоит.
-stick(padB, 1, -1); // ось Y инвертирована: −1 — вперёд
-stick(padC, 0, 1);
-const posesK2 = [seatPose(RAID_K, 0), seatPose(RAID_K, 1), seatPose(RAID_K, 2)];
-{
-  const mark = log.commands.length;
-  step(1);
-  eq(
-    'K2 команды мест за кадр: move 1 → playerId 1, turn 1 → playerId 2 (до шага sim этого кадра)',
-    JSON.stringify(commands().slice(mark)),
-    JSON.stringify([
-      { kind: 'move', dir: 1, playerId: 1 },
-      { kind: 'turn', dir: 1, playerId: 2 },
-    ]),
-  );
-}
-step(30);
-check(
-  'K3 двигаются оперативники 1 (место 2) и 2 (место 3), оперативник 0 стоит',
-  moved(seatPose(RAID_K, 1), posesK2[1]) && moved(seatPose(RAID_K, 2), posesK2[2]) && still(seatPose(RAID_K, 0), posesK2[0]),
-  `0: ${showPose(posesK2[0])} → ${showPose(seatPose(RAID_K, 0))} | 1: ${showPose(posesK2[1])} → ${showPose(seatPose(RAID_K, 1))} | 2: ${showPose(posesK2[2])} → ${showPose(seatPose(RAID_K, 2))}`,
-);
-
-// Start пада места 2 — пауза: не команда (зовёт ui), кадр уходит из 'game',
-// вентиль закрывается и гасит ВСЕ места: место 0 (без номера, как в сингле) и
-// говорившие 1 и 2 — по возрастанию номера.
-buttonState(padB, 9, true);
-{
-  const mark = log.commands.length;
-  step(1);
-  eq('K4 Start (9) пада места 2 → пауза (колбэк контроллера в ui, не команда)', state(), 'sw-screen sw-pause');
-  const got = commands().slice(mark);
-  const expected = [
-    { kind: 'move', dir: 0 },
-    { kind: 'turn', dir: 0 },
-    { kind: 'trigger', held: false },
-    ...neutralOf([1, 2]),
-  ];
-  check(
-    'K5 вентиль закрылся и нейтрализовал все места: тройка места 0 + тройки оперативников 1 и 2',
-    JSON.stringify(got) === JSON.stringify(expected),
-    got.map(brief).join(' '),
-  );
-}
-buttonState(padB, 9, false);
-const frozenK = snap(RAID_K).tick;
-const putsK = canvas.puts;
-const posesK6 = [seatPose(RAID_K, 0), seatPose(RAID_K, 1), seatPose(RAID_K, 2)];
-step(30);
-check('K6 пауза: тики и кадр стоят', snap(RAID_K).tick === frozenK && canvas.puts === putsK, `тик ${snap(RAID_K).tick}, putImageData ${canvas.puts}`);
-{
-  // Стики всё ещё зажаты, A нажата: в паузе pollRaid не идёт, вентиль закрыт —
-  // транспорт молчит (само-нейтрализация контроллера вентилем отброшена: место
-  // уже погашено K5).
-  const mark = log.commands.length;
-  buttonState(padC, 0, true);
-  step(5);
-  buttonState(padC, 0, false);
-  eq('K7 в паузе команды пада не доходят до транспорта (вентиль отсоединён)', log.commands.length - mark, 0);
-}
-// Игрок отпустил стики под паузей → «Продолжить»: уровни переэмиссируются
-// нулевыми — ни одно место не «залипает»; Sim и транспорт те же.
-stick(padB, 1, 0);
-stick(padC, 0, 0);
-{
-  const mark = log.commands.length;
-  button('Продолжить').click();
-  eq('K8 «Продолжить» → game; Рейд тот же (Sim не пересоздан)', `${state()}/${log.raids.length}`, `game/${log.raids.length}`);
-  step(30);
-  const got = commands().slice(mark);
-  check(
-    'K9 возврат в game: шесть нулей мест 1 и 2 через reopened-вентиль, ничего больше',
-    JSON.stringify(got) === JSON.stringify(neutralOf([1, 2])),
-    got.map(brief).join(' '),
-  );
-  check(
-    'K10 ни одно место не залипло: оперативники 0, 1, 2 стоят, где встали на паузу; тики пошли',
-    [0, 1, 2].every((seat) => still(seatPose(RAID_K, seat), posesK6[seat])) && snap(RAID_K).tick > frozenK,
-    `тик ${frozenK} → ${snap(RAID_K).tick}`,
-  );
-}
-// Отключение пада места 2: getGamepads() больше не отдаёт пад → место
-// нейтрализуется его же номером, оперативник стоит и остаётся в Отряде живым;
-// место 3 продолжает ввод — мир идёт.
-stick(padB, 1, -1);
-stick(padC, 0, 1);
-step(1);
-const posesK11 = [seatPose(RAID_K, 1), seatPose(RAID_K, 2)]; // [0] — оперативник 1, [1] — оперативник 2
-padsNow = [null, padC];
-{
-  const mark = log.commands.length;
-  step(1);
-  eq(
-    'K11 пад места 2 пропал → move 0 с playerId 1 (нейтрализация места), место 3 молчит (уровень тот же)',
-    JSON.stringify(commands().slice(mark)),
-    JSON.stringify([{ kind: 'move', dir: 0, playerId: 1 }]),
-  );
-}
-step(30);
-check(
-  'K12 оперативник 1 стоит (место молчит), оперативник 2 продолжает поворачиваться',
-  still(seatPose(RAID_K, 1), posesK11[0]) && moved(seatPose(RAID_K, 2), posesK11[1]),
-  `1: ${showPose(posesK11[0])} → ${showPose(seatPose(RAID_K, 1))} | 2: ${showPose(posesK11[1])} → ${showPose(seatPose(RAID_K, 2))}`,
-);
-check(
-  'K13 отключившийся — в Отряде, жив и остаётся целью: players.length 3, dead false, Ведущий 0',
-  snap(RAID_K).players.length === 3 && snap(RAID_K).players[1].dead === false && snap(RAID_K).leadPlayerId === 0,
-  `players ${snap(RAID_K).players.length}, dead ${snap(RAID_K).players[1].dead}, Ведущий ${snap(RAID_K).leadPlayerId}`,
-);
-eq('K14 привязка сохраняется за тем же id (ADR-0007 п. 8)', log.pads.seats[2]?.id, 'smoke-pad-B');
-// Возврат пада — на другом индексе: место ищет его по id, тот же оперативник.
-padsNow = [padC, padB]; // B теперь индекс 1
-{
-  const mark = log.commands.length;
-  step(1);
-  const got = commands().slice(mark);
-  check(
-    'K15 тот же пад на другом индексе → тот же оперативник: стик всё ещё вперёд → move 1 с playerId 1',
-    got.some((c) => c.kind === 'move' && c.dir === 1 && c.playerId === 1),
-    got.map(brief).join(' '),
-  );
-  step(30);
-  check('K16 оперативник 1 снова идёт вводом места 2', moved(seatPose(RAID_K, 1), posesK11[0]), showPose(posesK11[0]) + ' → ' + showPose(seatPose(RAID_K, 1)));
-}
-// ── K-220: HUD-ряд Отряда и плашки «Игрок N» (SUMWOLF-220, DESIGN §4.12) ──
-// Пиксели кадра: ряд 132–159 (панель g2, ячейки 64×28), крест icon:cross-off
-// в ячейке места с потерянным падом, плашки канала сообщений (y 36, шаг 10).
-// Токены «П-32» (DESIGN §2.1): g1 0x14161a, g2 0x262a30, g4 0x5a616a, g7
-// 0xd8d5cd, g8 0xf4f1e9, amber 0xf0a63a. Каймы боя живут у кромок вида
-// (12–27 px) — точки проверок выбраны вне их полос, счётчики — с допуском.
-const hexToRgb = (hex) => [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255];
-const isTok = (x, y, hex) => {
-  const data = canvas.lastImage.data;
-  const i = (y * 320 + x) * 4;
-  const [r, g, b] = hexToRgb(hex);
-  return data[i] === r && data[i + 1] === g && data[i + 2] === b;
-};
-const tokCount = (x0, y0, x1, y1, hex) => {
-  let n = 0;
-  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (isTok(x, y, hex)) n++;
-  return n;
-};
-const ROW_Y = 132; // 200 − 40 (статусбар) − 28 (ряд), §4.12.1
-{
-  step(1); // свежий кадр Рейда с рядом (Отряд из трёх — кооп, §4.12)
-  const amberBefore = tokCount(4, 35, 319, 64, 0xf0a63a);
-  check(
-    'K24 ряд Отряда в кадре: панель g2 за ячейками занятых мест, лицо ячейки g1, рамка Ведущего g8 (§4.12.1)',
-    isTok(250, ROW_Y + 23, 0x262a30) && isTok(92, ROW_Y + 24, 0x14161a) && isTok(62, ROW_Y + 18, 0xf4f1e9) && isTok(0, ROW_Y + 27, 0x5a616a),
-    `панель ${isTok(250, ROW_Y + 23, 0x262a30)}, лицо ${isTok(92, ROW_Y + 24, 0x14161a)}, рамка ${isTok(62, ROW_Y + 18, 0xf4f1e9)}, низ ячейки ${isTok(0, ROW_Y + 27, 0x5a616a)}`,
-  );
-  // Отключение пада места 2 (оперативник 1): крест связи в ряду + плашка P2.
-  padsNow = [null, padC];
-  step(2);
-  const amberAfter = tokCount(4, 35, 319, 64, 0xf0a63a);
-  check(
-    'K25 пад места 2 отключился: крест icon:cross-off amber в ячейке места 1 ряда и плашка «Игрок 2 отключился» amber в канале (§4.12.1, §4.12.2)',
-    tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a) > 0 && amberAfter > amberBefore + 50,
-    `крест ${tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a)}, amber в канале: до ${amberBefore} → после ${amberAfter}`,
-  );
-  // Возврат пада (на другом индексе — как K15): крест снят тем же тиком;
-  // плашка «подключился» g7 — дельтой к фону канала (как K25). Канал сначала
-  // дренируется (плашки живут ≤ 240 тиков), иначе P1 ушла бы в ожидание.
-  step(200);
-  const g7Before = tokCount(4, 35, 319, 64, 0xd8d5cd);
-  padsNow = [padC, padB];
-  let g7After = g7Before;
-  for (let f = 0; f < 60 && g7After <= g7Before + 50; f++) {
-    step(1);
-    g7After = tokCount(4, 35, 319, 64, 0xd8d5cd);
-  }
-  check(
-    'K26 возврат пада: крест снят, плашка «Игрок 2 подключился» g7 в канале (§4.12.1, §4.12.2)',
-    tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a) === 0 && g7After > g7Before + 50,
-    `крест ${tokCount(66, ROW_Y + 18, 73, ROW_Y + 25, 0xf0a63a)}, g7 в канале: до ${g7Before} → после ${g7After}`,
-  );
-}
-
-// Отвал фокуса окна (blur) при зажатых стиках: каждое место нейтрализуется
-// немедленно — через ОТКРЫТЫЙ вентиль (Рейд идёт), с номером места.
-{
-  const mark = log.commands.length;
-  window.dispatchEvent(new FakeEvent('blur'));
-  eq(
-    'K17 blur: нейтрализация мест 2 и 3 через открытый вентиль (клавиатура молчала — места 0 нет)',
-    JSON.stringify(commands().slice(mark)),
-    JSON.stringify([
-      { kind: 'move', dir: 0, playerId: 1 },
-      { kind: 'turn', dir: 0, playerId: 2 },
-    ]),
-  );
-  step(1);
-  const after = commands().slice(mark + 2);
-  check(
-    'K18 стики физически всё ещё зажаты — следующий опрос восстанавливает уровни (ввод читает пад, а не память паузы)',
-    after.length === 2 && after.some((c) => c.kind === 'move' && c.dir === 1 && c.playerId === 1) && after.some((c) => c.kind === 'turn' && c.dir === 1 && c.playerId === 2),
-    after.map(brief).join(' '),
-  );
-}
-// Проводка padSink (main.ts): всё, что контроллер подал (seatSinkOf ставит номер
-// всегда), доходит до вентиля — за секцию ни одна пронумерованная команда не
-// потеряна. Счётчики пробы: padOut (подано) против gateIn с номером (пришло).
+// Привязки нет: A в меню больше ничего не делает (pollLobby мёртв — inLobby
+// всегда false), места 1..4 остаются свободны.
+buttonState(padB, 0, true); // A зажата
+step(3);
+buttonState(padB, 0, false);
 eq(
-  'K21 за секцию K контроллер подал N пронумерованных команд, вентиль принял те же N (padSink ничего не потерял)',
-  log.padOut.length - padOut0,
-  gateAddressed() - gateAddressed0,
+  'H3 пад в меню по A НЕ привязывается: места 1..4 свободны (лобби выведено)',
+  JSON.stringify([1, 2, 3, 4].map((seat) => log.pads.seatPad(seat))),
+  JSON.stringify([null, null, null, null]),
+);
+// Зажимаем у пада B стики, курок и Start: непривязанный пад молчит.
+stick(padB, 1, -1); // ось Y инвертирована: −1 — вперёд
+stick(padB, 0, 1);
+buttonState(padB, 7, true); // RT — курок
+buttonState(padB, 9, true); // Start
+button('Одиночная игра').click();
+eq('H4 меню → выбор класса', state(), 'sw-screen sw-class');
+keydown(document.activeElement, 'Enter');
+keyup(document.activeElement, 'Enter');
+button('Вход в пузырь').click();
+const RAID_H = log.raids.length - 1; // Рейд «Одиночной игры» с зажатыми падами
+eq('H5 вход в пузырь → game, новый Sim', `${state()}/${log.raids.length}`, `game/${log.raids.length}`);
+{
+  const mark = log.commands.length;
+  const pads0 = log.padOut.length;
+  step(10);
+  check(
+    'H6 непривязанные пады с зажатыми стиками/курком/Start молчат: poll работает без привязки, команд нет',
+    log.commands.length === mark && log.padOut.length === pads0 && String(snap(RAID_H).outcome) === 'undefined',
+    `транспорт +${log.commands.length - mark}, padSink +${log.padOut.length - pads0}, пауза не открылась: ${state()}`,
+  );
+  eq('H7 Start непривязанного пада не открывает паузу', state(), 'game');
+  eq('H8 lostSeats без привязок пуст', JSON.stringify(log.pads.lostSeats()), '[]');
+}
+buttonState(padB, 9, false); // Start отпущен — дальше он не нужен
+// Механика контроллера сохранена в коде: создаём привязку места 2 ВРУЧНУЮ
+// (то, что раньше делало лобби). padSink обязан её не пропустить.
+log.pads.seats[2] = { id: 'smoke-pad-B', index: 0 };
+{
+  // Первый опрос с привязкой: pollRaid читает пад места 2 — стики и RT всё ещё
+  // зажаты с H6, каналы места новые: три команды с уровнем уходят в padSink и
+  // ОТБРАСЫВАЮТСЯ: в сингле места 1..4 нет, таблица «место → оперативник» пуста.
+  const mark = log.commands.length;
+  const gate0 = log.gateIn.filter((c) => c.playerId !== undefined).length;
+  const pads0 = log.padOut.length;
+  step(1);
+  check(
+    'H9 привязка места 2: команды уровней ушли в padSink и ОТБРОШЕНЫ — вентиль и транспорт молчат',
+    log.padOut.length - pads0 === 3 &&
+      log.gateIn.filter((c) => c.playerId !== undefined).length === gate0 &&
+      log.commands.length === mark,
+    `padSink +${log.padOut.length - pads0}, вентиль +${log.gateIn.filter((c) => c.playerId !== undefined).length - gate0}, транспорт +${log.commands.length - mark}`,
+  );
+}
+buttonState(padB, 9, true);
+step(1);
+eq('H10 Start пада привязанного места работает (контроллер сохранён): пауза', state(), 'sw-screen sw-pause');
+buttonState(padB, 9, false);
+button('Продолжить').click();
+eq('H10b «Продолжить» → game, Рейд тот же', `${state()}/${log.raids.length}`, `game/${log.raids.length}`);
+{
+  // Боевая команда места 2 — по ФРОНТУ стика (уровни места уже стояли с H9):
+  // отпустить и зажать стик вперёд. seatSinkOf ставит номер места, padSink
+  // отбрасывает — расхождение счётчиков «подано/пришло в вентиль»; оперативник
+  // сингла (место 0) не сдвигается ни на тик.
+  const pads0 = log.padOut.length;
+  const gate0 = log.gateIn.filter((c) => c.playerId !== undefined).length;
+  const mark = log.commands.length;
+  const before = snap(RAID_H).players[0];
+  stick(padB, 1, 0);
+  step(1); // фронт отпускания: move 0 места 2 → padSink
+  stick(padB, 1, -1);
+  step(1); // фронт зажатия: move 1 места 2 → padSink
+  step(4); // уровень держится: новых команд нет
+  const after = snap(RAID_H).players[0];
+  check(
+    'H11 команды места 2 (move 0 и move 1) отброшены padSink: оперативник сингла не ведётся падом',
+    log.padOut.length - pads0 === 2 &&
+      log.gateIn.filter((c) => c.playerId !== undefined).length === gate0 &&
+      log.commands.length === mark &&
+      before.x === after.x &&
+      before.y === after.y,
+    `padSink +${log.padOut.length - pads0}, вентиль +${log.gateIn.filter((c) => c.playerId !== undefined).length - gate0}, транспорт +${log.commands.length - mark}, поза та же: ${before.x === after.x && before.y === after.y}`,
+  );
+}
+{
+  // blur при зажатом курке места 2: нейтрализация триггера — снова мимо вентиля.
+  buttonState(padB, 7, true);
+  step(1); // фронт RT: trigger true места 2 → padSink
+  const pads0 = log.padOut.length;
+  const gate0 = log.gateIn.filter((c) => c.playerId !== undefined).length;
+  window.dispatchEvent(new FakeEvent('blur'));
+  check(
+    'H12 blur: полная нейтрализация места 2 (move/turn/trigger) ушла в padSink и отброшена',
+    log.padOut.length - pads0 === 3 &&
+      log.gateIn.filter((c) => c.playerId !== undefined).length === gate0,
+    `padSink +${log.padOut.length - pads0}, вентиль +${log.gateIn.filter((c) => c.playerId !== undefined).length - gate0}`,
+  );
+  buttonState(padB, 7, false);
+  stick(padB, 1, 0);
+  stick(padB, 0, 0);
+  step(1);
+}
+// Отключение пада места 2: markLost зовёт onSeatLost(2) — место вне Отряда
+// сингла, таблица пуста: тихий возврат без исключения; lostSeats помнит место.
+padsNow = [null, padC];
+step(2);
+eq(
+  'H13 отключение пада места 2: сингл жив (outcome нет), lostSeats помнит место 2',
+  `${String(snap(RAID_H).outcome)}/${JSON.stringify(log.pads.lostSeats())}`,
+  'undefined/[2]',
 );
 {
-  // Негатив: «контроллер забыл номер» — команда без playerId в padSink (мимо
-  // seatSinkOf). Отбрасывается, а не ведёт оперативника 0: вентиль и транспорт
-  // её не видели; расхождение счётчиков = 1 — отброшенное посчитано, не молчит.
+  // Негатив проводки (бывшая K22): команда пада без playerId в padSink —
+  // ошибка seatSinkOf; отбрасывается, не ведя оперативника 0.
   const mark = log.commands.length;
-  const gateBefore = gateAddressed();
+  const gate0 = log.gateIn.filter((c) => c.playerId !== undefined).length;
+  const pads0 = log.padOut.length;
   log.pads.deps.sink.apply({ kind: 'move', dir: 1 });
-  const dropped = log.padOut.length - padOut0 - (gateAddressed() - gateAddressed0);
   check(
-    'K22 команда пада без номера отброшена padSink: вентиль и транспорт не видели, расхождение счётчиков = 1',
-    gateAddressed() === gateBefore && log.commands.length === mark && dropped === 1,
-    `вентиль +${gateAddressed() - gateBefore}, транспорт +${log.commands.length - mark}, отброшено ${dropped}`,
+    'H14 команда пада без номера отброшена padSink: вентиль и транспорт не видели',
+    log.padOut.length - pads0 === 1 &&
+      log.gateIn.filter((c) => c.playerId !== undefined).length === gate0 &&
+      log.commands.length === mark,
+    `padSink +1, вентиль +${log.gateIn.filter((c) => c.playerId !== undefined).length - gate0}, транспорт +${log.commands.length - mark}`,
   );
 }
-// Esc при зажатых стиках — та же пауза, что по Start: вентиль помнит места
-// и после переоткрытия (память очищается только закрытием).
-stick(padB, 1, 0);
-stick(padC, 0, 0);
+// Новый Рейд с «потерянным» местом в памяти контроллера: beginRaid сеет
+// lostSeats молча — места 2 в Отряде сингла нет, креста и исключений нет.
+button('В главное меню').click();
 step(1);
-stick(padB, 1, -1);
-stick(padC, 0, 1);
-step(1);
-{
-  const mark = log.commands.length;
-  keydown(document.body, 'Escape');
-  keyup(document.body, 'Escape');
-  step(1);
-  eq('K19 Esc из Рейда с зажатыми стиками → пауза', state(), 'sw-screen sw-pause');
-  const got = commands().slice(mark);
-  check(
-    'K20 нейтрализация всех мест снова полная (память мест пережила переоткрытие вентиля)',
-    JSON.stringify(got) === JSON.stringify([...neutral, ...neutralOf([1, 2])]),
-    got.map(brief).join(' '),
-  );
-}
+eq('H15 из паузы → меню', state(), 'sw-screen sw-menu');
+button('Одиночная игра').click();
+keydown(document.activeElement, 'Enter');
+keyup(document.activeElement, 'Enter');
+button('Вход в пузырь').click();
+const RAID_H2 = log.raids.length - 1;
+step(5);
+eq(
+  'H16 новый Рейд стартует с «потерянным» местом в памяти: Отряд из одного, машина в game',
+  `${state()}/${log.raids.length}/${snap(RAID_H2).players.length}`,
+  `game/${log.raids.length}/1`,
+);
+// ── HUD-ряд Отряда в сингле (§4.12, §4.4): ряд скрыт ЦЕЛИКОМ, вид 160. ──
+// Кооп-геометрия ряда (132+28+40) и кресты потери пада — wiring-смоук
+// (squadRow, R1); здесь — признак сингл-пути на живом снапшоте.
+check(
+  'H17 сингл: squadRowVisible false, высота вида 160 (ряд скрыт целиком, §4.12)',
+  squadRowVisible(snap(RAID_H2)) === false &&
+    squadViewHeight({ height: 200 }, snap(RAID_H2)) === 160,
+  `visible: ${squadRowVisible(snap(RAID_H2))}, вид: ${squadViewHeight({ height: 200 }, snap(RAID_H2))}`,
+);
+check(
+  'H18 места 1..4 (спавны Отряда) в сингл-состав не попадали: args[3] пуст у обоих Рейдов H',
+  JSON.stringify(log.raids[RAID_H]?.squad) === '[]' && JSON.stringify(log.raids[RAID_H2]?.squad) === '[]',
+  `${JSON.stringify(log.raids[RAID_H]?.squad)} / ${JSON.stringify(log.raids[RAID_H2]?.squad)}`,
+);
+check(
+  'H19 точки входа Отряда (спавны 1..4) sim-механикой покрыты squad-smoke; сингл занимает Точку входа 0',
+  snap(RAID_H2).players.length === 1 && spawns.length >= 5 && snap(RAID_H2).players[0].id === 0,
+  `spawns ${spawns.length}, players[0].id ${snap(RAID_H2).players[0].id}`,
+);
 // Фейк Gamepad API — только на время секции: среда смоука как была.
 Object.defineProperty(globalThis, 'navigator', navigatorDescriptor);
 check(
-  'K23 фейк Gamepad API снят: navigator — исходный дескриптор среды, getGamepads снова нет',
+  'H20 фейк Gamepad API снят: getGamepads снова нет',
   navigatorDescriptor !== undefined && typeof navigator.getGamepads !== 'function',
-  `дескриптор ${navigatorDescriptor === undefined ? 'не был сохранён' : 'возвращён'}, getGamepads: ${typeof navigator.getGamepads}`,
+  `getGamepads: ${typeof navigator.getGamepads}`,
 );
-
-// ============================================================================
-// SUMWOLF-221. Исход по игрокам (ADR-0007 п. 9): OutcomeData.players — строки
-// «Игрок N — класс — Убито — статус» по каждому месту Отряда. Отряд из H17
-// (три оперативника) гибнет целиком → исход death (исход один на Отряд);
-// личные «Класс»/«Убито» скрыты, «Время» остаётся на Отряд. Статусы живых
-// («Итоги», «Провал») — секция L2: в полный стек их не довести без Рейда до
-// Точки эвакуации, экраны там прогоняются по контракту OutcomeData.
-// ============================================================================
-console.log('\n== L. Исход по игрокам: смерть Отряда из трёх — строки «Игрок N» (SUMWOLF-221) ==');
-button('Продолжить').click();
-eq('L1 возврат из паузы K → game, Рейд тот же', `${state()}/${log.raids.length}`, `game/${log.raids.length}`);
-killSeat(7, 0);
-killSeat(7, 1);
-killSeat(7, 2);
-step(3);
-eq('L2 погибли все трое → исход death, экран «Оперативник погиб»', `${String(snap(7).outcome)}/${state()}`, 'death/sw-screen sw-outcome sw-death');
-const cardsL = buildClassCards();
-const shortNameOf = (classId) => cardsL.find((card) => card.id === classId)?.shortName ?? classId;
-{
-  const rows = squadOutcomeRows().filter((row) => !row.hidden);
-  const mates = snap(7).players;
-  check(
-    'L3 строк игроков по составу Отряда: три, подписи «Игрок 1..3» (UI-номер = место + 1)',
-    rows.length === 3 && rows.every((row, i) => !row.hidden && row.children[0]?.textContent.trim() === `Игрок ${i + 1}`),
-    rows.map((row) => `${row.children[0]?.textContent.trim()}${row.hidden ? ' (скрыта)' : ''}`).join(' | '),
-  );
-  check(
-    'L4 в строках — класс, личный счёт «Убито» и «Погиб» каждого места (данные players снапшота)',
-    rows.every((row, i) => {
-      const mate = mates[i];
-      return (
-        row.textContent.includes(shortNameOf(mate.classId)) &&
-        row.textContent.includes(`Убито ${mate.kills}`) &&
-        row.textContent.includes('Погиб')
-      );
-    }),
-    rows
-      .map(
-        (row, i) =>
-          `${row.textContent.trim()} ↔ ${JSON.stringify({ classId: mates[i]?.classId, kills: mates[i]?.kills, dead: mates[i]?.dead })}`,
-      )
-      .join(' | '),
-  );
-  check(
-    'L5 общие «Класс»/«Убито» скрыты, «Время» видна: класс и счёт личные, Таймер — на Отряд',
-    outcomeRowOf('Класс')?.hidden === true &&
-      outcomeRowOf('Убито')?.hidden === true &&
-      outcomeRowOf('Время')?.hidden === false,
-    `Класс hidden ${outcomeRowOf('Класс')?.hidden}, Убито hidden ${outcomeRowOf('Убито')?.hidden}, Время hidden ${outcomeRowOf('Время')?.hidden}`,
-  );
-  eq('L6 «Время» — истёкший Таймер последнего тика', outcomeValueOf('Время'), elapsedText(7));
-  check(
-    'L7 dl строк несёт признак коопа (sw-rows--squad — ширина под строки игроков)',
-    all((el) => el.tagName === 'DL' && el.classList.contains('sw-rows--squad')).some((el) => inVisibleScreen(el)),
-  );
-}
-button('Повторить Рейд').click();
-eq('L8 «Повторить Рейд» → новый Sim с тем же Отрядом из трёх, машина в game', `${state()}/${snap(log.raids.length - 1).players.length}`, 'game/3');
 
 console.log('\n== V. Вентиль вне сборки (unit) ==');
 const transport = () => {
@@ -1373,6 +1076,7 @@ check(
 // Корни фикстурных экранов скрыты сразу: state() видит только игру.
 // ============================================================================
 console.log('\n== L2. Экраны исходов по фикстуре OutcomeData: «Итоги», «Провал», сингл (SUMWOLF-221) ==');
+const cardsL = buildClassCards();
 const soundsStub = { click() {}, hover() {}, confirm() {}, deny() {} };
 const fixtureHandlers = { onAction() {}, sounds: soundsStub };
 /** Отряд-фикстура: Штурмовик дошёл, Воин погиб, Инженер дошёл (как в Отряде). */
