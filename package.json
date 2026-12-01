@@ -12,7 +12,7 @@
     "lint:engine": "eslint src/render/engine",
     "lint:net": "eslint src/net",
     "lint:audio": "eslint src/audio",
-    "test": "npm run lint:sim && npm run lint:engine && npm run lint:net && npm run lint:audio && npm run lint:relay && npm run test:engine && npm run test:living && npm run test:sim && npm run test:math && npm run test:death && npm run test:squad && npm run test:ai && npm run test:abilities && npm run test:integration && npm run test:net && npm run test:protocol && npm run test:relay && npm run test:ws-link && npm run test:wiring && npm run test:audio && npm run test:fx && npm run test:weapon && npm run test:zones && npm run test:balance",
+    "test": "npm run lint:sim && npm run lint:engine && npm run lint:net && npm run lint:audio && npm run lint:relay && npm run test:engine && npm run test:living && npm run test:sim && npm run test:math && npm run test:death && npm run test:squad && npm run test:ai && npm run test:abilities && npm run test:integration && npm run test:net && npm run test:protocol && npm run test:relay && npm run test:ws-link && npm run test:ws-room && npm run test:wiring && npm run test:audio && npm run test:fx && npm run test:weapon && npm run test:zones && npm run test:balance",
     "test:net": "node tests/net/lockstep-smoke.mjs",
     "test:engine": "node tests/render/engine-smoke.mjs",
     "test:living": "node tests/render/living-world.mjs",
@@ -33,7 +33,8 @@
     "test:protocol": "node tests/net/protocol-v2-smoke.mjs",
     "test:relay": "node tests/net/relay-smoke.mjs",
     "lint:relay": "eslint server",
-    "test:ws-link": "node tests/net/ws-link-smoke.mjs"
+    "test:ws-link": "node tests/net/ws-link-smoke.mjs",
+    "test:ws-room": "node tests/net/ws-room-smoke.mjs"
   },
   "devDependencies": {
     "@babel/core": "^8.1.4",

@@ -47,6 +47,13 @@
  * пакетов по тику (реплей и re-join, ADR-0007 п. 7). ПАКЕТ АТОМАРЕН: слушатели
  * вызываются после записи в журнал, ровно один раз.
  *
+ * ПАУЗА ХОСТА (SUMWOLF-160, ADR-0007 п. 8): pause() останавливает выпуск пакетов
+ * (poll() возвращает 0), ввод по-прежнему принимается и копится по тикам;
+ * resume() переякоривает расписание на «сейчас» И перезапускает отсчёт тишины
+ * мест — иначе после паузы дольше disconnectMs (5 с) poll() первым же делом
+ * объявил бы все места «отключёнными». Пауза гость не ставит (pauseReq —
+ * комната решает), sim о паузе не знает: тики просто не выпускаются.
+ *
  * Время — только через Clock (clock.ts): performance.now() здесь запрещён
  * гвардом; смоук ведёт ManualClock.
  */
@@ -124,6 +131,7 @@ export class HostHub implements Transport {
   private readonly stateListeners: ((seat: PlayerId, state: SeatNetState) => void)[] = [];
 
   private started = false;
+  private pausedFlag = false;
   private disposed = false;
   private emitted = -1;
   private lastEmitMs = 0;
@@ -272,7 +280,7 @@ export class HostHub implements Transport {
    * дальше — дедлайн, переякорка на «сейчас» и один пакет за вызов.
    */
   poll(): number {
-    if (!this.started || this.disposed) return 0;
+    if (!this.started || this.disposed || this.pausedFlag) return 0;
     const now = this.clock.now();
     let emitted = 0;
     for (;;) {
@@ -295,6 +303,26 @@ export class HostHub implements Transport {
     this.stateListeners.length = 0;
     this.conns.clear();
     this.inbound.clear();
+  }
+
+  /** Пауза: пакеты не выпускаются до resume(); ввод и журнал живы. Без start() — нет тиков, паузить нечего. */
+  pause(): void {
+    if (!this.started || this.disposed) return;
+    this.pausedFlag = true;
+  }
+
+  /** Снять паузу: расписание и отсчёт тишины мест — с «сейчас» (см. шапку). */
+  resume(): void {
+    if (!this.started || this.disposed || !this.pausedFlag) return;
+    this.pausedFlag = false;
+    const now = this.clock.now();
+    this.lastEmitMs = now;
+    for (let seat = 0; seat < this.seats; seat++) this.lastInputMs[seat] = now;
+  }
+
+  /** Пауза хоста стоит. */
+  get paused(): boolean {
+    return this.pausedFlag;
   }
 
   /** Последний выпущенный тик; −1 до первого пакета. */

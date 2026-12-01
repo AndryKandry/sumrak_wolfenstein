@@ -349,7 +349,12 @@ let g1b;
   const hb = host.frames.length;
   g1.send(inputFrame);
   await waitFor(() => host.frames.length === hb + 1);
-  isTrue('C5 ввод гостя → хосту байт-в-байт', host.frames.at(-1).every((b, i) => b === inputFrame[i]));
+  isTrue('C5 ввод гостя → хосту: payload байт-в-байт, route-байт = место отправителя (1) — ставит relay по сокету', host.frames.at(-1)[0] === 1 && host.frames.at(-1).subarray(1).every((b, i) => b === inputFrame[i + 1]));
+  const noTarget1 = counter(relay, 'noTarget');
+  const hb2 = host.frames.length;
+  g3.send(inputFrame); // гость без welcome: ввод некому приписать — drop
+  await pause();
+  equal('C5 …ввод гостя без места (−1) роняется (noTarget), хосту не доходит', `${counter(relay, 'noTarget') - noTarget1}/${host.frames.length - hb2}`, '1/0');
   const guestOnly0 = counter(relay, 'guestOnly');
   host.send(inputFrame);
   g1.sendMsg(ROUTE_ALL, { t: 'pick', v: PROTOCOL_VERSION, from: 'spoofed', classId: 'scout' });

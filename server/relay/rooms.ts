@@ -47,7 +47,7 @@
  * классификацию по роли, — drop + счётчик (log.ts), кадр до клиентов не доходит.
  */
 import { PROTOCOL_VERSION, encodeControl, type ControlMsg } from '../../src/net/protocol';
-import { ROUTE_ALL, ROUTE_CONN, encodeFrame, isSeatRoute, type RelayMsg } from '../../src/net/ws-protocol';
+import { ROUTE_ALL, ROUTE_CONN, decodeFrame, encodeFrame, isSeatRoute, type RelayMsg } from '../../src/net/ws-protocol';
 import type { RelayConfig } from './config';
 import { RelayCounters, Redactor, type Logger } from './log';
 import { KeyedBuckets, KeyedCounts, TokenBucket } from './limits';
@@ -268,6 +268,12 @@ export class RelayRooms {
     return this.redactor.ip(ip);
   }
 
+  /** Сокет хоста комнаты (смоук/диагностика имитируют обрыв хоста). */
+  hostOf(code: string): Conn | undefined {
+    const room = this.rooms.get(code);
+    return room?.host ?? undefined;
+  }
+
   // ---------------------------------------------------------------- relay-сообщения клиента
 
   private onRelayMsg(conn: Conn, msg: RelayMsg, now: number): void {
@@ -463,7 +469,12 @@ export class RelayRooms {
     this.counters.drop('badText');
   }
 
-  /** От гостя: ввод (байты как есть) или pick/pauseReq/hash — с from = сокет. Только хосту. */
+  /**
+   * От гостя: ввод (payload как есть, route-байт = МЕСТО ОТПРАВИТЕЛЯ по сокету —
+   * хосту некому иначе доверять адресата: у бинарного кадра нет from; гость без
+   * места вводом не говорит — drop) или pick/pauseReq/hash — с from = сокет.
+   * Только хосту.
+   */
   private fromGuest(conn: Conn, data: unknown, msg: ControlMsg | null): void {
     const host = conn.room?.host ?? null;
     if (host === null || host.closed) {
@@ -471,7 +482,13 @@ export class RelayRooms {
       return;
     }
     if (msg === null) {
-      this.send(host, data as Uint8Array);
+      const frame = decodeFrame(data);
+      if (frame === null || conn.seat === NO_SEAT) {
+        this.counters.drop(frame === null ? 'badFrame' : 'noTarget');
+        return;
+      }
+      const seated = encodeFrame(conn.seat, frame.payload);
+      if (seated !== null) this.send(host, seated);
     } else {
       const out: ControlMsg = { ...msg, from: conn.id } as ControlMsg;
       this.send(host, this.controlFrame(out));

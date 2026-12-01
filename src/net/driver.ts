@@ -37,6 +37,15 @@
  * 1..6, чужой вид) отброшена и посчитана (droppedLocal), остальное уходит.
  * Уровни проверяет ещё apply() — до очереди.
  *
+ * ПЕРЕСБОРКА (SUMWOLF-160): reset(sim) — новый Sim с тем же сидом и составом,
+ * applied −1, уровни и очередь сброшены, подписка на транспорт жива. Дальше
+ * пакеты придут с 0 (реплей хоста после rejoin по журналу или desync — хеш
+ * состояния разошёлся, checkpoint.ts) и применятся заново; повторов не бывает:
+ * applied = −1. Ввод тика N + D, который драйвер шлёт на каждом применённом
+ * пакете, в реплее опоздал бы — транспорт гостя подавляет его на время реплея
+ * (ws-room.ts). Сим не сериализуется (ADR-0007 п. 7, «Журнал») — тот же сид, тот
+ * же состав и журнал команд дают тот же Рейд.
+ *
  * Проводка для точки сборки (SUMWOLF-155): `gate.open(driver)`,
  * `seatSinkOf(driver, k)`; кадр только читает `getSnapshot()`. Жизненный цикл
  * транспорта — здесь: dispose() отсоединяет и транспорт.
@@ -94,7 +103,7 @@ function isSeat(value: unknown): value is PlayerId {
 
 export class LockstepDriver implements CommandSink {
   private readonly transport: Transport;
-  private readonly sim: TickableSim;
+  private sim: TickableSim;
   private readonly delay: number;
   private readonly perSeatMax: number;
   private readonly seats: readonly PlayerId[];
@@ -186,9 +195,25 @@ export class LockstepDriver implements CommandSink {
     this.transport.dispose();
   }
 
-  /** Последний применённый тик; −1 до первого пакета. */
+  /** Последний применённый тик; −1 до первого пакета и после reset(). */
   get appliedTick(): number {
     return this.applied;
+  }
+
+  /**
+   * Пересобрать Sim: новый объект (та же seed/Рейд/состав — собирает точка
+   * сборки по start), applied −1, ячейка ожидания и очередь чисты, уровни
+   * мест — в нейтраль. Подписка на транспорт не трогается: пакеты реплея
+   * применятся как первые. После dispose() — noop.
+   */
+  reset(sim: TickableSim): void {
+    if (this.disposed || sim === null || typeof sim !== 'object') return;
+    this.sim = sim;
+    this.applied = -1;
+    this.held = null;
+    this.stalledFlag = false;
+    this.pending = [];
+    this.levels.length = 0;
   }
 
   /** Пришёл пакет с пропуском: клиент стоит, пока недостающий не придёт. */
