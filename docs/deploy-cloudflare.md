@@ -100,6 +100,17 @@ ORIGINS=https://sumwolf-reid.pages.dev
 
 Без этого браузеры со страницы pages.dev получат 403 на рукопожатии.
 
+**Порядок обновления при смене `PROTOCOL_VERSION`:** Pages публикует новую
+сборку из git сам, а релей — отдельный процесс с той же константой
+(`server/relay` импортирует `src/net/protocol.ts`) и отвергает чужую версию на
+handshake (`reject{protocol}`, 4002). Поэтому релей пересобирают и
+перезапускают **первым или одновременно** с пушем игры: страница v+1 против
+релея v в комнату не входит. VPS — `server/deploy/README.md` §5 (`git pull …
+&& sudo systemctl restart sumwolf-relay` сразу после мержа); ЛВС — хозяин
+вечера делает `git pull && npm ci && npm run build:relay` и перезапускает релей
+(`server/deploy/README.md`, сценарий А) до того, как игроки откроют обновлённую
+страницу.
+
 ## gh-pages: что осталось от старого хостинга
 
 - Workflow `.github/workflows/deploy-gh-pages.yml` удалён — публикации на
