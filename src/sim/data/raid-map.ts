@@ -485,7 +485,9 @@ const SPAWNS: readonly EntitySpawn[] = [
   { kind: 'item', x: 26.5, y: 18.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
   { kind: 'item', x: 27.5, y: 18.5, spriteKey: 'item:medkit', itemId: 'medkit' },
   { kind: 'item', x: 18.5, y: 26.5, spriteKey: 'item:medkit', itemId: 'medkit' },
-  { kind: 'item', x: 18.5, y: 27.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
+  // ряд 28 у двери: с поста (23,5; 27,5) через открытую дверь (20,27) виден
+  // ряд 27 — ящик с оси двери убран (гейт SUMWOLF-52, §7.2)
+  { kind: 'item', x: 19.5, y: 28.5, spriteKey: 'item:ammo', itemId: 'ammoCrate' },
 
   // Дропы патронов НА МАРШРУТЕ (SUMWOLF-176, фидбек владельца v0.2: «патроны
   // кончились, нигде не было новых на карте») — 12 ящиков вдоль магистралей,
