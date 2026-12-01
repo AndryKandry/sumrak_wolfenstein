@@ -74,10 +74,22 @@
  *    от снапшота зависит всё, что им надо.
  *
  * Геометрия кадра (DESIGN.md §4.1, ADR-0005): 3D-вид занимает в кадре
- * прямоугольник VIEW_3D — здесь он единственный раз уходит движку (опция
- * viewport); нижняя полоса кадра — статусбар, её заливает оверлей. Движок
- * проекцию ведёт от ширины кадра — один фокус на обеих осях (DESIGN.md §11.5),
- * вид для него — окно: горизонт — середина вида.
+ * прямоугольник — верхние строки кадра во всю ширину; нижняя полоса кадра —
+ * статусбар, её заливает оверлей. Движок проекцию ведёт от ширины кадра —
+ * один фокус на обеих осях (DESIGN.md §11.5), вид для него — окно: горизонт —
+ * середина вида. ВЫСОТА ВИДА — НА РЕЙД (SUMWOLF-229): 160 в сингле (VIEW_3D),
+ * 132 в коопе — под вид встаёт HUD-ряд Отряда, строки 132–159 (§4.12.1);
+ * статусбар в обоих случаях на 160–199. Высоту называет точка сборки: опцией
+ * конструктора (viewHeight) либо setViewHeight на старте Рейда (main.ts);
+ * внутри Рейда она не меняется — смена Ведущего, гибель и потеря пада движок
+ * не пересоздают (§4.1, ADR-0005 п. 1–2). Другой вьюпорт — другой экземпляр
+ * движка: рейкастер и эффекты кадра пересобираются под прямоугольник
+ * (assembleEngine), ассеты — те же. Эффекты, идущие от краёв и низа вида
+ * (каймы попадания, вспышка у дула, оружие от первого лица, бейджи мест,
+ * разряды узлов), следуют высоте в своих конструкторах; неприкосновенный
+ * центр §5.3 считается от вида формулой (keepOutCenter), а не литералом
+ * вида 160; полоса Деградации по-прежнему считается от краёв КАДРА и пишется
+ * только внутри вида — в коопе до низа вида она не доходит (§5.3).
  *
  * Точка сборки движка (ADR-0004): движок не знает палитры, текстур и шрифта —
  * всё это собирается здесь, в единственном модуле, что соединяет движок с
@@ -181,11 +193,11 @@ import { createSpriteTextures, createWallTextures } from '../assets/textures';
 import { WALL_PELENA_SPARK, WALL_PELENA_SPARK2 } from '../assets/texture-ids';
 import { createOperativeTable, createSpriteTable } from '../assets/sprites';
 import { createFontM8, createHudIcons } from '../assets/font';
-import { MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS, createWeaponViews } from '../assets/weapon-view';
+import { MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS, createWeaponViews, type WeaponViewAtlas } from '../assets/weapon-view';
 import { OPERATIVE_CLASSES, SEAT_ACCENTS, operativeKey } from '../assets/operatives';
 import { P } from './palette';
 import { TICKS_PER_SEC, TIMER, WEAPONS, type WeaponId } from '../sim/data/stats';
-import { leadOf, type Snapshot, type ZoneId } from '../sim/types';
+import { leadOf, type PlayerId, type Snapshot, type ZoneId } from '../sim/types';
 
 /**
  * Базовый стиль кадра (DESIGN.md §2.5, §2.7) — как у зоны A «Рубеж»: пол `g2`,
@@ -273,18 +285,43 @@ interface ReducedMotionAware {
 }
 
 /**
- * Неприкосновенный прямоугольник §5.3 — центр вида с прицелом: x 48–271,
- * y 24–127 (224×104 px). Общий для эффектов кадра: его не пишут ни Деградация,
- * ни каймы попадания по оперативнику. Статусбар неприкосновенен отдельно:
- * эффекты пишут только внутри 3D-вида (VIEW_3D). Блоки HUD сюда не входят —
- * они меняются от кадра
- * к кадру, см. HudBlocksSource.
+ * Поля неприкосновенного прямоугольника §5.3 — ДОЛИ ВИДА (SUMWOLF-229): канон
+ * на виде 320×160 — x 48–271, y 24–127 (224×104 px), то есть 15 % ширины вида
+ * слева и справа, 15 % высоты сверху и 20 % снизу (низ вида — оружие от первого
+ * лица и подсказка над панелью, Пелене там оставлено больше). На виде 132
+ * (кооп) та же формула даёт x 48–271, y 20–105: прямоугольник следует высоте
+ * вида, а не остаётся литералом вида 160 — иначе нижний сегмент каймы «Урона»
+ * (12–27 px от края вида, §2.8: строки 104–119) целиком ушёл бы под него.
  */
-const KEEP_OUT_CENTER: Readonly<Viewport> = Object.freeze({ x: 48, y: 24, width: 224, height: 104 });
+const KEEP_OUT_SIDE_SHARE = 0.15;
+const KEEP_OUT_TOP_SHARE = 0.15;
+const KEEP_OUT_BOTTOM_SHARE = 0.2;
+
+/**
+ * Неприкосновенный прямоугольник §5.3 — центр вида с прицелом, от
+ * прямоугольника вида (ADR-0005). Общий для эффектов кадра: его не пишут ни
+ * Деградация, ни каймы попадания по оперативнику. Статусбар неприкосновенен
+ * отдельно: эффекты пишут только внутри 3D-вида. Блоки HUD сюда не входят —
+ * они меняются от кадра к кадру, см. HudBlocksSource. Заморожен: сборщик не
+ * аллоцирует на кадр — считается один раз на экземпляр движка.
+ */
+function keepOutCenter(viewport: Viewport): Readonly<Viewport> {
+  const side = Math.round(viewport.width * KEEP_OUT_SIDE_SHARE);
+  const top = Math.round(viewport.height * KEEP_OUT_TOP_SHARE);
+  const bottom = Math.round(viewport.height * KEEP_OUT_BOTTOM_SHARE);
+  return Object.freeze({
+    x: viewport.x + side,
+    y: viewport.y + top,
+    width: viewport.width - 2 * side,
+    height: viewport.height - top - bottom,
+  });
+}
 
 /**
  * Стиль Деградации (DESIGN.md §5.3) — канонические числа и токены, которые
- * движок сам не знает (ADR-0004). Заморожен: сборщик не аллоцирует на кадр.
+ * движок сам не знает (ADR-0004). Собирается под прямоугольник вида Рейда
+ * один раз на экземпляр движка (assembleEngine) и замораживается: сборщик не
+ * аллоцирует на кадр.
  *
  * Шкала — четыре точки таблицы стадий §5.3; остаток — доля Таймера:
  *  - «Шёпот», остаток < 25 % → 15 %: полоса 8 → 16 px, плотность 0 → 30 %.
@@ -297,24 +334,29 @@ const KEEP_OUT_CENTER: Readonly<Viewport> = Object.freeze({ x: 48, y: 24, width:
  *
  * Материал — только `g0`, `pelena1`, `pelena2`, доля точек 55 / 33 / 12 %;
  * `pelena3` и `pelena4` в Деградации запрещены (§5.3). «Языки» — до +8 px.
- * Неприкосновенный прямоугольник — KEEP_OUT_CENTER (§5.3).
+ * Неприкосновенный прямоугольник — центр вида (keepOutCenter, §5.3).
+ * Полоса считается от краёв КАДРА, а пишется только внутри вида (сам эффект,
+ * degradation.ts): в коопе вид кончается строкой 131, и нижняя полоса (до
+ * 44 px от низа кадра) до него не доходит — её закрывают ряд и статусбар.
  *
  * Сдвиг строки и сбой подписей стадий «Давление» и «Необратимость» в §5.3
  * отмечены «после среза» — здесь их нет.
  */
-const DEGRADATION_STYLE: DegradationStyle = Object.freeze({
-  material: Object.freeze([P.G0, P.PELENA1, P.PELENA2]),
-  materialShare: Object.freeze([0.55, 0.33, 0.12]),
-  stages: Object.freeze([
-    Object.freeze({ remain: TIMER.degradeStartPct / 100, bandPx: 8, density: 0 }),
-    Object.freeze({ remain: TIMER.degradePressurePct / 100, bandPx: 16, density: 0.3 }),
-    Object.freeze({ remain: TIMER.degradeIrreversiblePct / 100, bandPx: 28, density: 0.6 }),
-    Object.freeze({ remain: 0, bandPx: 44, density: 0.85 }),
-  ]),
-  tonguePx: 8,
-  keepOut: Object.freeze([KEEP_OUT_CENTER]),
-  noiseTick: Math.round((NOISE_TICK_MS * TICKS_PER_SEC) / 1000),
-});
+function degradationStyle(viewport: Viewport): DegradationStyle {
+  return Object.freeze({
+    material: Object.freeze([P.G0, P.PELENA1, P.PELENA2]),
+    materialShare: Object.freeze([0.55, 0.33, 0.12]),
+    stages: Object.freeze([
+      Object.freeze({ remain: TIMER.degradeStartPct / 100, bandPx: 8, density: 0 }),
+      Object.freeze({ remain: TIMER.degradePressurePct / 100, bandPx: 16, density: 0.3 }),
+      Object.freeze({ remain: TIMER.degradeIrreversiblePct / 100, bandPx: 28, density: 0.6 }),
+      Object.freeze({ remain: 0, bandPx: 44, density: 0.85 }),
+    ]),
+    tonguePx: 8,
+    keepOut: Object.freeze([keepOutCenter(viewport)]),
+    noiseTick: Math.round((NOISE_TICK_MS * TICKS_PER_SEC) / 1000),
+  });
+}
 
 /** «Персей» в руках — то же значение weaponId, что в контракте снапшота (ADR-0004 п. 17). */
 const PERSEUS_WEAPON_ID = 'perseus';
@@ -499,13 +541,16 @@ const HIT_RIM_INSET_PX = 12;
 const HIT_RIM_BAND_PX = 16;
 
 /**
- * Keep-out кайм попадания — только постоянный: центр вида (§5.3). Блоки HUD
- * («Цель», подпись «Кукловод» с полосой, плашки сообщений) в стиль не входят:
- * кайма обходит лишь нарисованные в этом кадре, а какие они — знает оверлей
+ * Keep-out кайм попадания — только постоянный: центр вида (§5.3), от
+ * прямоугольника вида Рейда (keepOutCenter). Блоки HUD («Цель», подпись
+ * «Кукловод» с полосой, плашки сообщений) в стиль не входят: кайма обходит
+ * лишь нарисованные в этом кадре, а какие они — знает оверлей
  * (HudBlocksSource). Постоянные прямоугольники отклонены каноном v1.4: без
  * блока в кадре они оставляли в кольце дыры.
  */
-const HIT_RIM_KEEP_OUT: readonly Viewport[] = Object.freeze([KEEP_OUT_CENTER]);
+function hitRimKeepOut(viewport: Viewport): readonly Viewport[] {
+  return Object.freeze([keepOutCenter(viewport)]);
+}
 
 /**
  * Доли материала каймы — 75 / 25 % клеток Байера, одинаковы для обоих стилей:
@@ -517,12 +562,15 @@ const HIT_RIM_SHARE: readonly number[] = Object.freeze([0.75, 0.25]);
 
 /**
  * Стиль каймы «Урона» (DESIGN.md §2.8) — токены семейства «Урон» и числа
- * среза. Заморожен: сборщик не аллоцирует на кадр.
+ * среза. Собирается под прямоугольник вида Рейда (кольцо — от краёв вида,
+ * keep-out — от его высоты) один раз на экземпляр движка; заморожен: сборщик
+ * не аллоцирует на кадр.
  *
  * Когда зажигается: попадание по оперативнику, которым здоровье пострадало —
  * hpLost 1 и больше (SUMWOLF-87). Удар, целиком принятый Щитом Сил (hpLost 0),
- * зажигает SHIELD_FLASH_STYLE: прежде и он читался этой багровой каймой, и
- * Воин Ордена не отличал «Щит держит» от потери здоровья.
+ * зажигает стиль «Щит Сил принимает удар» (shieldFlashStyle): прежде и он
+ * читался этой багровой каймой, и Воин Ордена не отличал «Щит держит» от
+ * потери здоровья.
  *
  * Материал — `pelena3` с искрой `pelena4`: ярко-багровый — живая опасность
  * (§1.2), светлее полосы Деградации (`g0`–`pelena2`), чтобы отклик боя не
@@ -533,20 +581,23 @@ const HIT_RIM_SHARE: readonly number[] = Object.freeze([0.75, 0.25]);
  * кадр, 2 кадра»). Жизнь 9 тиков (150 мс), три ступени по 3 тика — уровень
  * 100 → 67 → 33 %, затем гаснет.
  */
-const DAMAGE_FLASH_STYLE: DamageFlashStyle = Object.freeze({
-  material: Object.freeze([P.PELENA3, P.PELENA4]),
-  materialShare: HIT_RIM_SHARE,
-  insetPx: HIT_RIM_INSET_PX,
-  bandPx: HIT_RIM_BAND_PX,
-  ticks: 9,
-  steps: 3,
-  keepOut: HIT_RIM_KEEP_OUT,
-});
+function damageFlashStyle(viewport: Viewport): DamageFlashStyle {
+  return Object.freeze({
+    material: Object.freeze([P.PELENA3, P.PELENA4]),
+    materialShare: HIT_RIM_SHARE,
+    insetPx: HIT_RIM_INSET_PX,
+    bandPx: HIT_RIM_BAND_PX,
+    ticks: 9,
+    steps: 3,
+    keepOut: hitRimKeepOut(viewport),
+  });
+}
 
 /**
  * Стиль каймы «Щит Сил принимает удар» (DESIGN.md §2.8, SUMWOLF-87) — отклик на
  * попадание, которое целиком принял Щит Сил Воина Ордена: потери HP нет
- * (hpLost 0). Заморожен: сборщик не аллоцирует на кадр.
+ * (hpLost 0). Собирается под прямоугольник вида Рейда, как кайма «Урона»;
+ * заморожен: сборщик не аллоцирует на кадр.
  *
  * Токены — канон строки, только они: `g8` и `g6`. Белый `g8` — цвет самого
  * Щита Сил в статусбаре (шкала «Щит Сил», src/ui/hud/resource.ts), по §2.1 —
@@ -577,15 +628,17 @@ const DAMAGE_FLASH_STYLE: DamageFlashStyle = Object.freeze({
  *    короче.
  * Замер по 280 видам Рейда: 0,3 % точек кольца сливаются с кадром (ΔL* < 10).
  */
-const SHIELD_FLASH_STYLE: DamageFlashStyle = Object.freeze({
-  material: Object.freeze([P.G6, P.G8]),
-  materialShare: HIT_RIM_SHARE,
-  insetPx: HIT_RIM_INSET_PX,
-  bandPx: HIT_RIM_BAND_PX,
-  ticks: 3,
-  steps: 1,
-  keepOut: HIT_RIM_KEEP_OUT,
-});
+function shieldFlashStyle(viewport: Viewport): DamageFlashStyle {
+  return Object.freeze({
+    material: Object.freeze([P.G6, P.G8]),
+    materialShare: HIT_RIM_SHARE,
+    insetPx: HIT_RIM_INSET_PX,
+    bandPx: HIT_RIM_BAND_PX,
+    ticks: 3,
+    steps: 1,
+    keepOut: hitRimKeepOut(viewport),
+  });
+}
 
 /** Индекс стиля каймы попадания по оперативнику: «Урон». */
 const HIT_RIM_DAMAGE = 0;
@@ -799,6 +852,51 @@ function phantomStartleOf(
   return { startle, textures: [...baseTextures, ...startle.frames] };
 }
 
+/**
+ * Ассеты движка — то, что генерируется один раз на рендер и не зависит от
+ * высоты вида (SUMWOLF-229): сборка экземпляров под прямоугольник вида
+ * (assembleEngine) читает их, смена высоты не пересоздаёт ничего из этого.
+ *  - wallTextures — таблица стен и дверей (рейкастеру);
+ *  - spriteTextures — таблица спрайтов с кадрами растворения фантом-пугала
+ *    (рейкастеру и разрядам узлов);
+ *  - wallPulse — пульсация обрастания, кадры из wallTextures (рейкастеру);
+ *  - nodeSource — вид аномального узла для разрядов (из словаря и таблицы
+ *    спрайтов; сам словарь получает адаптер SnapshotWorld — от вида не зависит).
+ */
+interface EngineAssets {
+  readonly wallTextures: readonly Texture[];
+  readonly spriteTextures: readonly Texture[];
+  readonly wallPulse: WallPulse;
+  readonly nodeSource: NodeDischargeNode | undefined;
+}
+
+/**
+ * Опции рендера — то, что знает только точка сборки (ADR-0006 п. 1).
+ */
+export interface CanvasRendererOptions {
+  /**
+   * Высота 3D-вида на Рейд, px (DESIGN.md §4.1): 160 в сингле, 132 в коопе —
+   * под вид встаёт HUD-ряд Отряда, строки 132–159 (§4.12.1). Вид — верхние
+   * строки кадра во всю ширину (x 0, y 0, ширина кадра), статусбар остаётся на
+   * 160–199. Не задана — VIEW_3D точки сборки (160, сингл). Целое 1…VIEW_H;
+   * иное — исключение при создании, как у вьюпорта рейкастера (ADR-0005 п. 1).
+   * Между Рейдами высоту меняет setViewHeight.
+   */
+  readonly viewHeight?: number;
+}
+
+/**
+ * Прямоугольник 3D-вида по высоте (DESIGN.md §4.1): верхние строки кадра во
+ * всю ширину, горизонт — середина. Проверка та же, что у эффектов (rect.ts):
+ * ошибка в опции не подменяется.
+ */
+function viewOfHeight(height: number): Viewport {
+  if (!(Number.isInteger(height) && height >= 1 && height <= VIEW_H)) {
+    throw new Error(`Высота 3D-вида — целое число пикселей 1…${VIEW_H}, получено ${height}`);
+  }
+  return Object.freeze({ x: 0, y: 0, width: VIEW_W, height });
+}
+
 export class CanvasRenderer implements Renderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly image: ImageData;
@@ -806,60 +904,83 @@ export class CanvasRenderer implements Renderer {
   private readonly camera = new Camera();
   /** Адаптер снапшота: карта с индексом зон и таблица спрайтов — те же, что у рейкастера и разрядов узлов. */
   private readonly world: SnapshotWorld;
-  private readonly raycaster: Raycaster;
+  /**
+   * Рейкастер — экземпляр под прямоугольник вида текущего Рейда (ADR-0005
+   * п. 1: другой вьюпорт — другой экземпляр движка). Пересобирается в
+   * assembleEngine — конструктором и setViewHeight; на кадре не меняется.
+   */
+  private raycaster!: Raycaster;
   /**
    * Разряды аномальных узлов (SUMWOLF-116; ревью 111 §6.2): редкая молния из
    * ядра узла — событие мира по расписанию hash(тик, id узла), один разряд в
    * поле зрения. Этап — сразу за 3D-видом, до оружия от первого лица.
+   * Экземпляр под вид Рейда (горизонт — середина вида).
    */
-  private readonly nodeDischarge: NodeDischarge;
+  private nodeDischarge!: NodeDischarge;
   /**
    * Фантом-пугало (SUMWOLF-116, остаток; ревью 111 §6.3): фантом-тени в Рейде
    * — точки появления, не декорация: декор скрыт, на его месте редко и на
    * 6–12 тиков проявляется тень на периферии поля зрения. Решает показ до
    * сборки спрайтов кадра (подмена вида) — рисует её обычный цикл спрайтов.
-   * null — ключа фантом-тени нет в словаре, появления нет.
+   * null — ключа фантом-тени нет в словаре, появления нет. От вида не зависит:
+   * один экземпляр на рендер.
    */
   private readonly phantom: PhantomStartle | null;
   /**
    * Деградация (DESIGN.md §5.3): полоса Пелены от краёв кадра — после оверлея.
-   * Пишет только внутри 3D-вида: тот же прямоугольник VIEW_3D, что у движка.
+   * Пишет только внутри 3D-вида: тот же прямоугольник, что у движка.
+   * Экземпляр под вид Рейда (keep-out — от высоты вида).
    */
-  private readonly degradation: Degradation;
+  private degradation!: Degradation;
   /**
    * Кайма «Урона» (DESIGN.md §2.8): багровая кайма от краёв 3D-вида — после
    * оверлея, вне блоков HUD этого кадра (SUMWOLF-85). Зажигается попаданием с
-   * потерей HP (hpLost 1 и больше).
+   * потерей HP (hpLost 1 и больше). Экземпляр под вид Рейда (кольцо — от
+   * краёв вида).
    */
-  private readonly damageFlash: DamageFlash;
+  private damageFlash!: DamageFlash;
   /**
    * Кайма «Щит Сил принимает удар» (DESIGN.md §2.8, SUMWOLF-87): тот же приём,
    * белый со сталью — на попадание без потери HP (hpLost 0). Та же очередь
    * кадра и тот же keep-out, что у каймы «Урона»; за кадр рисуется одна из
-   * двух.
+   * двух. Экземпляр под вид Рейда.
    */
-  private readonly shieldFlash: DamageFlash;
-  /** Вспышка выстрела (DESIGN.md §2.8): засветка у дула оружия — после кайм и HUD, до Деградации. */
-  private readonly muzzleFlash: MuzzleFlash;
+  private shieldFlash!: DamageFlash;
+  /**
+   * Вспышка выстрела (DESIGN.md §2.8): засветка у дула оружия — после кайм и
+   * HUD, до Деградации. Экземпляр под вид Рейда (запасная точка — низ вида).
+   */
+  private muzzleFlash!: MuzzleFlash;
   /**
    * Оружие от первого лица (DESIGN.md §4.9.5, SUMWOLF-66): ствол в руках —
    * этап сразу за 3D-видом, до оверлея HUD. Кадры — атлас src/assets по id
    * ствола из снапшота; выбор кадра, отдача, покачивание — движок.
+   * Экземпляр под вид Рейда (ствол — в правом нижнем углу вида); атлас —
+   * один на рендер (wallPulse/weaponAtlas ниже).
    */
-  private readonly weaponView: WeaponViewRenderer;
+  private weaponView!: WeaponViewRenderer;
   /**
    * Бейджи мест (SUMWOLF-153, DESIGN.md §2.10): цифра Игрока над видимым
    * спрайтом оперативника-союзника — слой HUD после оверлея (§4.9.6: прицел
    * раньше номеров), до кайм попадания и Деградации. Прямоугольники бейджей —
    * блоки HUD кадра: их не пишут каймы попадания и Деградация; блоки HUD
    * самого оверлея («Цель», Кукловод, сообщения) плашки не пишут.
+   * Экземпляр под вид Рейда (плашки — внутри вида).
    */
-  private readonly seatBadges: SeatBadges;
+  private seatBadges!: SeatBadges;
+  /**
+   * Атлас view-моделей оружия — один на рендер: генерируется src/assets при
+   * создании, экземплярам WeaponViewRenderer под любой вид нужен тот же.
+   */
+  private readonly weaponAtlas: WeaponViewAtlas;
+  /** Ассеты движка — одни на рендер (EngineAssets): сборка экземпляров под любую высоту вида читает их. */
+  private readonly assets: EngineAssets;
   /**
    * Место Ведущего прошлого кадра (ADR-0007 п. 4) — презентационное состояние:
    * смена Ведущего (погиб — кадр перешёл следующему) сбрасывает оружие от
    * первого лица, чтобы прыжок камеры с чужой позиции не качал его и в кадре
-   * не опускался ствол погибшего.
+   * не опускался ствол погибшего. Сборка движка под новый вид ставит NO_LEAD:
+   * оружие начинается с чистого состояния, как на новом Рейде.
    */
   private leadSeen: number = NO_LEAD;
   /**
@@ -877,19 +998,22 @@ export class CanvasRenderer implements Renderer {
   private overlay: FrameOverlay | null = null;
   /** Reduced motion — подписка на смену настройки; в node и без matchMedia её нет. */
   private readonly motionQuery: MediaQueryList | null;
+  /** Текущая настройка reduced motion: переносится на экземпляры, собранные при смене вида. */
+  private reducedMotion = false;
   /**
    * Слушатели reduced motion (DESIGN.md §5.5): Деградация, обе каймы попадания,
    * вспышка выстрела, оружие от первого лица, вспышка попадания и пульсация
    * обрастания (обе — через Raycaster), разряды узлов и фантом-пугало —
-   * настройка одна.
+   * настройка одна. Пересобирается вместе с экземплярами (assembleEngine).
    */
-  private readonly motionAware: readonly ReducedMotionAware[];
+  private motionAware: readonly ReducedMotionAware[] = [];
   /** Обработчик подписки — одно замыкание на рендер: снять его в dispose(). */
   private readonly onMotionChange = (event: MediaQueryListEvent): void => {
+    this.reducedMotion = event.matches;
     for (const effect of this.motionAware) effect.setReducedMotion(event.matches);
   };
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, options: CanvasRendererOptions = {}) {
     canvas.width = VIEW_W;
     canvas.height = VIEW_H;
     const ctx = canvas.getContext('2d', { alpha: false });
@@ -898,7 +1022,9 @@ export class CanvasRenderer implements Renderer {
     this.image = ctx.createImageData(VIEW_W, VIEW_H);
     this.frame = FrameBuffer.fromImageData(this.image);
     // Ассеты — по одному экземпляру на рендер: словарь спрайтов уходит и
-    // адаптеру, и разрядам узлов; таблицы текстур — рейкастеру.
+    // адаптеру, и разрядам узлов; таблицы текстур — рейкастеру. Генерируются
+    // один раз: смена высоты вида (setViewHeight) пересобирает экземпляры
+    // движка и эффектов, но не ассеты.
     const spriteTable = createSpriteTable();
     const wallTextures = createWallTextures();
     const baseSpriteTextures = createSpriteTextures();
@@ -907,15 +1033,82 @@ export class CanvasRenderer implements Renderer {
     const phantom = phantomStartleOf(spriteTable, baseSpriteTextures);
     const spriteTextures = phantom?.textures ?? baseSpriteTextures;
     this.phantom = phantom?.startle ?? null;
+    // Пульсация обрастания: кадры — из той же таблицы стен, что у рейкастера;
+    // от вида не зависит (кадры материала по клетке и тику).
+    const wallPulse = WallPulse.bake(wallTextures, WALL_PULSE_TEXTURES, WALL_PULSE_RULE);
+    // Вид аномального узла для разрядов — из тех же словаря и таблицы спрайтов.
+    const nodeSource = anomalyNodeSource(spriteTable, spriteTextures);
+    // Атлас view-моделей оружия от первого лица — собирается здесь, один раз на рендер.
+    this.weaponAtlas = createWeaponViews();
     // Адаптер: та же таблица спрайтов, пары зон и записи оперативников по
     // местам (SUMWOLF-153) — союзники Отряда встают в общий список спрайтов.
     this.world = new SnapshotWorld(spriteTable, ZONE_PLANE_STYLES, createOperativeSeats());
+    // Среда, не игра: настройка движения пользователя читается один раз и
+    // дальше приходит событием — на кадре нет ни запроса, ни аллокации.
+    this.motionQuery =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia(REDUCED_MOTION_QUERY)
+        : null;
+    this.reducedMotion = this.motionQuery?.matches ?? false;
+    // Ассеты движка — те же под любую высоту вида: сборка экземпляров читает их.
+    this.assets = { wallTextures, spriteTextures, wallPulse, nodeSource };
+    // Движок и эффекты — под вид: высота — опция точки сборки (по умолчанию
+    // VIEW_3D, сингл). Проверка высоты — исключение при создании.
+    this.#assembleEngine(viewOfHeight(options.viewHeight ?? VIEW_3D.height), this.assets);
+    this.motionQuery?.addEventListener('change', this.onMotionChange);
+  }
+
+  /** Высота 3D-вида текущего Рейда, px (DESIGN.md §4.1): 160 в сингле, 132 в коопе. Только чтение. */
+  get viewHeight(): number {
+    return this.raycaster.viewport.height;
+  }
+
+  /**
+   * Высота 3D-вида на Рейд (DESIGN.md §4.1, ADR-0005 п. 1–2; SUMWOLF-229).
+   *
+   * Вид фиксируется при входе в пузырь по составу Отряда: в коопе — 132 строки
+   * (под видом HUD-ряд Отряда 132–159, §4.12.1), в сингле — 160 (VIEW_3D).
+   * Зовёт точка сборки на старте Рейда (main.ts, startRaid) — ту же высоту
+   * читает HUD (squadViewHeight в src/ui/hud/squad-row.ts). Внутри Рейда
+   * высота не меняется: смена Ведущего, гибель и потеря пада движок не
+   * пересоздают.
+   *
+   * Другой вьюпорт — другой экземпляр движка: рейкастер и эффекты кадра
+   * пересобираются под прямоугольник (assembleEngine) — их таблицы считаются
+   * от вида один раз; ассеты — те же. Та же высота — ничего не происходит.
+   * На кадре не зовётся: аллокации — только здесь, на старте Рейда. Дробная
+   * или вне кадра высота — исключение, как при создании.
+   */
+  setViewHeight(height: number): void {
+    if (height === this.raycaster.viewport.height) return;
+    this.#assembleEngine(viewOfHeight(height), this.assets);
+  }
+
+  /**
+   * Собрать движок и эффекты кадра под прямоугольник вида — конструктором и
+   * setViewHeight (ADR-0005 п. 1: другой вьюпорт — другой экземпляр движка).
+   * Ассеты приходят готовые — генерируются один раз на рендер.
+   *
+   * Пересобираются только экземпляры, чьи таблицы считаются от вида:
+   *  - рейкастер: горизонт — середина вида, цвета строк пола и потолка
+   *    (ADR-0005 п. 3); проекция — от ширины кадра, от высоты не зависит (п. 4);
+   *  - разряды узлов: горизонт;
+   *  - Деградация и обе каймы попадания: кольцо/полоса от краёв, keep-out —
+   *    центр вида по высоте (keepOutCenter);
+   *  - вспышка выстрела и оружие от первого лица: запасная точка и ствол —
+   *    у низа вида; бейджи мест — плашки внутри вида.
+   * Настройка reduced motion переносится на новые экземпляры; оружие от
+   * первого лица начинается с чистого состояния (leadSeen = NO_LEAD).
+   */
+  #assembleEngine(viewport: Viewport, assets: EngineAssets): void {
+    const { wallTextures, spriteTextures, wallPulse, nodeSource } = assets;
     this.raycaster = new Raycaster({
       width: VIEW_W,
       height: VIEW_H,
       // 3D-вид — окно в кадре (ADR-0005): проекция остаётся от кадра, горизонт —
-      // середина вида; полосу статусбара под видом заливает оверлей.
-      viewport: VIEW_3D,
+      // середина вида; полосу под видом заливает оверлей (статусбар, в коопе —
+      // ещё и ряд Отряда).
+      viewport,
       style: ZONE_RUBEZH_STYLE,
       // Зоны заражения: пары по клетке (ADR-0004 п. 22) — та же таблица, что у адаптера.
       zoneStyles: ZONE_PLANE_STYLES,
@@ -925,24 +1118,24 @@ export class CanvasRenderer implements Renderer {
       hitFlash: HIT_FLASH_STYLE,
     });
     // Пульсация обрастания: кадры — из той же таблицы стен, что у рейкастера.
-    this.raycaster.setWallPulse(WallPulse.bake(wallTextures, WALL_PULSE_TEXTURES, WALL_PULSE_RULE));
+    this.raycaster.setWallPulse(wallPulse);
     // Разряды узлов: та же проекция, что у спрайтов (фокус и вид рейкастера), и
     // та же таблица текстур спрайтов: ближний спрайт закрывает разряд только
     // непрозрачным текселом своего кадра — труп лежит, а не стоит коробом.
     this.nodeDischarge = new NodeDischarge({
       width: VIEW_W,
       height: VIEW_H,
-      viewport: VIEW_3D,
+      viewport,
       focal: this.raycaster.focal,
-      node: anomalyNodeSource(spriteTable, spriteTextures),
+      node: nodeSource,
       spriteTextures,
       style: NODE_DISCHARGE_STYLE,
     });
     this.degradation = new Degradation({
       width: VIEW_W,
       height: VIEW_H,
-      viewport: VIEW_3D,
-      style: DEGRADATION_STYLE,
+      viewport,
+      style: degradationStyle(viewport),
     });
     // Эффекты боя — тот же вид, что у движка и Деградации: пишут только внутри
     // 3D-вида, статусбар остаётся за оверлеем (ADR-0005). Каймы попадания —
@@ -950,34 +1143,27 @@ export class CanvasRenderer implements Renderer {
     this.damageFlash = new DamageFlash({
       width: VIEW_W,
       height: VIEW_H,
-      viewport: VIEW_3D,
-      style: DAMAGE_FLASH_STYLE,
+      viewport,
+      style: damageFlashStyle(viewport),
     });
     this.shieldFlash = new DamageFlash({
       width: VIEW_W,
       height: VIEW_H,
-      viewport: VIEW_3D,
-      style: SHIELD_FLASH_STYLE,
+      viewport,
+      style: shieldFlashStyle(viewport),
     });
     this.muzzleFlash = new MuzzleFlash({
       width: VIEW_W,
       height: VIEW_H,
-      viewport: VIEW_3D,
+      viewport,
       styles: MUZZLE_STYLES,
     });
-    // Среда, не игра: настройка движения пользователя читается один раз и
-    // дальше приходит событием — на кадре нет ни запроса, ни аллокации.
-    this.motionQuery =
-      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia(REDUCED_MOTION_QUERY)
-        : null;
-    // Оружие от первого лица: атлас view-моделей собирается здесь, один раз на рендер.
     this.weaponView = new WeaponViewRenderer({
       width: VIEW_W,
       height: VIEW_H,
-      viewport: VIEW_3D,
+      viewport,
       perseusId: PERSEUS_WEAPON_ID,
-      atlas: createWeaponViews(),
+      atlas: this.weaponAtlas,
       style: WEAPON_VIEW_STYLE,
     });
     // Бейджи мест: тот же вьюпорт, что у движка (плашки целиком в 3D-виде),
@@ -985,7 +1171,7 @@ export class CanvasRenderer implements Renderer {
     this.seatBadges = new SeatBadges({
       width: VIEW_W,
       height: VIEW_H,
-      viewport: VIEW_3D,
+      viewport,
       atlas: frameText.atlas,
       style: SEAT_BADGE_STYLE,
     });
@@ -999,13 +1185,22 @@ export class CanvasRenderer implements Renderer {
       this.nodeDischarge,
       ...(this.phantom === null ? [] : [this.phantom]),
     ];
-    const reduced = this.motionQuery?.matches ?? false;
-    for (const effect of this.motionAware) effect.setReducedMotion(reduced);
-    this.motionQuery?.addEventListener('change', this.onMotionChange);
+    for (const effect of this.motionAware) effect.setReducedMotion(this.reducedMotion);
+    // Новый экземпляр — чистое презентационное состояние: оружие от первого
+    // лица начинается заново, как на новом Рейде (см. leadSeen в draw()).
+    this.leadSeen = NO_LEAD;
   }
 
-  /** Слот оверлея: null или не задан — кадр только с 3D-видом. */
-  setOverlay(overlay?: FrameOverlay | null): void {
+  /**
+   * Слот оверлея: null или не задан — кадр только с 3D-видом.
+   *
+   * Пул потерянных мест (seatsLost, §4.12.2) объявлен контрактом Renderer, но
+   * рендеру не нужен: оверлей читает его сам — в сборке v1 тот же массив
+   * получает createHudOverlay (src/ui/hud/overlay.ts). Принят, чтобы сигнатура
+   * совпадала с контрактом (main.ts держит рендер конкретным типом ради
+   * setViewHeight, SUMWOLF-229), и не хранится.
+   */
+  setOverlay(overlay?: FrameOverlay | null, _seatsLost?: readonly PlayerId[]): void {
     this.overlay = overlay ?? null;
   }
 

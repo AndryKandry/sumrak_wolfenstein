@@ -12,6 +12,9 @@
  * пузырь» — сразу с выбранным классом — и живёт ровно один Рейд; «Повторить
  * Рейд» и «Новый Рейд» — новый Sim тем же путём, сброса состояния внутри Sim
  * нет. Рендер, ввод и экранная машина переживают Рейд; HUD-оверлей — нет.
+ * Высота 3D-вида — тоже на Рейд (DESIGN §4.1, ADR-0005 п. 1–2): старт Рейда
+ * называет её рендеру по составу Отряда — 132 в коопе, 160 в сингле; рендер
+ * один, под другую высоту пересобирается движок (SUMWOLF-229).
  *
  * Прово́ды ввода (общий экран, ADR-0007 п. 5–6): клавиатура и мышь Игрока 1
  * (место 0, команды без номера) и геймпады мест 1..4 (адрес — место →
@@ -53,12 +56,13 @@ import { MouseController } from './input/mouse';
 import { InputGate } from './net/gate';
 import { LoopbackSink, type CommandSink } from './net/sink';
 import { CanvasRenderer, frameText } from './render/canvas-renderer';
-import type { Renderer } from './render/renderer';
+import { VIEW_3D } from './render/renderer';
 import { Sim } from './sim/sim';
 import { createRaidMap } from './sim/data/raid-map';
 import type { ClassId } from './sim/data/stats';
 import { leadOf, type PlayerId, type RaidOutcome, type Snapshot } from './sim/types';
 import { createHudOverlay, type HudOverlay } from './ui/hud/overlay';
+import { SQUAD_ROW_H } from './ui/hud/squad-row';
 import { mountScreens } from './ui/screens';
 import type { OutcomeData, SquadEntry } from './ui/types';
 
@@ -211,7 +215,9 @@ function main(): void {
   if (!canvas) throw new Error('Не найден canvas#game');
 
   // Порядок не значим: рендер держит элемент, экранная машина — место в DOM.
-  const renderer: Renderer = new CanvasRenderer(canvas); // буфер 320×200
+  // Тип — конкретный: высоту вида на Рейд называет startRaid (setViewHeight),
+  // в контракте Renderer этого слота нет (SUMWOLF-229 — решение за architect).
+  const renderer = new CanvasRenderer(canvas); // буфер 320×200, вид — сингл 160 до первого Рейда
   // Слушатель жеста автоплея движок вешает сам; до первого жеста — тишина.
   const audio: AudioHandle = new AudioEngine();
   // Экраны получают движок как UiAudio: звук кнопок с первого клика, mute.
@@ -393,6 +399,16 @@ function main(): void {
     // сборки, только получает инструмент (ADR-0006 п. 3).
     const overlay = createHudOverlay(frameText, () => seatsLost);
     hud = overlay;
+    // Высота 3D-вида — на Рейд по составу Отряда (DESIGN §4.1, ADR-0005 п. 1–2;
+    // SUMWOLF-229): в коопе под вид встаёт HUD-ряд Отряда (строки 132–159,
+    // §4.12.1), вид — 160 − 28 = 132 строки, в сингле — 160 (VIEW_3D); статусбар
+    // в обоих случаях на 160–199. Фиксируется здесь, при входе в пузырь, и
+    // внутри Рейда не меняется: смена Ведущего, гибель и потеря пада движок не
+    // пересоздают (§4.1; состав фиксирован, ADR-0007 п. 11). Ряд и указатели
+    // HUD считают ту же высоту (squadViewHeight, src/ui/hud/squad-row.ts).
+    // Кооп — Отряд из двух и больше: mates — места 1..N−1, как у
+    // outcomeDataOf и squadRowVisible.
+    renderer.setViewHeight(mates.length > 0 ? VIEW_3D.height - SQUAD_ROW_H : VIEW_3D.height);
     renderer.setOverlay(overlay, seatsLost); // тот же пул — канон §4.12.2
     // Новый Рейд для звука: курсор событий с нуля — история не проигрывается.
     audio.beginRaid();

@@ -22,6 +22,11 @@
  * (DESIGN §2.10: силуэт — независимый пересчёт проекции по lodev с чтением
  * текселов, плашка — маска знака атласа «М-8»; блок HUD: кайма и Деградация его
  * не пишут), отклики боя — только Ведущего; A11–A12 — аллокации с Отрядом.
+ * V — высота вида по составу (SUMWOLF-229, DESIGN §4.1/§4.12.1, ADR-0005):
+ * опция конструктора viewHeight и setViewHeight (другой вьюпорт — другой
+ * экземпляр движка), горизонт 66 в коопе, вид 132 — окно той же проекции,
+ * движок и эффекты (вспышка, каймы, Деградация) пишут только внутри вида —
+ * полоса ряда Отряда 132–159 цела; сингл — 160 как раньше.
  * Кадры для арт-директора: tmp/wiring-smoke/*.png
  */
 import { execFileSync } from 'node:child_process';
@@ -887,9 +892,9 @@ const TITLE_WIDTH = Array.from(TITLE).length * 6;
 {
   equal('T0 доступ к тексту — замороженный объект из 5 членов, Renderer не тронут', `${Object.isFrozen(frameText)}/${Object.keys(frameText).sort().join(',')}`, 'true/atlas,draw,drawGlyph,icons,measure');
   equal(
-    'T0 …у CanvasRenderer собственных методов ровно три — контракт Renderer (draw/setOverlay/dispose)',
+    'T0 …у CanvasRenderer собственные члены — контракт Renderer (draw/setOverlay/dispose) плюс высота вида на Рейд (setViewHeight, viewHeight; SUMWOLF-229 — расширение ждёт решения architect о слоте в Renderer)',
     Object.getOwnPropertyNames(rendererMod.CanvasRenderer.prototype).filter((n) => n !== 'constructor').sort().join(','),
-    'dispose,draw,setOverlay',
+    'dispose,draw,setOverlay,setViewHeight,viewHeight',
   );
   equal('T0 …frameText.drawGlyph — та же операция движка, что в public API', frameText.drawGlyph === engine.drawGlyph, true);
   equal('T0 …frameText.atlas — тот атлас, что генерирует src/assets (по значению)', [...frameText.atlas.glyphs].every(([k, g]) => font.createFontM8().glyphs.get(k)?.rows.join() === g.rows.join()) && frameText.atlas.glyphs.size === font.createFontM8().glyphs.size, true);
@@ -2606,6 +2611,257 @@ const single220 = (pose, extra = {}) => ({
 }
 
 // ============================================================================
+console.log('\n== V. SUMWOLF-229: высота вида по составу — 132 в коопе, 160 в сингле (DESIGN §4.1, §4.12.1, ADR-0005 п. 1–3) ==');
+// Канон — числа DESIGN, независимые от src/render/canvas-renderer.ts: вид —
+// верхние строки кадра во всю ширину, горизонт — середина вида; в коопе под
+// видом ряд Отряда 132–159 (28 px) и статусбар 160–199 (40 px), в сингле вид
+// 160 и тот же статусбар. Высоту называет точка сборки: опция конструктора
+// viewHeight (сборка «сразу под состав») либо setViewHeight на старте Рейда
+// (main.ts, startRaid). Эффекты кадра идут после оверлея и пишут только внутри
+// вида. Сцены — Отряд из пяти (Sim с составом, как в R), комната room и
+// коридор карты Рейда (поза W2); эффекты — на рендере БЕЗ оверлея, чтобы
+// отделить движение от HUD (индикатор направления урона — ui).
+const VIEW_SINGLE = 200 - 40; // 160
+const VIEW_COOP = 200 - 40 - 28; // 132
+const HORIZON_SINGLE = VIEW_SINGLE / 2; // 80
+const HORIZON_COOP = VIEW_COOP / 2; // 66
+const SHIFT = HORIZON_SINGLE - HORIZON_COOP; // вид 132 — те же строки проекции, что вид 160 на 14 строк ниже
+const frames229 = []; // кадры секции для арт-директора
+/** Число пикселей прямоугольника, изменившихся между кадрами. */
+function changedIn(before, after, x0, y0, x1, y1) {
+  let n = 0;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (before[y * W + x] !== after[y * W + x]) n++;
+  return n;
+}
+/** Число пикселей, изменившихся в строках yFrom…199 (полоса ряда и статусбар — от 132). */
+const changedBelow = (before, after, yFrom) => changedIn(before, after, 0, yFrom, W - 1, H - 1);
+{
+  /** Отряд сцены: Ведущий-воин в (2.5, 4.5) на восток; места 1..4 — operator, scout, assault, medic (как в R). */
+  const squad229 = () => [
+    Mate220(0, { x: 2.5, y: 4.5, angle: 0 }),
+    Mate220(1, { x: 6.5, y: 6.5, angle: Math.PI, resource: 5, resourceMax: 10 }),
+    Mate220(2, { x: 3.5, y: 2.5, kills: 12 }),
+    Mate220(3, { x: 5.5, y: 6.5, hp: 0, dead: true, anim: 'death', animPhase: 1 }),
+    Mate220(4, { x: 6.5, y: 2.5 }),
+  ];
+  /** Союзники далеко от коридора карты Рейда (11.5, 15.5) — вне поля зрения: столбец 160 пуст. */
+  const matesAway = [
+    Mate220(1, { x: 1.5, y: 1.5 }),
+    Mate220(2, { x: 2.5, y: 1.5 }),
+    Mate220(3, { x: 3.5, y: 1.5 }),
+    Mate220(4, { x: 4.5, y: 1.5 }),
+  ];
+  /** Рендер под высоту вида и его кадр последнего draw. */
+  const make = (height) => {
+    const out = makeCanvas();
+    const r = height === undefined ? new CanvasRenderer(out.canvas) : new CanvasRenderer(out.canvas, { viewHeight: height });
+    return { r, out, frame: (s) => (r.draw(s), new Uint32Array(shown(out.state))) };
+  };
+  const single = make();
+  const coop = make(VIEW_COOP);
+  const bareCoop = make(VIEW_COOP); // эффекты без оверлея
+  const coopHud = createHudOverlay(frameText, () => seatsLost220);
+  coop.r.setOverlay(coopHud, seatsLost220);
+  /** Коридор карты Рейда (поза W2): столбец 160 без стен и сущностей — пол и потолок построчно. */
+  const corridorSingle = () => withLead({ ...real, tick: 0, entities: [], projectiles: [], events: [] }, playerAt(11.5, 15.5, 0));
+  const corridorCoop = () =>
+    scene220([Mate220(0, { x: 11.5, y: 15.5, angle: 0, weaponId: '' }), ...matesAway], 0, { map: real.map, entities: [], projectiles: [], events: [] });
+
+  // ---- V1: конструктор — вид по высоте, вьюпорт — верхние строки кадра; ошибки высоты — исключение.
+  {
+    const checks = [
+      ['по умолчанию (без опций) вид — VIEW_3D точки сборки: 320×160, viewHeight 160', `${single.r.raycaster.viewport.width}x${single.r.raycaster.viewport.height}` === '320x160' && single.r.viewHeight === VIEW_SINGLE],
+      ['опция viewHeight 132: вьюпорт движка 0,0 320×132 — ряд 132–159 и статусбар не движка', `${coop.r.raycaster.viewport.x},${coop.r.raycaster.viewport.y} ${coop.r.raycaster.viewport.width}x${coop.r.raycaster.viewport.height}` === '0,0 320x132' && coop.r.viewHeight === VIEW_COOP],
+      ['высота — целое 1…200: 0, −1, 132.5, 201, NaN, «132» — исключение при создании', [0, -1, 132.5, 201, NaN, '132'].every((h) => throws(() => new CanvasRenderer(makeCanvas().canvas, { viewHeight: h })) !== null)],
+      ['…и в setViewHeight — та же проверка, рендер не тронут', [0, 132.5, 201].every((h) => throws(() => single.r.setViewHeight(h)) !== null) && single.r.viewHeight === VIEW_SINGLE],
+    ];
+    allOf('V1 высота вида — параметр экземпляра: опция конструктора viewHeight (по умолчанию 160), вьюпорт — верхние строки кадра во всю ширину (ADR-0005 п. 1)', checks);
+  }
+
+  // ---- V2: горизонт — середина вида: пол и потолок коридора построчно от 66.
+  // Рендер без оверлея и без оружия в руках: только 3D-вид, столбец 160 пуст.
+  {
+    const buf = bareCoop.frame(corridorCoop());
+    const checks = [];
+    for (const row of [131, 120, 100, 70]) {
+      checks.push([`пол, строка ${row} (горизонт 66)`, buf[row * W + CENTER] === shadePixel(toPixel(P.G2), shade(EYE / (row + 0.5 - HORIZON_COOP)))]);
+    }
+    for (const row of [0, 10, 30, 60]) {
+      checks.push([`потолок, строка ${row} (горизонт 66)`, buf[row * W + CENTER] === shadePixel(toPixel(P.G1), shade(EYE / (HORIZON_COOP - (row + 0.5))))]);
+    }
+    // Не вырождено: та же строка 100 с горизонтом сингла (80) дала бы другой
+    // уровень затемнения (11 против 13) — другой пиксель.
+    checks.push(['не вырождено: строка 100 с горизонтом 80 дала бы другой уровень затемнения', shade(EYE / (100.5 - HORIZON_SINGLE)) !== shade(EYE / (100.5 - HORIZON_COOP)) && shadePixel(toPixel(P.G2), shade(EYE / (100.5 - HORIZON_SINGLE))) !== buf[100 * W + CENTER]]);
+    allOf('V2 горизонт в коопе — строка 66 (середина вида 132), не 80: пол и потолок коридора карты Рейда с затемнением §2.7 (ADR-0005 п. 3)', checks);
+    // Вид 132 — окно той же проекции (ADR-0005 п. 4): строка y вида 132 равна строке y + 14 вида 160.
+    const singleBuf = single.frame(corridorSingle());
+    let mismatch = 0;
+    let eyeMismatch = 0;
+    const badRows = new Set();
+    for (let y = 0; y < VIEW_COOP; y++) {
+      // Известная субпиксельная граница — строка глаза (ADR-0005 «Строка горизонта»):
+      // в ней округление накопления texPos решает номер текселя; считается отдельно.
+      const eye = y === HORIZON_COOP - 1 || y === HORIZON_COOP;
+      for (let x = 0; x < W; x++) {
+        if (buf[y * W + x] !== singleBuf[(y + SHIFT) * W + x]) {
+          if (eye) eyeMismatch++;
+          else mismatch++;
+          badRows.add(y);
+        }
+      }
+    }
+    isTrue(
+      `V2 …вид 132 — те же строки проекции, что вид 160 на ${SHIFT} строк ниже: расхождения вне строки глаза`,
+      mismatch === 0 && [...badRows].every((y) => y === HORIZON_COOP - 1 || y === HORIZON_COOP),
+      `${mismatch} px вне строки глаза, ${eyeMismatch} px в строке глаза (допустимо, ADR-0005 «Строка горизонта»)`,
+    );
+  }
+
+  // ---- V3: движок пишет только внутри вида — в коопе строки 132–199 не тронуты.
+  {
+    const buf = bareCoop.frame(scene220(squad229(), 0));
+    let touched = 0;
+    for (let i = VIEW_COOP * W; i < buf.length; i++) if (buf[i] !== 0) touched++;
+    let written = 0;
+    for (let i = 0; i < VIEW_COOP * W; i++) if (buf[i] !== 0) written++;
+    allOf('V3 движок в коопе пишет только строки 0–131: строки 132–199 (ряд Отряда и статусбар) — владение оверлея, ни пикселя (ADR-0005 п. 2)', [
+      ['строки 132–199 не тронуты', touched === 0],
+      ['…строки 0–131 нарисованы (проверка не вырождена)', written === VIEW_COOP * W],
+    ]);
+  }
+
+  // ---- V4: setViewHeight между Рейдами на одном рендере: сингл → кооп → сингл.
+  {
+    const trip = make();
+    const rcSingle = trip.r.raycaster;
+    const before = trip.frame(scene220(squad229(), 0));
+    trip.r.setViewHeight(VIEW_COOP);
+    const rcCoop = trip.r.raycaster;
+    const coopHeight = trip.r.viewHeight; // читаем здесь: ниже рендер уже вернулся к синглу
+    const coopDrawn = trip.frame(scene220(squad229(), 0));
+    trip.r.setViewHeight(VIEW_SINGLE);
+    const rcBack = trip.r.raycaster;
+    const after = trip.frame(scene220(squad229(), 0));
+    trip.r.setViewHeight(VIEW_SINGLE);
+    const checks = [
+      ['сингл → кооп: новый экземпляр движка под 132 (другой вьюпорт — другой экземпляр, ADR-0005 п. 1)', rcCoop !== rcSingle && rcCoop.viewport.height === VIEW_COOP && coopHeight === VIEW_COOP],
+      ['…под видом 132 строки 132–199 держат прежний кадр сингла — движок их не пишет (ни пикселя)', coopDrawn.subarray(VIEW_COOP * W).every((v, i) => v === before[VIEW_COOP * W + i])],
+      ['кооп → сингл: кадр побитно равен кадру до смены высоты', before.every((v, i) => v === after[i])],
+      ['та же высота повторно — без пересборки (тот же экземпляр движка)', trip.r.raycaster === rcBack && rcBack !== rcSingle],
+    ];
+    allOf('V4 setViewHeight на старте Рейда: другой вьюпорт — другой экземпляр движка; между Рейдами рендер один (ADR-0006 п. 3, §4.1 «фиксируется на Рейд»)', checks);
+  }
+
+  // ---- V5: вспышка выстрела и кайма «Урона» — только внутри вида 132; нижний сегмент кольца виден (keep-out от высоты вида).
+  {
+    const shooter = [Mate220(0, { x: 2.5, y: 4.5, angle: 0, weaponId: 'judge' }), ...matesAway];
+    const calm = bareCoop.frame(scene220(shooter, 0, { tick: 10 }));
+    const flash = bareCoop.frame(scene220(shooter, 0, { tick: 10, events: [{ kind: 'playerShot', tick: 10, seq: 1, playerId: 0, weaponId: 'judge' }] }));
+    const flashBelow = changedBelow(calm, flash, VIEW_COOP);
+    const flashIn = changedIn(calm, flash, 0, 0, W - 1, VIEW_COOP - 1);
+    // Ствол — в правом нижнем углу вида (холст 96×72: x 224–319, y 60–131 в коопе); вспышка — у дула.
+    const nearMuzzle = changedIn(calm, flash, 224, 60, W - 1, VIEW_COOP - 1);
+    const hitCalm = bareCoop.frame(scene220(squad229(), 0, { tick: 20 }));
+    const hit = bareCoop.frame(scene220(squad229(), 0, { tick: 20, events: [{ kind: 'playerHit', tick: 20, seq: 1, playerId: 0, damage: 5, hpLost: 5, fromX: 2.5, fromY: 1.5 }] }));
+    const rimBelow = changedBelow(hitCalm, hit, VIEW_COOP);
+    const rimIn = changedIn(hitCalm, hit, 0, 0, W - 1, VIEW_COOP - 1);
+    // Кольцо 12–27 px от краёв вида (§2.8): нижний сегмент — строки 104–119, верхний — 12–27.
+    // keep-out — центр вида полями 15/15/20 % (y 20–105): нижний сегмент горит в строках 106–119.
+    const rimBottom = changedIn(hitCalm, hit, 40, 106, W - 41, 119);
+    const rimTop = changedIn(hitCalm, hit, 40, 12, W - 41, 19);
+    const rimCentre = changedIn(hitCalm, hit, 48, 20, 271, 105);
+    const checks = [
+      ['вспышка выстрела: ни пикселя в строках 132–199', flashBelow === 0],
+      ['…вспышка в кадре есть — вся у дула ствола в правом нижнем углу вида 132 (строки 60–131)', flashIn > 0 && nearMuzzle === flashIn],
+      ['кайма «Урона»: ни пикселя в строках 132–199, в виде — есть', rimBelow === 0 && rimIn > 0],
+      ['…нижний сегмент кольца (строки 106–119) горит — keep-out следует высоте вида, не литерал 24–127', rimBottom > 0],
+      ['…верхний сегмент (строки 12–19) горит', rimTop > 0],
+      ['…неприкосновенный центр x 48–271, y 20–105 не тронут', rimCentre === 0],
+    ];
+    allOf('V5 вспышка выстрела и кайма «Урона» пишут только внутри вида 132 — полоса ряда Отряда 132–159 цела; кольцо и keep-out — от высоты вида (§2.8, §5.3, SUMWOLF-229)', checks);
+    frames229.push(flash, hit);
+  }
+
+  // ---- V6: Деградация — полоса от краёв КАДРА, пишется только внутри вида; ряд и статусбар не тронуты.
+  {
+    const total = five220.timerTotalMs;
+    const calm = bareCoop.frame(scene220(squad229(), 0, { tick: 30 }));
+    const degraded = bareCoop.frame(scene220(squad229(), 0, { tick: 30, timerRemainMs: total * 0.01 }));
+    const below = changedBelow(calm, degraded, VIEW_COOP);
+    const band = changedIn(calm, degraded, 0, 0, W - 1, VIEW_COOP - 1);
+    // Боковые полосы идут вдоль всей высоты вида — есть и в строках 100–131; нижняя
+    // полоса (до 44 px от низа КАДРА: строки ≥ 156) до вида не доходит (§5.3, кооп).
+    const sideLow = changedIn(calm, degraded, 0, 100, 43, VIEW_COOP - 1) + changedIn(calm, degraded, W - 44, 100, W - 1, VIEW_COOP - 1);
+    const centre = changedIn(calm, degraded, 48, 20, 271, 105);
+    // То же с оверлеем HUD: ряд Отряда 132–159 под Пеленой не меняется (статусбар
+    // меняется — цифры Таймера; ряд от Таймера не зависит).
+    const calmHud = coop.frame(scene220(squad229(), 0, { tick: 31 }));
+    const degradedHud = coop.frame(scene220(squad229(), 0, { tick: 31, timerRemainMs: total * 0.01 }));
+    const row = changedIn(calmHud, degradedHud, 0, ROW220_Y, W - 1, ROW220_Y + ROW220_H - 1);
+    const checks = [
+      ['полоса в кадре есть (остаток 1 %: «Необратимость», 44 px / 85 %)', band > 1000],
+      ['ни пикселя в строках 132–199: ряд Отряда и статусбар — владение оверлея', below === 0],
+      ['боковые полосы доходят до низа вида (строки 100–131)', sideLow > 0],
+      ['неприкосновенный центр x 48–271, y 20–105 (поля 15/15/20 % вида 132) не тронут', centre === 0],
+      ['с оверлеем HUD ряд Отряда 132–159 под Пеленой не изменился', row === 0 && changedBelow(calmHud, degradedHud, ROW220_Y) > 0],
+    ];
+    allOf('V6 Деградация в коопе: пишется только внутри вида 132 — ряд Отряда 132–159 Пелены не получает; центр вида неприкосновенен (§5.3)', checks);
+    frames229.push(degradedHud);
+  }
+
+  // ---- V7: HUD на виде 132 — ряд не зависит от 3D-кадра; указатели внутри вида; сингл — регресс 160.
+  {
+    const east = coop.frame(scene220(squad229(), 0, { tick: 40 }));
+    const west = coop.frame(scene220([Mate220(0, { x: 2.5, y: 4.5, angle: Math.PI }), ...squad229().slice(1)], 0, { tick: 41 }));
+    const rowSame = changedIn(east, west, 0, ROW220_Y, W - 1, H - 1) === 0;
+    const away4 = [
+      Mate220(0, { x: 2.5, y: 4.5, angle: 0 }),
+      Mate220(1, { x: 1.5, y: 6.5 }),
+      Mate220(2, { x: 1.5, y: 2.5 }),
+      Mate220(3, { x: 3.5, y: 6.5 }),
+      Mate220(4, { x: 3.5, y: 2.5 }),
+    ];
+    coop.frame(scene220(away4, 0, { tick: 42 }));
+    const markers = coopHud.getHudBlocks().filter((b) => b.width === 38 && b.height === 12);
+    const inside = markers.length > 0 && markers.every((b) => b.y >= 12 && b.y + 11 <= VIEW_COOP - 13);
+    // Сингл: вид 160 — как раньше (W0/W2/R1): вид 320×160, ряд скрыт, строки 132–159 — 3D-кадр.
+    const singleHud = make();
+    singleHud.r.setOverlay(createHudOverlay(frameText));
+    const bareSingle = make();
+    const s = single220(playerAt(2.5, 4.5, 0));
+    const bareFrame = bareSingle.frame(s);
+    const hudFrame = singleHud.frame(s);
+    const singleRows = [132, 140, 150, 159].every((y) => {
+      for (let x = 0; x < W; x++) if (hudFrame[y * W + x] !== bareFrame[y * W + x]) return false;
+      return true;
+    });
+    const checks = [
+      ['ряд 132–159 и статусбар побайтно не зависят от ракурса Ведущего (движок под ними не пишет)', rowSame],
+      [`указатели союзников (${markers.length} маркёра) внутри вида: y 12…${VIEW_COOP - 13} (кромки y 18…114, §4.12.3)`, inside],
+      ['сингл: вид 320×160, ряд скрыт — строки 132–159 равны 3D-кадру без оверлея (регресс)', singleHud.r.viewHeight === VIEW_SINGLE && singleRows],
+    ];
+    allOf('V7 HUD на виде 132: ряд Отряда не зависит от 3D-кадра, указатели лежат внутри вида; сингл — 160 как раньше (§4.12.1, §4.12.3)', checks);
+    frames229.push(east);
+    // СПРАВОЧНО, вне итога: индикатор направления урона (ui, view.ts) считает
+    // полосы от VIEW_3D (160) — «зад» и бока пишут в строки 132–159 поверх ряда.
+    const calmHud = coop.frame(scene220(squad229(), 0, { tick: 50 }));
+    const hitHud = coop.frame(scene220(squad229(), 0, { tick: 50, events: [{ kind: 'playerHit', tick: 50, seq: 1, playerId: 0, damage: 5, hpLost: 5, fromX: 2.5, fromY: 1.5 }] }));
+    console.log(`     СПРАВОЧНО, вне итога (SUMWOLF-229, ui): индикатор направления урона в строках 132–159 — ${changedIn(calmHud, hitHud, 0, ROW220_Y, W - 1, ROW220_Y + ROW220_H - 1)} px (канон: 0 — полосы от высоты вида по составу, не VIEW_3D)`);
+    // СПРАВОЧНО, вне итога: прицел рисует ui (drawReticle, view.ts) от VIEW_3D —
+    // строка 80 и в коопе, тогда как горизонт и центр указателей — 66. Прицел —
+    // четыре руки g8 длиной 4 px с просветом от центра (§4.9.6, fillRect
+    // зеркалит отрицательную высоту): столбец 160 на y+2…y+5 и y−6…y−3,
+    // строка y на x+2…x+5 и x−6…x−3.
+    let reticleRow = -1;
+    const g8 = toPixel(P.G8);
+    for (let y = 8; y < VIEW_COOP - 8 && reticleRow < 0; y++) {
+      if (calmHud[(y + 2) * W + CENTER] === g8 && calmHud[(y + 5) * W + CENTER] === g8 && calmHud[(y - 3) * W + CENTER] === g8 && calmHud[(y - 6) * W + CENTER] === g8 && calmHud[y * W + CENTER + 5] === g8 && calmHud[y * W + CENTER - 6] === g8) reticleRow = y;
+    }
+    console.log(`     СПРАВОЧНО, вне итога (SUMWOLF-229, ui): прицел в коопе — строка ${reticleRow} (канон §4.1 — ${HORIZON_COOP}): drawReticle читает VIEW_3D, не высоту вида по составу`);
+  }
+}
+
+// ============================================================================
 // Кадры для арт-директора
 const dumps = [];
 function dump(name, frames, scale = 3) {
@@ -2627,6 +2883,8 @@ dump('text-sumrak-2096', [textFramePixels]);
 // союзник с бейджем в полосе каймы; то же с Деградацией (плашка неприкосновенна).
 if (squadFrames.length > 0) dump('squad-153-lead-switch-and-badges', squadFrames);
 if (frames220.length > 0) dump('squad-220-row-plates-pointers', frames220);
+// SUMWOLF-229: кооп на виде 132 — вспышка у дула, кайма «Урона», Деградация, ряд Отряда.
+if (frames229.length > 0) dump('squad-229-coop-view-132', frames229);
 // HUD v1.5.5: статусбары раздела H столбиком (320×40 каждый, зазор 4) и плашка Отказа — ×3.
 {
   const stack = (frames) => {
