@@ -63,8 +63,13 @@
  * Math.sqrt(x*x + y*y) (sqrt стандарт задаёт точно). Файл math.ts из гварда НЕ
  * исключён: детерминированная реализация не имеет права звать libm — иначе
  * детерминизм держался бы на слове. Гиперболические и log* в sim не нужны —
- * перечислены, чтобы гвард не протекал при появлении. Проверяется негативной
- * пробой (tmp/, см. коммит SUMWOLF-159) и статикой math-smoke.
+ * перечислены, чтобы гвард не протекал при появлении. ОБХОД ЧЕРЕЗ АЛИАС
+ * (гейт SUMWOLF-159): no-restricted-properties видит только `Math.<имя>`, поэтому
+ * `const M = Math` / `const { sin } = Math` / `foo(Math)` / `[Math][0]` шли
+ * мимо; запрещено любое упоминание идентификатора Math вне позиции объекта
+ * `Math.<член>` (no-restricted-syntax). Проверяется негативными пробами
+ * (tmp/, см. коммиты SUMWOLF-159) и статикой math-smoke (блок E: `Math` вне
+ * `Math.` в коде без комментариев).
  */
 import babelParser from '@babel/eslint-parser';
 
@@ -120,13 +125,22 @@ function unstableMathProperties(adr) {
 
 /**
  * Селекторы запрета оператора `**` / `**=` (Number::exponentiate — та же
- * implementation-approximated степень, что Math.pow, но мимо списка свойств).
+ * implementation-approximated степень, что Math.pow, но мимо списка свойств)
+ * и алиаса Math. no-restricted-properties видит только `Math.<имя>` (и
+ * `Math['<имя>']`), поэтому `const M = Math; M.sin(1)`, `const { sin } = Math`,
+ * `foo(Math)`, `[Math][0]`, `(Math).sin(1)` шли мимо списка (гейт 159). Любое
+ * упоминание идентификатора Math вне позиции объекта `Math.<член>` запрещено;
+ * легитимного второго употребления в src/sim нет (sqrt/round/PI — тоже Math.<член>).
  */
 function powOperatorSelectors(adr) {
   const hint = `${adr}: оператор ** в src/sim запрещён — степень implementation-approximated как Math.pow; целые степени — умножением, иное — через architect (src/sim/math.ts).`;
   return [
     { selector: 'BinaryExpression[operator="**"]', message: hint },
     { selector: 'AssignmentExpression[operator="**="]', message: hint },
+    {
+      selector: 'Identifier[name="Math"]:not(MemberExpression[object.name="Math"] > Identifier)',
+      message: `${adr}: идентификатор Math в src/sim — только объектом Math.<свойство>. Алиас (const M = Math), деструктуризация (const { sin } = Math), передача аргументом, [Math][0] — обход гварда математики; детерминированная замена — src/sim/math.ts.`,
+    },
   ];
 }
 
@@ -312,8 +326,8 @@ export default [
       },
     },
     rules: {
-      // no-restricted-syntax: globalThis (обход гварда) и оператор ** — степень
-      // без бит в бит между движками (ADR-0007 п. 7, шапка).
+      // no-restricted-syntax: globalThis (обход гварда), оператор ** — степень
+      // без бит в бит между движками, и алиас Math (ADR-0007 п. 7, шапка).
       'no-restricted-syntax': [
         'error',
         globalThisSelector('ADR-0002', 'Случайность — ГПСЧ src/sim/rng.ts, время — snap.tick.'),

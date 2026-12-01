@@ -10,19 +10,22 @@
  *      алгоритма меняет хеш каждого Рейда — клиенты разных сборок несовместимы
  *      в lockstep, поэтому таблица обновляется только сознательно, тем же
  *      коммитом, что и код;
- *  B — точность против libm V8 на плотных сетках: замер sin/cos ≤ 2 ulp (|Δ| ≤
- *      1,2e-16) на |x| ≤ 10⁶, atan2 ≤ 4 ulp, acos ≤ 4 ulp; порог для sin/cos —
- *      абсолютный (2 ulp единицы): у нулей функции относительная ошибка у
- *      любого приближения велика при ничтожной абсолютной; это
+ *  B — точность против libm V8 на плотных сетках — по заявленному в math.ts:
+ *      sin/cos ≤ 2 ulp, atan2 ≤ 4 ulp, acos ≤ 4 ulp (ulp — там, где |значение| >
+ *      0,5; у нулей и при acos(x → 1) — только абсолютная погрешность: у любого
+ *      приближения относительная там велика при ничтожной абсолютной), плюс
+ *      абсолютная везде; это
  *      мера «сингл не изменился», не детерминизм — детерминизм держат A и C;
  *  C — «две машины»: обычный и minify-бандл на 2·10⁵ псевдослучайных входов —
  *      бит-в-бит (разная форма кода, одна семантика; настоящий междвижковый
  *      прогон — SUMWOLF-161, E2E на два браузера);
  *  D — спецзначения: ±0, NaN, ±∞ — по правилам Math.* (знаки нулей у atan2),
  *      |x| ≥ 2³¹ → NaN; инварианты sin² + cos², нечётность, период;
- *  E — статика: в src/sim (вне комментариев) нет Math.sin/cos/atan2/…/hypot и
- *      оператора ** — включая math.ts (eslint-гвард держит то же, здесь —
- *      свидетель в смоуке);
+ *  E — статика: в src/sim (вне комментариев) нет Math.sin/cos/atan2/…/hypot
+ *      (через точку или строкой), оператора ** и идентификатора Math вне
+ *      позиции Math.<член> (алиас `const M = Math`, деструктуризация, аргумент,
+ *      [Math][0] — обход no-restricted-properties; гейт 159) — включая math.ts;
+ *      eslint-гвард держит то же, здесь — свидетель в смоуке;
  *  F — хеш состояния: два независимых прогона — равные хеши на каждом тике,
  *      другой сид — другие хеши, другая команда — другой хеш с того же тика;
  *      ядро (stateHashOf) и Sim.stateHash — одно число; события не входят;
@@ -278,14 +281,16 @@ R.section('A. Золотые векторы math.ts — бит-в-бит');
 R.section('B. Точность против libm V8 (мера «сингл не изменился»)');
 {
   const N = 1000000;
-  // Порог — АБСОЛЮТНАЯ ошибка: у нулей sin/cos относительная (ulp) у любого
-  // приближения велика при ничтожной абсолютной, а sim важна абсолютная
-  // (рад → клетки шага). 4,5e-16 = 2 ulp единицы; ulp — справочно.
-  const scan1 = (name, f, g, from, to, maxAbsAllowed) => {
+  // ДВА КРИТЕРИЯ (по заявленному в шапке math.ts): ulp — только там, где |значение
+  // libm| > 0,5 (у нулей функции относительная ошибка у любого приближения велика
+  // при ничтожной абсолютной); абсолютная ошибка — на всём отрезке, ей измеряется
+  // то, что видит sim (рад → клетки шага).
+  const scan1 = (name, f, g, from, to, maxUlpAllowed, maxAbsAllowed) => {
     let maxUlp = 0;
     let maxAbs = 0;
     let exact = 0;
-    let worst = 0;
+    let worstAbs = 0;
+    let worstUlp = 0;
     for (let i = 0; i <= N; i++) {
       const x = from + ((to - from) * i) / N;
       const a = f(x);
@@ -294,13 +299,18 @@ R.section('B. Точность против libm V8 (мера «сингл не 
       const d = Math.abs(a - b);
       if (d > maxAbs) {
         maxAbs = d;
-        worst = x;
+        worstAbs = x;
       }
-      const u = ulps(a, b);
-      if (u > maxUlp) maxUlp = u;
+      if (Math.abs(b) > 0.5) {
+        const u = ulps(a, b);
+        if (u > maxUlp) {
+          maxUlp = u;
+          worstUlp = x;
+        }
+      }
     }
-    R.ok(`${name} [${from}, ${to}], ${N + 1} точек: |Δ| ≤ ${maxAbsAllowed} (2 ulp единицы)`, maxAbs <= maxAbsAllowed,
-      `max |Δ| ${maxAbs.toExponential(2)} при x = ${worst} (там ${maxUlp} ulp значения), бит-в-бит ${(100 * exact / (N + 1)).toFixed(1)} %`);
+    R.ok(`${name} [${from}, ${to}], ${N + 1} точек: ≤ ${maxUlpAllowed} ulp при |значении| > 0,5 и |Δ| ≤ ${maxAbsAllowed} везде`, maxUlp <= maxUlpAllowed && maxAbs <= maxAbsAllowed,
+      `max ${maxUlp} ulp при x = ${worstUlp}; max |Δ| ${maxAbs.toExponential(2)} при x = ${worstAbs}; бит-в-бит ${(100 * exact / (N + 1)).toFixed(1)} %`);
   };
   const scan2 = (name, f, g, mag, pairs, maxUlpAllowed, maxAbsAllowed) => {
     const rng = mkRng(20261125);
@@ -315,22 +325,24 @@ R.section('B. Точность против libm V8 (мера «сингл не 
       if (a === b) exact++;
       const d = Math.abs(a - b);
       if (d > maxAbs) maxAbs = d;
-      const u = ulps(a, b);
-      if (u > maxUlp) maxUlp = u;
+      if (Math.abs(b) > 0.5) {
+        const u = ulps(a, b);
+        if (u > maxUlp) maxUlp = u;
+      }
     }
-    R.ok(`${name} |y|,|x| ≤ ${mag}, ${pairs + 1} пар: ≤ ${maxUlpAllowed} ulp и |Δ| ≤ ${maxAbsAllowed}`, maxUlp <= maxUlpAllowed && maxAbs <= maxAbsAllowed,
+    R.ok(`${name} |y|,|x| ≤ ${mag}, ${pairs + 1} пар: ≤ ${maxUlpAllowed} ulp при |значении| > 0,5 и |Δ| ≤ ${maxAbsAllowed} везде`, maxUlp <= maxUlpAllowed && maxAbs <= maxAbsAllowed,
       `max ${maxUlp} ulp, |Δ| ${maxAbs.toExponential(2)}, бит-в-бит ${(100 * exact / (pairs + 1)).toFixed(1)} %`);
   };
-  scan1('sin', sin, Math.sin, -10, 10, 4.5e-16);
-  scan1('sin', sin, Math.sin, -1e4, 1e4, 4.5e-16);
-  scan1('sin', sin, Math.sin, -1e6, 1e6, 4.5e-16);
-  scan1('cos', cos, Math.cos, -10, 10, 4.5e-16);
-  scan1('cos', cos, Math.cos, -1e4, 1e4, 4.5e-16);
-  scan1('cos', cos, Math.cos, -1e6, 1e6, 4.5e-16);
-  scan1('acos', acos, Math.acos, -1, 1, 1.5e-15);
-  scan2('atan2', atan2, Math.atan2, 1, 500000, 6, 1e-15);
-  scan2('atan2', atan2, Math.atan2, 100, 500000, 6, 1e-15);
-  scan2('atan2', atan2, Math.atan2, 1e6, 500000, 6, 1e-15);
+  scan1('sin', sin, Math.sin, -10, 10, 2, 4.5e-16);
+  scan1('sin', sin, Math.sin, -1e4, 1e4, 2, 4.5e-16);
+  scan1('sin', sin, Math.sin, -1e6, 1e6, 2, 4.5e-16);
+  scan1('cos', cos, Math.cos, -10, 10, 2, 4.5e-16);
+  scan1('cos', cos, Math.cos, -1e4, 1e4, 2, 4.5e-16);
+  scan1('cos', cos, Math.cos, -1e6, 1e6, 2, 4.5e-16);
+  scan1('acos', acos, Math.acos, -1, 1, 4, 1.5e-15);
+  scan2('atan2', atan2, Math.atan2, 1, 500000, 4, 1e-15);
+  scan2('atan2', atan2, Math.atan2, 100, 500000, 4, 1e-15);
+  scan2('atan2', atan2, Math.atan2, 1e6, 500000, 4, 1e-15);
   // Углы sim: шаг поворота клавишами за тик и типичное приращение мыши — на сетке кратных.
   const TURN = (Math.PI * 1.5) / 60;
   let worstTurn = 0;
@@ -419,20 +431,27 @@ R.section('D. Спецзначения и инварианты');
 }
 
 // ---------- E. статика ----------
-R.section('E. Статика: в src/sim нет libm-тригонометрии и **');
+R.section('E. Статика: в src/sim нет libm-тригонометрии, ** и алиаса Math');
 {
   const files = walk(join(ROOT, 'src/sim'));
   const strip = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
-  const banned = /\bMath\.(sin|cos|tan|asin|acos|atan|atan2|sinh|cosh|tanh|asinh|acosh|atanh|exp|expm1|log|log2|log10|log1p|pow|cbrt|hypot)\s*\(/;
+  // Через точку или строкой в скобках: Math.sin(…), Math['sin'](…).
+  const banned = /\bMath\s*(?:\.\s*|\[\s*['"])(sin|cos|tan|asin|acos|atan|atan2|sinh|cosh|tanh|asinh|acosh|atanh|exp|expm1|log|log2|log10|log1p|pow|cbrt|hypot)\b/;
+  // Идентификатор Math вне позиции объекта `Math.<член>`: алиас (const M = Math),
+  // деструктуризация (const { sin } = Math), аргумент foo(Math), [Math][0], (Math).sin(…).
+  const alias = /\bMath\s*[\]\),;]/;
   const hits = [];
+  const aliases = [];
   const stars = [];
   for (const file of files) {
     const rel = file.slice(ROOT.length + 1);
     const code = strip(readFileSync(file, 'utf8'));
     if (banned.test(code)) hits.push(rel);
+    if (alias.test(code)) aliases.push(rel);
     if (/\*\*/.test(code)) stars.push(rel);
   }
-  R.ok(`в ${files.length} файлах src/sim (вне комментариев) нет Math.sin/cos/atan2/acos/…/hypot — включая math.ts`, hits.length === 0, hits.join(', ') || `${files.length} файлов`);
+  R.ok(`в ${files.length} файлах src/sim (вне комментариев) нет Math.sin/cos/atan2/acos/…/hypot (через точку или Math['имя']) — включая math.ts`, hits.length === 0, hits.join(', ') || `${files.length} файлов`);
+  R.ok('в src/sim (вне комментариев) нет идентификатора Math вне позиции Math.<член> — алиас (const M = Math), деструктуризация, аргумент, [Math][0], (Math).sin', aliases.length === 0, aliases.join(', ') || '0 файлов');
   R.ok('в src/sim (вне комментариев) нет оператора ** (степень implementation-approximated)', stars.length === 0, stars.join(', ') || '0 файлов');
   const mathSrc = readFileSync(join(ROOT, 'src/sim/math.ts'), 'utf8');
   R.ok('math.ts не импортирует ничего: полиномы и константы, без libm и таблиц из среды', !/^\s*import\s/m.test(mathSrc), /\bimport\b/.test(mathSrc) ? 'есть import' : 'без import');
