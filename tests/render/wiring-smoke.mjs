@@ -27,10 +27,14 @@
  * экземпляр движка), горизонт 66 в коопе, вид 132 — окно той же проекции,
  * движок и эффекты (вспышка, каймы, Деградация) пишут только внутри вида —
  * полоса ряда Отряда 132–159 цела; сингл — 160 как раньше.
+ * NET — сетевой Рейд в сборке (SUMWOLF-160, волна 5): main.ts хостом и гостём через
+ * настоящий relay (два экземпляра бандла, мини-DOM tests/lib/mini-dom.mjs),
+ * пауза, потеря мест, pagehide, враждебный start, relay-url.
  * Кадры для арт-директора: tmp/wiring-smoke/*.png
  */
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance, PerformanceObserver } from 'node:perf_hooks';
@@ -2859,6 +2863,475 @@ const changedBelow = (before, after, yFrom) => changedIn(before, after, 0, yFrom
     }
     console.log(`     СПРАВОЧНО, вне итога (SUMWOLF-229, ui): прицел в коопе — строка ${reticleRow} (канон §4.1 — ${HORIZON_COOP}): drawReticle читает VIEW_3D, не высоту вида по составу`);
   }
+}
+
+// ============================================================================
+// NET. SUMWOLF-160 (волна 5): сетевой Рейд в сборке main.ts — ЛВС/VPS-режим.
+// Два «браузера» — два экземпляра бандла src/main.ts (пробы: Sim, net-классы,
+// HUD-оверлей, рендер — по номеру создания), настоящий relay (бандл build:relay),
+// заглушка браузерного WebSocket (tests/net/ws-client-shim.mjs), мини-DOM
+// (tests/lib/mini-dom.mjs). Время ОДНО — часы мини-DOM: их шагает смоук (кадр
+// rAF = 16,67 мс), их же читает net-слой (wallClock) и relay (config.now), поэтому
+// расписание тиков концентратора детерминировано кадрами. Вторая сторона комнаты
+// в каждой сцене — напрямую (WsRoomHost/Guest + Sim + драйвер, как ws-room-smoke):
+// так проверяется проводка main.ts, а не комната.
+//   N1 — main.ts ХОСТ: комната из лобби → гость входит → «Начать Рейд» → драйвер
+//        тикает по hub.poll в кадре, хеш чекпоинта гостя совпал (драйвер подписан
+//        раньше комнаты), Esc → pause всем, «Продолжить» → resume, молчание гостя →
+//        'disconnected' → seatsLost и крест в ряду → возврат; pagehide → ссылка
+//        хоста закрыта, relay hostless → гость 4004.
+//   N2 — main.ts ГОСТЬ: код «abc-def» из поля → pick дошёл хосту → start хоста
+//        собирает Sim, кадр — глаза своего оперативника; W ведёт место 1; гибель
+//        своего → кадр Ведущего, desync → пересборка по журналу; Esc гостя →
+//        pauseReq хосту, Sim гостя тикает; pause хоста → «Продолжить» заблокирована
+//        до resume; `seat` 2 → seatsLost; pagehide → leave.
+//   N3 — враждебный start (неизвестный класс / Рейд): Sim не собран, leave, плашка.
+//   N4 — relay-url: дефолт поля по странице и сборке.
+// ============================================================================
+console.log('\n== NET. SUMWOLF-160: сетевой Рейд в сборке — хост и гость main.ts через настоящий relay ==');
+{
+  const { installWebSocketShim, SMOKE_ORIGIN } = await import('../net/ws-client-shim.mjs');
+  const { bundleRelay } = await import('../net/relay-lib.mjs');
+  const { installDom, FakeEvent } = await import('../lib/mini-dom.mjs');
+  installWebSocketShim(); // до загрузки main: WsLink читает globalThis.WebSocket при вызове
+  const netRoot = resolve(ROOT, 'tmp', 'wiring-smoke', 'net');
+  const probeDir = resolve(netRoot, 'probe');
+  mkdirSync(probeDir, { recursive: true });
+  /** Пробы: экземпляры main.ts по порядку создания (seq) — обе стороны двух сцен. */
+  const probe = { seq: 0, raids: [], hubs: [], drivers: [], hosts: [], guests: [], links: [], huds: [], renderers: [], lastFrame: null };
+  globalThis.__smoke = probe;
+  writeFileSync(
+    resolve(probeDir, 'sim-probe.ts'),
+    `export * from '${ROOT}/src/sim/sim';
+import { Sim as BaseSim } from '${ROOT}/src/sim/sim';
+import { damagePlayer } from '${ROOT}/src/sim/combat';
+const log = globalThis.__smoke;
+export class Sim extends BaseSim {
+  constructor(...args) {
+    super(...args);
+    log.raids.push({ seq: log.seq++, sim: this, args, seed: args[0], classId: args[2], squad: args[3] });
+  }
+}
+/** Смертельный урон месту — как удар врага в упор (центр цели + 1). */
+log.hitSeat = (sim, seat, damage) => {
+  const p = sim.s.players[seat];
+  return damagePlayer(sim.s, p, damage, false, p.x + 1, p.y, false);
+};
+`,
+  );
+  writeFileSync(
+    resolve(probeDir, 'net-probe.ts'),
+    `export * from '${ROOT}/src/net/index';
+import { HostHub as BHub, LockstepDriver as BDriver, WsLink as BLink, WsRoomGuest as BGuest, WsRoomHost as BHost } from '${ROOT}/src/net/index';
+const log = globalThis.__smoke;
+const tag = (o, list) => { log[list].push({ seq: log.seq++, inst: o }); };
+export class HostHub extends BHub { constructor(o) { super(o); tag(this, 'hubs'); } }
+export class LockstepDriver extends BDriver { constructor(o) { super(o); tag(this, 'drivers'); } }
+export class WsLink extends BLink { constructor(o, e) { super(o, e); tag(this, 'links'); } }
+export class WsRoomGuest extends BGuest { constructor(o) { super(o); tag(this, 'guests'); } }
+export class WsRoomHost extends BHost { constructor(o) { super(o); tag(this, 'hosts'); } }
+`,
+  );
+  writeFileSync(
+    resolve(probeDir, 'hud-probe.ts'),
+    `export * from '${ROOT}/src/ui/hud/overlay';
+import { createHudOverlay as base } from '${ROOT}/src/ui/hud/overlay';
+const log = globalThis.__smoke;
+export function createHudOverlay(ft, seatsLost) {
+  const overlay = base(ft, seatsLost);
+  log.huds.push({ seq: log.seq++, overlay, pool: seatsLost ?? (() => []) });
+  return overlay;
+}
+`,
+  );
+  writeFileSync(
+    resolve(probeDir, 'renderer-probe.ts'),
+    `export * from '${ROOT}/src/render/canvas-renderer';
+import { CanvasRenderer as Base } from '${ROOT}/src/render/canvas-renderer';
+const log = globalThis.__smoke;
+export class CanvasRenderer extends Base {
+  constructor(canvas, options) { super(canvas, options); log.renderers.push({ seq: log.seq++, inst: this }); }
+  draw(snap) { log.lastFrame = snap; super.draw(snap); }
+}
+`,
+  );
+  const alias = [
+    { find: /^\.\/sim\/sim$/, replacement: resolve(probeDir, 'sim-probe.ts') },
+    { find: /^\.\/net$/, replacement: resolve(probeDir, 'net-probe.ts') },
+    { find: /^\.\/ui\/hud\/overlay$/, replacement: resolve(probeDir, 'hud-probe.ts') },
+    { find: /^\.\/render\/canvas-renderer$/, replacement: resolve(probeDir, 'renderer-probe.ts') },
+  ];
+  /** Хост и гость — независимые экземпляры main.ts (каждый — свой бандл); net — второй стороне комнаты. */
+  const buildNet = (name, entries) =>
+    build({
+      configFile: false,
+      root: ROOT,
+      logLevel: 'warn',
+      resolve: { alias },
+      build: { outDir: resolve(netRoot, name), emptyOutDir: true, minify: false, lib: { entry: entries, formats: ['es'], fileName: (_f, n) => `${n}.mjs` } },
+    });
+  await buildNet('main-a', { main: 'src/main.ts' });
+  await buildNet('main-b', { main: 'src/main.ts' });
+  await buildNet('net', { net: 'src/net/index.ts', raidmap: 'src/sim/data/raid-map.ts' });
+  const urlNet = (bundle, name, instance = '') => `${pathToFileURL(resolve(netRoot, bundle, `${name}.mjs`)).href}${instance}`;
+  const { HostHub, LockstepDriver, WsLink, WsRoomGuest, WsRoomHost, wallClock, defaultRelayUrl, isRelayUrl, RELAY_FALLBACK_URL } = await import(urlNet('net', 'net'));
+  const { createRaidMap } = await import(urlNet('net', 'raidmap'));
+  const sha = (snap) => createHash('sha256').update(JSON.stringify(snap)).digest('hex');
+
+  // relay: как build:relay, порт эфемерный, время — часы мини-DOM (глобальные performance)
+  const relayMod = await bundleRelay();
+  const quiet = { debug() {}, info() {}, warn() {}, error() {} };
+  const relayConfig = relayMod.loadConfig({}, {
+    port: 0, host: '127.0.0.1', origins: [SMOKE_ORIGIN], logger: quiet, now: () => globalThis.performance.now(),
+    limits: { ...relayMod.DEFAULT_LIMITS, statsEveryMs: 10 ** 9 },
+  });
+  const relay = relayMod.createRelayServer(relayConfig);
+  await relay.listening;
+  const eventTurn = () => new Promise((r) => setTimeout(r, 0)); // доставка WS между кадрами
+
+  let instances = 0;
+  /** «Браузер» с мини-DOM (новые глобалы и часы) и доступ к тому, что видит игрок. */
+  const browser = async (href, bundle) => {
+    const dom = installDom({ href });
+    const all = (pred) => dom.created.filter(pred);
+    const visible = () => all((el) => el.classList.contains('sw-screen')).filter((el) => !el.hidden);
+    const b = {
+      dom,
+      // корень оверлея ищется на каждый вопрос: при создании «браузера» main() ещё не выполнялся
+      state: () => (all((el) => el.classList.contains('sumwolf-ui'))[0]?.hidden ? 'game' : visible().map((el) => el.className.replace(' sw-enter', '')).join(' | ')),
+      text: () => visible().map((el) => el.textContent).join(' '),
+      button: (label) => visible().flatMap((s) => all((el) => el.tagName === 'BUTTON' && el.textContent.trim() === label && s.contains(el)))[0],
+      input: (label) => all((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === label)[0],
+      frame: () => new Uint32Array(dom.canvas.lastImage.data.buffer, dom.canvas.lastImage.data.byteOffset, W * H),
+    };
+    await import(urlNet(bundle, 'main', `?instance=${++instances}`)); // main() исполняется при импорте
+    return b;
+  };
+  const keyEvent = (type, code) =>
+    new FakeEvent(type, { bubbles: true, cancelable: true, code, key: code === 'Escape' ? 'Escape' : code.startsWith('Key') ? code.slice(3).toLowerCase() : code, repeat: false });
+  const press = (b, code) => {
+    b.dom.document.body.dispatchEvent(keyEvent('keydown', code));
+    b.dom.document.body.dispatchEvent(keyEvent('keyup', code));
+  };
+  /** Кадр «браузера» (+ poll второй стороны) и оборот событий: доставка кадров WS между кадрами. */
+  const turn = async (b, ...polls) => {
+    b.dom.step(1);
+    for (const p of polls) p();
+    await eventTurn();
+  };
+  const run = async (b, frames, ...polls) => {
+    for (let i = 0; i < frames; i++) await turn(b, ...polls);
+  };
+  const until = async (b, pred, max, ...polls) => {
+    let n = 0;
+    while (!pred() && n < max) {
+      await turn(b, ...polls);
+      n++;
+    }
+    return pred();
+  };
+  /** Крест связи (icon:cross-off, amber) в ячейке места ряда — как R7: число текселов глифа. */
+  const crossInk = (() => {
+    const glyph = frameText.icons.get('icon:cross-off');
+    let ink = 0;
+    for (const row of glyph.rows) for (let gx = 0; gx < glyph.width; gx++) if ((row >>> gx) & 1) ink++;
+    return ink;
+  })();
+  const crossCount = (buf, seat) => {
+    let n = 0;
+    const x0 = 64 * seat + 2;
+    for (let y = ROW220_Y + 18; y <= ROW220_Y + 25; y++) for (let x = x0; x <= x0 + 7; x++) if (buf[y * W + x] === toPixel(P.AMBER)) n++;
+    return n;
+  };
+  /** Вторая сторона напрямую: комната + Sim + драйвер (как tests/net/ws-room-smoke). */
+  const rawHost = (seats, squad) => {
+    const h = { pauseReqs: [], leaves: [], joins: [] };
+    h.hub = new HostHub({ seats, clock: wallClock });
+    h.sim = new Sim(20261126, createRaidMap(), squad[0], squad.slice(1));
+    h.driver = new LockstepDriver({ transport: h.hub, sim: h.sim, seats: [0] });
+    h.link = new WsLink({ url: relay.url, clock: wallClock });
+    h.room = new WsRoomHost({ link: h.link, hub: h.hub, seats, hostHash: () => h.sim.stateHash() });
+    h.hub.onSeatState((seat, state) => h.room.broadcastSeatState(seat, state)); // проводка хоста main.ts
+    h.room.onPauseRequest((seat) => h.pauseReqs.push(seat));
+    h.room.onGuestLeave((seat) => h.leaves.push(seat));
+    h.room.onGuestJoin((seat) => h.joins.push(seat));
+    h.room.open();
+    return h;
+  };
+  const rawGuest = (code, classId) => {
+    const g = { token: null, control: [], states: [], sim: null, driver: null, start: null };
+    const build = (start) => new Sim(start.seed, createRaidMap(), start.squad[0], start.squad.slice(1));
+    g.link = new WsLink({ url: relay.url, clock: wallClock });
+    g.room = new WsRoomGuest({ link: g.link, clock: wallClock, roomCode: code, stateHash: () => g.sim?.stateHash() ?? '' });
+    g.room.onToken((t) => (g.token = t));
+    g.room.onControl((m) => {
+      g.control.push(m);
+      if (m.t === 'welcome') g.room.pick(classId); // класс — с назначением места
+    });
+    g.room.onNetState((s, d) => g.states.push([s, d]));
+    g.room.onStart((start, delay) => {
+      g.start = start;
+      g.sim = build(start);
+      g.driver = new LockstepDriver({ transport: g.room, sim: g.sim, seats: [g.room.seat], inputDelayTicks: delay });
+      g.driver.start();
+    });
+    g.room.onRebuild((start) => {
+      g.sim = build(start);
+      g.driver.reset(g.sim);
+    });
+    g.poll = () => g.room.poll();
+    /** Молчание места: кадры принимаются и применяются, но ввод хосту не уходит (свойство экземпляра поверх метода). */
+    g.silence = () => {
+      g.room.sendCommands = () => {};
+    };
+    g.unsilence = () => {
+      delete g.room.sendCommands;
+    };
+    g.room.join();
+    return g;
+  };
+  /** Догнать вторую сторону: пакет последнего кадра доставляется оборотом событий — применить, затем сравнивать. */
+  const settle = async (...polls) => {
+    await eventTurn();
+    for (const p of polls) p();
+    await eventTurn();
+    for (const p of polls) p();
+  };
+  /**
+   * Брошенный локальный Рейд (путь игрока «поиграл — вышел — пошёл по сети»): меню → лобби →
+   * брифинг → «Вход в пузырь» → Esc → «В главное меню». Внутри main.ts Рейд остаётся (Sim не
+   * выбрасывается — ADR-0006 п. 3); сетевой старт обязан его сменить, а не молча отказать.
+   */
+  const abandonedLocalRaid = async (b, label) => {
+    b.button('Начать Рейд').click();
+    b.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
+    b.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
+    b.button('Начать Рейд').click();
+    equal(`${label} локальный путь цел: лобби → брифинг`, b.state(), 'sw-screen sw-briefing');
+    b.button('Вход в пузырь').click();
+    equal(`${label} …«Вход в пузырь» → game`, b.state(), 'game');
+    await run(b, 3);
+    press(b, 'Escape');
+    b.button('В главное меню').click();
+    equal(`${label} …Esc → «В главное меню» → меню (Рейд внутри остался)`, `${b.state()}/${probe.raids.length}`, 'sw-screen sw-menu/' + probe.raids.length);
+  };
+  /** Комната умерла: время + hostlessMs и оборот relay — лимит комнат на IP не исчерпать. */
+  const evict = async (b) => {
+    b.dom.clock.now += relayConfig.limits.hostlessMs + 1;
+    relay.tick(b.dom.clock.now);
+    await eventTurn();
+  };
+
+  // ---------------------------------------------------------------- N1: main.ts — хост
+  const A = await browser('http://localhost:5173/', 'main-a');
+  await abandonedLocalRaid(A, 'N1');
+  const localRaids = probe.raids.length; // брошенный локальный Рейд A
+  A.button('Сетевой Рейд').click();
+  equal('N1 «Сетевой Рейд» → сетевое лобби', A.state(), 'sw-screen sw-netlobby');
+  equal('N1 дефолт «Адрес релея» — relay-url по странице http://localhost:5173/ (ЛВС: hostname + :8099/relay)', A.input('Адрес релея').value, 'ws://localhost:8099/relay');
+  A.input('Адрес релея').value = relay.url; // поле редактируемое; здесь — релей смоука
+  A.button('Создать комнату').click();
+  await until(A, () => probe.hosts.length > 0 && probe.hosts[0].inst.room !== null, 200);
+  const hostRoom = probe.hosts[0].inst;
+  const hostHub = probe.hubs[0].inst;
+  const hostDriver = probe.drivers[0].inst;
+  const code = hostRoom.room.code;
+  equal('N1 «Создать комнату»: комната на 2 места, концентратор и драйвер места 0 созданы', `${hostHub.seats}/${probe.hubs.length}/${probe.drivers.length}/${probe.hosts.length}`, '2/1/1/1');
+  isTrue('N1 драйвер места 0 подписан на концентратор РАНЬШЕ комнаты (порядок создания) — хеш чекпоинта пишется после тика хоста', probe.drivers[0].seq < probe.hosts[0].seq, `driver #${probe.drivers[0].seq}, room #${probe.hosts[0].seq}`);
+  isTrue('N1 код комнаты показан в лобби (заголовок «Комната XXXXXX»)', A.text().includes(`Комната ${code}`), A.text().slice(0, 120));
+  equal('N1 «Начать Рейд» заблокирован, пока место 1 свободно', A.button('Начать Рейд').disabled, true);
+  const g1 = rawGuest(code, 'scout');
+  await until(A, () => g1.room.seat !== null && hostRoom.classOf(1) === 'scout', 200, g1.poll);
+  equal('N1 гость вошёл: место 1, pick дошёл хосту (classOf)', `${g1.room.seat}/${hostRoom.classOf(1)}`, '1/scout');
+  isTrue('N1 лобби хоста показывает место 1 занятым Разведчиком, «Начать Рейд» разблокирован', A.text().includes('Разведчик') && A.button('Начать Рейд').disabled === false, A.text().slice(0, 160));
+  equal('N1 до сетевого старта нового Sim нет (только брошенный локальный)', probe.raids.length - localRaids, 0);
+  A.button('Начать Рейд').click();
+  await until(A, () => g1.driver !== null, 200, g1.poll);
+  equal('N1 «Начать Рейд» хоста: машина в game, Sim собран по составу комнаты (класс места 0 + pick гостя), start ушёл гостю с Рейдом реестра', `${A.state()}/${probe.raids.length}/${probe.raids.at(-1)?.classId}/${probe.raids.at(-1)?.squad?.join('+')}/${g1.start?.squad.join('+')}/${g1.start?.raidId}/${g1.start?.seed}`, 'game/' + (localRaids + 1) + '/warrior/scout/warrior+scout/sumwolf-raid-1/20261126');
+  await until(A, () => hostHub.emittedTick >= 125, 2000, g1.poll); // по тикам, не по кадрам: под нагрузкой хост чаще ждёт дедлайна
+  await settle(g1.poll);
+  const hostSha = sha(probe.raids.at(-1).sim.getSnapshot());
+  equal('N1 125+ тиков: хост применил тики драйвером по hub.poll в кадре, гость — столько же', `${hostHub.emittedTick}/${hostDriver.appliedTick}/${g1.driver.appliedTick}`, `${hostHub.emittedTick}/${hostHub.emittedTick}/${hostHub.emittedTick}`);
+  equal('N1 …sha256 снапшотов хоста и гостя равны', sha(g1.sim.getSnapshot()) === hostSha, 'true');
+  equal('N1 …чекпоинт 120: хост записал СВОЙ хеш после тика (драйвер раньше комнаты), хеш гостя совпал, расхождений нет', `${hostRoom.checkpoints.size}/${hostRoom.stats.hashMatched}/${hostRoom.stats.hashMismatched}`, '1/1/0');
+  isTrue('N1 кадр рисуется (putImageData), рендер под Отряд из двух — вид 132, снимок кадра — Ведущий 0 (хост)', A.dom.canvas.puts > 0 && probe.renderers[0].inst.viewHeight === VIEW_COOP && probe.lastFrame?.leadPlayerId === 0, `puts ${A.dom.canvas.puts}, вид ${probe.renderers[0].inst.viewHeight}, lead ${probe.lastFrame?.leadPlayerId}`);
+  // Пауза хоста: Esc → 'pause' → кадр: hub.pause + pause всем; «Продолжить» → resume.
+  press(A, 'Escape');
+  equal('N1 Esc хоста → пауза', A.state(), 'sw-screen sw-pause');
+  await turn(A, g1.poll); // кадр паузы: вентиль закрыт, hub.pause + pause всем
+  const emittedBefore = hostHub.emittedTick;
+  await run(A, 30, g1.poll);
+  equal('N1 …hub.pause стоит, 30 кадров без пакетов, гость получил pause', `${hostHub.paused}/${hostHub.emittedTick === emittedBefore}/${g1.control.filter((m) => m.t === 'pause').length}`, 'true/true/1');
+  A.button('Продолжить').click();
+  await run(A, 30, g1.poll);
+  await settle(g1.poll);
+  isTrue('N1 «Продолжить» хоста → resume всем: каденция пошла, гость получил resume и догнал', !hostHub.paused && hostHub.emittedTick > emittedBefore && g1.control.some((m) => m.t === 'resume') && g1.driver.appliedTick === hostDriver.appliedTick, `emitted ${hostHub.emittedTick}, guest ${g1.driver.appliedTick}`);
+  equal('N1 …возврат в game', A.state(), 'game');
+  // Потеря места: гость молчит > disconnectMs (5 с = 300 кадров) → 'disconnected' → пул и крест; возврат → снят.
+  const noCross = crossCount(A.frame(), 1);
+  g1.silence();
+  await run(A, 330);
+  equal('N1 гость молчит 5,5 с: хост решил «отключён», место 1 ушло в пул seatsLost → оверлей читает тот же пул', `${hostHub.seatState(1)}/${JSON.stringify(probe.huds[0].pool())}`, 'disconnected/[1]');
+  isTrue('N1 …крест связи в ячейке места 1 ряда Отряда (кадр main.ts, оверлей HUD)', crossCount(A.frame(), 1) === crossInk && noCross === 0, `${crossCount(A.frame(), 1)} px amber, глиф ${crossInk}; до потери ${noCross}`);
+  isTrue('N1 …гостю ушли `seat` 1 lagging и disconnected (broadcastSeatState из hub.onSeatState)', g1.control.some((m) => m.t === 'seat' && m.seat === 1 && m.state === 'disconnected') && g1.control.some((m) => m.t === 'seat' && m.seat === 1 && m.state === 'lagging'));
+  g1.unsilence();
+  await run(A, 10, g1.poll);
+  await settle(g1.poll);
+  equal('N1 ввод гостя вернулся → место 1 снова активно, пул пуст, крест снят', `${hostHub.seatState(1)}/${JSON.stringify(probe.huds[0].pool())}/${crossCount(A.frame(), 1)}/${g1.driver.appliedTick === hostDriver.appliedTick}`, 'active/[]/0/true');
+  // pagehide: ссылка хоста закрыта сразу; relay hostless 15 с → гость 4004.
+  A.dom.window.dispatchEvent(new FakeEvent('pagehide'));
+  await run(A, 5, g1.poll);
+  equal('N1 pagehide хоста → сессия закрыта (ссылка closed); комната ждёт хоста (hostless-окно)', `${hostRoom.link.currentState}/${relay.stats().rooms}`, 'closed/1');
+  await evict(A);
+  await eventTurn(); // close-кадр relay гостю; poll не зовём — часы прыгнули на 15 с, ссылка сочла бы сокет мёртвым раньше 4004
+  await eventTurn();
+  equal('N1 …hostless 15 с: relay закрыл гостя 4004 → rejected/hostLost, комната удалена', `${g1.room.netState}/${g1.states.at(-1)?.[1]}/${relay.stats().rooms}`, 'rejected/hostLost/0');
+  g1.room.dispose();
+
+  // ---------------------------------------------------------------- N2: main.ts — гость
+  const B = await browser('http://192.168.1.10:5173/', 'main-b');
+  await abandonedLocalRaid(B, 'N2');
+  const raidsBeforeNet2 = probe.raids.length;
+  const h2 = rawHost(3, ['assault', 'warrior', 'engineer']);
+  await until(B, () => h2.room.room !== null, 200);
+  const code2 = h2.room.room.code;
+  B.button('Сетевой Рейд').click();
+  equal('N2 страница ЛВС http://192.168.1.10:5173/ → дефолт релея ws://192.168.1.10:8099/relay (порт страницы не наследуется)', B.input('Адрес релея').value, 'ws://192.168.1.10:8099/relay');
+  B.input('Адрес релея').value = relay.url;
+  B.input('Код комнаты').value = `${code2.slice(0, 3).toLowerCase()}-${code2.slice(3)}`; // «abc-DEF» — как диктуют голосом
+  B.button('Войти по коду').click();
+  const guestRoom = probe.guests[0].inst;
+  const pollHost2 = () => {
+    h2.hub.poll();
+    h2.link.poll();
+  };
+  const pollAll2 = () => {
+    pollHost2();
+    g2.poll();
+  };
+  await until(B, () => guestRoom.seat !== null && h2.room.classOf(1) === 'warrior', 200);
+  const g2 = rawGuest(code2, 'engineer'); // второй гость (место 2) — для `seat`-состояний
+  await until(B, () => g2.room.seat === 2 && h2.room.classOf(2) === 'engineer', 200, g2.poll);
+  equal('N2 «Войти по коду» с дефисом и строчными → код нормализован, место 1, Отряд из 3, pick (Воин Ордена — первая карточка рейла) дошёл хосту', `${guestRoom.seat}/${guestRoom.seats}/${h2.room.classOf(1)}/${h2.room.classOf(2)}`, '1/3/warrior/engineer');
+  isTrue('N2 …строка состояния: место и ожидание хоста; Sim нет', B.text().includes('Игрок 2') && B.text().includes('Ожидание хоста') && probe.raids.length === raidsBeforeNet2, B.text().slice(0, 160));
+  const raidsBefore = probe.raids.length;
+  h2.room.startRaid({ seed: 20261126, raidId: 'sumwolf-raid-1', squad: ['assault', 'warrior', 'engineer'] });
+  h2.driver.start();
+  await until(B, () => probe.raids.length > raidsBefore && B.state() === 'game', 200, pollAll2);
+  equal('N2 start хоста: гость собрал Sim по start (сид, Рейд реестра, состав: место 0 + места 1..N−1) и вошёл в game', `${B.state()}/${probe.raids.length}/${probe.raids.at(-1).seed}/${probe.raids.at(-1).classId}/${probe.raids.at(-1).squad.join('+')}`, 'game/' + (raidsBeforeNet2 + 1) + '/20261126/assault/warrior+engineer');
+  const guestDriver = probe.drivers.at(-1).inst;
+  const guestSim = () => probe.raids.at(-1).sim;
+  await until(B, () => h2.hub.emittedTick >= 125, 2500, pollAll2);
+  await settle(pollAll2);
+  const h2sha = sha(h2.sim.getSnapshot());
+  equal('N2 125+ тиков: хост, гость main.ts и второй гость применили поровну; sha256 равны; хеши чекпоинта обоих гостей совпали', `${h2.hub.emittedTick}/${guestDriver.appliedTick}/${g2.driver.appliedTick}/${sha(guestSim().getSnapshot()) === h2sha && sha(g2.sim.getSnapshot()) === h2sha}/${h2.room.stats.hashMatched}/${h2.room.stats.hashMismatched}`, `${h2.hub.emittedTick}/${h2.hub.emittedTick}/${h2.hub.emittedTick}/true/2/0`);
+  equal('N2 камера гостя: снимок кадра — глаза СВОЕГО оперативника (leadPlayerId 1); sim по-прежнему пишет Ведущего 0; вид 132', `${probe.lastFrame.leadPlayerId}/${guestSim().getSnapshot().leadPlayerId}/${probe.renderers.at(-1).inst.viewHeight}`, '1/0/132');
+  // Клавиатура гостя ведёт место 1: оперативник 0 не двигался.
+  const spawn0 = h2.sim.getSnapshot().players[0];
+  const spawn1 = h2.sim.getSnapshot().players[1];
+  const tickW = guestSim().getSnapshot().tick;
+  B.dom.document.body.dispatchEvent(keyEvent('keydown', 'KeyW'));
+  await until(B, () => guestSim().getSnapshot().tick >= tickW + 20, 600, pollAll2);
+  B.dom.document.body.dispatchEvent(keyEvent('keyup', 'KeyW'));
+  await run(B, 2, pollAll2);
+  await settle(pollAll2);
+  const hostNow = h2.sim.getSnapshot().players;
+  const guestNow = guestSim().getSnapshot().players;
+  isTrue('N2 W гостя ведёт место 1: оперативник 1 сдвинулся (у хоста и у гостя одинаково — ввод дошёл с местом 1), оперативник 0 стоит на Точке входа', (hostNow[1].x !== spawn1.x || hostNow[1].y !== spawn1.y) && hostNow[1].x === guestNow[1].x && hostNow[1].y === guestNow[1].y && hostNow[0].x === spawn0.x && hostNow[0].y === spawn0.y, `место 1: ${spawn1.x.toFixed(2)},${spawn1.y.toFixed(2)} → ${hostNow[1].x.toFixed(2)},${hostNow[1].y.toFixed(2)}; место 0: ${hostNow[0].x.toFixed(2)},${hostNow[0].y.toFixed(2)}`);
+  equal('N2 …место 1 у хоста активно (ввод в окне D)', h2.hub.seatState(1), 'active');
+  // Гибель своего (только у гостя) → кадр Ведущего; на чекпоинте хост видит расхождение → desync → пересборка по журналу.
+  probe.hitSeat(guestSim(), 1, 100000);
+  await turn(B, pollAll2);
+  equal('N2 свой оперативник погиб → кадр Ведущего (ADR-0007 п. 8 «Погиб, отряд жив — смотрит кадр Ведущего»)', probe.lastFrame.leadPlayerId, 0);
+  await until(B, () => guestRoom.stats.desyncs === 1 && probe.raids.length > raidsBefore + 1, 2500, pollAll2); // чекпоинт 240 — по тикам
+  await turn(B, pollAll2); // кадр после пересборки: снимок кадра — новый Sim
+  await settle(pollAll2);
+  await until(B, () => guestDriver.appliedTick === h2.hub.emittedTick && h2.driver.appliedTick === h2.hub.emittedTick && sha(guestSim().getSnapshot()) === sha(h2.sim.getSnapshot()), 20, pollAll2);
+  await turn(B, pollAll2);
+  equal('N2 расхождение на чекпоинте → desync → гость пересобрал Sim по журналу (новый Sim), догнал, равен хосту, камера снова своя', `${guestRoom.stats.desyncs}/${probe.raids.length - raidsBefore}/${sha(guestSim().getSnapshot()) === sha(h2.sim.getSnapshot())}/${probe.lastFrame.leadPlayerId}/${guestDriver.appliedTick}/${h2.hub.emittedTick}/${guestSim().stateHash() === h2.sim.stateHash()}`, '1/2/true/1/' + `${h2.hub.emittedTick}/${h2.hub.emittedTick}/true`);
+  // Пауза гостя: Esc → локальный оверлей + pauseReq; Sim гостя тикает дальше.
+  const tickBefore = guestSim().getSnapshot().tick;
+  press(B, 'Escape');
+  equal('N2 Esc гостя → локальная пауза', B.state(), 'sw-screen sw-pause');
+  await until(B, () => guestSim().getSnapshot().tick >= tickBefore + 10, 600, pollAll2);
+  isTrue('N2 …pauseReq ушёл хосту (место 1), Sim гостя продолжал тикать драйвером, «Продолжить» доступна — хост не паузил', h2.pauseReqs.includes(1) && guestSim().getSnapshot().tick >= tickBefore + 10 && B.button('Продолжить').disabled === false, `pauseReq ${JSON.stringify(h2.pauseReqs)}, тик ${tickBefore} → ${guestSim().getSnapshot().tick}, disabled ${B.button('Продолжить').disabled}`);
+  B.button('Продолжить').click();
+  equal('N2 …«Продолжить» гостя → game', B.state(), 'game');
+  // Пауза хоста: гость получает pause → оверлей, «Продолжить» блокирована; resume хоста → разблокирована.
+  const tickPaused = guestSim().getSnapshot().tick;
+  h2.room.pause();
+  await run(B, 5, pollAll2);
+  equal('N2 pause хоста → гость на паузе, «Продолжить» заблокирована, строка «Хост поставил паузу», Sim гостя стоит', `${B.state()}/${B.button('Продолжить').disabled}/${B.text().includes('Хост поставил паузу')}/${guestSim().getSnapshot().tick === tickPaused}`, 'sw-screen sw-pause/true/true/true');
+  B.button('Продолжить').click(); // мини-DOM кликает и заблокированное — экранная машина обязана устоять
+  equal('N2 …клик по заблокированной «Продолжить» гостя не возвращает в game (ждёт resume хоста)', B.state(), 'sw-screen sw-pause');
+  press(B, 'Escape');
+  equal('N2 …Esc на паузе гостя тоже не продолжает', B.state(), 'sw-screen sw-pause');
+  h2.room.resume();
+  await run(B, 5, pollAll2);
+  equal('N2 resume хоста → «Продолжить» разблокирована, строка «Хост продолжил Рейд»', `${B.button('Продолжить').disabled}/${B.text().includes('Хост продолжил Рейд')}`, 'false/true');
+  B.button('Продолжить').click();
+  await run(B, 10, pollAll2);
+  equal('N2 …«Продолжить» (жест для захвата курсора) → game, тики гостя пошли', `${B.state()}/${guestSim().getSnapshot().tick > tickPaused}`, 'game/true');
+  // Состояние места 2 (`seat` от хоста): второй гость молчит → disconnected → пул гостя и крест; возврат → снят.
+  const noCross2 = crossCount(B.frame(), 2);
+  g2.silence();
+  await run(B, 330, pollHost2);
+  equal('N2 `seat` 2 disconnected дошёл до гостя: место 2 в пуле seatsLost → крест в ряду Отряда', `${h2.hub.seatState(2)}/${JSON.stringify(probe.huds.at(-1).pool())}/${crossCount(B.frame(), 2) === crossInk}/${noCross2}`, 'disconnected/[2]/true/0');
+  g2.unsilence();
+  await run(B, 10, pollAll2);
+  await settle(pollAll2);
+  equal('N2 …возврат места 2 → active, пул пуст, крест снят', `${h2.hub.seatState(2)}/${JSON.stringify(probe.huds.at(-1).pool())}/${crossCount(B.frame(), 2)}`, 'active/[]/0');
+  equal('N2 своё место (1) в пул не пишется: гостя о его задержке ряд не крестит', probe.huds.at(-1).pool().includes(1), false);
+  // pagehide гостя → leave: хост увидел уход места 1, ссылка закрыта.
+  B.dom.window.dispatchEvent(new FakeEvent('pagehide'));
+  await run(B, 5, pollHost2);
+  equal('N2 pagehide гостя → leave: хост получил onGuestLeave(1), комната гостя left, ссылка closed', `${h2.leaves.includes(1)}/${guestRoom.netState}/${guestRoom.link.currentState}`, 'true/left/closed');
+  g2.room.dispose();
+  h2.room.dispose();
+  await evict(B);
+
+  // ---------------------------------------------------------------- N3: враждебный start
+  const consoleErrors = [];
+  const origError = console.error;
+  let hostileN = 0;
+  const hostile = async (label, raid, expected) => {
+    const h = rawHost(2, ['assault', 'warrior']);
+    const C = await browser('http://localhost:5173/', 'main-b');
+    await until(C, () => h.room.room !== null, 200);
+    C.button('Сетевой Рейд').click();
+    C.input('Адрес релея').value = relay.url;
+    C.input('Код комнаты').value = h.room.room.code;
+    C.button('Войти по коду').click();
+    const room = probe.guests.at(-1).inst;
+    await until(C, () => room.seat !== null, 200);
+    const before = probe.raids.length;
+    console.error = (...args) => consoleErrors.push(args.map(String).join(' '));
+    h.room.startRaid(raid);
+    await run(C, 10);
+    console.error = origError;
+    equal(`${label}: Sim не собран, гость ушёл (leave → хост onGuestLeave), плашка в лобби, машина не в game`, `${probe.raids.length - before}/${h.leaves.includes(1)}/${room.netState}/${C.state()}/${C.text().includes(expected)}`, '0/true/left/sw-screen sw-netlobby/true');
+    isTrue(`${label}: …ошибка не проглочена молча — console.error с именем поля`, consoleErrors.length === ++hostileN && consoleErrors.at(-1).includes(expected), consoleErrors.at(-1));
+    h.room.dispose();
+    await evict(C);
+  };
+  await hostile('N3 start с неизвестным классом', { seed: 20261126, raidId: 'sumwolf-raid-1', squad: ['assault', 'no-such-class'] }, 'no-such-class');
+  await hostile('N3 start с неизвестным Рейдом', { seed: 20261126, raidId: 'sumwolf-raid-999', squad: ['assault', 'warrior'] }, 'sumwolf-raid-999');
+
+  // ---------------------------------------------------------------- N4: relay-url
+  {
+    const checks = [
+      ['https://sumwolf.example/ → wss://sumwolf.example/relay (VPS за прокси с TLS)', defaultRelayUrl('https://sumwolf.example/') === 'wss://sumwolf.example/relay'],
+      ['https://host:8443/x → wss://host:8443/relay (порт страницы сохраняется)', defaultRelayUrl('https://host:8443/x') === 'wss://host:8443/relay'],
+      ['http://192.168.1.10:5173/ → ws://192.168.1.10:8099/relay (ЛВС: порт релея, не страницы)', defaultRelayUrl('http://192.168.1.10:5173/') === 'ws://192.168.1.10:8099/relay'],
+      ['VITE_RELAY_URL (ws/wss) главнее страницы', defaultRelayUrl('https://sumwolf.example/', 'wss://relay.example:9443/x') === 'wss://relay.example:9443/x'],
+      ['…неверное значение сборки игнорируется', defaultRelayUrl('http://a.b/', 'not a url') === 'ws://a.b:8099/relay'],
+      ['file:///…, пустая и битая страница → запасной адрес локального релея', defaultRelayUrl('file:///x/index.html') === RELAY_FALLBACK_URL && defaultRelayUrl(null) === RELAY_FALLBACK_URL && defaultRelayUrl('::bad::') === RELAY_FALLBACK_URL],
+      ['isRelayUrl: ws/wss с хостом — да; http, ftp, без хоста, не строка — нет', isRelayUrl('ws://h:1/p') && isRelayUrl('wss://h') && !isRelayUrl('http://h') && !isRelayUrl('ftp://h') && !isRelayUrl('ws://') && !isRelayUrl(42)],
+    ];
+    allOf('N4 relay-url: дефолт поля по схеме страницы, сборка главнее, без страницы — локальный релей', checks);
+  }
+
+  await relay.close();
 }
 
 // ============================================================================

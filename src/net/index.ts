@@ -70,6 +70,7 @@ export {
 } from './ws-protocol';
 export { createToken } from './token';
 export { wallClock, type Clock } from './clock';
+export { RELAY_FALLBACK_URL, RELAY_PATH, RELAY_PORT_LAN, defaultRelayUrl, isRelayUrl } from './relay-url';
 export { BACKOFF_MS, DEAD_AFTER_MS, PING_EVERY_MS, WsLink, type WsLinkEvents, type WsLinkOptions, type WsLinkState } from './ws-link';
 export { HashLedger, isCheckpointTick, type HashVerdict } from './checkpoint';
 export {

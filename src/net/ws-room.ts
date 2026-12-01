@@ -15,6 +15,8 @@
  *    welcome + start + replay(applied + 1..emitted) + пакеты ОДНИМ синхронным
  *    залпом (одно соединение — порядок сохранён). applied вне 0..emitted (−1 —
  *    Sim нет, перезагрузка вкладки) → реплей с 0. Токен неизвестен → reject.
+ *    Пауза хоста стоит — вслед за реплеем уходит `pause`: вернувшийся гость
+ *    узнаёт, что кадр стоит по воле хоста.
  *  - ОБРЫВ ХОСТА: сокет упал не по нашей воле → hub.pause() (без сокета пакеты
  *    не выпускаются), onNetState('reconnecting'); link переподключается по
  *    ступеням → `host-claim{room, token}` → created → каждому месту start и
@@ -39,7 +41,9 @@
  * ГОСТЬ (WsRoomGuest, Transport) — автомат: idle → connecting → joined → inRaid
  * (↔ replaying) → reconnecting → …; kicked/superseded/rejected — терминальные.
  * join() → link → `join{room}` или, с токеном (sessionStorage точки сборки),
- * `rejoin{room, token, applied}`. start → onStart(start, D): точка сборки
+ * `rejoin{room, token, applied}`. Лобби: pick(classId) — класс своего места
+ * (после welcome); в Рейде requestPause() — просьба о паузе (решает хост).
+ * start → onStart(start, D): точка сборки
  * собирает Sim(seed, Рейд, squad[0], squad.slice(1)) и драйвер места; D =
  * max(start.inputDelayTicks, inputDelayForRtt(link.rttMs)) — гость знает свой
  * RTT, хосту он не нужен (инвариант maxAheadTicks ≥ D держит граница 4 < 8).
@@ -478,6 +482,10 @@ export class WsRoomHost {
     const emitted = this.hub.emittedTick;
     const first = applied >= 0 && applied <= emitted ? applied + 1 : 0;
     this.replayTo(rejoined, first, emitted);
+    // Пауза хоста стоит: вернувшийся гость её не видел (pause ушёл до его
+    // обрыва) — без этого он стоит в 'game' на замороженном кадре, не зная
+    // почему. Одним сокетом — после реплея: гость догоняет и узнаёт о паузе.
+    if (this.hub.paused) this.link.sendMsg(rejoined.seat, { t: 'pause', v: PROTOCOL_VERSION });
   }
 
   private onLeave(connId: NodeId): void {
@@ -718,6 +726,22 @@ export class WsRoomGuest implements Transport {
   /** Токен rejoin места — точка сборки хранит его в sessionStorage. */
   onToken(listener: (token: Token) => void): void {
     this.tokenListeners.push(listener);
+  }
+
+  /**
+   * Лобби: класс своего места (pick) — до start; действует, когда место
+   * назначено (welcome). `from` relay перепишет сокетом (identity = сокет);
+   * поле нужно декодеру хоста (isNodeId) — как у `hash`, заглушка до hello.
+   */
+  pick(classId: string): void {
+    if (this.seatNo === null || this.start !== null) return;
+    this.link.sendMsg(ROUTE_ALL, { t: 'pick', v: PROTOCOL_VERSION, from: this.connId ?? 'self', classId });
+  }
+
+  /** Попросить хоста о паузе (ADR-0007 п. 8): паузу ставит только хост, гость — просьбой (pauseReq). */
+  requestPause(): void {
+    if (this.seatNo === null || this.start === null) return;
+    this.link.sendMsg(ROUTE_ALL, { t: 'pauseReq', v: PROTOCOL_VERSION, from: this.connId ?? 'self' });
   }
 
   /**

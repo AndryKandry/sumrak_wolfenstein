@@ -24,337 +24,23 @@
  * Бандл и пробы пишутся в tmp/ (gitignore): в tests/ остаётся только смоук.
  * Статикой (секция W) проверяется то, что мини-DOM не видит, — CSS-каскад
  * src/ui/styles.ts.
+ *
+ * Мини-DOM — общий модуль tests/lib/mini-dom.mjs (SUMWOLF-160: тот же DOM нужен
+ * сетевой сцене wiring-смоука). Сумма SUMWOLF-160 (волна 5): меню получило
+ * «Сетевой Рейд» → сетевое лобби (каркас) и «Назад»; выбор режима не ломает
+ * локальный путь — секция N0 до прежнего маршрута, дальше всё как было.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
 import { leadOf } from '../lib/lead.mjs';
+import { FakeElement, FakeEvent, installDom } from '../lib/mini-dom.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../..');
 const OUT = resolve(ROOT, 'tmp', 'integration-smoke');
 const PROBE = resolve(ROOT, 'tmp', 'integration-smoke', 'probe');
-
-// ============================================================================
-// Мини-DOM: ровно то, что трогают src/ui, src/input и сборка.
-// ============================================================================
-class FakeEvent {
-  constructor(type, init = {}) {
-    this.type = type;
-    this.bubbles = false;
-    this.cancelable = false;
-    this.defaultPrevented = false;
-    this.target = null;
-    this.currentTarget = null;
-    this._stopped = false;
-    this._immediate = false;
-    Object.assign(this, init);
-  }
-  stopPropagation() {
-    this._stopped = true;
-  }
-  stopImmediatePropagation() {
-    this._stopped = true;
-    this._immediate = true;
-  }
-  preventDefault() {
-    this.defaultPrevented = true;
-  }
-}
-
-class FakeNode {
-  constructor() {
-    this._parent = null;
-    this._listeners = [];
-  }
-  get parentNode() {
-    return this._parent;
-  }
-  get parentElement() {
-    return this._parent instanceof FakeElement ? this._parent : null;
-  }
-  addEventListener(type, listener, options) {
-    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
-    this._listeners.push({ type, listener, capture });
-  }
-  removeEventListener(type, listener) {
-    this._listeners = this._listeners.filter((l) => !(l.type === type && l.listener === listener));
-  }
-  _invoke(event, captureOnly) {
-    for (const l of [...this._listeners]) {
-      if (event._immediate) break;
-      if (l.type !== event.type) continue;
-      if (captureOnly !== null && l.capture !== captureOnly) continue;
-      if (typeof l.listener === 'function') l.listener.call(this, event);
-      else l.listener.handleEvent(event);
-    }
-  }
-  dispatchEvent(event) {
-    const path = [];
-    for (let n = this; n !== null; n = n._parent) path.push(n);
-    event.target = this;
-    event._stopped = false;
-    event._immediate = false;
-    for (let i = path.length - 1; i > 0 && !event._stopped; i--) {
-      event.currentTarget = path[i];
-      path[i]._invoke(event, true);
-    }
-    event.currentTarget = path[0];
-    path[0]._invoke(event, null);
-    if (event.bubbles) {
-      for (let i = 1; i < path.length && !event._stopped; i++) {
-        event.currentTarget = path[i];
-        path[i]._invoke(event, false);
-      }
-    }
-    event.currentTarget = null;
-    return !event.defaultPrevented;
-  }
-}
-
-class ClassList {
-  constructor(owner) {
-    this.owner = owner;
-  }
-  _set() {
-    return new Set(this.owner.className.split(/\s+/).filter(Boolean));
-  }
-  _write(set) {
-    this.owner.className = [...set].join(' ');
-  }
-  add(...names) {
-    const s = this._set();
-    for (const n of names) s.add(n);
-    this._write(s);
-  }
-  remove(...names) {
-    const s = this._set();
-    for (const n of names) s.delete(n);
-    this._write(s);
-  }
-  toggle(name, force) {
-    const s = this._set();
-    const on = force === undefined ? !s.has(name) : Boolean(force);
-    if (on) s.add(name);
-    else s.delete(name);
-    this._write(s);
-    return on;
-  }
-  contains(name) {
-    return this._set().has(name);
-  }
-}
-
-const textNode = (data) => ({ nodeType: 3, data, _parent: null });
-
-class FakeElement extends FakeNode {
-  constructor(tag) {
-    super();
-    this.tagName = tag.toUpperCase();
-    this.nodeType = 1;
-    this.style = {};
-    this._children = [];
-    this._attrs = new Map();
-    this.className = '';
-    this.hidden = false;
-    this.disabled = false;
-    this.tabIndex = -1;
-    this.classList = new ClassList(this);
-  }
-  get id() {
-    return this._attrs.get('id') ?? '';
-  }
-  set id(value) {
-    this._attrs.set('id', String(value));
-  }
-  get children() {
-    return this._children.filter((c) => c instanceof FakeElement);
-  }
-  _adopt(node, index) {
-    node.remove?.();
-    this._children.splice(index, 0, node);
-    node._parent = this;
-    return node;
-  }
-  appendChild(node) {
-    return this._adopt(node, this._children.length);
-  }
-  append(...nodes) {
-    for (const n of nodes) {
-      this._adopt(typeof n === 'string' ? textNode(n) : n, this._children.length);
-    }
-  }
-  insertBefore(node, ref) {
-    const index = this._children.indexOf(ref);
-    if (index < 0) throw new Error('insertBefore: ссылка — не ребёнок');
-    return this._adopt(node, index);
-  }
-  replaceChildren(...nodes) {
-    for (const c of this._children) c._parent = null;
-    this._children = [];
-    this.append(...nodes);
-  }
-  remove() {
-    const parent = this._parent;
-    if (parent === null) return;
-    const index = parent._children.indexOf(this);
-    if (index >= 0) parent._children.splice(index, 1);
-    this._parent = null;
-  }
-  contains(node) {
-    // Контракт Node.contains — как в браузере (SUMWOLF-92): null → false, не
-    // Node → TypeError. Node в этом DOM — тот, у кого есть nodeType (элемент,
-    // документ, текст); window — только EventTarget, nodeType у него нет, и
-    // keydown с target = window роняет capture-гард экранов TypeError-ом —
-    // смоук обязан падать так же, как браузер, а не прощать.
-    if (node === null) return false;
-    if (typeof node.nodeType !== 'number') {
-      throw new TypeError("Failed to execute 'contains' on 'Node': parameter 1 is not of type 'Node'.");
-    }
-    for (let n = node; n !== null; n = n._parent) if (n === this) return true;
-    return false;
-  }
-  get textContent() {
-    return this._children.map((c) => (c instanceof FakeElement ? c.textContent : c.data)).join('');
-  }
-  set textContent(value) {
-    const text = String(value);
-    this.replaceChildren(...(text === '' ? [] : [textNode(text)]));
-  }
-  setAttribute(name, value) {
-    this._attrs.set(name, String(value));
-    if (name === 'class') this.className = String(value);
-  }
-  getAttribute(name) {
-    return this._attrs.get(name) ?? null;
-  }
-  get offsetWidth() {
-    return 0;
-  }
-  get clientWidth() {
-    return this._clientWidth ?? 0;
-  }
-  focus() {
-    if (!this.disabled) document.activeElement = this;
-  }
-  blur() {
-    if (document.activeElement === this) document.activeElement = document.body;
-  }
-  click() {
-    this.dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
-  }
-  toString() {
-    return `<${this.tagName.toLowerCase()} class="${this.className}">`;
-  }
-}
-
-class FakeCanvas extends FakeElement {
-  constructor() {
-    super('canvas');
-    this.width = 300;
-    this.height = 150;
-    this.puts = 0;
-    this.lastImage = null;
-    const self = this;
-    this._ctx = {
-      createImageData: (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
-      putImageData: (image) => {
-        self.lastImage = image;
-        self.puts++;
-      },
-    };
-  }
-  getContext(type) {
-    return type === '2d' ? this._ctx : null;
-  }
-}
-
-/** Часы и rAF: кадры шагает смоук. */
-const clock = { now: 0 };
-const rafQueue = [];
-/** Все элементы, когда-либо созданные через createElement, — и те, что не попали в документ. */
-const created = [];
-
-function installDom() {
-  const window = new FakeNode();
-  const document = Object.assign(new FakeNode(), { nodeType: 9 });
-  document._parent = window;
-  const body = new FakeElement('body');
-  body._parent = document;
-  const head = new FakeElement('head');
-  head._parent = document;
-  document.body = body;
-  document.head = head;
-  document.activeElement = body;
-  document.createElement = (tag) => {
-    const element = new FakeElement(tag);
-    created.push(element);
-    return element;
-  };
-  const find = (node, pred) => {
-    for (const c of node._children) {
-      if (!(c instanceof FakeElement)) continue;
-      if (pred(c)) return c;
-      const nested = find(c, pred);
-      if (nested !== null) return nested;
-    }
-    return null;
-  };
-  document.getElementById = (id) => find(head, (el) => el.id === id) ?? find(body, (el) => el.id === id);
-  document.querySelector = (selector) => {
-    const match = /^#([\w-]+)$/.exec(selector);
-    return match === null ? null : document.getElementById(match[1]);
-  };
-  const canvas = new FakeCanvas();
-  canvas.id = 'game';
-  canvas._clientWidth = 960; // k = 3 (DESIGN §4.1)
-  body.appendChild(canvas);
-
-  const define = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
-  define('window', window);
-  define('document', document);
-  define('performance', { now: () => clock.now });
-  define('requestAnimationFrame', (cb) => {
-    rafQueue.push(cb);
-    return rafQueue.length;
-  });
-  define('cancelAnimationFrame', () => {});
-  define('ResizeObserver', class {
-    observe() {}
-    disconnect() {}
-  });
-  return { window, document, canvas };
-}
-
-/** Прогнать n кадров по dt мс; возвращает число вызванных колбэков rAF. */
-function step(frames = 1, dtMs = 1000 / 60) {
-  let called = 0;
-  for (let i = 0; i < frames; i++) {
-    clock.now += dtMs;
-    const queue = rafQueue.splice(0, rafQueue.length);
-    for (const cb of queue) {
-      cb(clock.now);
-      called++;
-    }
-  }
-  return called;
-}
-
-/** Ожидаемое число тиков — тот же аккумулятор, что Sim.update (порядок операций). */
-function expectedTicks(frames, dtMs) {
-  const TICK_MS = 1000 / 60;
-  let acc = 0;
-  let ticks = 0;
-  for (let i = 0; i < frames; i++) {
-    acc += dtMs;
-    while (acc >= TICK_MS) {
-      acc -= TICK_MS;
-      ticks++;
-    }
-  }
-  return ticks;
-}
 
 // ============================================================================
 // Учёт результатов
@@ -531,7 +217,7 @@ await build({
 const load = (name) => import(pathToFileURL(resolve(OUT, `${name}.mjs`)).href);
 
 // ============================================================================
-const { window, document, canvas } = installDom();
+const { window, document, canvas, created, step } = installDom({ href: 'http://localhost:5173/' });
 await load('main'); // main() исполняется при импорте — сборка игры
 const { InputGate } = await load('gate');
 const { CLASSES, TIMER } = await load('stats');
@@ -540,6 +226,20 @@ const { buildDeathScreen, buildFailScreen, buildSummaryScreen } = await load('ou
 const { createRaidMap } = await load('raidmap');
 
 const TICK_MS = 1000 / 60;
+
+/** Ожидаемое число тиков — тот же аккумулятор, что Sim.update (порядок операций). */
+function expectedTicks(frames, dtMs) {
+  let acc = 0;
+  let ticks = 0;
+  for (let i = 0; i < frames; i++) {
+    acc += dtMs;
+    while (acc >= TICK_MS) {
+      acc -= TICK_MS;
+      ticks++;
+    }
+  }
+  return ticks;
+}
 
 // --- доступ к тому, что видит игрок и что пришло в sim ----------------------
 /** Элемент в документе: цепочка родителей доходит до document. */
@@ -680,6 +380,36 @@ eq('S3 Sim не создан, пока игрок в меню', log.raids.length
 step(30);
 eq('S4 без Рейда цикл не рисует: 30 кадров → putImageData', canvas.puts, 0);
 
+// ============================================================================
+// SUMWOLF-160 (волна 5). Меню получило третий пункт — «Сетевой Рейд» (сетевое
+// лобби — каркас до SUMWOLF-246). Выбор режима не ломает локальный путь: из
+// сетевого лобби есть «Назад» и Esc, после них меню ведёт в прежнее лобби, а
+// сеть без действия игрока не поднимается (ни сокета, ни сессии).
+// ============================================================================
+console.log('\n== N0. Сетевой Рейд: выбор режима не ломает локальный путь (SUMWOLF-160) ==');
+const netEntry = button('Сетевой Рейд');
+check('N0a в меню пункт «Сетевой Рейд» доступен', netEntry !== undefined && !netEntry.disabled);
+netEntry.click();
+eq('N0b «Сетевой Рейд» → сетевое лобби', state(), 'sw-screen sw-netlobby');
+const netlobbyEl = screenEls().find((el) => el.classList.contains('sw-netlobby'));
+check('N0c сетевое лобби прикреплено к оверлею (как остальные экраны)', netlobbyEl !== undefined && attached(netlobbyEl));
+const relayField = all((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === 'Адрес релея')[0];
+eq('N0d поле «Адрес релея» — дефолт relay-url по странице (http://localhost:5173/ → релей ЛВС)', relayField?.value, 'ws://localhost:8099/relay');
+check(
+  'N0e до подключения «Создать комнату»/«Войти по коду» доступны, «Начать Рейд» (хост) заблокирован',
+  screenButton('Создать комнату') !== undefined && !screenButton('Создать комнату').disabled &&
+    screenButton('Войти по коду') !== undefined && !screenButton('Войти по коду').disabled &&
+    screenButton('Начать Рейд') !== undefined && screenButton('Начать Рейд').disabled === true,
+  `«Начать Рейд» disabled=${screenButton('Начать Рейд')?.disabled}`,
+);
+eq('N0f в сетевом лобби Sim нет и кадр не рисуется', `${log.raids.length}/${canvas.puts}`, '0/0');
+screenButton('Назад').click();
+eq('N0g «Назад» → меню', state(), 'sw-screen sw-menu');
+button('Сетевой Рейд').click();
+document.body.dispatchEvent(key('keydown', 'Escape'));
+document.body.dispatchEvent(key('keyup', 'Escape'));
+eq('N0h Esc в сетевом лобби → меню', state(), 'sw-screen sw-menu');
+
 console.log('\n== N. Экранная машина: меню → лобби → брифинг ==');
 const startButton = button('Начать Рейд');
 check('N1 в меню кнопка «Начать Рейд» доступна', startButton !== undefined && !startButton.disabled);
@@ -719,7 +449,7 @@ eq('N4 ↑/↓ рейла: выбрана вторая карточка (aria-se
 check('N5 выбранная карточка — Штурмовик', cards[1]?.getAttribute('aria-label')?.startsWith('Штурмовик МИСП') === true);
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
-const seatRows = all((el) => el.classList.contains('sw-seat'));
+const seatRows = all((el) => el.classList.contains('sw-seat')).filter(inVisibleScreen); // строки мест ЛОББИ (сетевое лобби считает свои — SUMWOLF-160)
 check(
   'N6 Enter подтверждает класс места 0: строка места готова (планка + класс)',
   seatRows[0]?.classList.contains('sw-seat--ready') === true &&
@@ -932,7 +662,7 @@ eq('M3 «В главное меню» из паузы → меню', state(), 's
 console.log('\n== D. Исход death через полный стек: «соло» из лобби — Отряд из одного (SUMWOLF-208) ==');
 /** Смертельный удар месту: как атака в упор (репро SUMWOLF-208, B3). */
 const killSeat = (index, seat) => log.hitSeat(log.raids[index].sim, seat, 100000);
-const seatRowsNow = () => all((el) => el.classList.contains('sw-seat'));
+const seatRowsNow = () => all((el) => el.classList.contains('sw-seat')).filter(inVisibleScreen);
 // Класс места 0 — вторая карточка рейла (N4: один шаг ↓ от первой): ожидаемые
 // значения D7/D11 — из тех же данных, что читает игра, не из констант (как
 // секция H).

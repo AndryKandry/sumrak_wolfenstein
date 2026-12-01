@@ -35,12 +35,23 @@
  *   const syncFullscreen = () => screens.setFullscreen({
  *     supported: document.fullscreenEnabled, active: document.fullscreenElement !== null });
  *   document.addEventListener('fullscreenchange', syncFullscreen); syncFullscreen();
+ *   // Сетевой Рейд (SUMWOLF-160, волна 5 — каркас; экран — SUMWOLF-246):
+ *   screens.netLobby.setRelayUrl('ws://host:8099/relay');  // дефолт поля — точка сборки
+ *   screens.showNetLobby();                                // из меню: «Сетевой Рейд»
+ *   screens.onNetCreate((relayUrl, seats, classId) => { ...WsRoomHost... });
+ *   screens.onNetJoin((relayUrl, code, classId) => { ...WsRoomGuest... });
+ *   screens.onNetStart(() => { ...startRaid у хоста... });
+ *   screens.onNetBack(() => { ...выйти из комнаты... });   // «Назад» и Esc
+ *   screens.netLobby.setRoom({ code, seats }) / setStatus(text) / setBusy(b) / setStartEnabled(b);
+ *   // Пауза гостя (ADR-0007 п. 8): «Продолжить» ждёт resume хоста.
+ *   screens.setResumeEnabled(false); screens.setPauseNote('Хост поставил паузу');
  */
 import { buildClassCards } from './class-cards';
 import { el } from './dom';
 import { buildFullscreenButton, type FullscreenButton } from './fullscreen-button';
 import { buildMenuScreen, type MenuScreen } from './menu-screen';
 import { buildLobbyScreen, type LobbyScreen } from './lobby-screen';
+import { buildNetLobbyScreen, type NetLobbyScreen } from './net-lobby-screen';
 import { buildBriefingScreen, type BriefingScreen } from './briefing-screen';
 import { buildPauseScreen, type PauseScreen } from './pause-screen';
 import {
@@ -151,6 +162,30 @@ export interface ScreensHandle {
    * событие; ui состояние не выводит сам.
    */
   setFullscreen(state: FullscreenState): void;
+  /**
+   * Сетевое лобби (SUMWOLF-160; экран — каркас до SUMWOLF-246): поле «Адрес
+   * релея», состав комнаты, состояние, готовность «Начать Рейд». Точка сборки
+   * пишет сюда то, что узнала от комнаты; ui сети не знает.
+   */
+  readonly netLobby: NetLobbyScreen;
+  /** Показать сетевое лобби (из меню — «Сетевой Рейд»). */
+  showNetLobby(): void;
+  /** Подписка: «Создать комнату» — хост (адрес релея, размер Отряда, класс места 0). */
+  onNetCreate(listener: (relayUrl: string, seats: number, classId: string) => void): void;
+  /** Подписка: «Войти по коду» — гость (адрес релея, код, класс своего места). */
+  onNetJoin(listener: (relayUrl: string, code: string, classId: string) => void): void;
+  /** Подписка: «Начать Рейд» хоста — все места заняты, состав подтверждён. */
+  onNetStart(listener: () => void): void;
+  /** Подписка: «Назад» из сетевого лобби или Esc — выйти из комнаты, в меню. */
+  onNetBack(listener: () => void): void;
+  /**
+   * «Продолжить» из паузы доступна (пауза гостя в сети, ADR-0007 п. 8): пока
+   * хост не снял паузу, пункт заблокирован и Esc не продолжает. По умолчанию и
+   * в локальном Рейде — всегда доступна.
+   */
+  setResumeEnabled(enabled: boolean): void;
+  /** Строка-пояснение на паузе (почему кадр стоит); null — убрать. */
+  setPauseNote(text: string | null): void;
   /** Снять всё и вернуть DOM к исходному виду. */
   dispose(): void;
 }
@@ -179,6 +214,11 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   let outcomeListener: ((action: OutcomeAction) => void) | null = null;
   /** «Продолжить» из паузы: точка сборки переоткрывает вентиль ввода. */
   let resumeListener: (() => void) | null = null;
+  /** Сетевое лобби (SUMWOLF-160): комната — у точки сборки, экран только показывает. */
+  let netCreateListener: ((relayUrl: string, seats: number, classId: string) => void) | null = null;
+  let netJoinListener: ((relayUrl: string, code: string, classId: string) => void) | null = null;
+  let netStartListener: (() => void) | null = null;
+  let netBackListener: (() => void) | null = null;
   /** Кнопки полноэкранного режима: слушатель и состояние — от точки сборки. */
   let fullscreenListener: (() => void) | null = null;
   let fullscreenState: FullscreenState = { supported: false, active: false };
@@ -243,6 +283,18 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     mute: mute(),
     fullscreen: pauseFullscreen,
   });
+  /**
+   * Сетевое лобби (SUMWOLF-160, каркас волны 5): тот же рейл классов, что у
+   * лобби; кнопки — в слушатели точки сборки, комнату она же и ведёт.
+   */
+  const netLobby: NetLobbyScreen = buildNetLobbyScreen({
+    cards,
+    sounds,
+    create: (relayUrl, seats, classId) => netCreateListener?.(relayUrl, seats, classId),
+    join: (relayUrl, code, classId) => netJoinListener?.(relayUrl, code, classId),
+    start: () => netStartListener?.(),
+    back: () => netBack(),
+  });
 
   // Экраны исхода (SUMWOLF-8): показывают showOutcome, кнопки — в слушатель.
   const outcomeHandlers = {
@@ -256,6 +308,7 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   const screens = new Map<ScreenState, ScreenView>([
     ['menu', menu],
     ['lobby', lobby],
+    ['netlobby', netLobby],
     ['briefing', briefing],
     ['pause', pause],
     ['death', death],
@@ -303,7 +356,8 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   // Esc — пауза/продолжение (§4.10) на capture-фазе: раньше слушателей окна
   // точки сборки (у которых Esc ведёт в меню — этот контракт заменён паузой).
   // На экранах исхода Esc — «назад», то есть в меню (§4.11, SUMWOLF-89): тот же
-  // путь, что у кнопки «В меню». Вне перечисленного Esc не трогается.
+  // путь, что у кнопки «В меню». В сетевом лобби — «Назад» (выйти из комнаты,
+  // SUMWOLF-160). Вне перечисленного Esc не трогается.
   const escapeGuard = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape' || event.repeat) return; // автоповтор — не toggle
     if (state === 'game') {
@@ -316,6 +370,12 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
       event.preventDefault();
       event.stopPropagation();
       if (!pause.escape()) resume();
+      return;
+    }
+    if (state === 'netlobby') {
+      event.preventDefault();
+      event.stopPropagation();
+      netBack();
       return;
     }
     if (OUTCOME_STATES.has(state)) {
@@ -352,10 +412,18 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   /**
    * «Продолжить» из паузы: сначала слушатель точки сборки — он заново открывает
    * вентиль ввода (тот закрывается на каждом кадре вне 'game'), затем 'game'.
+   * Пока «Продолжить» заблокирована (гость ждёт хоста) — ничего не происходит.
    */
   function resume(): void {
+    if (!pause.resumeEnabled()) return; // гость: паузу снял не хост (SUMWOLF-160)
     resumeListener?.();
     go('game');
+  }
+
+  /** «Назад» из сетевого лобби: слушатель точки сборки выходит из комнаты, затем меню. */
+  function netBack(): void {
+    netBackListener?.();
+    go('menu');
   }
 
   function show(next: ScreenState): void {
@@ -420,6 +488,28 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     setFullscreen(next: FullscreenState): void {
       fullscreenState = next;
       syncFullscreenButtons();
+    },
+    netLobby,
+    showNetLobby(): void {
+      show('netlobby');
+    },
+    onNetCreate(listener: (relayUrl: string, seats: number, classId: string) => void): void {
+      netCreateListener = listener;
+    },
+    onNetJoin(listener: (relayUrl: string, code: string, classId: string) => void): void {
+      netJoinListener = listener;
+    },
+    onNetStart(listener: () => void): void {
+      netStartListener = listener;
+    },
+    onNetBack(listener: () => void): void {
+      netBackListener = listener;
+    },
+    setResumeEnabled(enabled: boolean): void {
+      pause.setResumeEnabled(enabled);
+    },
+    setPauseNote(text: string | null): void {
+      pause.setNote(text);
     },
     dispose(): void {
       resizeObserver.disconnect();

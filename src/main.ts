@@ -23,6 +23,34 @@
  * Рейд: цикл стоит, вентиль закрывается и нейтрализует каждое место (gate.ts),
  * «Продолжить» лишь переоткрывает его.
  *
+ * СЕТЕВОЙ РЕЙД (SUMWOLF-160, волна 5; ADR-0007 п. 7–8): «Сетевой Рейд» в меню →
+ * сетевое лобби (каркас до SUMWOLF-246) → комната через релей. Хост
+ * (WsRoomHost) собирает Отряд с гостями (WsRoomGuest) и начинает Рейд у всех
+ * одним `start`. Симуляция не меняется: в сети её тикает ТОЛЬКО драйвер
+ * тик-пакетов (LockstepDriver) — по одному тику на применённый пакет; прямой
+ * вызов sim.update остаётся локальному пути (сингл и общий экран). Кадр в сети:
+ * hub.poll() хоста (расписание тиков) и poll() комнаты/ссылки (кадры, keepalive,
+ * переподключение) — до снапшота; снапшот — тот же, что локально.
+ *  - ХОЗЯИН КАМЕРЫ. На общем экране кадр — глаза Ведущего (sim пишет
+ *    leadPlayerId). В сети у каждого клиента камера своя (GLOSSARY «Ведущий»,
+ *    ADR-0007 п. 4): точка сборки подаёт рендеру и звуку производный снимок с
+ *    leadPlayerId = своё место, пока свой оперативник жив; погиб — кадр Ведущего
+ *    (ADR-0007 п. 8 «Погиб, отряд жив — смотрит кадр Ведущего»). Sim об этом не
+ *    знает: число — локальный факт клиента, как захват курсора.
+ *  - ВВОД ГОСТЯ адресуется местом: вентиль открывается на seatSinkOf(драйвер,
+ *    место) — клавиатура и мышь гостя ведут его оперативника, а не оперативник 0.
+ *  - ПОТЕРЯННЫЕ МЕСТА (§4.12.2): состояние места решает хост (hub.onSeatState)
+ *    и рассылает гостям (`seat`); «отключён»/«активен» идут в тот же пул, что
+ *    пад на общем экране — ряд Отряда и плашки «Игрок N отключился/подключился».
+ *  - ПАУЗА — ТОЛЬКО ХОСТ (ADR-0007 п. 8): Esc/Start хоста → hub.pause + `pause`
+ *    всем; «Продолжить» → resume. Гость по Esc/Start ставит ЛОКАЛЬНЫЙ оверлей и
+ *    просит хоста (pauseReq): его Sim продолжает тикать драйвером (остановить
+ *    приём нельзя — один слот ожидания, вечный stall), а «Продолжить» гостя
+ *    активна, только когда хост снял паузу, и служит жестом для захвата курсора.
+ *  - ПЕРЕЗАГРУЗКА СТРАНИЦЫ: ownership-токен хоста и токен rejoin гостя — в
+ *    sessionStorage; pagehide → leave (relay узнаёт об уходе сразу, а не по
+ *    таймауту).
+ *
  * Звук (SUMWOLF-12): аудио читает тот же снапшот кадра, что и рендер. Пока
  * Рейд идёт — события и эмбиент Пелены; вне 'game' Рейд молчит, звуки
  * интерфейса остаются. Экранная машина получает движок как UiAudio.
@@ -53,26 +81,55 @@ import { AudioEngine, type AudioHandle } from './audio';
 import { GamepadController } from './input/gamepad';
 import { KeyboardController } from './input/keyboard';
 import { MouseController } from './input/mouse';
+import {
+  DEFAULT_CLASS_ID,
+  HostHub,
+  LockstepDriver,
+  WsLink,
+  WsRoomGuest,
+  WsRoomHost,
+  defaultRelayUrl,
+  isRelayUrl,
+  isRoomCode,
+  isToken,
+  wallClock,
+  type ControlMsg,
+  type GuestNetState,
+  type GuestReject,
+  type HostNetState,
+  type SeatNetState,
+  type StartMsg,
+  type TickableSim,
+} from './net';
 import { InputGate } from './net/gate';
-import { LoopbackSink, type CommandSink } from './net/sink';
+import { LoopbackSink, seatSinkOf, type CommandSink } from './net/sink';
 import { CanvasRenderer, frameText } from './render/canvas-renderer';
 import { VIEW_3D } from './render/renderer';
 import { Sim } from './sim/sim';
-import { createRaidMap } from './sim/data/raid-map';
-import type { ClassId } from './sim/data/stats';
-import { leadOf, type PlayerId, type RaidOutcome, type Snapshot } from './sim/types';
+import { createRaidMap, type RaidMapData } from './sim/data/raid-map';
+import { CLASSES, type ClassId } from './sim/data/stats';
+import { SQUAD_MAX, leadOf, type PlayerId, type RaidOutcome, type Snapshot } from './sim/types';
 import { createHudOverlay, type HudOverlay } from './ui/hud/overlay';
 import { SQUAD_ROW_H } from './ui/hud/squad-row';
 import { mountScreens } from './ui/screens';
-import type { OutcomeData, SquadEntry } from './ui/types';
+import type { OutcomeData, ScreenState, SquadEntry } from './ui/types';
 
 /**
  * Сид Рейда [game] (ADR-0002, ADR-0006): фиксирован — один и тот же Рейд
  * воспроизводится тик в тик (патрули, разброс, боль). Рандомизация сида и
  * выбор Рейда — решение game-designer; и тогда сид приходит в Sim извне:
- * внутри sim случайность только через makeRng(сид).
+ * внутри sim случайность только через makeRng(сид). В сети хост называет тот
+ * же сид в `start` — все собирают один Рейд.
  */
 const RAID_SEED = 20261126;
+
+/**
+ * Реестр Рейдов для сети (SUMWOLF-160): id в `start` (StartMsg.raidId) →
+ * фабрика карты. Хост называет RAID_ID, гость собирает Sim по реестру —
+ * неизвестный id не собирается (buildRaidSim). Пополнение — с задачей content.
+ */
+const RAID_ID = 'sumwolf-raid-1';
+const RAIDS: Readonly<Record<string, () => RaidMapData>> = { [RAID_ID]: createRaidMap };
 
 /** Защита от спирали смерти: кадр длиннее 250 мс считается как 250 мс. */
 const MAX_FRAME_MS = 250;
@@ -84,7 +141,16 @@ const MAX_FRAME_MS = 250;
  */
 const FULLSCREEN_KEY = 'KeyV';
 
-/** V без Ctrl/Alt/Meta: с модификатором это чужая комбинация (Ctrl — курок, Ctrl+V — вставка). */
+/** sessionStorage: ownership-токен хоста и токен rejoin гостя (ADR-0007 п. 8). */
+const HOST_STORE_KEY = 'sumwolf.net.host';
+const GUEST_STORE_KEY = 'sumwolf.net.guest';
+
+/** Плашки паузы гостя (SUMWOLF-160; тексты — каркас, канон — SUMWOLF-246). */
+const NOTE_PAUSE_REQUESTED = 'Пауза запрошена у хоста — «Продолжить» вернёт в Рейд';
+const NOTE_HOST_PAUSED = 'Хост поставил паузу — ждите продолжения';
+const NOTE_HOST_RESUMED = 'Хост продолжил Рейд';
+
+// V без Ctrl/Alt/Meta: с модификатором это чужая комбинация (Ctrl — курок, Ctrl+V — вставка).
 function onFullscreenKey(event: KeyboardEvent): void {
   if (event.code !== FULLSCREEN_KEY || event.repeat) return; // автоповтор — не переключать
   if (event.ctrlKey || event.altKey || event.metaKey) return;
@@ -166,12 +232,129 @@ async function setFullscreen(on: boolean): Promise<void> {
 
 /**
  * Рейд, начатый «Входом в пузырь»: Sim, класс, с которым он вошёл, и его
- * транспорт — один на Рейд.
+ * транспорт — один на Рейд. Локальный путь (сингл и общий экран): тики —
+ * прямым sim.update, ввод — через LoopbackSink.
  */
-interface Raid {
+interface LocalRaid {
+  readonly kind: 'local';
   readonly sim: Sim;
   readonly classId: ClassId;
   readonly transport: CommandSink;
+}
+
+/**
+ * Сетевая сессия (SUMWOLF-160): от «Создать комнату»/«Войти по коду» до
+ * выхода из комнаты; переживает старт Рейда — Рейд ссылается на неё.
+ */
+interface NetSession {
+  readonly role: 'host' | 'guest';
+  readonly link: WsLink;
+  readonly room: WsRoomHost | WsRoomGuest;
+  /** Хост: концентратор — транспорт драйвера места 0 и расписание тиков. У гостя нет. */
+  readonly hub: HostHub | null;
+  /** Драйвер места этого клиента: хосту — с комнатой, гостю — на старте Рейда. */
+  driver: LockstepDriver | null;
+  /** Отряд комнаты, мест: хост выбрал при создании, гость узнал из welcome (0 — ещё не в комнате). */
+  seats: number;
+  /** Комната закончилась (reject/kick/roomLost): кадр освобождает сессию. */
+  terminal: boolean;
+}
+
+/**
+ * Сетевой Рейд: Sim тикает только драйвер (по тик-пакетам), ввод — вентиль →
+ * input (драйвер хоста; гость — тот же драйвер с адресом своего места).
+ */
+interface NetRaid {
+  readonly kind: 'net';
+  readonly role: 'host' | 'guest';
+  readonly sim: Sim;
+  readonly session: NetSession;
+  readonly driver: LockstepDriver;
+  readonly input: CommandSink;
+  /** Место этого клиента: 0 у хоста, выданное хостом — у гостя. */
+  readonly seat: PlayerId;
+}
+
+type Raid = LocalRaid | NetRaid;
+
+/**
+ * Собрать Sim Рейда по данным сети (security-аудит 158, требование 6): вход
+ * недоверенный — Рейд, состав и классы сверяются с данными сборки ДО
+ * конструктора Sim, ошибка — исключение с именем поля, его ловит вызывающий
+ * (room.leave + плашка), а не обрыв кадра. Тот же сборщик — у хоста: состав
+ * комнаты набран из pick гостей, но проверяется одинаково.
+ */
+function buildRaidSim(seed: number, raidId: string, squad: readonly string[]): Sim {
+  const makeMap = RAIDS[raidId];
+  if (makeMap === undefined) throw new Error(`Рейд «${raidId}» этой сборке неизвестен`);
+  if (!Array.isArray(squad) || squad.length < 1 || squad.length > SQUAD_MAX) {
+    throw new Error(`Состав Отряда — ${String(squad?.length)} мест, допустимо 1..${SQUAD_MAX}`);
+  }
+  const classes = squad.map((id) => {
+    if (typeof id !== 'string' || !Object.hasOwn(CLASSES, id)) throw new Error(`Класс «${String(id)}» этой сборке неизвестен`);
+    return id as ClassId;
+  });
+  const [lead, ...mates] = classes;
+  return new Sim(seed, makeMap(), lead ?? '', mates);
+}
+
+/** Текст исключения для плашки: Error.message, иное — как есть. */
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Запись sessionStorage: код комнаты и токен (ownership хоста / rejoin гостя). */
+interface StoredRoom {
+  readonly code: string;
+  readonly token: string;
+}
+
+/**
+ * Прочитать токен из sessionStorage. Среда без хранилища (приватный режим,
+ * встроенный фрейм) — не ошибка: токенов нет, host-claim/rejoin невозможны,
+ * игрок входит заново. Битая запись — как отсутствие.
+ */
+function readStoredRoom(key: string): StoredRoom | null {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (raw === null) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== 'object') return null;
+    const rec = parsed as Record<string, unknown>;
+    const code = rec['code'];
+    const token = rec['token'];
+    return isRoomCode(code) && isToken(token) ? { code, token } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Записать токен (null — убрать). Среда без хранилища — молча: хранение не условие игры. */
+function writeStoredRoom(key: string, value: StoredRoom | null): void {
+  try {
+    if (value === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // без хранилища токен живёт только в памяти комнаты
+  }
+}
+
+/**
+ * Снимок для рендера и звука в сети (см. шапку, «ХОЗЯИН КАМЕРЫ»): тот же
+ * снапшот с leadPlayerId = своё место, пока свой оперативник жив. Объект один
+ * на страницу и переиспользуется — аллокации на кадре нет; массивы и записи
+ * снапшота общие с оригиналом и только читаются.
+ */
+type FrameSnapshot = { -readonly [K in keyof Snapshot]: Snapshot[K] };
+let viewFrame: FrameSnapshot | null = null;
+function viewOf(raid: Raid, snap: Snapshot): Snapshot {
+  if (raid.kind !== 'net') return snap; // общий экран и сингл — глаза Ведущего, как прежде
+  const own = snap.players[raid.seat];
+  if (own === undefined || own.dead || snap.leadPlayerId === raid.seat) return snap; // погиб — кадр Ведущего (ADR-0007 п. 8)
+  const frame = viewFrame ?? (viewFrame = { ...snap } as FrameSnapshot);
+  Object.assign(frame, snap);
+  frame.leadPlayerId = raid.seat;
+  return frame;
 }
 
 /**
@@ -210,6 +393,41 @@ function outcomeDataOf(snap: Snapshot, outcome: RaidOutcome): OutcomeData {
   };
 }
 
+/**
+ * Драйвер места 0 хоста живёт с комнатой (его подписка на концентратор —
+ * РАНЬШЕ комнаты: хеш чекпоинта пишется в журнал после тика хоста, ws-room.ts),
+ * а Sim появляется только на старте Рейда (driver.reset). До старта тикать
+ * нечего: концентратор не выпускает пакетов без hub.start(). Заглушка
+ * соответствует контракту драйвера (TickableSim) и никогда не вызывается.
+ */
+const NO_SIM: TickableSim = {
+  apply() {},
+  update() {},
+};
+
+/** Отказ комнаты словами для игрока (каркас; канон текстов — SUMWOLF-246). */
+function rejectText(detail: GuestReject | 'retry' | undefined): string {
+  switch (detail) {
+    case 'noRoom':
+      return 'Комната с таким кодом не найдена';
+    case 'full':
+      return 'В комнате нет свободных мест';
+    case 'started':
+      return 'Рейд в этой комнате уже идёт';
+    case 'protocol':
+      return 'Хост говорит на другой версии протокола — обновите страницу';
+    case 'hostLost':
+      return 'Хост не вернулся — комната закрыта';
+    default:
+      return 'Вход в комнату отклонён';
+  }
+}
+
+/** Код комнаты из поля: «abc def» / «ABC-DEF» → 6 знаков алфавита; пусто — не код. */
+function normalizeRoomCode(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[\s-]/g, '');
+}
+
 function main(): void {
   const canvas = document.querySelector<HTMLCanvasElement>('#game');
   if (!canvas) throw new Error('Не найден canvas#game');
@@ -222,6 +440,9 @@ function main(): void {
   const audio: AudioHandle = new AudioEngine();
   // Экраны получают движок как UiAudio: звук кнопок с первого клика, mute.
   const screens = mountScreens(canvas, audio); // DOM вокруг кадра
+  // Дефолт поля «Адрес релея» (relay-url): вшитый в сборку адрес, иначе — по
+  // схеме страницы (https → wss того же хоста, http → релей ЛВС :8099).
+  screens.netLobby.setRelayUrl(defaultRelayUrl(window.location.href, import.meta.env.VITE_RELAY_URL));
 
   /** «Рейд идёт» — единственный предикат ввода; источник один — экранная машина. */
   const raidIsRunning = (): boolean => screens.state === 'game';
@@ -237,7 +458,14 @@ function main(): void {
    * тем же уплотнением, что составляет классы мест 1..N−1; пока Рейда нет —
    * пуста. Команда места вне Рейда отбрасывается без исключения — то же
    * правило, что в sim для номера вне Отряда. Клавиатура и мышь идут мимо:
-   * их команды без номера ведёт оперативник 0.
+   * их команды без номера ведёт оперативник 0 (в сети гость адресует их
+   * своим местом — seatSinkOf драйвера, startGuestRaid).
+   *
+   * Сетевой Рейд (SUMWOLF-160): пады общего экрана в нём не участвуют — место
+   * у каждого клиента одно и своё, пад не может «привязаться» к чужому месту
+   * через сетевое лобби (привязка — только в 'lobby', gamepad.ts). Команда
+   * пада в сетевом Рейде отбрасывается здесь же, до вентиля: иначе через
+   * таблицу она вела бы оперативника удалённого места.
    */
   const operativeOfSeat = new Map<number, PlayerId>();
   /**
@@ -247,7 +475,8 @@ function main(): void {
    * номер оперативника (таблица выше) — ряд Отряда и кресты стоят по местам
    * Рейда. Массив один, мутируется на месте: оверлей читает его каждый кадр,
    * рендер получает ту же ссылку вторым аргументом setOverlay (канон) —
-   * аллокаций на кадре нет.
+   * аллокаций на кадре нет. В сети место = оперативник (таблица тождественная),
+   * а потерю места решает хост (onSeatNetState).
    */
   const seatsLost: PlayerId[] = [];
   /** HUD-оверлей текущего Рейда: на него идут плашки потери/возврата пада. */
@@ -266,6 +495,8 @@ function main(): void {
     if (lost) hud?.seatLost(operative);
     else hud?.seatBack(operative);
   };
+  /** Текущий Рейд; null — Рейда нет (Sim ещё не создан). */
+  let raid: Raid | null = null;
   const padSink: CommandSink = {
     apply(cmd) {
       // Номер места ставит seatSinkOf безусловно (gamepad.ts): команда пада без
@@ -274,6 +505,7 @@ function main(): void {
       // считает поданное контроллером и пришедшее в вентиль (tests/integration,
       // секция K) — расхождение и есть отброшенное здесь.
       if (cmd.playerId === undefined) return;
+      if (raid !== null && raid.kind === 'net') return; // сетевой Рейд: пады общего экрана не ведут чужих оперативников
       const operative = operativeOfSeat.get(cmd.playerId);
       if (operative === undefined) return; // место вне этого Рейда — как номер вне Отряда в sim
       gate.apply({ ...cmd, playerId: operative }); // место → оперативник; вентиль пропускает команду с номером как есть
@@ -328,9 +560,6 @@ function main(): void {
   document.addEventListener('fullscreenchange', syncFullscreen);
   syncFullscreen(); // подпись кнопок верна и без события: режим мог быть уже включён
 
-  /** Текущий Рейд; null — Рейда нет (Sim ещё не создан). */
-  let raid: Raid | null = null;
-
   /**
    * Состав Отряда из лобби (SUMWOLF-151): места и классы, ВКЛЮЧАЯ место 0
    * (хост). Приходит перед onStartRaid на том же «Входе в пузырь»;
@@ -366,30 +595,37 @@ function main(): void {
       .filter((entry) => entry.seat !== 0)
       .sort((a, b) => a.seat - b.seat);
 
-  /** Начать Рейд с классом — единственная точка, где возникает Sim. */
-  const startRaid = (classId: ClassId): void => {
-    // Отряд стартует плотно: подтверждённые места 1..N−1 по возрастанию номера
-    // становятся оперативниками 1..N−1. Таблица адресации ввода падов — из
-    // того же порядка (padSink выше).
-    const mates = packedSquad();
+  /** Пауза в сети поставлена этим клиентом (кадр не повторяет запрос/остановку). */
+  let netPaused = false;
+  /** Хост держит паузу (гость узнаёт из `pause`/`resume`): «Продолжить» гостя ждёт. */
+  let hostPaused = false;
+
+  /** Места союзников в сети: все, кроме своего, по возрастанию (таблица тождественна — место = оперативник). */
+  const netMateSeats = (squadSize: number, own: PlayerId): number[] => {
+    const seats: number[] = [];
+    for (let seat = 0; seat < squadSize; seat++) if (seat !== own) seats.push(seat);
+    return seats;
+  };
+
+  /**
+   * Новый Рейд для презентации: адресация мест, HUD-оверлей, высота вида,
+   * звук, ввод и 'game'. Общее локального и сетевого старта; разница — в
+   * транспорте, составе союзников и жесте игрока (захват курсора просится
+   * только из жеста: старт по сети жестом не является — гость захватит курсор
+   * первым «Продолжить»).
+   * @param mateSeats — места союзников по возрастанию (локально — места лобби с уплотнением, в сети — 1..N−1).
+   * @param lostSeats — места, потерянные до старта (пад, не вернувшийся с прошлого Рейда); в сети пусто.
+   */
+  const beginRaid = (transport: CommandSink, mateSeats: readonly number[], lostSeats: readonly number[], gesture: boolean): void => {
+    // Отряд стартует плотно: союзники по порядку становятся оперативниками 1..N−1.
+    // Таблица адресации ввода падов и пула мест — из того же порядка.
     operativeOfSeat.clear();
-    mates.forEach((entry, index) => operativeOfSeat.set(entry.seat, (index + 1) as PlayerId));
-    // Класс и состав Отряда входят в sim один раз — здесь (ADR-0006 п. 4,
-    // ADR-0007 п. 3). Ошибка данных Рейда не глотается: до show('game') дело
-    // не доходит, UI остаётся на брифинге.
-    const sim = new Sim(
-      RAID_SEED,
-      createRaidMap(),
-      classId,
-      mates.map((entry) => entry.classId),
-    );
-    const transport = new LoopbackSink(sim);
-    raid = { sim, classId, transport };
+    mateSeats.forEach((seat, index) => operativeOfSeat.set(seat, (index + 1) as PlayerId));
     // Пул потерянных мест — с нового Рейда заново (§4.12.2): пад, потерянный в
     // прошлом Рейде и не вернувшийся, сеется МОЛЧА — перехода в этом Рейде не
     // было, ряд покажет крест без плашки «отключился».
     seatsLost.length = 0;
-    for (const seat of gamepads.lostSeats()) {
+    for (const seat of lostSeats) {
       const operative = operativeOfSeat.get(seat);
       if (operative !== undefined && !seatsLost.includes(operative)) seatsLost.push(operative);
     }
@@ -406,15 +642,39 @@ function main(): void {
     // внутри Рейда не меняется: смена Ведущего, гибель и потеря пада движок не
     // пересоздают (§4.1; состав фиксирован, ADR-0007 п. 11). Ряд и указатели
     // HUD считают ту же высоту (squadViewHeight, src/ui/hud/squad-row.ts).
-    // Кооп — Отряд из двух и больше: mates — места 1..N−1, как у
-    // outcomeDataOf и squadRowVisible.
-    renderer.setViewHeight(mates.length > 0 ? VIEW_3D.height - SQUAD_ROW_H : VIEW_3D.height);
+    // Кооп — Отряд из двух и больше.
+    renderer.setViewHeight(mateSeats.length > 0 ? VIEW_3D.height - SQUAD_ROW_H : VIEW_3D.height);
     renderer.setOverlay(overlay, seatsLost); // тот же пул — канон §4.12.2
     // Новый Рейд для звука: курсор событий с нуля — история не проигрывается.
     audio.beginRaid();
+    // Пауза сети — с нового Рейда: ни этого клиента, ни хоста.
+    netPaused = false;
+    hostPaused = false;
+    screens.setResumeEnabled(true);
+    screens.setPauseNote(null);
     gate.open(transport);
     screens.show('game'); // ввод открыт: вентиль смотрит на screens.state
-    mouse.requestLock(); // жест игрока есть («Вход в пузырь») — курсор кадру
+    if (gesture) mouse.requestLock(); // жест игрока есть («Вход в пузырь») — курсор кадру
+  };
+
+  /** Начать Рейд с классом — единственная точка, где возникает Sim (локальный путь). */
+  const startRaid = (classId: ClassId): void => {
+    // Отряд стартует плотно: подтверждённые места 1..N−1 по возрастанию номера
+    // становятся оперативниками 1..N−1. Таблица адресации ввода падов — из
+    // того же порядка (padSink выше).
+    const mates = packedSquad();
+    // Класс и состав Отряда входят в sim один раз — здесь (ADR-0006 п. 4,
+    // ADR-0007 п. 3). Ошибка данных Рейда не глотается: до show('game') дело
+    // не доходит, UI остаётся на брифинге.
+    const sim = new Sim(
+      RAID_SEED,
+      createRaidMap(),
+      classId,
+      mates.map((entry) => entry.classId),
+    );
+    const transport = new LoopbackSink(sim);
+    raid = { kind: 'local', sim, classId, transport };
+    beginRaid(transport, mates.map((entry) => entry.seat), gamepads.lostSeats(), true);
   };
   screens.onStartRaid(startRaid);
 
@@ -422,19 +682,473 @@ function main(): void {
   // ввод в Рейде мёртв: вентиль закрывается на каждом кадре вне 'game', а
   // нейтрализация паузы применена на первом тике после возврата. Саму паузу и
   // Esc ведёт экранная машина (DESIGN §4.10); ui вызывает слушатель до 'game'.
+  // В сети (SUMWOLF-160) хост этим же жестом снимает паузу у всех (resume);
+  // гость только возвращается в кадр — паузу снимает хост, и экранная машина
+  // не зовёт слушателя, пока «Продолжить» заблокирована.
   screens.onResume(() => {
-    if (raid !== null) gate.open(raid.transport);
+    if (raid !== null) {
+      gate.open(raid.kind === 'local' ? raid.transport : raid.input);
+      if (raid.kind === 'net') {
+        netPaused = false;
+        if (raid.role === 'host' && raid.session.room instanceof WsRoomHost) raid.session.room.resume();
+        screens.setPauseNote(null);
+      }
+    }
     mouse.requestLock(); // «Продолжить» — жест игрока: захват снова
   });
 
   // Кнопки экранов исхода. «Повторить Рейд» / «Новый Рейд» — тот же путь с
   // новым Sim и тем же классом: читать выбранный в рейле класс нельзя — рейл
-  // мог остаться позади (ADR-0006 п. 4).
+  // мог остаться позади (ADR-0006 п. 4). Сетевой Рейд окончен — комната одна
+  // на Рейд (`start` уходит один раз за комнату, ws-room.ts): «Повторить» ведёт
+  // в сетевое лобби за новой комнатой, «В меню» — в меню; сессия закрыта.
   screens.onOutcomeAction((action) => {
+    if (raid !== null && raid.kind === 'net') {
+      disposeNet();
+      raid = null;
+      if (action === 'retry') {
+        screens.netLobby.setStatus('Рейд окончен — создайте новую комнату или войдите по коду');
+        screens.showNetLobby();
+      } else screens.show('menu');
+      return;
+    }
     if (action === 'retry' && raid !== null) startRaid(raid.classId);
     else screens.show('menu');
   });
   screens.setOutcomeActionsReady(true);
+
+  // ============================================================================
+  // Сеть (SUMWOLF-160, волна 5): сессия, хост, гость, пауза, потеря мест.
+  // ============================================================================
+
+  /** Текущая сетевая сессия (лобби и Рейд); null — сеть не занята. */
+  let net: NetSession | null = null;
+  /** Класс, который гость выбрал в лобби (уходит хосту с welcome). */
+  let guestClassId = DEFAULT_CLASS_ID;
+
+  /**
+   * Закрыть сессию: драйвер (→ транспорт: концентратор хоста / комната гостя
+   * с leave), комната (хост закрывает ссылку), признаки паузы — по умолчанию.
+   * Идемпотентно; состояние экрана не трогает — куда идти, решает вызывающий.
+   */
+  const disposeNet = (): void => {
+    const session = net;
+    if (session === null) return;
+    net = null;
+    session.driver?.dispose();
+    session.room.dispose();
+    netPaused = false;
+    hostPaused = false;
+    screens.setResumeEnabled(true);
+    screens.setPauseNote(null);
+  };
+
+  /**
+   * Состояние места по решению хоста (хост: hub.onSeatState; гость: `seat`):
+   * «отключён» — место потеряно, «активен» — вернулось; «подтормаживает» пул не
+   * трогает (место в строю, ввод идёт). То же переходы, что пад общего экрана
+   * (onSeatTransition): ряд Отряда и плашки «Игрок N отключился/подключился».
+   * Своё место не считается: локальный игрок не «потерян» для себя, а пометка
+   * хоста о его задержке — диагностика, не событие Отряда.
+   */
+  const onSeatNetState = (seat: PlayerId, state: SeatNetState): void => {
+    if (raid === null || raid.kind !== 'net' || seat === raid.seat) return;
+    if (state === 'disconnected') onSeatTransition(seat, true);
+    else if (state === 'active') onSeatTransition(seat, false);
+  };
+
+  /** Комната хоста на экран: код, классы мест, готовность «Начать Рейд». */
+  const syncHostLobby = (session: NetSession): void => {
+    const room = session.room;
+    if (!(room instanceof WsRoomHost)) return;
+    const info = room.room;
+    if (info === null) {
+      screens.netLobby.setRoom(null);
+      screens.netLobby.setStartEnabled(false);
+      return;
+    }
+    // Состав — классы ВСЕХ мест по номеру (место 0 — выбор хоста в лобби на
+    // момент старта; гость без pick — класс по умолчанию комнаты).
+    const seats: (string | null)[] = [screens.netLobby.classId()];
+    let full = true;
+    for (let seat = 1; seat < session.seats; seat++) {
+      const classId = room.classOf(seat as PlayerId);
+      seats.push(classId === '' ? null : classId);
+      if (classId === '') full = false;
+    }
+    screens.netLobby.setRoom({ code: info.code, seats });
+    screens.netLobby.setStartEnabled(full && !room.inRaid);
+  };
+
+  /** Состояние сокета хоста → строка лобби; roomLost/superseded — терминальные. */
+  const onHostNetState = (session: NetSession, state: HostNetState): void => {
+    if (net !== session) return;
+    const lobby = screens.netLobby;
+    switch (state) {
+      case 'connecting':
+        lobby.setBusy(true);
+        lobby.setStatus('Подключение к релею…');
+        return;
+      case 'connected':
+        lobby.setBusy(false); // код и токен придут onRoom
+        return;
+      case 'reconnecting':
+        lobby.setStatus('Связь с релеем потеряна — переподключение…');
+        return;
+      case 'roomLost':
+        writeStoredRoom(HOST_STORE_KEY, null);
+        lobby.setBusy(false);
+        lobby.setStatus('Комната закрыта релеем (хоста не было слишком долго) — создайте новую');
+        session.terminal = true;
+        return;
+      case 'superseded':
+        lobby.setBusy(false);
+        lobby.setStatus('Хост этой комнаты — другая вкладка');
+        session.terminal = true;
+        return;
+    }
+  };
+
+  /** Состояние гостя → строка лобби; reject/kick/superseded — терминальные. */
+  const onGuestNetState = (session: NetSession, state: GuestNetState, detail: GuestReject | 'retry' | undefined): void => {
+    if (net !== session) return;
+    const room = session.room;
+    const lobby = screens.netLobby;
+    switch (state) {
+      case 'connecting':
+        lobby.setBusy(true);
+        lobby.setStatus('Подключение к релею…');
+        return;
+      case 'reconnecting':
+        lobby.setStatus(detail === 'retry' ? 'Релей не принял подключение — повтор…' : 'Связь потеряна — переподключение…');
+        return;
+      case 'joined':
+        lobby.setBusy(false);
+        lobby.setStatus(`Вы в комнате — Игрок ${(room instanceof WsRoomGuest ? (room.seat ?? 0) : 0) + 1}. Ожидание хоста`);
+        return;
+      case 'inRaid':
+        lobby.setBusy(false); // Рейд идёт: плашки сети в кадре — SUMWOLF-246
+        return;
+      case 'rejected':
+        writeStoredRoom(GUEST_STORE_KEY, null);
+        lobby.setBusy(false);
+        lobby.setStatus(`Отказ: ${rejectText(detail)}`);
+        session.terminal = true;
+        return;
+      case 'kicked':
+        writeStoredRoom(GUEST_STORE_KEY, null);
+        lobby.setBusy(false);
+        lobby.setStatus('Хост исключил вас из комнаты');
+        session.terminal = true;
+        return;
+      case 'superseded':
+        lobby.setBusy(false);
+        lobby.setStatus('Это место занято другой вкладкой');
+        session.terminal = true;
+        return;
+      default:
+        return; // 'replaying' (реплей в Рейде), 'left'
+    }
+  };
+
+  /** Sim гостя не собран (недоверленный start) или комната окончилась: уход с плашкой. */
+  const failGuestRaid = (session: NetSession, error: unknown): void => {
+    console.error('Сетевой Рейд: Sim гостя не собран', error);
+    writeStoredRoom(GUEST_STORE_KEY, null);
+    screens.netLobby.setStatus(`Хост прислал Рейд, который эта сборка не понимает: ${messageOf(error)}`);
+    session.room.dispose(); // leave релею и хосту: место освобождается сразу
+    session.terminal = true;
+  };
+
+  /** Гость получил первый `start`: Sim по реестру, драйвер своего места, вход в 'game'. */
+  const startGuestRaid = (session: NetSession, start: StartMsg, inputDelayTicks: number): void => {
+    const room = session.room;
+    // Уже начат (драйвер есть) или в сети другой Рейд — повторный start комната гасит сама;
+    // прежний ЛОКАЛЬНЫЙ Рейд (брошен через меню) не помеха — его сменяет сетевой, как «Повторить».
+    if (!(room instanceof WsRoomGuest) || session.driver !== null || (raid !== null && raid.kind === 'net')) return;
+    const seat = room.seat;
+    if (seat === null) return;
+    let sim: Sim;
+    try {
+      sim = buildRaidSim(start.seed, start.raidId, start.squad);
+    } catch (error) {
+      failGuestRaid(session, error);
+      return;
+    }
+    // Драйвер места: D — max(старт хоста, свой RTT) — подобрала комната (guestInputDelay).
+    const driver = new LockstepDriver({ transport: room, sim, seats: [seat], inputDelayTicks });
+    session.driver = driver;
+    // Клавиатура и мышь гостя ведут ЕГО оперативника: вентиль открывается на
+    // приёмник места (sink.ts), закрытие вентиля нейтрализует то же место.
+    const input = seatSinkOf(driver, seat);
+    raid = { kind: 'net', role: 'guest', sim, session, driver, input, seat };
+    driver.start(); // ввод тиков 0..D−1 уходит сразу; тики — по пакетам хоста
+    beginRaid(input, netMateSeats(start.squad.length, seat), [], false);
+  };
+
+  /** Гость: хеш разошлся (desync) — пересборка по журналу: новый Sim, тот же драйвер. */
+  const rebuildGuestRaid = (session: NetSession, start: StartMsg): void => {
+    if (raid === null || raid.kind !== 'net' || raid.session !== session) return;
+    let sim: Sim;
+    try {
+      sim = buildRaidSim(start.seed, start.raidId, start.squad);
+    } catch (error) {
+      failGuestRaid(session, error);
+      return;
+    }
+    raid.driver.reset(sim); // applied −1: пакеты реплея с 0 применятся как первые
+    raid = { ...raid, sim }; // кадр, хеши и звук читают новый Sim
+  };
+
+  /** Управляющие хоста, дошедшие до гостя: место, пауза, состояние мест. */
+  const onGuestControl = (session: NetSession, msg: ControlMsg): void => {
+    const room = session.room;
+    if (!(room instanceof WsRoomGuest) || net !== session) return;
+    switch (msg.t) {
+      case 'welcome':
+        session.seats = msg.seats;
+        room.pick(guestClassId); // класс, выбранный до входа, — с назначением места
+        return;
+      case 'pause':
+        hostPaused = true;
+        if (raid !== null && raid.kind === 'net' && raid.session === session && raid.sim.getSnapshot().outcome === undefined) {
+          // Пауза хоста: локальный оверлей, «Продолжить» ждёт resume. Кадр не
+          // шлёт pauseReq в ответ — это уже пауза хоста.
+          netPaused = true;
+          screens.setResumeEnabled(false);
+          screens.setPauseNote(NOTE_HOST_PAUSED);
+          if (raidIsRunning()) screens.show('pause');
+        }
+        return;
+      case 'resume':
+        hostPaused = false;
+        if (raid !== null && raid.kind === 'net' && raid.session === session) {
+          screens.setResumeEnabled(true); // «Продолжить» гостя — жест для захвата курсора
+          screens.setPauseNote(NOTE_HOST_RESUMED);
+        }
+        return;
+      case 'seat':
+        onSeatNetState(msg.seat, msg.state);
+        return;
+      default:
+        return; // reject/kick — через onNetState; replay/desync — комната
+    }
+  };
+
+  /** «Создать комнату» — хост: концентратор, драйвер места 0, комната; код — в лобби. */
+  const createNetRoom = (relayUrl: string, seats: number): void => {
+    if (!isRelayUrl(relayUrl)) {
+      screens.netLobby.setStatus('Адрес релея — ws:// или wss:// адрес');
+      return;
+    }
+    if (!Number.isInteger(seats) || seats < 2 || seats > SQUAD_MAX) {
+      screens.netLobby.setStatus(`Отряд — 2..${SQUAD_MAX} мест`);
+      return;
+    }
+    disposeNet();
+    const link = new WsLink({ url: relayUrl, clock: wallClock });
+    const hub = new HostHub({ seats, clock: wallClock });
+    // Драйвер места 0 — ДО комнаты: его подписка на концентратор должна стоять
+    // раньше, чтобы хеш чекпоинта писался в журнал после тика хоста (ws-room.ts).
+    const driver = new LockstepDriver({ transport: hub, sim: NO_SIM, seats: [0] });
+    // Код и токен прежней комнаты (sessionStorage): open() шлёт host-claim —
+    // вернуться в ту же комнату после обрыва/перезагрузки вкладки.
+    const stored = readStoredRoom(HOST_STORE_KEY);
+    const room = new WsRoomHost({
+      link,
+      hub,
+      seats,
+      roomCode: stored?.code,
+      ownerToken: stored?.token,
+      hostHash: () => raid?.sim.stateHash() ?? '',
+    });
+    const session: NetSession = { role: 'host', link, room, hub, driver, seats, terminal: false };
+    net = session;
+    // Состояние места по решению концентратора: всем гостям (плашки у них) и в
+    // свой пул (ряд Отряда, «Игрок N отключился»).
+    hub.onSeatState((seat, state) => {
+      if (net !== session) return;
+      room.broadcastSeatState(seat, state);
+      onSeatNetState(seat, state);
+    });
+    room.onRoom((code, token) => {
+      if (net !== session) return;
+      writeStoredRoom(HOST_STORE_KEY, { code, token });
+      screens.netLobby.setStatus(`Комната создана — код ${code}. Ждите игроков`);
+      syncHostLobby(session);
+    });
+    room.onGuestJoin(() => {
+      if (net === session) syncHostLobby(session);
+    });
+    room.onGuestLeave(() => {
+      if (net === session) syncHostLobby(session);
+    });
+    room.onPick(() => {
+      if (net === session) syncHostLobby(session);
+    });
+    // Гость просит паузы — решает хост (ADR-0007 п. 8): единственный экран
+    // паузы, что есть, — пауза хоста; «Продолжить» хоста и есть отказ.
+    room.onPauseRequest((seat) => {
+      if (raidIsRunning() && raid !== null && raid.kind === 'net' && raid.session === session) {
+        screens.setPauseNote(`Игрок ${seat + 1} просит паузу`);
+        screens.show('pause');
+      }
+    });
+    room.onNetState((state) => onHostNetState(session, state));
+    const lobby = screens.netLobby;
+    lobby.setRoom(null);
+    lobby.setStartEnabled(false);
+    lobby.setBusy(true);
+    lobby.setStatus('Подключение к релею…');
+    room.open();
+  };
+
+  /** «Войти по коду» — гость: комната-транспорт; Sim и драйвер — по `start` хоста. */
+  const joinNetRoom = (relayUrl: string, rawCode: string, classId: string): void => {
+    if (!isRelayUrl(relayUrl)) {
+      screens.netLobby.setStatus('Адрес релея — ws:// или wss:// адрес');
+      return;
+    }
+    const code = normalizeRoomCode(rawCode);
+    if (!isRoomCode(code)) {
+      screens.netLobby.setStatus('Код комнаты — 6 знаков (буквы без 0/O/1/I и цифры)');
+      return;
+    }
+    disposeNet();
+    const link = new WsLink({ url: relayUrl, clock: wallClock });
+    // Токен прежней сессии этого кода (sessionStorage): комната вернёт место rejoin'ом.
+    const stored = readStoredRoom(GUEST_STORE_KEY);
+    const room = new WsRoomGuest({
+      link,
+      clock: wallClock,
+      roomCode: code,
+      token: stored?.code === code ? stored.token : undefined,
+      stateHash: () => raid?.sim.stateHash() ?? '',
+    });
+    const session: NetSession = { role: 'guest', link, room, hub: null, driver: null, seats: 0, terminal: false };
+    net = session;
+    guestClassId = classId;
+    room.onToken((token) => writeStoredRoom(GUEST_STORE_KEY, { code, token }));
+    room.onControl((msg) => onGuestControl(session, msg));
+    room.onNetState((state, detail) => onGuestNetState(session, state, detail));
+    room.onStart((start, inputDelayTicks) => startGuestRaid(session, start, inputDelayTicks));
+    room.onRebuild((start) => rebuildGuestRaid(session, start));
+    const lobby = screens.netLobby;
+    lobby.setRoom(null);
+    lobby.setStartEnabled(false);
+    lobby.setBusy(true);
+    lobby.setStatus('Подключение к релею…');
+    room.join();
+  };
+
+  /** «Начать Рейд» хоста: состав комнаты → Sim места 0 → `start` всем → hub.start. */
+  const startHostRaid = (): void => {
+    const session = net;
+    // Сетевой Рейд этой страницы уже идёт — второго `start` комната не примет; прежний
+    // ЛОКАЛЬНЫЙ Рейд (брошен через меню) не помеха — его сменяет сетевой, как «Повторить».
+    if (session === null || session.role !== 'host' || (raid !== null && raid.kind === 'net')) return;
+    const room = session.room;
+    const driver = session.driver;
+    if (!(room instanceof WsRoomHost) || driver === null || room.room === null || room.inRaid) return;
+    // Состав — классы всех мест по номеру: место 0 — выбор хоста, остальные —
+    // pick гостей (без pick — класс по умолчанию комнаты). Свободное место
+    // Рейд не начинает: Отряд фиксирован при создании (ADR-0007 п. 3), фантома
+    // на Точке входа быть не должно (SUMWOLF-208).
+    const squad: string[] = [screens.netLobby.classId()];
+    for (let seat = 1; seat < session.seats; seat++) {
+      const classId = room.classOf(seat as PlayerId);
+      if (classId === '') {
+        screens.netLobby.setStatus(`Игрок ${seat + 1} ещё не в комнате — Рейд ждёт`);
+        return;
+      }
+      squad.push(classId);
+    }
+    let sim: Sim;
+    try {
+      sim = buildRaidSim(RAID_SEED, RAID_ID, squad);
+    } catch (error) {
+      screens.netLobby.setStatus(`Рейд не собран: ${messageOf(error)}`);
+      return;
+    }
+    raid = { kind: 'net', role: 'host', sim, session, driver, input: driver, seat: 0 };
+    driver.reset(sim); // Sim места 0 подключается к драйверу, подписка жива с комнатой
+    room.startRaid({ seed: RAID_SEED, raidId: RAID_ID, squad }); // start всем, hub.start — расписание с этого момента
+    driver.start(); // ввод тиков 0..D−1 уходит сразу
+    beginRaid(driver, netMateSeats(squad.length, 0), [], true);
+    syncHostLobby(session);
+  };
+
+  screens.onNetCreate((relayUrl, seats) => createNetRoom(relayUrl, seats));
+  screens.onNetJoin((relayUrl, code, classId) => joinNetRoom(relayUrl, code, classId));
+  screens.onNetStart(startHostRaid);
+  screens.onNetBack(() => disposeNet()); // «Назад»/Esc из сетевого лобби: комната брошена, меню — экранная машина
+  // Страница уходит (закрытие, перезагрузка, переход): leave релею сейчас, а не
+  // по таймауту тишины — место освобождается перед гостями/хостом сразу.
+  window.addEventListener('pagehide', () => disposeNet());
+
+  /**
+   * Каждый кадр сети — до снапшота: хост ведёт расписание тиков (hub.poll;
+   * применённые драйвером пакеты тикают его Sim), ссылка хоста — keepalive и
+   * переподключение; гость — poll() комнаты (ссылка, повтор join после
+   * временного отказа, кадры → драйвер → Sim). До старта Рейда тоже: welcome,
+   * pick и start приходят в тех же poll.
+   */
+  const pollNet = (): void => {
+    const session = net;
+    if (session === null) return;
+    if (session.hub !== null) session.hub.poll();
+    if (session.room instanceof WsRoomGuest) session.room.poll();
+    else session.link.poll();
+  };
+
+  /**
+   * Комната закончилась (reject, kick, roomLost, hostLost): сессия закрыта. В
+   * Рейде это обрыв — Sim больше не тикает; игрока — в сетевое лобби со строкой
+   * состояния, написанной обработчиком состояния (она переживает dispose).
+   */
+  const onNetTerminal = (): void => {
+    const session = net;
+    if (session === null) return;
+    const inRaid = raid !== null && raid.kind === 'net' && raid.session === session;
+    disposeNet();
+    if (inRaid) {
+      raid = null;
+      gate.close();
+      mouse.releaseLock();
+      audio.setRaidAudioActive(false);
+      screens.showNetLobby();
+    }
+  };
+
+  /**
+   * Сетевой Рейд вне 'game' — пауза и уход. Экранную машину ведёт ui (Esc,
+   * Start, «Продолжить»), точка сборки только переводит её решения в сеть:
+   *  - 'pause' поставил этот клиент (Esc/Start, потеря захвата): хост
+   *    останавливает тики у всех (hub.pause + `pause`), гость шлёт pauseReq и
+   *    ждёт хоста — «Продолжить» активна, лишь когда хост снял паузу;
+   *  - 'menu' («В главное меню» из паузы): комната брошена — для всех это
+   *    обрыв (хост) или уход места (гость).
+   * Пауза, пришедшая от хоста (`pause`), здесь не обрабатывается — гость уже
+   * поставил оверлей и отметил netPaused в onGuestControl.
+   */
+  const netRaidOutsideGame = (netRaid: NetRaid, state: ScreenState): void => {
+    if (state === 'pause') {
+      if (netPaused) return;
+      netPaused = true;
+      const room = netRaid.session.room;
+      if (room instanceof WsRoomHost) room.pause();
+      else if (room instanceof WsRoomGuest) {
+        room.requestPause();
+        screens.setResumeEnabled(!hostPaused);
+        screens.setPauseNote(hostPaused ? NOTE_HOST_PAUSED : NOTE_PAUSE_REQUESTED);
+      }
+      return;
+    }
+    if (state === 'menu') {
+      disposeNet();
+      raid = null;
+    }
+  };
 
   screens.setRaidAvailable(true); // старт Рейда готов
   screens.show('menu');
@@ -446,13 +1160,19 @@ function main(): void {
     // Геймпады опрашиваются каждый кадр — и вне 'game' тоже: в лобби пад
     // привязывается к месту по A. До шага sim и до закрытия вентиля.
     gamepads.poll(dtMs);
+    // Сеть — до снапшота: кадры и тики этого кадра применяются здесь.
+    if (net !== null && net.terminal) onNetTerminal();
+    pollNet();
     if (raid !== null && raidIsRunning()) {
-      raid.sim.update(dtMs);
+      // Локально тики ведёт время кадра (fixed 60 Гц внутри update, ADR-0002);
+      // в сети Sim тикает только драйвер по тик-пакетам — время кадра не при чём.
+      if (raid.kind === 'local') raid.sim.update(dtMs);
       const snap = raid.sim.getSnapshot(); // один снапшот на кадр: рендеру, звуку и маршруту
+      const view = viewOf(raid, snap); // в сети — глаза своего оперативника
       // Возврат из паузы: эмбиент и тик Таймера снова слышны — до разбора кадра.
       audio.setRaidAudioActive(true);
-      audio.onSnapshot(snap);
-      renderer.draw(snap); // 3D-вид → HUD (слот) → кадр
+      audio.onSnapshot(view);
+      renderer.draw(view); // 3D-вид → HUD (слот) → кадр
       // Маршрут исхода. Поле финальное и липкое, событие не нужно: «появилось
       // и ещё не показано» — это «Рейд ещё в 'game'»: показанный исход уже увёл
       // экраны из 'game'. Финальный кадр нарисован строкой выше.
@@ -469,6 +1189,9 @@ function main(): void {
       mouse.releaseLock();
       // Рейд молчит (пауза, меню, экран исхода); звуки интерфейса остаются.
       audio.setRaidAudioActive(false);
+      const state = screens.state;
+      if (raid !== null && raid.kind === 'net') netRaidOutsideGame(raid, state);
+      else if (net !== null && state === 'menu') disposeNet(); // «Назад» из лобби уже закрыл; это — страховка
     }
     requestAnimationFrame(frame);
   };

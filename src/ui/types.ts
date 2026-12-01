@@ -3,6 +3,8 @@ import type { PlayerId } from '../sim/types';
 /**
  * Состояния экранной машины UI (SUMWOLF-7/8, DESIGN §4.1, §4.10).
  * 'lobby' — Лобби: места отряда и выбор класса каждым местом (SUMWOLF-151).
+ * 'netlobby' — сетевое лобби (SUMWOLF-160): комната по коду, релей, состав
+ * удалённых мест; из него точка сборки переводит в 'game' по старту Рейда.
  * 'game' — оверлей скрыт: кадр и HUD в работе, ввод идёт в CommandSink.
  *
  * Исходы Рейда (SUMWOLF-8, DESIGN §4.10) — три конечных DOM-экрана поверх
@@ -13,12 +15,23 @@ import type { PlayerId } from '../sim/types';
 export type ScreenState =
   | 'menu'
   | 'lobby'
+  | 'netlobby'
   | 'briefing'
   | 'game'
   | 'pause'
   | 'death'
   | 'fail'
   | 'summary';
+
+/**
+ * Комната сетевого лобби на экран (SUMWOLF-160): код и классы мест по номеру
+ * (место 0 — хост), null — место ждёт игрока. Подаёт точка сборки по событиям
+ * комнаты; ui состав не собирает.
+ */
+export interface NetRoomView {
+  readonly code: string;
+  readonly seats: readonly (string | null)[];
+}
 
 /**
  * Действие пада в Лобби (SUMWOLF-151): D-крест ↑/↓ — шаг по классам, A —

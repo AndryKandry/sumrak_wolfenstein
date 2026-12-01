@@ -61,6 +61,8 @@ const desyncs = [];
 const room = new WsRoomHost({ link: hostLink, hub, seats: 3, hostHash: () => hostSim.stateHash() });
 room.onNetState((s) => hostStates.push(s));
 room.onDesync((seat, tick) => desyncs.push([seat, tick]));
+const pauseReqs = []; // просьбы гостей о паузе (ADR-0007 п. 8) — решает хост
+room.onPauseRequest((seat) => pauseReqs.push(seat));
 room.open();
 await waitFor(() => room.room !== null);
 const ROOM = room.room.code;
@@ -151,6 +153,10 @@ const g2 = makeGuest();
   await waitFor(() => room.classOf(1) === 'scout');
   equal('R2 pick гостя дошёл хосту с местом отправителя (from = сокет, поле подменено)', room.classOf(1), 'scout');
   equal('R2 …класс места 2 — по умолчанию', room.classOf(2), net.DEFAULT_CLASS_ID);
+  // Метод гостя для точки сборки (волна 5): pick() — класс своего места из лобби.
+  g2.room.pick('engineer');
+  await waitFor(() => room.classOf(2) === 'engineer');
+  equal('R2 pick() гостя 2 (метод комнаты, from = connId) — класс места 2 у хоста', room.classOf(2), 'engineer');
 
   room.startRaid({ seed: SEED, raidId: RAID_ID, squad: SQUAD });
   hostDriver.start();
@@ -181,6 +187,11 @@ console.log('\n== P. Пауза хоста ==');
   }
   await pause(10);
   equal('P1 pause: 60 тиков времени — ни одного пакета, гости стоят', `${hub.emittedTick === before}/${hub.paused}/${g1.control.filter((m) => m.t === 'pause').length}/${g2.control.filter((m) => m.t === 'pause').length}`, 'true/true/1/1');
+  // Просьба гостя (метод комнаты для точки сборки): хосту приходит onPauseRequest с местом.
+  g2.room.requestPause();
+  g1.room.requestPause();
+  await waitFor(() => pauseReqs.length === 2);
+  equal('P1 …requestPause() гостей → хосту onPauseRequest с местом каждого (решает хост; до start — игнор)', `${[...pauseReqs].sort().join(',')}/${hub.paused}`, '1,2/true');
   room.resume();
   await waitFor(() => g1.control.some((m) => m.t === 'resume'));
   await runUntil(before + 30, [g1, g2]);
@@ -195,6 +206,22 @@ console.log('\n== P. Пауза хоста ==');
   room.resume();
   await runUntil(hub.emittedTick + 5, [g1, g2]);
   equal('P3 пауза 6 с (> disconnectMs 5 с): после resume места активны, 5 тиков равны', `${hub.seatState(1)}/${allEqual([g1, g2])}`, 'active/true');
+
+  // P4: гость вернулся (rejoin) во время паузы хоста — вслед за реплеем ему уходит pause:
+  // иначе он стоит в 'game' на замороженном кадре, не зная почему (волна 5, SUMWOLF-160).
+  room.pause();
+  const pausesBefore = g2.control.filter((m) => m.t === 'pause').length;
+  relay.core.closeConn(relay.core.conn(g2.room.id), CLOSE.HANDSHAKE, 'dead', clock.now());
+  await waitFor(() => g2.room.netState === 'reconnecting');
+  clock.advance(500);
+  g2.room.poll();
+  await waitFor(() => g2.room.netState === 'inRaid' && g2.driver.appliedTick === hub.emittedTick);
+  const kindsP4 = g2.control.map((m) => m.t);
+  equal('P4 rejoin во время паузы хоста: после реплея гость получил pause — знает, что кадр стоит по воле хоста', `${kindsP4.lastIndexOf('pause') > kindsP4.lastIndexOf('replay')}/${g2.control.filter((m) => m.t === 'pause').length - pausesBefore}/${hub.paused}/${g2.room.seat}`, 'true/1/true/2');
+  room.resume();
+  await waitFor(() => g2.control.filter((m) => m.t === 'resume').length >= 2);
+  await runUntil(hub.emittedTick + 5, [g1, g2]);
+  equal('P4 …resume: вернувшийся гость продолжает, равен', `${allEqual([g1, g2])}/${g2.room.stats.desyncs}`, 'true/0');
 }
 
 // ============================================================================
