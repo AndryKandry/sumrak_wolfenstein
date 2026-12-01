@@ -520,6 +520,7 @@ await build({
         gate: 'src/net/gate.ts',
         stats: 'src/sim/data/stats.ts',
         classCards: 'src/ui/class-cards.ts',
+        outcome: 'src/ui/outcome-screen.ts',
         raidmap: 'src/sim/data/raid-map.ts',
       },
       formats: ['es'],
@@ -535,6 +536,7 @@ await load('main'); // main() исполняется при импорте — �
 const { InputGate } = await load('gate');
 const { CLASSES, TIMER } = await load('stats');
 const { buildClassCards } = await load('classCards');
+const { buildDeathScreen, buildFailScreen, buildSummaryScreen } = await load('outcome');
 const { createRaidMap } = await load('raidmap');
 
 const TICK_MS = 1000 / 60;
@@ -636,6 +638,33 @@ const reportValue = (label) => {
     if (cells[0]?.textContent.trim() === label) return cells[cells.length - 1].textContent.trim();
   }
   return null;
+};
+// SUMWOLF-221: строки исхода по игрокам. reportValue скрытых строк не видит —
+// общие строки отчёта читаются с учётом hidden (в коопе «Класс»/«Убито» скрыты).
+const squadOutcomeRows = () =>
+  all((el) => el.classList.contains('sw-squad-row')).filter((row) => inVisibleScreen(row));
+const outcomeRowOf = (label) =>
+  all((el) => el.classList.contains('sw-report-row'))
+    .filter((row) => inVisibleScreen(row) && !row.classList.contains('sw-squad-row'))
+    .find((row) => row.children[0]?.textContent.trim() === label);
+const outcomeValueOf = (label) => {
+  const row = outcomeRowOf(label);
+  return row === undefined || row.hidden ? null : row.children[row.children.length - 1].textContent.trim();
+};
+/** Строка внутри поддерева (фикстурные экраны L2 не в документе). */
+const inTree = (root, element) => {
+  for (let n = element; n !== null && n !== undefined; n = n._parent) if (n === root) return true;
+  return false;
+};
+const treeRows = (root) =>
+  all((el) => el.classList.contains('sw-report-row')).filter((row) => inTree(root, row));
+const treeRowOf = (root, label) =>
+  treeRows(root).find((row) => !row.classList.contains('sw-squad-row') && row.children[0]?.textContent.trim() === label);
+/** «ММ:СС» — та же формула, что у экранов исхода (elapsedMs + formatElapsed). */
+const elapsedText = (index) => {
+  const s = snap(index);
+  const total = Math.max(0, Math.floor((s.timerTotalMs - s.timerRemainMs) / 1000));
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 };
 
 console.log('\n== S. Сборка: меню до Рейда, без Sim ==');
@@ -936,6 +965,14 @@ eq('D8 гибель места 0 → outcome', String(snap(3).outcome), 'death')
 eq('D9 маршрут исхода → экран «Оперативник погиб»', state(), 'sw-screen sw-outcome sw-death');
 check('D10 заголовок экрана', uiText().includes('Оперативник погиб'));
 eq(`D11 «Класс» — ${hostCard.shortName}`, reportValue('Класс'), hostCard.shortName);
+check(
+  'D11b сингл: строк игроков нет, общие «Класс»/«Убито» видны (SUMWOLF-221, «сингл-путь не меняется»)',
+  squadOutcomeRows().length === 5 &&
+    squadOutcomeRows().every((row) => row.hidden) &&
+    outcomeRowOf('Класс')?.hidden === false &&
+    outcomeRowOf('Убито')?.hidden === false,
+  `строк игроков ${squadOutcomeRows().filter((row) => !row.hidden).length} из ${squadOutcomeRows().length} видимых`,
+);
 {
   const puts = canvas.puts;
   step(30);
@@ -1415,6 +1452,65 @@ check(
   `дескриптор ${navigatorDescriptor === undefined ? 'не был сохранён' : 'возвращён'}, getGamepads: ${typeof navigator.getGamepads}`,
 );
 
+// ============================================================================
+// SUMWOLF-221. Исход по игрокам (ADR-0007 п. 9): OutcomeData.players — строки
+// «Игрок N — класс — Убито — статус» по каждому месту Отряда. Отряд из H17
+// (три оперативника) гибнет целиком → исход death (исход один на Отряд);
+// личные «Класс»/«Убито» скрыты, «Время» остаётся на Отряд. Статусы живых
+// («Итоги», «Провал») — секция L2: в полный стек их не довести без Рейда до
+// Точки эвакуации, экраны там прогоняются по контракту OutcomeData.
+// ============================================================================
+console.log('\n== L. Исход по игрокам: смерть Отряда из трёх — строки «Игрок N» (SUMWOLF-221) ==');
+button('Продолжить').click();
+eq('L1 возврат из паузы K → game, Рейд тот же', `${state()}/${log.raids.length}`, `game/${log.raids.length}`);
+killSeat(7, 0);
+killSeat(7, 1);
+killSeat(7, 2);
+step(3);
+eq('L2 погибли все трое → исход death, экран «Оперативник погиб»', `${String(snap(7).outcome)}/${state()}`, 'death/sw-screen sw-outcome sw-death');
+const cardsL = buildClassCards();
+const shortNameOf = (classId) => cardsL.find((card) => card.id === classId)?.shortName ?? classId;
+{
+  const rows = squadOutcomeRows().filter((row) => !row.hidden);
+  const mates = snap(7).players;
+  check(
+    'L3 строк игроков по составу Отряда: три, подписи «Игрок 1..3» (UI-номер = место + 1)',
+    rows.length === 3 && rows.every((row, i) => !row.hidden && row.children[0]?.textContent.trim() === `Игрок ${i + 1}`),
+    rows.map((row) => `${row.children[0]?.textContent.trim()}${row.hidden ? ' (скрыта)' : ''}`).join(' | '),
+  );
+  check(
+    'L4 в строках — класс, личный счёт «Убито» и «Погиб» каждого места (данные players снапшота)',
+    rows.every((row, i) => {
+      const mate = mates[i];
+      return (
+        row.textContent.includes(shortNameOf(mate.classId)) &&
+        row.textContent.includes(`Убито ${mate.kills}`) &&
+        row.textContent.includes('Погиб')
+      );
+    }),
+    rows
+      .map(
+        (row, i) =>
+          `${row.textContent.trim()} ↔ ${JSON.stringify({ classId: mates[i]?.classId, kills: mates[i]?.kills, dead: mates[i]?.dead })}`,
+      )
+      .join(' | '),
+  );
+  check(
+    'L5 общие «Класс»/«Убито» скрыты, «Время» видна: класс и счёт личные, Таймер — на Отряд',
+    outcomeRowOf('Класс')?.hidden === true &&
+      outcomeRowOf('Убито')?.hidden === true &&
+      outcomeRowOf('Время')?.hidden === false,
+    `Класс hidden ${outcomeRowOf('Класс')?.hidden}, Убито hidden ${outcomeRowOf('Убито')?.hidden}, Время hidden ${outcomeRowOf('Время')?.hidden}`,
+  );
+  eq('L6 «Время» — истёкший Таймер последнего тика', outcomeValueOf('Время'), elapsedText(7));
+  check(
+    'L7 dl строк несёт признак коопа (sw-rows--squad — ширина под строки игроков)',
+    all((el) => el.tagName === 'DL' && el.classList.contains('sw-rows--squad')).some((el) => inVisibleScreen(el)),
+  );
+}
+button('Повторить Рейд').click();
+eq('L8 «Повторить Рейд» → новый Sim с тем же Отрядом из трёх, машина в game', `${state()}/${snap(log.raids.length - 1).players.length}`, 'game/3');
+
 console.log('\n== V. Вентиль вне сборки (unit) ==');
 const transport = () => {
   const got = [];
@@ -1522,6 +1618,115 @@ check(
   'W2 экраны: .sumwolf-ui [hidden] { display: none !important } — атрибут hidden сильнее любого авторского display (иначе UA-правило [hidden] проигрывает и экраны ложатся стопкой)',
   /\.sumwolf-ui\s+\[hidden\]\s*\{\s*display:\s*none\s*!important/.test(stylesSrc),
 );
+
+// ============================================================================
+// SUMWOLF-221 (L2). Статусы живых и «Итоги» в полный стек не довести: эвакуация
+// требует Рейда до Точки (смоук её не строит — сотни тиков боя по Кукловоду),
+// провал Отряда — минуты реального боя с непредсказуемым исходом. Экраны
+// прогоняются по контракту OutcomeData на том же бандле (lib entry outcome):
+// данные — ровно те, что отдаёт outcomeDataOf (поля снапшота последнего тика).
+// Корни фикстурных экранов скрыты сразу: state() видит только игру.
+// ============================================================================
+console.log('\n== L2. Экраны исходов по фикстуре OutcomeData: «Итоги», «Провал», сингл (SUMWOLF-221) ==');
+const soundsStub = { click() {}, hover() {}, confirm() {}, deny() {} };
+const fixtureHandlers = { onAction() {}, sounds: soundsStub };
+/** Отряд-фикстура: Штурмовик дошёл, Воин погиб, Инженер дошёл (как в Отряде). */
+const fixturePlayers = [
+  { id: 0, classId: cardsL[1].id, kills: 12, dead: false },
+  { id: 1, classId: cardsL[0].id, kills: 0, dead: true },
+  { id: 2, classId: cardsL[3].id, kills: 3, dead: false },
+];
+const squadData = (outcome) => ({
+  outcome,
+  classId: fixturePlayers[0].classId,
+  elapsedMs: 183000, // 03:03
+  kills: fixturePlayers[0].kills,
+  secretsFound: 1,
+  secretsTotal: 2,
+  passTiers: [1, 3], // объединение личных ярусов Отряда (outcomeDataOf)
+  players: fixturePlayers,
+});
+/** Строки игроков поддерева экрана: скрытые не фильтруются — видимость отдельная проверка. */
+const checkSquadScreen = (screen, label, expectations) => {
+  const rows = treeRows(screen.root).filter((row) => row.classList.contains('sw-squad-row'));
+  const visible = rows.filter((row) => !row.hidden);
+  check(
+    `${label} строки игроков: ${expectations.visible} видимых, статусы и счёт — по данным Отряда`,
+    visible.length === expectations.visible &&
+      expectations.rows.every((want, i) => {
+        const row = visible[i];
+        return (
+          row !== undefined &&
+          row.children[0]?.textContent.trim() === want.player &&
+          want.contains.every((part) => row.textContent.includes(part))
+        );
+      }),
+    visible.map((row) => `«${row.textContent.trim()}»`).join(' | ') || 'нет видимых строк',
+  );
+};
+{
+  // «Итоги» (evacuation): живые «Эвакуирован», погибший «Погиб» (SUMWOLF-157).
+  const summary = buildSummaryScreen(cardsL, fixtureHandlers);
+  summary.root.hidden = true;
+  summary.setData(squadData('evacuation'));
+  checkSquadScreen(summary, 'L9 «Итоги»:', {
+    visible: 3,
+    rows: [
+      { player: 'Игрок 1', contains: [cardsL[1].shortName, 'Убито 12', 'Эвакуирован'] },
+      { player: 'Игрок 2', contains: [cardsL[0].shortName, 'Убито 0', 'Погиб'] },
+      { player: 'Игрок 3', contains: [cardsL[3].shortName, 'Убито 3', 'Эвакуирован'] },
+    ],
+  });
+  check(
+    'L10 «Итоги» кооп: «Класс»/«Убито» скрыты, «Время/Секреты/Пропуска» — на Отряд (пропуска — объединение личных)',
+    treeRowOf(summary.root, 'Класс')?.hidden === true &&
+      treeRowOf(summary.root, 'Убито')?.hidden === true &&
+      treeRowOf(summary.root, 'Время')?.hidden === false &&
+      treeRowOf(summary.root, 'Время')?.children[2]?.textContent.trim() === '03:03' &&
+      treeRowOf(summary.root, 'Секреты')?.children[2]?.textContent.trim() === '1/2' &&
+      treeRowOf(summary.root, 'Пропуска')?.children[2]?.textContent.trim() === '1, 3',
+    `Класс ${treeRowOf(summary.root, 'Класс')?.hidden}, Убито ${treeRowOf(summary.root, 'Убито')?.hidden}, Пропуска «${treeRowOf(summary.root, 'Пропуска')?.children[2]?.textContent.trim()}»`,
+  );
+  check(
+    'L11 «Итоги» кооп: места вне Отряда скрыты (Игрок 4/5), dl несёт признак коопа',
+    treeRows(summary.root)
+      .filter((row) => row.classList.contains('sw-squad-row'))
+      .every((row) => (row.children[0]?.textContent.trim() === 'Игрок 4' || row.children[0]?.textContent.trim() === 'Игрок 5') === false || row.hidden) &&
+      all((el) => el.tagName === 'DL' && el.classList.contains('sw-rows--squad') && inTree(summary.root, el)).length === 1,
+    `строк игроков ${treeRows(summary.root).filter((row) => row.classList.contains('sw-squad-row')).length}, из них скрытых ${treeRows(summary.root).filter((row) => row.classList.contains('sw-squad-row') && row.hidden).length}`,
+  );
+  summary.root.hidden = true;
+}
+{
+  // «Провал» (fail): Таймер истёк — живые потеряны, погибший остаётся «Погиб».
+  const fail = buildFailScreen(cardsL, fixtureHandlers);
+  fail.root.hidden = true;
+  fail.setData(squadData('fail'));
+  checkSquadScreen(fail, 'L12 «Провал»:', {
+    visible: 3,
+    rows: [
+      { player: 'Игрок 1', contains: [cardsL[1].shortName, 'Убито 12', 'Потерян'] },
+      { player: 'Игрок 2', contains: ['Погиб'] },
+      { player: 'Игрок 3', contains: [cardsL[3].shortName, 'Потерян'] },
+    ],
+  });
+  fail.root.hidden = true;
+}
+{
+  // Сингл-контракт: players нет (outcomeDataOf отдаёт его только Отряду ≥ 2) —
+  // прежний вид: строки игроков скрыты, «Класс»/«Убито» показаны.
+  const death = buildDeathScreen(cardsL, fixtureHandlers);
+  death.root.hidden = true;
+  death.setData({ ...squadData('death'), players: undefined });
+  check(
+    'L13 «Смерть» сингл (players нет): строк игроков не видно, «Класс» и «Убито» Ведущего на месте',
+    treeRows(death.root).filter((row) => row.classList.contains('sw-squad-row')).every((row) => row.hidden) &&
+      treeRowOf(death.root, 'Класс')?.hidden === false &&
+      treeRowOf(death.root, 'Убито')?.hidden === false,
+    `видимых строк игроков ${treeRows(death.root).filter((row) => row.classList.contains('sw-squad-row') && !row.hidden).length}`,
+  );
+  death.root.hidden = true;
+}
 
 const failed = results.filter((r) => !r.ok);
 console.log(`\nИтог: ${results.length - failed.length}/${results.length} проверок пройдено (исход: ${frames} кадров по 250 мс).`);

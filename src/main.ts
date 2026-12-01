@@ -172,14 +172,28 @@ interface Raid {
 
 /**
  * Данные экрана исхода — из снапшота последнего тика Рейда (OutcomeData, ui).
- * Время Рейда — по Таймеру необратимости: сколько из него истекло; Таймер и
- * секреты — общие на Отряд (корень снапшота). «Класс», «Убито» и пропуска —
- * Ведущего последнего кадра, players[leadPlayerId] (ADR-0007 п. 4): в сингле
- * это единственный оперативник. Временно — до SUMWOLF-221: строки по игрокам
- * (ADR-0007 п. 9, `OutcomeData.players`), контракта ui в OutcomeData ещё нет.
+ * Общее на Отряд (ADR-0007 п. 9): время — по Таймеру необратимости, сколько из
+ * него истекло; секреты — из корня снапшота; пропуска — объединение личных
+ * ярусов оперативников (пропуск личный, но Отряд собрал именно объединённый
+ * набор — замок двери читает его у носителя).
+ *
+ * Строки по игрокам (SUMWOLF-221): все места Отряда, по возрастанию номера —
+ * номер, класс, личный счёт «Убито» и состояние (погибший остаётся в Отряде до
+ * конца Рейда, ADR-0007 п. 2). В сингле players не передаётся: экраны
+ * показывают прежний вид по Ведущему, players[leadPlayerId] (ADR-0007 п. 4,
+ * «сингл-путь не меняется») — он же players[0].
  */
 function outcomeDataOf(snap: Snapshot, outcome: RaidOutcome): OutcomeData {
   const lead = leadOf(snap);
+  const squad = snap.players;
+  const tiers = new Set<number>();
+  for (const mate of squad) for (const tier of mate.passTiers) tiers.add(tier);
+  // Строки игроков — только коопу (Отряд из двух и больше): в сингле поля нет,
+  // и данные исхода остаются прежними (ADR-0007 п. 9 «сингл-путь не меняется»).
+  const players =
+    squad.length >= 2
+      ? squad.map((mate) => ({ id: mate.id, classId: mate.classId, kills: mate.kills, dead: mate.dead }))
+      : undefined;
   return {
     outcome,
     classId: lead.classId,
@@ -187,7 +201,8 @@ function outcomeDataOf(snap: Snapshot, outcome: RaidOutcome): OutcomeData {
     kills: lead.kills,
     secretsFound: snap.secretsFound,
     secretsTotal: snap.secretsTotal,
-    passTiers: lead.passTiers,
+    passTiers: [...tiers].sort((a, b) => a - b),
+    players,
   };
 }
 

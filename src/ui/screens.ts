@@ -18,9 +18,10 @@
  *   screens.onStartRaid((classId) => { ...поднять Рейд с классом classId... });
  *   screens.setRaidAvailable(true);   // после того как старт Рейда готов
  *   screens.show('menu');             // или сразу 'game', если Рейд идёт
- *   // Исход Рейда (по snap.outcome в кадре):
+ *   // Исход Рейда (по snap.outcome в кадре); players — строки по игрокам
+ *   // (SUMWOLF-221, кооп: Отряд из двух и больше):
  *   screens.showOutcome({ outcome: snap.outcome, classId, elapsedMs, kills,
- *     secretsFound, secretsTotal, passTiers });
+ *     secretsFound, secretsTotal, passTiers, players });
  *   screens.onOutcomeAction((action) => { ...'retry' — новый Рейд, 'menu' — в меню... });
  *   screens.setOutcomeActionsReady(true); // разблокировать кнопки исхода (обе)
  *   // Пауза (SUMWOLF-7/8, DESIGN §4.10): Esc в Рейде ведёт в паузу (уровень ui,

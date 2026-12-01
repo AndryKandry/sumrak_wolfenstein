@@ -26,11 +26,19 @@
  * перезапускает и из Рейда не выходит сам — это точка сборки. Без слушателя
  * кнопки заблокированы («призрак», §4.7); setActionsReady включает ОБЕ
  * (SUMWOLF-89). Esc ведёт «назад» — в меню, тем же слушателем (§4.11).
+ *
+ * Отряд (SUMWOLF-221, ADR-0007 п. 9): данные с players (кооп — признак тот же,
+ * что у HUD-ряда §4.12: players ≥ 2) показывают строки по игрокам — «Игрок N —
+ * класс — Убито — статус» по каждому месту; общие на Отряд числа («Время»,
+ * «Секреты», «Пропуска») остаются общими строками и не дублируются, а личные
+ * «Класс»/«Убито» скрываются. Сингл (players нет) — прежний вид без строк
+ * игроков: сингл-путь не меняется (ADR-0007 п. 9).
  */
+import { SQUAD_MAX } from '../sim/types';
 import type { ClassCard } from './class-cards';
 import { el } from './dom';
 import { attachHoverSounds, denyOnBlockedPointer, type UiSounds } from './sounds';
-import type { OutcomeAction, OutcomeData } from './types';
+import type { OutcomeAction, OutcomeData, OutcomePlayer } from './types';
 
 /** Общая строка причины смерти, пока снапшот не отдаёт причину (запрос architect). */
 const DEATH_CAUSE_FALLBACK = 'Огонь противника';
@@ -78,6 +86,10 @@ export function buildDeathScreen(cards: readonly ClassCard[], handlers: OutcomeH
     time: reportRow(rows, 'Время', true),
     kills: reportRow(rows, 'Убито', true),
   };
+  // Строки по игрокам (SUMWOLF-221) — в тот же dl: сетка подписей и пунктир
+  // общие с «Время»; в коопе «Класс»/«Убито» скрываются (они в строках игроков).
+  const squad = buildSquadRows();
+  rows.append(squad.root);
   col.append(rows);
 
   const actions = outcomeActions(handlers, 'Повторить Рейд', 'sw-outcome-foot');
@@ -91,9 +103,15 @@ export function buildDeathScreen(cards: readonly ClassCard[], handlers: OutcomeH
       focusTarget.focus({ preventScroll: true });
     },
     setData(data): void {
-      slots.cls(classLabelOf(cards, data.classId));
-      slots.time(formatElapsed(data.elapsedMs));
-      slots.kills(String(data.kills));
+      const squadMode = squad.set(data.players, data.outcome, (classId) => classLabelOf(cards, classId));
+      // Значения общих строк заполняются всегда (гигиена данных), видимость
+      // переключает кооп: класс и «Убито» личные — в строках игроков (221).
+      slots.cls.set(classLabelOf(cards, data.classId));
+      slots.cls.row.hidden = squadMode;
+      slots.time.set(formatElapsed(data.elapsedMs));
+      slots.kills.set(String(data.kills));
+      slots.kills.row.hidden = squadMode;
+      rows.classList.toggle('sw-rows--squad', squadMode);
       causeValue.textContent = data.deathCause ?? DEATH_CAUSE_FALLBACK;
       focusTarget = actions.primary;
     },
@@ -160,6 +178,9 @@ export function buildFailScreen(cards: readonly ClassCard[], handlers: OutcomeHa
     time: reportRow(rows, 'Время', true),
     kills: reportRow(rows, 'Убито', true),
   };
+  // Строки по игрокам (SUMWOLF-221) — в тот же dl, после общих строк.
+  const squad = buildSquadRows();
+  rows.append(squad.root);
 
   // Signature-момент провала: обрыв последнего пакета телеметрии ступенями.
   const signal = el('div', 'sw-fail-signal');
@@ -225,9 +246,13 @@ export function buildFailScreen(cards: readonly ClassCard[], handlers: OutcomeHa
       startTelemetry();
     },
     setData(data): void {
-      slots.cls(classLabelOf(cards, data.classId));
-      slots.time(formatElapsed(data.elapsedMs));
-      slots.kills(String(data.kills));
+      const squadMode = squad.set(data.players, data.outcome, (classId) => classLabelOf(cards, classId));
+      slots.cls.set(classLabelOf(cards, data.classId));
+      slots.cls.row.hidden = squadMode;
+      slots.time.set(formatElapsed(data.elapsedMs));
+      slots.kills.set(String(data.kills));
+      slots.kills.row.hidden = squadMode;
+      rows.classList.toggle('sw-rows--squad', squadMode);
       focusTarget = actions.primary;
     },
     setActionsReady(ready): void {
@@ -257,6 +282,10 @@ export function buildSummaryScreen(cards: readonly ClassCard[], handlers: Outcom
     secrets: reportRow(rows, 'Секреты', true),
     passes: reportRow(rows, 'Пропуска', true),
   };
+  // Строки по игрокам (SUMWOLF-221) — в тот же dl, до штампа: живые
+  // «Эвакуирован», погибшие «Погиб» (SUMWOLF-157).
+  const squad = buildSquadRows();
+  rows.append(squad.root);
   body.append(rows);
 
   const stamp = el('p', 'sw-stamp', 'Рейд выполнен');
@@ -273,11 +302,15 @@ export function buildSummaryScreen(cards: readonly ClassCard[], handlers: Outcom
       focusTarget.focus({ preventScroll: true });
     },
     setData(data): void {
-      slots.cls(classLabelOf(cards, data.classId));
-      slots.time(formatElapsed(data.elapsedMs));
-      slots.kills(String(data.kills));
-      slots.secrets(`${data.secretsFound}/${data.secretsTotal}`);
-      slots.passes(data.passTiers.length > 0 ? data.passTiers.map(String).join(', ') : '—');
+      const squadMode = squad.set(data.players, data.outcome, (classId) => classLabelOf(cards, classId));
+      slots.cls.set(classLabelOf(cards, data.classId));
+      slots.cls.row.hidden = squadMode;
+      slots.time.set(formatElapsed(data.elapsedMs));
+      slots.kills.set(String(data.kills));
+      slots.kills.row.hidden = squadMode;
+      rows.classList.toggle('sw-rows--squad', squadMode);
+      slots.secrets.set(`${data.secretsFound}/${data.secretsTotal}`);
+      slots.passes.set(data.passTiers.length > 0 ? data.passTiers.map(String).join(', ') : '—');
       focusTarget = actions.primary;
     },
     setActionsReady(ready): void {
@@ -290,19 +323,103 @@ export function buildSummaryScreen(cards: readonly ClassCard[], handlers: Outcom
 }
 
 /**
+ * Строки исхода по игрокам (SUMWOLF-221, ADR-0007 п. 9): пять заранее
+ * собранных строк отчёта — по одной на место Отряда, лишние скрыты hidden.
+ * Значение составное: класс · «Убито N» · статус (SUMWOLF-157: погибшие —
+ * «Погиб», живые — по исходу: на «Итогах» «Эвакуирован», при «Смерти» и
+ * «Провале» — «Потерян», §4.10). Общие на Отряд числа в блок не входят —
+ * «Время», «Секреты» и «Пропуска» остаются общими строками и не дублируются.
+ *
+ * Блок добавляется в тот же dl, что общие строки: сетка подписей и пунктир
+ * общие (§4.10). Скрытие — атрибутом hidden (экранная машина ту же механику).
+ */
+interface SquadRows {
+  readonly root: HTMLElement;
+  /**
+   * Заполнить строки по данным Отряда. Возвращает признак коопа (players ≥ 2 —
+   * тот же, что у HUD-ряда §4.12): true — общие «Класс»/«Убито» экран скрывает,
+   * класс и счёт показаны в строках игроков; false — блок скрыт, сингл-вид.
+   */
+  set(
+    players: readonly OutcomePlayer[] | undefined,
+    outcome: OutcomeData['outcome'],
+    classLabel: (classId: string) => string,
+  ): boolean;
+}
+
+function buildSquadRows(): SquadRows {
+  const root = el('dl', 'sw-squad-rows');
+  interface Row {
+    readonly row: HTMLElement;
+    readonly cls: HTMLElement;
+    readonly kills: HTMLElement;
+    readonly status: HTMLElement;
+  }
+  const rows: Row[] = [];
+  for (let seat = 0; seat < SQUAD_MAX; seat += 1) {
+    const row = el('div', 'sw-report-row sw-squad-row');
+    row.append(el('dt', 'sw-label sw-report-label', `Игрок ${seat + 1}`));
+    const cls = el('span', 'sw-squad-class');
+    const kills = el('span', 'sw-squad-kills');
+    const status = el('span', 'sw-tag sw-squad-status');
+    const value = el('dd', 'sw-nums sw-report-value sw-squad-value');
+    value.append(cls, '·', kills, '·', status);
+    row.append(el('span', 'sw-report-leader'), value);
+    row.hidden = true; // строки появятся в setData — по фактическому составу Отряда
+    root.append(row);
+    rows.push({ row, cls, kills, status });
+  }
+  return {
+    root,
+    set(players, outcome, classLabel): boolean {
+      const squad = players !== undefined && players.length >= 2;
+      root.hidden = !squad;
+      for (let seat = 0; seat < rows.length; seat += 1) {
+        const cells = rows[seat]!;
+        const mate = squad ? players[seat] : undefined;
+        cells.row.hidden = mate === undefined;
+        if (mate === undefined) continue;
+        cells.cls.textContent = classLabel(mate.classId);
+        cells.kills.textContent = `Убито ${mate.kills}`;
+        const state = statusOf(mate.dead, outcome);
+        cells.status.textContent = state.text;
+        cells.status.className = `sw-tag sw-squad-status ${state.mod}`;
+      }
+      return squad;
+    },
+  };
+}
+
+/**
+ * Статус оперативника в строке исхода: состояние читается из текста, цвет —
+ * токен по смыслу (§1.3 «признак кроме цвета»; §2.2 — success/warn/danger).
+ */
+function statusOf(dead: boolean, outcome: OutcomeData['outcome']): { text: string; mod: string } {
+  if (dead) return { text: 'Погиб', mod: 'sw-squad-status--dead' };
+  return outcome === 'evacuation'
+    ? { text: 'Эвакуирован', mod: 'sw-squad-status--evacuated' }
+    : { text: 'Потерян', mod: 'sw-squad-status--lost' };
+}
+
+/**
  * Строка отчёта: подпись слева, пунктир, значение справа (§4.10). Числовые
  * итоги (время, Убито, Секреты, Пропуска) — крупные 32/36 (§3.2 «Цифры
  * итогов», UI-06); «Класс» — 16, чтобы длинное имя помещалось в строку.
+ * Возвращает и саму строку: в коопе общие «Класс»/«Убито» скрываются —
+ * класс и счёт в строках игроков (SUMWOLF-221).
  */
-function reportRow(rows: HTMLElement, label: string, big = false): (value: string) => void {
+function reportRow(rows: HTMLElement, label: string, big = false): { row: HTMLElement; set(value: string): void } {
   const row = el('div', 'sw-report-row');
   row.append(el('dt', 'sw-label sw-report-label', label));
   const leader = el('span', 'sw-report-leader');
   const value = el('dd', big ? 'sw-nums sw-nums-lg sw-report-value' : 'sw-nums sw-report-value', '—');
   row.append(leader, value);
   rows.append(row);
-  return (next: string): void => {
-    value.textContent = next;
+  return {
+    row,
+    set(next: string): void {
+      value.textContent = next;
+    },
   };
 }
 
