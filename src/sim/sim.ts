@@ -2,7 +2,10 @@
  * Детерминированная симуляция (ADR-0002): fixed timestep 60 Гц, независимая
  * от rAF. В src/sim ЗАПРЕЩЕНЫ Math.random(), Date.now(), обращение к DOM —
  * случайность только через makeRng(сид) из ./rng: сид Рейда задаёт сдвиги фаз
- * анимаций, патруль, разброс врагов и оперативника и боль.
+ * анимаций, патруль, разброс врагов и оперативника и боль. Между машинами
+ * (ADR-0007 п. 7, SUMWOLF-159): sin/cos/atan2/acos — только из ./math (биты
+ * одинаковы в любом движке, libm — нет), отпечаток состояния для транспорта —
+ * stateHash().
  *
  * Команды входят через интерфейс CommandSink (контракт net): Sim — терминальное
  * звено, apply() кладёт команду в очередь, применение — на границе тика в
@@ -49,13 +52,15 @@
  * необратимости на экране итогов не уходит. Исход один на Отряд: 'death' —
  * когда погибли все, 'evacuation' — когда любой живой дошёл до Точки.
  *
- * Наружу — только getSnapshot(): свежие объекты без ссылок на состояние sim.
+ * Наружу — только getSnapshot(): свежие объекты без ссылок на состояние sim;
+ * и stateHash() — тот же снапшот, свёрнутый в отпечаток для транспорта.
  */
 import type { PlayerCommand } from './commands';
 import type { CommandSink } from '../net/sink';
 import { createRaidMap, type RaidMapData } from './data/raid-map';
 import { TIMER } from './data/stats';
 import { isSolidBody } from './entities';
+import { stateHashOf } from './hash';
 import { stepEnemy } from './ai';
 import { stepPuppets } from './boss';
 import { applySpecial, stepAbilities } from './abilities';
@@ -300,5 +305,18 @@ export class Sim implements CommandSink {
   /** Свежий иммутабельный снапшот для render/audio/ui (state.ts, snapshotOf). */
   getSnapshot(): Snapshot {
     return snapshotOf(this.s);
+  }
+
+  /**
+   * Хеш состояния Рейда — 8 hex-цифр (u32) по каноническим полям снапшота и сиду
+   * (hash.ts; ADR-0007 п. 7 «Детерминизм между машинами», SUMWOLF-159). Для
+   * транспорта lockstep: раз в N тиков (N выбирает транспорт, SUMWOLF-160)
+   * клиенты обмениваются отпечатком одного и того же тика — разошлись, Рейд
+   * восстанавливается журналом. Детерминизм (ADR-0002) и математика
+   * (math.ts) дают равные хеши у всех, кто применил те же команды; события в
+   * хеш не входят (hash.ts). Состояния не меняет, время не читает.
+   */
+  stateHash(): string {
+    return stateHashOf(this.s);
   }
 }
