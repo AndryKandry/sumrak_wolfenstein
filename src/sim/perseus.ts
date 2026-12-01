@@ -33,6 +33,13 @@
  *    Взрыв о стену — у ближней грани, со стороны стрелка: точка на грани для
  *    лучей rays.ts — клетка стены, и без допуска FACE_EPS взрыв ранил сквозь
  *    стену, а снаряд на грани летел сквозь (SUMWOLF-58, stepProjectiles).
+ *    С ВЫСОТОЙ (ADR-0008 п. 8–9): снаряд выходит на высоте глаз стрелка и
+ *    получает наклон к глазу первой цели по лучу (та же геометрия, что у
+ *    хитскана, — вертикальная автонаводка [К] ВЫ-4); без цели летит
+ *    горизонтально. Высота — состояние снаряда (ProjectileState.z, в снапшот
+ *    единственным новым полем — ProjectileSnapshot.z). Грань — клетка,
+ *    непрозрачная для его z (z ≤ пола или ≥ потолка, rays.ts): взрыв у грани.
+ *    Тело цели — интервал [пол цели, пол цели + высота тела] (collision.ts).
  *
  * События (playerShot, perseusFailed, schemeSwitched) эмитит weapons.ts — он же
  * принимает команды; этот модуль о журнале не знает, как combat.ts не знает о
@@ -46,19 +53,20 @@
  * лучи, цепочка «Дуги» и взрыв идут только по врагам.
  *
  * СНАРЯД «Шара» В СНАПШОТЕ (ADR-0004 п. 18): Snapshot.projectiles собирает
- * toProjectileSnapshots — id, позиция на тике и ключ спрайта; направление,
+ * toProjectileSnapshots — id, позиция на тике, высота z (ADR-0008 п. 9) и ключ спрайта; направление,
  * скорость и урон — внутреннее состояние sim. Id снаряда выдаёт состояние
  * Рейда (state.ts, nextProjectileId): растёт на единицу, rng не читает.
  */
+import { BODY_HEIGHT_UNITS } from './collision';
 import { damageEnemy, firstTargetAlongRay, isEnemyTarget, makeNoise, targetsAlongRay, type HitOptions } from './combat';
 import type { EntityState } from './entities';
 import { atan2, cos, sin } from './math';
 import type { PlayerState } from './player';
-import { lineClear, rayHitCell } from './rays';
+import { cellExit, cellOpaqueAt, cellOpaqueSpan, circleAlongRay, lineClear, rayHitCell, withinAimSlope } from './rays';
 import type { SimState } from './state';
 import { TICK_SEC } from './tick';
-import { isBlockedCell } from './world';
-import type { PlayerId, ProjectileSnapshot } from './types';
+import { eyeAt, floorHAt, isBlockedCell } from './world';
+import { HEIGHT_UNITS_PER_CELL, type PlayerId, type ProjectileSnapshot } from './types';
 import { COMBAT, PERSEUS, PERSEUS_SCHEMES, PUPPETEER, type SchemeBalance, type SchemeId } from './data/stats';
 
 /** Градус в радиан. */
@@ -132,6 +140,18 @@ export interface ProjectileState {
   readonly shooterId: PlayerId;
   x: number;
   y: number;
+  /**
+   * Высота снаряда над базовым полом, клетки (ADR-0008 п. 9): состояние, не
+   * производная позиции — над перепадом снаряд сам решает, где он. Стартует
+   * на высоте глаз стрелка, дальше меняется только наклоном (slope) за пройденный
+   * путь. Единственное поле состояния, уходящее в снапшот (ProjectileSnapshot.z).
+   */
+  z: number;
+  /**
+   * Наклон полёта: клеток высоты на клетку пути. К цели — ведёт к её глазу
+   * (z = z0 + slope · путь), без цели — 0, горизонтально (ADR-0008 п. 8).
+   */
+  readonly slope: number;
   readonly dirX: number;
   readonly dirY: number;
   /** Шаг за тик, клеток. */
@@ -315,11 +335,24 @@ function fireScheme(s: SimState, p: PlayerState, scheme: SchemeId, balance: Sche
     // Старт — из позиции стрелка: снапшот её не покажет, тот же тик его проводит
     // stepProjectiles через сдвиг дула (travel), не пропуская преграды.
     const speed = balance.projectileSpeedPerSec * TICK_SEC;
+    // Высота глаз стрелка и наклон к цели (ADR-0008 п. 8–9): цель — первая по
+    // лучу полёта той же геометрией, что у хитскана (до стены, в досягаемости
+    // уклона [К] ВЫ-4); наклон — к её глазу. Цели нет — горизонтально.
+    const reach = Math.sqrt(s.map.width * s.map.width + s.map.height * s.map.height);
+    const z0 = eyeAt(s.map, p.x, p.y);
+    const aim = firstTargetAlongRay(s, p.x, p.y, dirX, dirY, reach);
+    let slope = 0;
+    if (aim !== null) {
+      const along = circleAlongRay(p.x, p.y, dirX, dirY, reach, aim.x, aim.y, aim.hitRadius);
+      if (along > 0) slope = (eyeAt(s.map, aim.x, aim.y) - z0) / along;
+    }
     s.projectiles.push({
       id: s.nextProjectileId++,
       shooterId: p.id,
       x: p.x,
       y: p.y,
+      z: z0,
+      slope,
       dirX,
       dirY,
       speed,
@@ -349,6 +382,12 @@ function fireScheme(s: SimState, p: PlayerState, scheme: SchemeId, balance: Sche
  * вокруг взгляда (ближайшая в конусе с прямой видимостью), следующую ищет
  * звено chainCells от предыдущей — тоже по прямой видимости: стена рвёт цепочку.
  * Урон звеньев — damage[0..2] по порядку.
+ *
+ * Высота (ADR-0008 п. 7–8): видимость каждого звена — луч от глаза стрелка
+ * (звена) к глазу цели по z. Первое звено — прицельное, как хитскан: цель
+ * вне досягаемости вертикальной автонаводки [К] ВЫ-4 не берётся (с балкона
+ * не бить вниз в упор). Звенья цепочки — только видимость: разряд идёт от
+ * цели к цели, его не «целят».
  */
 function fireArc(s: SimState, p: PlayerState, balance: SchemeBalance): void {
   const half = balance.spreadDeg * DEG_TO_RAD;
@@ -358,6 +397,8 @@ function fireArc(s: SimState, p: PlayerState, balance: SchemeBalance): void {
   let fromY = p.y;
   for (const damage of balance.damage) {
     const limit = struck.length === 0 ? reach : balance.chainCells;
+    const fromZ = eyeAt(s.map, fromX, fromY);
+    const aimed = struck.length === 0;
     let target: EntityState | null = null;
     let best = limit;
     for (const e of s.entities) {
@@ -366,12 +407,13 @@ function fireArc(s: SimState, p: PlayerState, balance: SchemeBalance): void {
       const vy = e.y - fromY;
       const dist = Math.sqrt(vx * vx + vy * vy);
       if (dist > best) continue;
-      if (struck.length === 0) {
+      if (aimed) {
         const diff = atan2(vy, vx) - p.angle;
         const turned = atan2(sin(diff), cos(diff));
         if (Math.abs(turned) > half) continue;
+        if (!withinAimSlope(eyeAt(s.map, e.x, e.y) - fromZ, dist)) continue;
       }
-      if (!lineClear(s.map, s.doors, fromX, fromY, e.x, e.y)) continue;
+      if (!lineClear(s.map, s.doors, fromX, fromY, e.x, e.y, fromZ)) continue;
       target = e;
       best = dist;
     }
@@ -405,6 +447,14 @@ function fireArc(s: SimState, p: PlayerState, balance: SchemeBalance): void {
  *    обычный исход осевого выстрела), отступает вдоль полёта на FACE_EPS:
  *    иначе lineClear из клетки стены не видел бы стену между взрывом и врагом
  *    за ней. Взрыв у ближней грани — со стороны стрелка.
+ *
+ * С ВЫСОТОЙ (ADR-0008 п. 9) те же три правила — по z снаряда: грань — первая
+ * клетка, непрозрачная для его высоты (z ≤ пола или ≥ потолка на входе; наклон
+ * к цели учитывается — rays.ts, rayHitCell с z и наклоном); тело цели — если z
+ * снаряда при входе в её круг лежит в интервале [пол цели, пол цели + высота
+ * тела]; эпицентр взрыва — на высоте снаряда в точке встречи, и лучи взрыва
+ * идут от неё к глазу цели. На плоской карте снаряд на 0,5 клетки — внутри
+ * любой цели, все грани — стены и двери, как прежде.
  */
 export function stepProjectiles(s: SimState): void {
   const projectiles = s.projectiles;
@@ -417,23 +467,36 @@ export function stepProjectiles(s: SimState): void {
     // (с допуском: стена ровно в конце шага — тоже встречена, снаряд не встаёт
     // на грань). rayHitCell, а не rayDistance: null — стены нет, дистанция
     // ровно step означала бы и «нет стены», и «стена на шаге».
-    const onFace = isBlockedCell(s.map, Math.floor(shot.x), Math.floor(shot.y), s.doors);
-    const hit = onFace ? null : rayHitCell(s.map, s.doors, shot.x, shot.y, shot.dirX, shot.dirY, step + FACE_EPS);
+    // По высоте (ADR-0008 п. 9) стартовая клетка проверяется отдельно — луч её
+    // пропускает: отрезок шага по ней (до её границы) в z снаряда уходит в пол
+    // или потолок — грань встречена здесь, дистанция 0 (иначе снаряд, вошедший
+    // в клетку на допустимой высоте, проскачивал бы пол середине клетки).
+    const cellX = Math.floor(shot.x);
+    const cellY = Math.floor(shot.y);
+    const span = Math.min(step, cellExit(shot.x, shot.y, shot.dirX, shot.dirY));
+    const onFace =
+      isBlockedCell(s.map, cellX, cellY, s.doors) ||
+      cellOpaqueSpan(s.map, s.doors, cellX, cellY, shot.z, shot.z + shot.slope * span);
+    const hit = onFace ? null : rayHitCell(s.map, s.doors, shot.x, shot.y, shot.dirX, shot.dirY, step + FACE_EPS, shot.z, shot.slope);
     const wallReached = onFace || hit !== null;
     let reach = onFace ? 0 : hit === null ? step : hit.dist;
     let target: EntityState | null = null;
     for (const e of s.entities) {
       if (!isEnemyTarget(e)) continue;
       const enter = segmentHitsCircle(shot.x, shot.y, shot.dirX, shot.dirY, reach, e.x, e.y, e.hitRadius);
-      if (enter >= 0 && enter < reach) {
-        reach = enter;
-        target = e;
-      }
+      if (enter < 0 || enter >= reach) continue;
+      // Тело цели по высоте: снаряд при входе в круг — внутри её роста.
+      const floor = floorHAt(s.map, Math.floor(e.x), Math.floor(e.y));
+      const zEnter = (shot.z + shot.slope * enter) * HEIGHT_UNITS_PER_CELL;
+      if (zEnter < floor || zEnter > floor + BODY_HEIGHT_UNITS) continue;
+      reach = enter;
+      target = e;
     }
     if (target === null && !wallReached) {
       // Ни цели, ни стены на длине шага: снаряд летит дальше.
       shot.x += shot.dirX * step;
       shot.y += shot.dirY * step;
+      shot.z += shot.slope * step;
       shot.travel = shot.speed;
       continue;
     }
@@ -446,16 +509,19 @@ export function stepProjectiles(s: SimState): void {
       projectiles.splice(i, 1);
       continue;
     }
+    const zHit = shot.z + shot.slope * reach;
     if (target !== null) {
-      explode(s, shooter, target.x, target.y, shot);
+      explode(s, shooter, target.x, target.y, zHit, shot);
     } else {
       let ex = shot.x + shot.dirX * reach;
       let ey = shot.y + shot.dirY * reach;
-      if (isBlockedCell(s.map, Math.floor(ex), Math.floor(ey), s.doors)) {
+      // Клетка непрозрачна для снаряда на его высоте — стена, дверь, пол или
+      // потолок: точка на грани относится к стороне, откуда пришли.
+      if (cellOpaqueAt(s.map, s.doors, Math.floor(ex), Math.floor(ey), zHit)) {
         ex -= shot.dirX * FACE_EPS;
         ey -= shot.dirY * FACE_EPS;
       }
-      explode(s, shooter, ex, ey, shot);
+      explode(s, shooter, ex, ey, zHit, shot);
     }
     projectiles.splice(i, 1);
   }
@@ -481,15 +547,20 @@ function segmentHitsCircle(x: number, y: number, dx: number, dy: number, len: nu
   return Math.max(0, enter);
 }
 
-/** Взрыв «Шара»: все враги в радиусе, стена закрывает, как от луча. Союзников нет в списке целей — огонь по своим выключен. */
-function explode(s: SimState, shooter: PlayerState, x: number, y: number, shot: ProjectileState): void {
+/**
+ * Взрыв «Шара»: все враги в радиусе, стена закрывает, как от луча. Союзников нет в списке целей — огонь по своим выключен.
+ * Луч взрыва идёт от эпицентра на высоте `z` (клетки) к глазу врага: пол и
+ * потолок закрывают по правилу луча (ADR-0008 п. 7) — взрыв под балконом не
+ * ранит стоящего на нём, взрыв в высоком зале — ранит и снизу, и сверху.
+ */
+function explode(s: SimState, shooter: PlayerState, x: number, y: number, z: number, shot: ProjectileState): void {
   for (const e of s.entities) {
     if (!isEnemyTarget(e)) continue;
     const dx = e.x - x;
     const dy = e.y - y;
     const distance = Math.sqrt(dx * dx + dy * dy);
     if (distance > shot.splashCells) continue;
-    if (!lineClear(s.map, s.doors, x, y, e.x, e.y)) continue;
+    if (!lineClear(s.map, s.doors, x, y, e.x, e.y, z, eyeAt(s.map, e.x, e.y))) continue;
     damageEnemy(s, shooter, e, splashDamage(shot.damage, shot.splashCells, shot.splashEdgePct, distance), PERSEUS_HIT);
   }
 }
@@ -514,11 +585,14 @@ export const BALL_SPRITE_KEY = 'projectile:ball';
 
 /**
  * Снаряды в снапшот (Snapshot.projectiles, контракт types.ts): новые объекты
- * на каждый кадр, только данные для кадра — id, позиция на тике и ключ спрайта.
- * Порядок — как в полёте, по возрастанию id. В воздухе пусто — пустой список.
+ * на каждый кадр, только данные для кадра — id, позиция на тике, высота и ключ
+ * спрайта. Порядок — как в полёте, по возрастанию id. В воздухе пусто — пустой
+ * список. z — высота снаряда над базовым полом, клетки (ADR-0008 п. 9): на
+ * плоской карте ровно eyeHeightUnits / 16 = 0,5 — то же число, что хеш
+ * подставляет за отсутствие (hash.ts, правило стабильности).
  */
 export function toProjectileSnapshots(shots: readonly ProjectileState[]): ProjectileSnapshot[] {
-  return shots.map((shot) => ({ id: shot.id, x: shot.x, y: shot.y, spriteKey: BALL_SPRITE_KEY }));
+  return shots.map((shot) => ({ id: shot.id, x: shot.x, y: shot.y, z: shot.z, spriteKey: BALL_SPRITE_KEY }));
 }
 
 /**

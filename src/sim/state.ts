@@ -65,6 +65,7 @@ import { perseusSnapshotFields, toProjectileSnapshots, type ProjectileState } fr
 import { lineClear } from './rays';
 import { makeRng, type Rng } from './rng';
 import { TICK_HZ } from './tick';
+import { eyeAt } from './world';
 import {
   SQUAD_MAX,
   type EntitySnapshot,
@@ -284,9 +285,14 @@ export function createSimState(
     bossDead: false,
     // Стены и закрытые двери — лучом; Силовое поле МЕЖДУ врагом и целью
     // закрывает взгляд (fields.ts). Клетка под целью взгляд не закрывает:
-    // иначе любой луч к цели кончался бы в её же клетке.
+    // иначе любой луч к цели кончался бы в её же клетке. Луч — от глаза врага
+    // к глазу цели с прозрачностью клеток по высоте (ADR-0008 п. 7; rays.ts,
+    // высоты концов — по умолчанию): балкон в высоком зале видит вниз, пол
+    // окна выше глаза стрелка закрывает окно. Поле — клетка целиком, на любой
+    // высоте (fields.ts).
     lineOfSightToTarget: (target, x, y) =>
-      lineClear(map, doors, x, y, target.x, target.y) && !fieldBetween(state, x, y, target.x, target.y),
+      lineClear(map, doors, x, y, target.x, target.y, eyeAt(map, x, y), eyeAt(map, target.x, target.y)) &&
+      !fieldBetween(state, x, y, target.x, target.y),
     nextStep: (cx, cy, tx, ty) => paths.nextStep(cx, cy, tx, ty),
     cellOccupied: (cx, cy) =>
       cx >= 0 && cy >= 0 && cx < map.width && cy < map.height && state.occupied[cy * map.width + cx] === 1,

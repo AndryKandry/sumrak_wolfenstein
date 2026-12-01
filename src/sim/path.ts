@@ -8,7 +8,14 @@
  * Одно поле служит всем врагам с той же целью — считается один раз на смену
  * клетки цели, а не на каждого врага и не на каждый тик.
  *
- * НЕПРОХОДИМО для пути: стена и закрытая дверь (world.ts, CellBlocks).
+ * НЕПРОХОДИМО для пути: стена, закрытая дверь (world.ts, CellBlocks) — и, с
+ * Секторами высот (ADR-0008 п. 6), клетка, в которую тело с клетки пути не
+ * ступит: перепад пола больше [К] ВЫ-1 или просвет меньше [К] ВЫ-3
+ * (world.ts, isPassableCell). Ребро графа — правило Ступени, симметричное
+ * (спуск больше STEP — стена), поэтому граф остаётся НЕНАПРАВЛЕННЫМ: поле
+ * «куда шагнуть к цели» и обход союзников считают по одному правилу с
+ * коллизиями (collision.ts). Клетка цели, в которую нельзя встать (окно,
+ * парапет), — как стена: путь ведёт в ближайшую достижимую соседнюю.
  *
  * ТЕЛА СОЮЗНИКОВ (SUMWOLF-47). Обычное поле тел не знает: вёл кратчайшим
  * маршрутом — и четверо преследователей вставали за лежащей куклой, затыкающей
@@ -23,7 +30,7 @@
  * фиксирован (+x, +y, −x, −y), никакой случайности и floated-ключей.
  */
 import type { MapSnapshot } from './types';
-import { isBlockedCell, type CellBlocks } from './world';
+import { floorHAt, isPassableCell, type CellBlocks } from './world';
 
 /**
  * Направление шага — целое 0..3: 0 — +x (восток), 1 — +y (юг), 2 — −x, 3 — −y.
@@ -175,10 +182,14 @@ export class PathFields {
     // направлений). Сосед-цель занятостью не считается.
     let best = STEP_NONE;
     let bestDist = DIST_NONE;
+    const floor = floorHAt(this.map, cx, cy);
     for (let d = 0; d < 4; d++) {
       const nx = cx + (STEP_DX[d] ?? 0);
       const ny = cy + (STEP_DY[d] ?? 0);
       if (nx < 0 || ny < 0 || nx >= this.width || ny >= this.height) continue;
+      // Сосед достижим по полю, но с этой клетки в него не ступить (перепад,
+      // ADR-0008 п. 6) — не вариант: тело стояло бы у ступени-стены.
+      if (!isPassableCell(this.map, nx, ny, floor, this.doors)) continue;
       const cell = ny * this.width + nx;
       if (cell !== ty * this.width + tx && (occupied[cell] ?? 0) === 1) continue;
       const reach = slot.dist[cell] ?? DIST_NONE;
@@ -224,7 +235,12 @@ export class PathFields {
    * шага — назад к цели. `occupied` — занятые союзниками клетки (обход
    * невозможен), null — тел нет.
    *
-   * Цель в стене: встать на неё нельзя, путь ведёт в ближайшую достижимую
+   * Ребро — правило Ступени (ADR-0008 п. 6): сосед достигается из клетки, если
+   * он проходим для тела на полу этой клетки (isPassableCell). Правило
+   * симметрично, обход из цели даёт то же поле, что и в цель.
+   *
+   * Цель в стене — и в любой клетке, куда нельзя встать (окно, парапет, узкий
+   * просвет): встать на неё нельзя, путь ведёт в ближайшую достижимую
    * соседнюю клетку — обход начинается с её соседей.
    */
   private build(tx: number, ty: number, occupied: Occupancy | null, field: Int8Array): void {
@@ -237,7 +253,7 @@ export class PathFields {
     const target = ty * width + tx;
     let head = 0;
     let tail = 0;
-    if (!isBlockedCell(this.map, tx, ty, this.doors)) {
+    if (isPassableCell(this.map, tx, ty, floorHAt(this.map, tx, ty), this.doors)) {
       this.seen[target] = 1;
       dist[target] = 0;
       queue[tail++] = target;
@@ -247,7 +263,7 @@ export class PathFields {
         const ny = ty + (STEP_DY[dir] ?? 0);
         if (nx < 0 || ny < 0 || nx >= width || ny >= this.height) continue;
         const cell = ny * width + nx;
-        if (this.seen[cell] === 1 || isBlockedCell(this.map, nx, ny, this.doors)) continue;
+        if (this.seen[cell] === 1 || !isPassableCell(this.map, nx, ny, floorHAt(this.map, nx, ny), this.doors)) continue;
         this.seen[cell] = 1;
         // Сосед стены-цели — сам цель: из него шага нет.
         field[cell] = STEP_NONE;
@@ -261,12 +277,13 @@ export class PathFields {
       const cx = cell % width;
       const cy = (cell - cx) / width;
       const reach = (dist[cell] ?? 0) + 1;
+      const floor = floorHAt(this.map, cx, cy);
       for (let dir = 0; dir < 4; dir++) {
         const nx = cx + (STEP_DX[dir] ?? 0);
         const ny = cy + (STEP_DY[dir] ?? 0);
         if (nx < 0 || ny < 0 || nx >= width || ny >= this.height) continue;
         const next = ny * width + nx;
-        if (this.seen[next] === 1 || isBlockedCell(this.map, nx, ny, this.doors)) continue;
+        if (this.seen[next] === 1 || !isPassableCell(this.map, nx, ny, floor, this.doors)) continue;
         if (occupied !== null && (occupied[next] ?? 0) === 1) {
           // Занято союзником: помечена просмотренной — обход в неё не зайдёт,
           // даже более длинный.

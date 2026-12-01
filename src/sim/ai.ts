@@ -122,10 +122,10 @@
  */
 import type { MapSnapshot, PlayerId } from './types';
 import type { Body } from './collision';
-import { BODY_RADIUS, isFree, isWalkableLine, slide } from './collision';
+import { BODY_RADIUS, bodiesOverlapZ, isFree, isWalkableLine, slide } from './collision';
 import type { Rng } from './rng';
-import type { CellBlocks } from './world';
-import { circleAlongRay, lineClear, rayHitCell, rayHitsCircle } from './rays';
+import { eyeAt, floorUnder, type CellBlocks } from './world';
+import { circleAlongRay, lineClear, rayHitCell, rayHitsCircle, withinAimSlope } from './rays';
 import { startAnim } from './anim';
 import { acos, atan2, cos, sin } from './math';
 import { TICK_SEC } from './tick';
@@ -581,7 +581,9 @@ function isGunner(e: EntityState): boolean {
  * Союзник на линии огня: отрезок от врага до центра оперативника задевает
  * силуэт живого союзника раньше цели. Силуэт — hitRadius союзника, тот же круг,
  * что ловят пули оперативника: выстрели навстречу — попал бы в своего. Лежащая
- * кукла (ожидание) луч не перехватывает.
+ * кукла (ожидание) луч не перехватывает. Союзник на другом полу (интервалы
+ * высоты тел не пересекаются, ADR-0008 п. 6) на линии огня не стоит — балкон
+ * над стрелком очередь не держит.
  */
 function allyOnAimLine(e: EntityState, ctx: AiContext, target: AiTarget): boolean {
   const vx = target.x - e.x;
@@ -590,8 +592,10 @@ function allyOnAimLine(e: EntityState, ctx: AiContext, target: AiTarget): boolea
   if (len === 0) return false;
   const dx = vx / len;
   const dy = vy / len;
+  const floor = floorUnder(ctx.map, e.x, e.y);
   for (const other of ctx.enemies) {
     if (other === e || other.puppetState === 'dormant') continue;
+    if (!bodiesOverlapZ(floor, floorUnder(ctx.map, other.x, other.y))) continue;
     const along = circleAlongRay(e.x, e.y, dx, dy, len, other.x, other.y, other.hitRadius);
     if (along >= 0) return true;
   }
@@ -608,10 +612,37 @@ function rangedLaneClear(e: EntityState, ctx: AiContext, target: AiTarget): bool
   return rangedSightClear(e, ctx, target);
 }
 
-/** Цель в радиусе удара врага (melee.rangeCells): враг бьёт в ближнем бою, не стреляет. */
-function inMeleeReach(e: EntityState, target: AiTarget): boolean {
+/**
+ * Пересекаются ли по высоте тела, стоящие в точках (x0, y0) и (x1, y1)
+ * (collision.ts, bodiesOverlapZ; ADR-0008 п. 6): на одном полу или на ступени
+ * — да, балкон и пол под ним — нет. Решает, достаёт ли удар и кто для кого тело.
+ */
+function floorsOverlap(map: MapSnapshot, x0: number, y0: number, x1: number, y1: number): boolean {
+  return bodiesOverlapZ(floorUnder(map, x0, y0), floorUnder(map, x1, y1));
+}
+
+/**
+ * Цель в радиусе удара врага (melee.rangeCells): враг бьёт в ближнем бою, не
+ * стреляет. Цель на другом полу не достаётся — интервалы высоты тел не
+ * пересекаются (floorsOverlap): удар с балкона вниз сквозь пол не проходит, и
+ * «в радиусе удара» такой враг не считается.
+ */
+function inMeleeReach(e: EntityState, ctx: AiContext, target: AiTarget): boolean {
   const melee = e.enemy === null ? null : e.enemy.melee;
-  return melee !== null && distance(e.x, e.y, target.x, target.y) <= melee.rangeCells;
+  if (melee === null) return false;
+  if (distance(e.x, e.y, target.x, target.y) > melee.rangeCells) return false;
+  return floorsOverlap(ctx.map, e.x, e.y, target.x, target.y);
+}
+
+/**
+ * Достаёт ли вертикальная автонаводка врага до цели ([К] ВЫ-4 aimSlopeMax,
+ * ADR-0008 п. 8): |глаз цели − глаз врага| ≤ aimSlopeMax · дистанция. Одинаков
+ * с оперативником (симметрия): у парапета балкона цель на полу в упор не
+ * достаётся, с пары клеток — достаётся. На плоской карте глаза на одной
+ * высоте — всегда истинно.
+ */
+function aimReaches(e: EntityState, ctx: AiContext, target: AiTarget): boolean {
+  return withinAimSlope(eyeAt(ctx.map, target.x, target.y) - eyeAt(ctx.map, e.x, e.y), distance(e.x, e.y, target.x, target.y));
 }
 
 /**
@@ -621,7 +652,9 @@ function inMeleeReach(e: EntityState, target: AiTarget): boolean {
  *  - БОЛЬ (флинч): до painUntilTick враг стоит (stepEnemy), замах сброшен
  *    (combat.ts inflictPain) — начать атаку он не может;
  *  - РАДИУС УДАРА: цель в нём — tryStartAttack выбирает ближний бой, а
- *    ближний бой вне очереди (спека §6.5, п. 10).
+ *    ближний бой вне очереди (спека §6.5, п. 10);
+ *  - НАКЛОН: цель вне досягаемости автонаводки (aimReaches) — выстрел не
+ *    попадёт, места в очереди такой враг не держит.
  * Читает очередь (fireTurn): кто не вправе начать — места в очереди не держит.
  * Прежде оба считались «могущими атаковать»: рейдер в радиусе удара держал
  * очередь вида, пока сам бил вблизи, и дальний с чистой линией не стрелял.
@@ -631,8 +664,8 @@ function rangedAble(e: EntityState, ctx: AiContext, target: AiTarget): boolean {
   const ranged = e.enemy === null ? null : e.enemy.ranged;
   if (ranged === null || ai === null || !ai.seesPlayer) return false;
   if (ctx.tick < ai.painUntilTick) return false;
-  if (inMeleeReach(e, target)) return false;
-  return distance(e.x, e.y, target.x, target.y) <= ranged.rangeCells && rangedLaneClear(e, ctx, target);
+  if (inMeleeReach(e, ctx, target)) return false;
+  return distance(e.x, e.y, target.x, target.y) <= ranged.rangeCells && aimReaches(e, ctx, target) && rangedLaneClear(e, ctx, target);
 }
 
 /** Ведёт ли рядовой дальнюю атаку в этом тике — замах, очередь или восстановление после них: место в очереди занято. */
@@ -759,14 +792,18 @@ function touchesBody(qx: number, qy: number, bx: number, by: number, rb: number)
  * попробовать slide() — только по x, только по y и обе сразу. Результат — в
  * общем буфере: союзники по возрастанию id, первая лежащая кукла среди них,
  * блокировал ли оперативник. false — тел на пути нет: шаг заперла стена.
+ * Тела на другом полу slide() не замечает (collision.ts, ADR-0008 п. 6) — здесь
+ * они тоже не запирали: иначе шаг у ступени-стены читался как «упёрся в тело».
  */
 function findBlockingBodies(e: EntityState, ctx: AiContext, x0: number, y0: number, dx: number, dy: number): boolean {
   blocking.length = 0;
   blockingDormant = null;
   const contact = e.radius + BODY_RADIUS;
+  const floor = floorUnder(ctx.map, x0, y0);
   // Каждый живой оперативник — тело (ADR-0007); труп выпадает из целей следующей сборкой.
   let operative = false;
   for (const target of ctx.targets) {
+    if (!bodiesOverlapZ(floor, floorUnder(ctx.map, target.x, target.y))) continue;
     if (
       !touchesBody(x0 + dx, y0, target.x, target.y, contact) &&
       !touchesBody(x0, y0 + dy, target.x, target.y, contact) &&
@@ -779,6 +816,7 @@ function findBlockingBodies(e: EntityState, ctx: AiContext, x0: number, y0: numb
   }
   for (const other of ctx.enemies) {
     if (other === e) continue;
+    if (!bodiesOverlapZ(floor, floorUnder(ctx.map, other.x, other.y))) continue;
     const rr = e.radius + other.radius;
     if (
       !touchesBody(x0 + dx, y0, other.x, other.y, rr) &&
@@ -801,8 +839,11 @@ function findBlockingBodies(e: EntityState, ctx: AiContext, x0: number, y0: numb
 function allyAhead(e: EntityState, ctx: AiContext, dirX: number, dirY: number, reach: number): EntityState | null {
   let best: EntityState | null = null;
   let bestGap = reach;
+  const floor = floorUnder(ctx.map, e.x, e.y);
   for (const other of ctx.enemies) {
     if (other === e) continue;
+    // Союзник на другом полу — не препятствие на этом пути (ADR-0008 п. 6).
+    if (!bodiesOverlapZ(floor, floorUnder(ctx.map, other.x, other.y))) continue;
     const dx = other.x - e.x;
     const dy = other.y - e.y;
     const along = dx * dirX + dy * dirY;
@@ -953,7 +994,9 @@ function roomAside(e: EntityState, ctx: AiContext, other: EntityState, aimX: num
   const contact = e.radius + other.radius;
   const px = other.x + ((-ay * side) / len) * contact;
   const py = other.y + ((ax * side) / len) * contact;
-  return isFree(ctx.map, px, py, e.radius, [], null, ctx.blockers);
+  // Пол тела врага — от него считается Ступень соседних клеток: точка на другом
+  // полу телу не подходит, даже если свободна там (ADR-0008 п. 6).
+  return isFree(ctx.map, px, py, e.radius, [], null, ctx.blockers, floorUnder(ctx.map, e.x, e.y));
 }
 
 /**
@@ -1045,11 +1088,13 @@ function stepAroundBody(
   // и только в точку, свободную для тела среди остальных тел.
   const wander = e.ai !== null && !e.ai.goalSet;
   const sides = wander ? 1 : 2;
+  // Пол тела врага: точку обхода проверяем относительного него (ADR-0008 п. 6).
+  const floor = floorUnder(ctx.map, e.x, e.y);
   for (let i = 0; i < sides; i++) {
     const side = i === 0 ? first : -first;
     const wx = other.x + cos(base + side * half) * reach;
     const wy = other.y + sin(base + side * half) * reach;
-    if (!isFree(ctx.map, wx, wy, e.radius, wander ? ctx.solids : [], wander ? e : null, ctx.blockers)) {
+    if (!isFree(ctx.map, wx, wy, e.radius, wander ? ctx.solids : [], wander ? e : null, ctx.blockers, floor)) {
       // Та сторона занята — стеной (патрульному — и чужим телом). Заперший шаг
       // союзник — клин: шаг боком в ту же сторону, если рядом с ним есть место
       // для тела; не вышло — другая сторона (патрульному второй попытки нет).
@@ -1427,15 +1472,21 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   const dist = distance(e.x, e.y, ai.knownX, ai.knownY);
   if (e.kind === 'soldier') return stepSoldier(e, ai, ctx, dist, dx, dy);
   const melee = balance.melee;
-  // Ближний бой: в радиусе удара враг стоит и бьёт.
-  if (melee !== null && dist <= melee.rangeCells) {
+  // Ближний бой: в радиусе удара враг стоит и бьёт — радиус тот же, что у
+  // самого удара (цель на другом полу из радиуса выпадает, floorsOverlap).
+  if (melee !== null && dist <= melee.rangeCells && floorsOverlap(ctx.map, e.x, e.y, ai.knownX, ai.knownY)) {
     faceTarget(e, dx, dy);
     return false;
   }
   return approach(e, ai, ctx, ai.knownX, ai.knownY);
 }
 
-/** Выстрел врага по его цели: луч с разбросом, модель спеки §3.3. */
+/**
+ * Выстрел врага по его цели: луч с разбросом, модель спеки §3.3.
+ * С высотами (ADR-0008 п. 7–8) луч выходит из глаза врага и ведётся к глазу
+ * цели — та же вертикальная автонаводка [К] ВЫ-4, что у оперативника. Промах
+ * по уклону — луч тот же: препятствие для поглощения полем ищется им же.
+ */
 function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, target: AiTarget, dx: number, dy: number): void {
   const base = atan2(dy, dx);
   // Разброса нет — и вызова rng нет: число обращений зависит только от состояния.
@@ -1446,6 +1497,8 @@ function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, target: Ai
   // Удару, которому зрительный контакт не нужен, укрытие не помеха: та же
   // геометрия попадания, но луч не обрывается о стену.
   const needsSight = rangedNeedsLineOfSight(e);
+  const z0 = eyeAt(ctx.map, e.x, e.y);
+  const zt = eyeAt(ctx.map, target.x, target.y);
   const along = needsSight
     ? rayHitsCircle(
         ctx.map,
@@ -1458,13 +1511,18 @@ function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, target: Ai
         target.x,
         target.y,
         PLAYER.hitRadius,
+        z0,
+        zt,
       )
     : circleAlongRay(e.x, e.y, dirX, dirY, atk.rangeCells, target.x, target.y, PLAYER.hitRadius);
   if (along < 0) {
     // Луч не дошёл: промах, стена — или Силовое поле Инженера, которое для врага
     // та же стена. Поле её поглощает (fields.ts). Удар без
-    // зрительного контакта никуда не летит — ему поля на пути нет.
-    const obstacle = needsSight ? rayHitCell(ctx.map, ctx.blockers, e.x, e.y, dirX, dirY, atk.rangeCells) : null;
+    // зрительного контакта никуда не летит — ему поля на пути нет. Наклон луча
+    // к цели тот же, что у проверки попадания (цель в нуле дистанции — горизонталь).
+    const dist = distance(e.x, e.y, target.x, target.y);
+    const slope = dist > 0 ? (zt - z0) / dist : 0;
+    const obstacle = needsSight ? rayHitCell(ctx.map, ctx.blockers, e.x, e.y, dirX, dirY, atk.rangeCells, z0, slope) : null;
     if (obstacle !== null) ctx.absorbByFieldCell(obstacle.cx, obstacle.cy);
     return;
   }
@@ -1533,14 +1591,18 @@ function stepAttack(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   const dy = target.y - e.y;
   const dist = distance(e.x, e.y, target.x, target.y);
   if (attack.kind === 'melee') {
-    // Телеграф 0,3 с: оперативник успевает отойти — удар мимо.
-    if (dist <= attack.atk.rangeCells) ctx.hitPlayer(target, attack.atk.damage, false, e.x, e.y, false);
+    // Телеграф 0,3 с: оперативник успевает отойти — удар мимо. Цель на другом
+    // полу — тоже мимо: интервалы высоты не пересекаются (inMeleeReach — радиус
+    // удара и высота одним условием).
+    if (inMeleeReach(e, ctx, target)) {
+      ctx.hitPlayer(target, attack.atk.damage, false, e.x, e.y, false);
+    }
     beginRecovery(e, ai, ctx, dx, dy);
     return false;
   }
-  // Дальняя атака: выход из дальности, укрытие (нужное удару) или союзник на
-  // линии огня срывает замах.
-  if (dist > attack.atk.rangeCells || !rangedLaneClear(e, ctx, target)) {
+  // Дальняя атака: выход из дальности, укрытие (нужное удару), союзник на
+  // линии огня или выход из досягаемости автонаводки ([К] ВЫ-4) срывает замах.
+  if (dist > attack.atk.rangeCells || !aimReaches(e, ctx, target) || !rangedLaneClear(e, ctx, target)) {
     beginRecovery(e, ai, ctx, dx, dy);
     return false;
   }
@@ -1563,11 +1625,11 @@ function tryStartAttack(e: EntityState, ai: AiState, ctx: AiContext): void {
   if (ctx.tick - ai.alertTick < balance.reactionTicks) return;
   const dx = target.x - e.x;
   const dy = target.y - e.y;
-  const dist = distance(e.x, e.y, target.x, target.y);
   const melee = balance.melee;
   let kind: 'melee' | 'ranged' = 'melee';
   let atk: AttackBalance | null = null;
-  if (melee !== null && dist <= melee.rangeCells) {
+  // Радиус удара — с тем же условием высоты, что у самого удара (inMeleeReach).
+  if (melee !== null && inMeleeReach(e, ctx, target)) {
     atk = melee;
   } else {
     const ranged = balance.ranged;

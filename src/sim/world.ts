@@ -16,7 +16,8 @@
  * и палитры).
  */
 import { WALL_STONE } from '../assets/texture-ids';
-import type { MapSnapshot } from './types';
+import { HEIGHTS } from './data/stats';
+import { HEIGHT_UNITS_PER_CELL, type MapSnapshot } from './types';
 import type { EntitySpawn } from './entities';
 import type { RaidMapData, RaidPlayerSpawn } from './data/raid-map';
 
@@ -106,6 +107,67 @@ export const STUB_MAP: MapSnapshot = {
 export function isWallCell(map: MapSnapshot, cx: number, cy: number): boolean {
   if (cx < 0 || cy < 0 || cx >= map.width || cy >= map.height) return true;
   return (map.cells[cy * map.width + cx] ?? 1) !== 0;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Сектора высот (ADR-0008 п. 2, 6–7; GLOSSARY «Сектор высоты», «Ступень»,
+// «Единица высоты») — читатели слоя высот карты. Единицы — целые 1/16 клетки.
+//
+// Потребитель читает отсутствие слоя (переходный `?` у MapSnapshot.floorH /
+// ceilH, types.ts) как «плоско»: пол 0, потолок 16 — до Ф3, когда компилятор
+// content начнёт выдавать массивы. Вне карты — то же плоское (ADR-0008 п. 2),
+// а не бросок: луч и тело у края карты не должны падать об ошибку данных.
+// Нецелые / NaN-координаты клетки дают индекс NaN → undefined → плоское.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Высота ПОЛА клетки (cx, cy), Единицы высоты: без слоя и вне карты — базовый пол 0. */
+export function floorHAt(map: MapSnapshot, cx: number, cy: number): number {
+  const floors = map.floorH;
+  if (floors === undefined || cx < 0 || cy < 0 || cx >= map.width || cy >= map.height) return 0;
+  return floors[cy * map.width + cx] ?? 0;
+}
+
+/** Высота ПОТОЛКА клетки (cx, cy), Единицы высоты: без слоя и вне карты — 16 (клетка). */
+export function ceilHAt(map: MapSnapshot, cx: number, cy: number): number {
+  const ceils = map.ceilH;
+  if (ceils === undefined || cx < 0 || cy < 0 || cx >= map.width || cy >= map.height) return HEIGHT_UNITS_PER_CELL;
+  return ceils[cy * map.width + cx] ?? HEIGHT_UNITS_PER_CELL;
+}
+
+/**
+ * Пол под точкой (x, y), Единицы высоты — клетка точки по floor. Для тела это
+ * его z: тело стоит на полу своей клетки, z — производная позиции и карты и в
+ * снапшот не идёт (ADR-0008 п. 6). Единственный способ узнать высоту тела —
+ * спросить карту в его позиции; второго источника нет.
+ */
+export function floorUnder(map: MapSnapshot, x: number, y: number): number {
+  return floorHAt(map, Math.floor(x), Math.floor(y));
+}
+
+/**
+ * Глаз тела в точке (x, y), КЛЕТКИ (float): пол его клетки + [К] ВЫ-2
+ * eyeHeightUnits. Высота, на которой тело видит и стреляет (ADR-0008 п. 7–8).
+ * В клетках, а не в единицах: так её интерполирует луч (z = z0 + Δz · t) и так
+ * она выходит в ProjectileSnapshot.z — одного перевода на луч, а не на клетку.
+ */
+export function eyeAt(map: MapSnapshot, x: number, y: number): number {
+  return (floorUnder(map, x, y) + HEIGHTS.eyeHeightUnits) / HEIGHT_UNITS_PER_CELL;
+}
+
+/**
+ * Проходима ли клетка (cx, cy) для тела, стоящего на полу `floorBody` (Единицы
+ * высоты) — правило Ступени (ADR-0008 п. 6, [К] ВЫ-1, ВЫ-3): не стена и не
+ * закрытая дверь; |пол клетки − пол тела| ≤ stepHeightUnits; просвет клетки
+ * (потолок − пол) ≥ minClearanceUnits. СИММЕТРИЧНО: спуск больше Ступени —
+ * тоже стена, падений нет. Отсюда же — «парапет» и «окно» непроходимы, как
+ * стены (перепад или просвет), и граф пути (path.ts) остаётся ненаправленным.
+ */
+export function isPassableCell(map: MapSnapshot, cx: number, cy: number, floorBody: number, doors: CellBlocks | null): boolean {
+  if (isBlockedCell(map, cx, cy, doors)) return false;
+  const floor = floorHAt(map, cx, cy);
+  const diff = floor - floorBody;
+  if (diff > HEIGHTS.stepHeightUnits || diff < -HEIGHTS.stepHeightUnits) return false;
+  return ceilHAt(map, cx, cy) - floor >= HEIGHTS.minClearanceUnits;
 }
 
 /** Точка входа оперативника МИСП в пузырь Пелены (GLOSSARY «Точка входа») — фикстуры. */

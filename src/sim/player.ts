@@ -69,6 +69,7 @@ import { ITEM_KEY_PREFIX, type EntityState } from './entities';
 import { cos, sin } from './math';
 import { TICK_SEC } from './tick';
 import { SQUAD_MAX, type PlayerId } from './types';
+import { floorUnder } from './world';
 import type { SimState } from './state';
 
 /**
@@ -240,6 +241,10 @@ export function createPlayer(id: PlayerId, spawn: RaidPlayerSpawn, classId: stri
  * Силовое поле Инженера оперативнику прозрачны: его геометрия читает только
  * двери (s.doors), поля врагам показывает иной список (SimState.blockers).
  * Союзники — не тела (SQUAD.operativesBlockEachOther).
+ * С высотами (ADR-0008 п. 6) тело стоит на полу своей клетки — z оперативника
+ * производная позиции и карты (world.ts, floorUnder), не хранится и в снапшот
+ * не идёт; ступень ≤ STEP проходится шагом без команды и без потери скорости,
+ * больший перепад и узкий просвет — стена (collision.ts).
  *
  * Кадр (PlayerSnapshot.anim): сдвинулся — 'walk', иначе 'idle' — с этого тика;
  * 'attack' выстрела тем же тиком ставит weapons.ts, 'death' — combat.ts.
@@ -279,14 +284,19 @@ export function useDoor(s: SimState, p: PlayerState): void {
  * (pickupLocked — ствол, вытесненный обменом, пока от него не отошли)
  * пропускается. Взятый первым оперативником второму уже не достанется
  * (e.removed): у одного предмета спорящих решает меньший номер.
+ * Предмет на другом полу не под ногами (ADR-0008 п. 6): с балкона не взять
+ * то, что лежит у его кромки этажом ниже — пол предмета и пол оперативника
+ * сравниваются (floorUnder).
  */
 export function collectItems(s: SimState, p: PlayerState): void {
   const radius = PLAYER.pickupRadius;
+  const floor = floorUnder(s.map, p.x, p.y);
   for (const e of s.entities) {
     if (e.removed || e.kind !== 'item' || e.itemId === null || e.pickupLocked) continue;
     const dx = e.x - p.x;
     const dy = e.y - p.y;
     if (dx * dx + dy * dy > radius * radius) continue;
+    if (floorUnder(s.map, e.x, e.y) !== floor) continue;
     switch (e.itemId) {
       case 'pass':
         collectPass(s, p, e);
@@ -413,10 +423,13 @@ export function unlockDroppedItems(s: SimState): void {
  *
  * В Отряде (SQUAD.evacuation 'anyLiving', ОТ-5): Рейд заканчивается, когда в
  * радиус дошёл ЛЮБОЙ живой — вышедший один заканчивает Рейд для всех.
+ * Пришёл — на полу Точки (ADR-0008 п. 6): балкон над кромкой её клетки не
+ * считается достижением, пол оперативника сравнивается с полом Точки.
  */
 export function checkEvacuation(s: SimState, p: PlayerState): void {
   const point = s.evacPoint;
   if (!s.bossDead || s.outcome !== undefined) return;
+  if (floorUnder(s.map, p.x, p.y) !== floorUnder(s.map, point.x, point.y)) return;
   const dx = point.x - p.x;
   const dy = point.y - p.y;
   const radius = PLAYER.evacRadiusCells;

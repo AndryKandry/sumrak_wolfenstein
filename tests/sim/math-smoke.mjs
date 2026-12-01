@@ -30,7 +30,10 @@
  *      другой сид — другие хеши, другая команда — другой хеш с того же тика;
  *      ядро (stateHashOf) и Sim.stateHash — одно число; события не входят;
  *      чувствительность к каждому каноническому полю (включая −0/0 и
- *      необязательные поля); minify-бандл — та же последовательность хешей.
+ *      необязательные поля); minify-бандл — та же последовательность хешей;
+ *      слои высот карты floorH / ceilH и z снаряда — в покрытии (ADR-0008
+ *      п. 10, Ф2 SUMWOLF-247): изменённый байт меняет хеш, а отсутствие слоя
+ *      ≡ плоские массивы и отсутствие z ≡ 0,5 — правило стабильности по фазам.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -593,6 +596,11 @@ const runSim = (seed, classId, cmds = script, ticks = TICKS, raid = QUIET_RAID) 
     ['players[0].kills +1', (x) => withPlayer(x, (p) => ({ kills: p.kills + 1 }))],
     ['players[0].animPhase +1e-12', (x) => withPlayer(x, (p) => ({ animPhase: p.animPhase + 1e-12 }))],
     ['projectiles + снаряд', (x) => ({ ...x, projectiles: [...x.projectiles, { id: 999, x: 1.5, y: 1.5, spriteKey: 'projectile:ball' }] })],
+    // Слои высот и z снаряда (ADR-0008 п. 10; Ф2 SUMWOLF-247): плоский массив за отсутствие
+    // даёт тот же поток байт — поэтому мутация — ИМЕННО изменённый байт, а не появление слоя.
+    ['map.floorH: плоские 0 и одна клетка 1', (x) => ({ ...x, map: { ...x.map, floorH: Uint8Array.from({ length: x.map.width * x.map.height }, (_, i) => (i === 0 ? 1 : 0)) } })],
+    ['map.ceilH: плоские 16 и одна клетка 15', (x) => ({ ...x, map: { ...x.map, ceilH: Uint8Array.from({ length: x.map.width * x.map.height }, (_, i) => (i === x.map.width * x.map.height - 1 ? 15 : 16)) } })],
+    ['projectiles + снаряд с z = 0,75 (≠ 0,5 за отсутствие)', (x) => ({ ...x, projectiles: [...x.projectiles, { id: 999, x: 1.5, y: 1.5, z: 0.75, spriteKey: 'projectile:ball' }] })],
   ];
   const silent = [];
   const hashes = [];
@@ -604,6 +612,19 @@ const runSim = (seed, classId, cmds = script, ticks = TICKS, raid = QUIET_RAID) 
   const seedHash = snapshotHash(structuredClone(snap), seed + 1);
   if (seedHash === base) silent.push('seed +1');
   R.ok(`структурный клон снапшота — тот же хеш (${base})`, snapshotHash(structuredClone(snap), seed) === base);
+  // Правило стабильности (ADR-0008 п. 10, Ф2 SUMWOLF-247): отсутствие слоёв высот хешируется
+  // как плоские массивы 0 / 16, отсутствие projectile.z — как 0,5 (высота глаз на плоской
+  // карте): один хеш в Ф0 (полей нет), Ф2 (sim выдаёт z) и Ф3 (компилятор выдаёт массивы).
+  {
+    const n = snap.map.width * snap.map.height;
+    const flatFloor = new Uint8Array(n);
+    const flatCeil = new Uint8Array(n).fill(16);
+    const withFlat = { ...structuredClone(snap), map: { ...snap.map, floorH: flatFloor, ceilH: flatCeil } };
+    R.ok('высоты: снапшот без floorH/ceilH ≡ тот же с плоскими массивами 0 / 16 — один хеш (стабильность по фазам)', snapshotHash(withFlat, seed) === base && snap.map.floorH === undefined, `${base} / ${snapshotHash(withFlat, seed)}`);
+    const noZ = { ...structuredClone(snap), projectiles: [...snap.projectiles, { id: 999, x: 1.5, y: 1.5, spriteKey: 'projectile:ball' }] };
+    const halfZ = { ...structuredClone(snap), projectiles: [...snap.projectiles, { id: 999, x: 1.5, y: 1.5, z: 0.5, spriteKey: 'projectile:ball' }] };
+    R.ok('снаряд: отсутствие z ≡ z = 0,5 — один хеш (стабильность); оба отличны от исхода', snapshotHash(noZ, seed) === snapshotHash(halfZ, seed) && snapshotHash(noZ, seed) !== base, `${snapshotHash(noZ, seed)} / ${snapshotHash(halfZ, seed)}`);
+  }
   R.ok(`${mutations.length} мутаций канонических полей + сид — каждая меняет хеш (1e-12 в числе, знак нуля, появление/снятие необязательного поля, null, порядок сущностей)`, silent.length === 0, silent.length ? `не заметил: ${silent.join(', ')}` : `${mutations.length + 1}/${mutations.length + 1}`);
   R.ok('−0 и +0 в поле angle — разные хеши (биты, не значения)', hashes[16] !== hashes[17], `${hashes[16]} / ${hashes[17]}`);
   R.ok('все мутации дали попарно различные хеши (28 + исход: столкновений нет)', new Set([base, ...hashes, seedHash]).size === hashes.length + 2, `${new Set([base, ...hashes, seedHash]).size} различных из ${hashes.length + 2}`);
