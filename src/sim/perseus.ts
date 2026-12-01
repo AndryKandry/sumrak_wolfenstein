@@ -450,11 +450,11 @@ function fireArc(s: SimState, p: PlayerState, balance: SchemeBalance): void {
  *
  * С ВЫСОТОЙ (ADR-0008 п. 9) те же три правила — по z снаряда: грань — первая
  * клетка, непрозрачная для его высоты (z ≤ пола или ≥ потолка на входе; наклон
- * к цели учитывается — rays.ts, rayHitCell с z и наклоном); тело цели — если z
- * снаряда при входе в её круг лежит в интервале [пол цели, пол цели + высота
- * тела]; эпицентр взрыва — на высоте снаряда в точке встречи, и лучи взрыва
- * идут от неё к глазу цели. На плоской карте снаряд на 0,5 клетки — внутри
- * любой цели, все грани — стены и двери, как прежде.
+ * к цели учитывается — rays.ts, rayHitCell с z и наклоном); тело цели — если
+ * интервал z снаряда на отрезке ВНУТРИ круга цели пересекает [пол цели, пол
+ * цели + высота тела]; эпицентр взрыва — на высоте снаряда в точке встречи, и
+ * лучи взрыва идут от неё к глазу цели. На плоской карте снаряд на 0,5 клетки —
+ * внутри любой цели, все грани — стены и двери, как прежде.
  */
 export function stepProjectiles(s: SimState): void {
   const projectiles = s.projectiles;
@@ -485,10 +485,16 @@ export function stepProjectiles(s: SimState): void {
       if (!isEnemyTarget(e)) continue;
       const enter = segmentHitsCircle(shot.x, shot.y, shot.dirX, shot.dirY, reach, e.x, e.y, e.hitRadius);
       if (enter < 0 || enter >= reach) continue;
-      // Тело цели по высоте: снаряд при входе в круг — внутри её роста.
+      // Тело цели по высоте — ИНТЕРВАЛОМ: z снаряда на отрезке внутри круга цели
+      // (от входа до выхода из круга, не дальше грани или конца шага) должен
+      // пересечь [пол цели, пол цели + рост]. Точки входа мало: наклонный снаряд
+      // входил в круг над головой и опускался в тело внутри него.
       const floor = floorHAt(s.map, Math.floor(e.x), Math.floor(e.y));
-      const zEnter = (shot.z + shot.slope * enter) * HEIGHT_UNITS_PER_CELL;
-      if (zEnter < floor || zEnter > floor + BODY_HEIGHT_UNITS) continue;
+      const zA = (shot.z + shot.slope * enter) * HEIGHT_UNITS_PER_CELL;
+      const zB = (shot.z + shot.slope * Math.min(circleExit, reach)) * HEIGHT_UNITS_PER_CELL;
+      const zLo = zA < zB ? zA : zB;
+      const zHi = zA < zB ? zB : zA;
+      if (zHi < floor || zLo > floor + BODY_HEIGHT_UNITS) continue;
       reach = enter;
       target = e;
     }
@@ -528,10 +534,18 @@ export function stepProjectiles(s: SimState): void {
 }
 
 /**
+ * Выход снаряда из круга цели — параметр вдоль отрезка, к последнему вызову
+ * segmentHitsCircle, вернувшему вход ≥ 0. Общий буфер без аллокаций (как
+ * `blocking` в ai.ts): читает stepProjectiles тем же проходом, второй
+ * величины из геометрии круга без объекта на вызов.
+ */
+let circleExit = 0;
+
+/**
  * Расстояние вдоль отрезка (x, y) → (x + dx·len, y + dy·len), на котором снаряд
  * впервые касается круга цели; -1 — отрезок круг не задевает. Направление —
  * единичный вектор. Точка касания — вход в круг, а не его центр: снаряд не
- * пролетает сквозь фигуру.
+ * пролетает сквозь фигуру. Выход из круга — в `circleExit`.
  */
 function segmentHitsCircle(x: number, y: number, dx: number, dy: number, len: number, tx: number, ty: number, hitRadius: number): number {
   const vx = tx - x;
@@ -542,6 +556,7 @@ function segmentHitsCircle(x: number, y: number, dx: number, dy: number, len: nu
   if (perp2 > r2) return -1;
   const reach = Math.sqrt(r2 - perp2);
   const enter = along - reach;
+  circleExit = along + reach;
   // Цель за спиной либо дальше конца шага.
   if (along + reach < 0 || enter > len) return -1;
   return Math.max(0, enter);

@@ -1519,9 +1519,11 @@ function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, target: Ai
     // Луч не дошёл: промах, стена — или Силовое поле Инженера, которое для врага
     // та же стена. Поле её поглощает (fields.ts). Удар без
     // зрительного контакта никуда не летит — ему поля на пути нет. Наклон луча
-    // к цели тот же, что у проверки попадания (цель в нуле дистанции — горизонталь).
-    const dist = distance(e.x, e.y, target.x, target.y);
-    const slope = dist > 0 ? (zt - z0) / dist : 0;
+    // к цели тот же, что у проверки попадания: на единицу ПУТИ по лучу (проекция
+    // цели на луч, как rayHitsCircle), а не на единицу дистанции до неё — при
+    // разбросе это расходится на 1/cos θ. Цель в нуле пути — горизонталь.
+    const alongAim = (target.x - e.x) * dirX + (target.y - e.y) * dirY;
+    const slope = alongAim > 0 ? (zt - z0) / alongAim : 0;
     const obstacle = needsSight ? rayHitCell(ctx.map, ctx.blockers, e.x, e.y, dirX, dirY, atk.rangeCells, z0, slope) : null;
     if (obstacle !== null) ctx.absorbByFieldCell(obstacle.cx, obstacle.cy);
     return;

@@ -61,7 +61,7 @@ import { adrenalineBurstActive, classResource, createAbilities, type AbilityStat
 import { startAnim, type AnimCore } from './anim';
 import type { IntentDir } from './commands';
 import type { Body } from './collision';
-import { BODY_RADIUS, MOVED_NONE, slide } from './collision';
+import { BODY_RADIUS, MOVED_NONE, bodiesOverlapZ, slide } from './collision';
 import { healPlayer } from './combat';
 import { CLASSES, COMBAT, INJECTORS, PICKUPS, PLAYER, SCOUT, type ClassBalance, type ResourceKind } from './data/stats';
 import type { RaidPlayerSpawn } from './data/raid-map';
@@ -284,9 +284,11 @@ export function useDoor(s: SimState, p: PlayerState): void {
  * (pickupLocked — ствол, вытесненный обменом, пока от него не отошли)
  * пропускается. Взятый первым оперативником второму уже не достанется
  * (e.removed): у одного предмета спорящих решает меньший номер.
- * Предмет на другом полу не под ногами (ADR-0008 п. 6): с балкона не взять
- * то, что лежит у его кромки этажом ниже — пол предмета и пол оперативника
- * сравниваются (floorUnder).
+ * Предмет на другом полу не под ногами (ADR-0008 п. 6, правило одного
+ * интервала для 2D-областей): высоты тела и предмета сравниваются
+ * интервалами [пол, пол + рост] (bodiesOverlapZ) — с балкона не взять то, что
+ * лежит у его подножия полом ниже, а предмет у подножия лестницы берётся и с
+ * первой ступени. Равенство полов слишком строгое.
  */
 export function collectItems(s: SimState, p: PlayerState): void {
   const radius = PLAYER.pickupRadius;
@@ -296,7 +298,7 @@ export function collectItems(s: SimState, p: PlayerState): void {
     const dx = e.x - p.x;
     const dy = e.y - p.y;
     if (dx * dx + dy * dy > radius * radius) continue;
-    if (floorUnder(s.map, e.x, e.y) !== floor) continue;
+    if (!bodiesOverlapZ(floor, floorUnder(s.map, e.x, e.y))) continue;
     switch (e.itemId) {
       case 'pass':
         collectPass(s, p, e);
@@ -423,13 +425,14 @@ export function unlockDroppedItems(s: SimState): void {
  *
  * В Отряде (SQUAD.evacuation 'anyLiving', ОТ-5): Рейд заканчивается, когда в
  * радиус дошёл ЛЮБОЙ живой — вышедший один заканчивает Рейд для всех.
- * Пришёл — на полу Точки (ADR-0008 п. 6): балкон над кромкой её клетки не
- * считается достижением, пол оперативника сравнивается с полом Точки.
+ * Пришёл — с пересечением высот с Точкой (ADR-0008 п. 6, правило одного
+ * интервала для 2D-областей, как подбор): балкон над её подножием — не
+ * достижение, ступень у Точки — достижение.
  */
 export function checkEvacuation(s: SimState, p: PlayerState): void {
   const point = s.evacPoint;
   if (!s.bossDead || s.outcome !== undefined) return;
-  if (floorUnder(s.map, p.x, p.y) !== floorUnder(s.map, point.x, point.y)) return;
+  if (!bodiesOverlapZ(floorUnder(s.map, p.x, p.y), floorUnder(s.map, point.x, point.y))) return;
   const dx = point.x - p.x;
   const dy = point.y - p.y;
   const radius = PLAYER.evacRadiusCells;

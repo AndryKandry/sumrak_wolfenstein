@@ -26,7 +26,12 @@
  *  G. Хеш: правило стабильности (плоские байты за отсутствие, z = 0,5 за
  *     отсутствие), высотная карта меняет хеш, тег state/2 без бампа.
  *  H. Детерминизм на высотной сцене: два прогона + minify-бандл, другой сид.
- *  I. Пол в логике 2D-областей: предметы и Точка эвакуации — на полу тела.
+ *  I. Пол в логике 2D-областей: предметы и Точка эвакуации — правило одного
+ *     интервала (пересечение [пол, пол + рост]): с балкона нет, с первой
+ *     ступени — да.
+ *  J. E2E высот: рейдер из зала поднимается по лестнице к оперативнику на
+ *     балконе (пол 16 за ≤ 400 тиков, ступени по порядку); активная кукла у
+ *     подножия не дрожит (≤ 5 смен знака dx за 600 тиков), поднимается и бьёт.
  */
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -665,6 +670,79 @@ R.section('I. Пол в логике 2D-областей: предметы и Т
   ep.y = 2.5;
   m.player.checkEvacuation(e, ep);
   R.ok('в зале на полу Точки — достигается: исход evacuation', e.outcome === 'evacuation', `исход ${e.outcome}`);
+  // Правило одного интервала (ADR-0008 п. 6, поправка Ф2): предмет и Точка у подножия
+  // лестницы достижимы с первой ступени (Δ = 6 < 12), с балкона (Δ = 16) — нет.
+  {
+    const s = createSimState(5, raid([{ kind: 'item', x: 2.9, y: 1.5, spriteKey: 'item:medkit', itemId: 'medkit' }]));
+    const p = s.players[0];
+    p.x = 3.4;
+    p.y = 1.5;
+    p.hp = 50;
+    stepSim(s, []);
+    R.ok('аптечка у подножия лестницы (пол 0) берётся с первой ступени (пол 6): 2D 0,5 < 0,6, интервалы пересекаются — HP 75', p.hp === 75 && floorUnder(MAP, p.x, p.y) === 6, `HP ${p.hp}, пол ${floorUnder(MAP, p.x, p.y)}`);
+    const e = createSimState(5, raid([]));
+    const ep = e.players[0];
+    ep.x = 3.4;
+    ep.y = 1.5;
+    e.evacPoint.x = 2.9;
+    e.evacPoint.y = 1.5;
+    e.bossDead = true;
+    m.player.checkEvacuation(e, ep);
+    R.ok('Точка эвакуации у подножия лестницы достигается с первой ступени (интервалы пересекаются)', e.outcome === 'evacuation', `исход ${e.outcome}`);
+  }
+}
+
+// ---------- J. E2E на высотах: путь врага по лестнице, устойчивость у кромки ----------
+R.section('J. E2E высот (ai.ts + path.ts + collision.ts): враг поднимается к цели на балконе; кукла у кромки не дрожит');
+{
+  const s = createSimState(11, raid([{ kind: 'raider', x: 16.5, y: 6.5 }]));
+  const p = s.players[0];
+  p.x = 12.5;
+  p.y = 2.5;
+  const raider = s.entities[0];
+  alertByPain(raider, raider.ai, s.tick, p.id, p.x, p.y);
+  const first = new Map();
+  let tickAt16 = -1;
+  for (let t = 0; t < 400; t++) {
+    stepSim(s, []);
+    const f = floorUnder(MAP, raider.x, raider.y);
+    if (!first.has(f)) first.set(f, s.tick);
+    if (f === 16) {
+      tickAt16 = s.tick;
+      break;
+    }
+  }
+  R.ok('рейдер из зала (16,5; 6,5) к оперативнику на балконе (12,5; 2,5) идёт по лестнице и встаёт на балкон (пол 16) за ≤ 400 тиков', tickAt16 >= 0 && tickAt16 <= 400, `пол 16 на тике ${tickAt16}; первые выходы на пол: ${[...first.entries()].map(([f, t]) => `${f}@${t}`).join(', ')}`);
+  R.ok('подъём по ступеням по порядку: 6 → 12 → 16 (12 не раньше 6, 16 не раньше 12)', first.has(6) && first.has(12) && (first.get(6) ?? Infinity) <= (first.get(12) ?? Infinity) && (first.get(12) ?? Infinity) <= (first.get(16) ?? Infinity));
+}
+{
+  // Активная кукла у подножия балкона (легальная позиция: круг не заходит под перепад):
+  // цель на балконе не видна с подножия (подступёнок выше глаз), путь — по лестнице.
+  // Прямой шаг у кромки заперт стеной перепада; счёт смен знака dx — мера дрожи.
+  const s = createSimState(11, raid([{ kind: 'puppet', x: 13.5, y: 2.5, insurance: true }]));
+  const p = s.players[0];
+  p.x = 12.5;
+  p.y = 2.5;
+  const puppet = s.entities[0];
+  puppet.x = 13.35;
+  puppet.puppetState = 'active';
+  alertByPain(puppet, puppet.ai, s.tick, p.id, p.x, p.y);
+  let prev = puppet.x;
+  let dir = 0;
+  let flips = 0;
+  let tickOnBalcony = -1;
+  for (let t = 0; t < 600; t++) {
+    stepSim(s, []);
+    const d = puppet.x - prev;
+    if (d !== 0) {
+      const sign = d > 0 ? 1 : -1;
+      if (dir !== 0 && sign !== dir) flips++;
+      dir = sign;
+    }
+    prev = puppet.x;
+    if (tickOnBalcony < 0 && floorUnder(MAP, puppet.x, puppet.y) === 16) tickOnBalcony = s.tick;
+  }
+  R.ok('активная кукла у подножия балкона за 600 тиков: ≤ 5 смен знака dx — не дрожит; по лестнице поднялась и бьёт оперативника на балконе', flips <= 5 && tickOnBalcony > 0 && p.hp < 100, `смен знака ${flips}, на балконе с тика ${tickOnBalcony}, финал (${puppet.x.toFixed(3)}, ${puppet.y.toFixed(3)}), HP оперативника ${p.hp}`);
 }
 
 const ok = R.finish();

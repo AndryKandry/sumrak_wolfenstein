@@ -14,7 +14,7 @@ import type { EnemyKind, EntityKind, EntitySnapshot, MapSnapshot } from './types
 import type { Rng } from './rng';
 import type { Body } from './collision';
 import { BODY_RADIUS, isFree } from './collision';
-import type { CellBlocks } from './world';
+import { floorUnder, type CellBlocks } from './world';
 import { createAiState, type AiState } from './ai';
 import { animPhaseAt as animPhaseAtInternal, type AnimState } from './anim';
 import { ENGINEER_DEVICE, ENEMIES, ENEMY_BODY_RADIUS, PICKUPS, PUPPET_WAVES, WEAPONS, type EnemyBalance, type PuppetWave } from './data/stats';
@@ -331,9 +331,11 @@ export function spawnEntities(
     // Радиус тела вида: враг — ENEMY_BODY_RADIUS ([К] В-16: в проём шириной в
     // клетку проходит один), предмет — BODY_RADIUS (предмет не тело, радиус формальный).
     const bodyRadius = enemy ? ENEMY_BODY_RADIUS : BODY_RADIUS;
-    if (!isFree(map, spawn.x, spawn.y, bodyRadius, solids, null, doors)) {
+    // Пол точки спавна — контекст тела (ADR-0008 п. 6): спавн в клетке, куда нельзя
+    // ступить (перепад, узкий просвет), — та же ошибка данных, что стена.
+    if (!isFree(map, spawn.x, spawn.y, bodyRadius, solids, null, doors, floorUnder(map, spawn.x, spawn.y))) {
       throw new Error(
-        `Спавн «${spawn.kind}» #${id} в занятом месте (${spawn.x}, ${spawn.y}): стена, закрытая дверь или другое тело`,
+        `Спавн «${spawn.kind}» #${id} в занятом месте (${spawn.x}, ${spawn.y}): стена, закрытая дверь, перепад или узкий просвет (ADR-0008 п. 6) либо другое тело`,
       );
     }
     const balance: EnemyBalance | null = enemy ? ENEMIES[spawn.kind] : null;

@@ -65,7 +65,7 @@ import { perseusSnapshotFields, toProjectileSnapshots, type ProjectileState } fr
 import { lineClear } from './rays';
 import { makeRng, type Rng } from './rng';
 import { TICK_HZ } from './tick';
-import { eyeAt } from './world';
+import { eyeAt, floorUnder } from './world';
 import {
   SQUAD_MAX,
   type EntitySnapshot,
@@ -369,9 +369,11 @@ function activateSquad(
     }
     const player = createPlayer(seat as PlayerId, spawn, seat === 0 ? classId : (squad[seat - 1] ?? ''));
     // Союзники — не тела: место проверяется против стен и дверей, не против Отряда.
-    if (!isFree(map, player.x, player.y, player.radius, [], null, doors)) {
+    // Пол Точки входа — контекст тела (ADR-0008 п. 6): клетка с перепадом или узким
+    // просветом для тела непроходима — та же ошибка данных, что стена.
+    if (!isFree(map, player.x, player.y, player.radius, [], null, doors, floorUnder(map, player.x, player.y))) {
       const whose = seat === 0 ? '' : ` (место ${seat})`;
-      throw new Error(`Точка входа оперативника занята стеной или дверью${whose}: (${player.x}, ${player.y})`);
+      throw new Error(`Точка входа оперативника занята стеной, дверью, перепадом или узким просветом (ADR-0008 п. 6)${whose}: (${player.x}, ${player.y})`);
     }
     players.push(player);
   }
@@ -429,9 +431,11 @@ function placeEvacPoint(
   if (pos === undefined) {
     throw new Error('В данных Рейда нет Точки эвакуации: поле evacPos { x, y } обязательно (ADR-0004 п. 14)');
   }
-  if (!isFree(map, pos.x, pos.y, BODY_RADIUS, solids, null, doors)) {
+  // Пол Точки — контекст тела (ADR-0008 п. 6): клетка с перепадом или узким просветом
+  // для тела непроходима — ошибка данных, как стена.
+  if (!isFree(map, pos.x, pos.y, BODY_RADIUS, solids, null, doors, floorUnder(map, pos.x, pos.y))) {
     throw new Error(
-      `Точка эвакуации evacPos (${pos.x}, ${pos.y}) в занятом месте: вне карты, в стене, в ячейке двери или на другом теле`,
+      `Точка эвакуации evacPos (${pos.x}, ${pos.y}) в занятом месте: вне карты, в стене, в ячейке двери, перепад или узкий просвет (ADR-0008 п. 6), либо другое тело`,
     );
   }
   const point = createEvacPoint(entities.length + 1, pos.x, pos.y, EVAC_POINT_CLOSED_KEY);
