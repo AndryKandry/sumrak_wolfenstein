@@ -33,6 +33,12 @@
  *              2,5 Гц на врага, §2.8) адаптер снапшота читает из окна журнала
  *              (events enemyHit) и выставляет EngineSprite.flashAge. В 3D-виде —
  *              раньше HUD и эффектов кадра.
+ *              Силовое поле Инженера (field-flash.ts, SUMWOLF-81): вспышка удара
+ *              — подмена токенов спрайта поля (misp2 → g8, misp1 → g6, 1–2 тика)
+ *              по возрасту события fieldHit (EngineSprite.fieldFlashAge);
+ *              распад — призрак снятого поля, редеющий дизером по возрасту
+ *              события fieldDecay (EngineSprite.fieldDecayAge; седьмой аргумент
+ *              SnapshotWorld.sprites — FieldEventAges из combat-events.ts).
  *              Живой мир (SUMWOLF-116): NodeDischarge (node-discharge.ts) —
  *              редкие разряды аномальных узлов, событие мира в 3D-виде по
  *              расписанию hash(тик, id узла); WallPulse (wall-pulse.ts) —
@@ -101,10 +107,12 @@ export type {
 } from './weapon-view';
 export { DamageFlash } from './damage-flash';
 export type { DamageFlashOptions, DamageFlashStyle } from './damage-flash';
-export { NO_EVENT_AGE, NO_FLASH_STYLE, EnemyHitIndex, createCombatAges, scanCombatAges } from './combat-events';
-export type { CombatAges, EnemyHitAges, HitRimStyles } from './combat-events';
+export { NO_EVENT_AGE, NO_FLASH_STYLE, EnemyHitIndex, FieldDecayList, createCombatAges, scanCombatAges } from './combat-events';
+export type { CombatAges, EnemyHitAges, FieldDecayGhost, FieldEventAges, HitRimStyles } from './combat-events';
 export { bakeHitFlash } from './hit-flash';
 export type { HitFlash, HitFlashFrames, HitFlashStyle } from './hit-flash';
+export { bakeFieldFlash } from './field-flash';
+export type { FieldFlash, FieldFlashStyle } from './field-flash';
 export { NodeDischarge } from './node-discharge';
 export type { NodeDischargeNode, NodeDischargeOptions, NodeDischargeStyle } from './node-discharge';
 export { NO_FRAME_TICK, WallPulse } from './wall-pulse';

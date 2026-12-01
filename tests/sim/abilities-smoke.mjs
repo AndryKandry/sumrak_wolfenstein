@@ -285,10 +285,22 @@ section('5. Инженер — Силовое поле (И-8, A-5)');
     m.rays.rayDistance(s.map, s.blockers, 1.5, 1.5, 1, 0, 10) === 0.5 && JSON.stringify(m.rays.rayHitCell(s.map, s.blockers, 5.5, 1.5, -1, 0, 10)) === JSON.stringify({ dist: 2.5, cx: 2, cy: 1 }));
   // Поглощение атак — точка урона combat.ts.
   const hp0 = s.players[0].hp;
+  const hitTick = s.tick + 1; // удары на этом тике видны снапшотом следующего
   for (let i = 1; i < C.ENGINEER_DEVICE.absorbMax; i++) s.hitPlayer(s.players[0], 7, false, 5.5, 1.5, false);
   ok(`${C.ENGINEER_DEVICE.absorbMax - 1} атак в поле: поле живо, запас 1, HP без изменений, playerHit нет`, fieldsOf(s).length === 1 && f.field.absorbLeft === 1 && s.players[0].hp === hp0 && events(s, 'playerHit').length === 0, `запас ${f.field?.absorbLeft}`);
+  // SUMWOLF-81: событие fieldHit — одна поглощённая атака, одно событие; позиция — центр клетки поля.
+  const hits5 = events(s, 'fieldHit');
+  ok(`${C.ENGINEER_DEVICE.absorbMax - 1} атак в поле — столько же событий fieldHit: entityId поля, позиция (2,5; 1,5), без playerId, видны с тика T+1, seq строго растёт`,
+    hits5.length === C.ENGINEER_DEVICE.absorbMax - 1 && hits5.every((e, i, arr) => e.entityId === f.id && e.x === 2.5 && e.y === 1.5 && e.tick === hitTick && !('playerId' in e) && (i === 0 || e.seq > arr[i - 1].seq)),
+    hits5.map((e) => `${e.tick}:${e.seq}`).join(' '));
+  ok('распада ещё нет: поле живо', events(s, 'fieldDecay').length === 0);
   s.hitPlayer(s.players[0], 18, true, 5.5, 1.5, true);
   ok('шестая (психический удар Кукловода) исчерпывает поле: снято с карты, тот же тик', fieldsOf(s).length === 0 && f.removed === true && s.players[0].hp === hp0 && !s.blockers.hasField(2, 1));
+  const lastHit = events(s, 'fieldHit').at(-1);
+  const decay = events(s, 'fieldDecay');
+  ok('исчерпавший удар: fieldHit вышел и в том же тике за ним — fieldDecay (cause exhausted, тот же entityId и позиция), порядок в журнале детерминирован',
+    events(s, 'fieldHit').length === C.ENGINEER_DEVICE.absorbMax && decay.length === 1 && decay[0].cause === 'exhausted' && decay[0].entityId === f.id && decay[0].x === 2.5 && decay[0].y === 1.5 && decay[0].tick === hitTick && decay[0].seq === lastHit.seq + 1,
+    `fieldHit seq ${lastHit?.seq} → fieldDecay seq ${decay[0]?.seq}, cause ${decay[0]?.cause}`);
   ok('снятого поля в снапшоте нет, dead = true не бывает', !snapshotOf(s).entities.some((e) => e.kind === 'field'));
   const lost = damagePlayer(s, s.players[0], 7, false, 5.5, 1.5, false);
   ok('без поля та же пуля 7 доходит: Броня 20 % → 5', lost === 5 && s.players[0].hp === hp0 - 5, `потеря ${lost}`);
@@ -320,6 +332,11 @@ section('5. Инженер — Силовое поле (И-8, A-5)');
   ok('первая атака врага поглощена: заряд 6 → 5, HP целы, playerHit нет', firstHitTick > 0 && f.field.absorbLeft === 0 && hpBeforeRemoval === hp0, `первая на тике ${firstHitTick} (реакция ${R_.reactionTicks} + замах ${R_.ranged.windupTicks} = ${R_.reactionTicks + R_.ranged.windupTicks})`);
   ok('пока поле стоит, ни одна атака до HP не доходит', hpBeforeRemoval === hp0);
   ok('шестая атака исчерпывает поле: оно снято', removedTick > firstHitTick, `снято на тике ${removedTick}, спустя ${(removedTick - firstHitTick)} тиков после первой атаки`);
+  // SUMWOLF-81: луч врага, оборванный о клетку поля (ai.ts absorbByFieldCell), — тоже fieldHit.
+  const shotDecay = events(s, 'fieldDecay')[0];
+  ok('стрельба врага по полю: последнее поглощение — fieldHit, за ним fieldDecay (exhausted) в тике снятия; ударов по оперативнику нет',
+    shotDecay?.cause === 'exhausted' && shotDecay.tick === removedTick + 1 && events(s, 'fieldHit').some((e) => e.tick === removedTick + 1 && e.seq === shotDecay.seq - 1) && events(s, 'playerHit').length === 0,
+    `fieldDecay тик ${shotDecay?.tick} = снято ${removedTick} + 1`);
   step(s, 400);
   ok('без поля рейдер попадает: HP падает', s.players[0].hp < hp0, `HP ${s.players[0].hp}`);
 }
@@ -348,6 +365,11 @@ section('5. Инженер — Силовое поле (И-8, A-5)');
   ok('за тик до срока поле ещё стоит', fieldsOf(s).length === 1);
   step(s, 1);
   ok('ровно через ENGINEER_DEVICE.durationTicks (20 с) поле снято с карты', fieldsOf(s).length === 0 && s.tick === expire + 1);
+  // SUMWOLF-81: истёкшее поле — fieldDecay (cause expired) в тик снятия, без fieldHit (атак не было).
+  const expired = events(s, 'fieldDecay');
+  ok('истёкшее поле: одно fieldDecay с cause expired, entityId и позиция поля, видно с тика снятия; fieldHit нет — атак не было',
+    expired.length === 1 && expired[0].cause === 'expired' && expired[0].entityId === f.id && expired[0].x === 2.5 && expired[0].y === 1.5 && expired[0].tick === expire + 1 && s.tick === expire + 1 && events(s, 'fieldHit').length === 0,
+    `тик ${expired[0]?.tick} = expire + 1, cause ${expired[0]?.cause}`);
 }
 {
   // «Не к месту»: ресурс не тратится.
@@ -556,6 +578,21 @@ section('9. Детерминизм: тот же сид + те же команд�
   }
   const x = runLog(REID, 'engineer', raid(), () => [{ kind: 'special' }], 1);
   ok('два getSnapshot() одного тика совпадают целиком', JSON.stringify(snapshotOf(x.s)) === JSON.stringify(snapshotOf(x.s)));
+  // SUMWOLF-81: журнал событий поля детерминирован — тот же сид и команды дают те же
+  // fieldHit / fieldDecay на тех же тиках и в том же порядке (журнал — состояние, ADR-0002).
+  const fieldLog = () => {
+    const q = createSimState(REID, corridor([raider(5.5, 1.5)]), 'engineer');
+    special(q);
+    step(q, 22, () => [{ kind: 'move', dir: 1 }]);
+    step(q, 1, () => [{ kind: 'move', dir: 0 }]);
+    const log = [];
+    for (let t = 0; t < 1500 && fieldsOf(q).length > 0; t++) {
+      stepSim(q, []);
+      log.push(JSON.stringify(snapshotOf(q).events.filter((e) => e.kind === 'fieldHit' || e.kind === 'fieldDecay')));
+    }
+    return `${sha(log.join('\n'))}:${log.length}`;
+  };
+  ok('поле под огнём рейдера: два прогона — тот же журнал fieldHit/fieldDecay на тех же тиках и в том же порядке', fieldLog() === fieldLog());
   const s1 = runLog(REID, 'assault', STUB_RAID, () => [], 300);
   const s2 = runLog(REID + 1, 'assault', STUB_RAID, () => [], 300);
   ok('другой сид — другие снапшоты', sha(s1.log.join('\n')) !== sha(s2.log.join('\n')));

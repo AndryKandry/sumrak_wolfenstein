@@ -44,12 +44,23 @@
  *
  * Возраст — snap.tick − event.tick (время эффектов в тиках, ADR-0002): под
  * паузой эффект замирает вместе с симуляцией. Событий без читателя касаться
- * не нужно: адаптер выбирает только playerShot, playerHit и enemyHit.
+ * не нужно: адаптер выбирает только playerShot, playerHit, enemyHit и — для
+ * спрайта Силового поля (SUMWOLF-81) — fieldHit и fieldDecay.
+ *
+ * СИЛОВОЕ ПОЛЕ (SUMWOLF-81; DESIGN §2.8): удары по полю (fieldHit) — тот же
+ * индекс, что у врагов, с тем же пределом 2,5 Гц на поле: под частым огнём
+ * вспышка не стробирует, как и вспышка попадания. Распады (fieldDecay) —
+ * список призраков (FieldDecayList): само поле в снапшоте уже нет (убранное
+ * поле не выдаётся), и спрайт распада адаптер ставит по позиции события;
+ * жизнь призрака решает SpriteRenderer по возрасту (стиль field-flash.ts) —
+ * список держит все распады окна журнала, отсеянные рисованием не рисуются.
+ * Тик события из будущего (ошибка данных) не показывается, как и прочие.
  *
  * Без аллокаций: результат пишется в переиспользуемую запись, журнал
  * обходится индексным циклом; попадания по врагам — в индекс на типизированных
  * массивах (EnemyHitIndex), который растёт только вместе с числом врагов,
- * задетых за Рейд.
+ * задетых за Рейд; распады — в пуле записей, растущем только вместе с числом
+ * распадов в окне.
  */
 import type { SimEvent } from '../../sim/types';
 
@@ -107,6 +118,88 @@ export interface EnemyHitAges {
    *   возвращается возраст свежего попадания, включило ли оно вспышку
    */
   ageOf(entityId: number, lethalHit?: boolean): number;
+}
+
+/**
+ * Призрак распада Силового поля — то, что адаптер спрайтов читает из события
+ * fieldDecay окна журнала (SUMWOLF-81): само поле снапшот уже покинуло, спрайт
+ * распада ставится по этой записи. Поля — данные события: центр клетки, каким
+ * поле стояло, и возраст события в тиках.
+ */
+export interface FieldDecayGhost {
+  /** id распавшегося поля — тот, под которым оно было в Snapshot.entities. */
+  readonly entityId: number;
+  /** Центр клетки поля, клетки. */
+  readonly x: number;
+  readonly y: number;
+  /** Возраст события fieldDecay, тиков: snap.tick − event.tick. */
+  readonly age: number;
+}
+
+/** Изменяемая запись пула — та же форма, что FieldDecayGhost. */
+interface FieldDecayRecord {
+  entityId: number;
+  x: number;
+  y: number;
+  age: number;
+}
+
+/**
+ * Распады Силовых полей окна журнала — пул записей, перезаписываемый на каждый
+ * scanCombatAges (begin). Растёт только вместе с числом распадов в окне
+ * (полей за Рейд — единицы), обратно не сжимается; на кадр — чтение по индексу,
+ * без итератора и аллокаций.
+ */
+export class FieldDecayList {
+  private readonly records: FieldDecayRecord[] = [];
+  private size = 0;
+
+  /** Начать кадр: прежние распады не читаются (запись — состояния кадра). */
+  begin(): void {
+    this.size = 0;
+  }
+
+  /**
+   * Занести распад. Негодный id (не целое int32) или позиция (не конечные
+   * числа) — ошибка данных снапшота: не заносится, спрайт по ней не ставится.
+   */
+  add(entityId: number, x: number, y: number, age: number): void {
+    if ((entityId | 0) !== entityId || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    let record = this.records[this.size];
+    if (record === undefined) {
+      record = { entityId: 0, x: 0, y: 0, age: 0 };
+      this.records[this.size] = record;
+    }
+    record.entityId = entityId;
+    record.x = x;
+    record.y = y;
+    record.age = age;
+    this.size++;
+  }
+
+  /** Число распадов окна в этом кадре. */
+  get length(): number {
+    return this.size;
+  }
+
+  /** Запись по индексу 0..length − 1; читать до следующего begin. */
+  at(index: number): FieldDecayGhost {
+    return this.records[index]!;
+  }
+}
+
+/**
+ * Возрасты Силового поля — то, что адаптер спрайтов читает из событий fieldHit
+ * и fieldDecay ради вспышки удара и распада (field-flash.ts, SUMWOLF-81).
+ */
+export interface FieldEventAges {
+  /**
+   * Возраст включённой вспышки удара по полю, тиков (предел 2,5 Гц на поле —
+   * тот же, что у врага); NO_EVENT_AGE — в окне журнала ударов по нему нет.
+   */
+  fieldHitAgeOf(entityId: number): number;
+  /** Распады полей окна журнала — спрайты распада; пусто — распадов нет. */
+  readonly fieldDecays: FieldDecayList;
 }
 
 /** Начальная ёмкость индекса, ячеек (степень двойки): до 16 разных врагов за Рейд — без роста. */
@@ -310,8 +403,11 @@ export interface HitRimStyles {
 /** Стили каймы не переданы: попадание по оперативнику каймы не зажигает. */
 const NO_HIT_RIM_STYLES: HitRimStyles = Object.freeze({ damage: NO_FLASH_STYLE, shield: NO_FLASH_STYLE });
 
-/** События боя текущего кадра — перезаписывается на каждый scanCombatAges. */
-export interface CombatAges {
+/**
+ * События боя текущего кадра — перезаписывается на каждый scanCombatAges.
+ * Силовому полю (FieldEventAges) соответствуют fieldHits и fieldDecays.
+ */
+export interface CombatAges extends FieldEventAges {
   /**
    * Возраст самого свежего выстрела оперативника кадра (playerShot места
    * Ведущего, SUMWOLF-153), тиков; NO_EVENT_AGE — выстрела нет.
@@ -345,16 +441,25 @@ export interface CombatAges {
    * возраст отдаётся только за тот кадр, где событие в окне.
    */
   readonly enemyHits: EnemyHitIndex;
+  /**
+   * Включения вспышки удара по Силовому полю (fieldHit, SUMWOLF-81) — тот же
+   * индекс и тот же предел, что у врагов; вспышка — field-flash.ts.
+   */
+  readonly fieldHits: EnemyHitIndex;
 }
 
 /**
  * Новая запись: событий нет. Одна на рендер — переиспользуется между кадрами.
+ * Поля Силового поля (FieldEventAges): индекс ударов с тем же пределом и
+ * список распадов.
  *
  * @param hitRepeatTicks минимальный интервал между включениями вспышки
  *        попадания на одном враге, тиков (канон §2.8 — 24, не больше 2,5 раза
- *        в секунду); не задан или 0 — предела нет
+ *        в секунду); не задан или 0 — предела нет. Действует и на вспышку удара
+ *        по Силовому полю
  */
 export function createCombatAges(hitRepeatTicks = 0): CombatAges {
+  const fieldHits = new EnemyHitIndex(hitRepeatTicks);
   return {
     shotAge: NO_EVENT_AGE,
     shotStyle: NO_FLASH_STYLE,
@@ -362,6 +467,9 @@ export function createCombatAges(hitRepeatTicks = 0): CombatAges {
     hitAge: NO_EVENT_AGE,
     hitStyle: NO_FLASH_STYLE,
     enemyHits: new EnemyHitIndex(hitRepeatTicks),
+    fieldHits,
+    fieldDecays: new FieldDecayList(),
+    fieldHitAgeOf: (entityId: number): number => fieldHits.ageOf(entityId),
   };
 }
 
@@ -371,14 +479,16 @@ export function createCombatAges(hitRepeatTicks = 0): CombatAges {
  * вида (автомат даёт несколько выстрелов за кадр) — берётся свежее: эффект
  * перезапускается. Попадания по врагу — с пределом включения вспышки
  * (EnemyHitIndex): событие в индекс заносится каждое, включает вспышку не каждое.
+ * Силовое поле (SUMWOLF-81): удары (fieldHit) — в индекс с тем же пределом,
+ * распады (fieldDecay) — в список призраков по порядку журнала.
  *
  * @param events окно журнала снапшота; отсутствует (снапшот, собранный вручную)
  *               — событий нет
  * @param tick номер тика снапшота
  * @param shotStyles стиль вспышки по weaponId события playerShot; не задан —
  *                   у любого ствола вспышки нет
- * @param out запись результата; перезаписывается целиком, кроме индекса
- *            попаданий — тот помнит цепочку включений (EnemyHitIndex.begin)
+ * @param out запись результата; перезаписывается целиком, кроме индексов
+ *            попаданий — те помнят цепочку включений (EnemyHitIndex.begin)
  * @param hitRimStyles стили каймы попадания по оперативнику, по потере HP
  *                     события playerHit (hpLost); не заданы — каймы нет
  * @param leadPlayerId место Ведущего (Snapshot.leadPlayerId): выстрел и
@@ -400,7 +510,11 @@ export function scanCombatAges(
   let hitStyle = NO_FLASH_STYLE;
   const hitRim = hitRimStyles ?? NO_HIT_RIM_STYLES;
   const enemyHits = out.enemyHits;
+  const fieldHits = out.fieldHits;
+  const fieldDecays = out.fieldDecays;
   enemyHits.begin(tick);
+  fieldHits.begin(tick);
+  fieldDecays.begin();
   if (events !== undefined) {
     for (let i = 0; i < events.length; i++) {
       const event = events[i]!;
@@ -429,6 +543,11 @@ export function scanCombatAges(
         }
       } else if (kind === 'enemyHit') {
         enemyHits.set(event.entityId, age);
+      } else if (kind === 'fieldHit') {
+        // Событие мира (playerId нет): поле бережёт любого — вспышка видна всем.
+        fieldHits.set(event.entityId, age);
+      } else if (kind === 'fieldDecay') {
+        fieldDecays.add(event.entityId, event.x, event.y, age);
       }
     }
   }

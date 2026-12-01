@@ -19,6 +19,18 @@
  *  - исчерпанное или истёкшее поле УБИРАЕТСЯ с карты (removed): поля с
  *    dead = true не бывает.
  *
+ * СОБЫТИЯ КАНАЛА (SUMWOLF-81; DESIGN §2.8 «Силовое поле принимает удар»):
+ *  - fieldHit — одна поглощённая атака, одно событие: по нему кадр вспыхивает
+ *    спрайт поля (misp2 → g8, misp1 → g6, 1–2 кадра) — игрок видит, что поле
+ *    держит; до события поле молча «съедало» атаки, не выдав их ничем, кроме
+ *    убывания запаса, которого в снапшоте нет;
+ *  - fieldDecay — поле снято с карты (исчерпано или истекло): убранного поля в
+ *    снапшоте нет, и событие с позицией — единственное, по чему кадр рисует
+ *    распад ступенями вместо мгновенного исчезновения.
+ * Порядок в тике детерминирован: поглощение, исчерпавшее поле, даёт fieldHit,
+ * за ним fieldDecay; истёкшее — только fieldDecay (abilities.ts stepAbilities,
+ * до шага оперативника). Из полей снапшота события не выводятся (types.ts).
+ *
  * ДВА ПРАВИЛА, КОТОРЫЕ КОНТРАКТ ОСТАВИЛ SIM (почему так — здесь, а не в коде):
  *  - ВЗГЛЯД врага закрывает только поле МЕЖДУ врагом и оперативником. Клетка,
  *    в которой стоит сам оперативник, взгляд не закрывает. Иначе оперативник,
@@ -37,7 +49,8 @@
  * бой и удар без зрительного контакта — отрезком в combat.ts damagePlayer.
  *
  * Числа — [К] ENGINEER_DEVICE (data/stats.ts). Детерминизм (ADR-0002): поле
- * ставит команда, rng не читается; id выдаёт состояние Рейда по порядку.
+ * ставит команда, rng не читается; id выдаёт состояние Рейда по порядку;
+ * события журнала идут в том же порядке на каждой машине (журнал — состояние).
  */
 import { ENGINEER_DEVICE } from './data/stats';
 import { createFieldEntity, type EntityState } from './entities';
@@ -45,7 +58,7 @@ import { cos, sin } from './math';
 import type { AiTarget } from './ai';
 import type { PlayerState } from './player';
 import type { VersionedBlocks } from './path';
-import type { MapSnapshot } from './types';
+import type { FieldDecayCause, MapSnapshot } from './types';
 import { isWallCell } from './world';
 import type { SimState } from './state';
 
@@ -214,28 +227,39 @@ export function placeField(s: SimState, p: PlayerState): boolean {
   return true;
 }
 
-/** Убрать поле с карты: клетка снова проходима для врагов, в снимке его нет. */
-function removeField(s: SimState, field: EntityState): void {
+/**
+ * Убрать поле с карты и записать распад (событие fieldDecay, SUMWOLF-81):
+ * клетка снова проходима для врагов, в снимке поля нет — позиция события
+ * (центр клетки, каким поле стояло) единственный след распада для кадра.
+ */
+function removeField(s: SimState, field: EntityState, cause: FieldDecayCause): void {
   field.removed = true;
   s.blockers.removeField(Math.floor(field.x), Math.floor(field.y));
+  s.events.emit(s.tick + 1, { kind: 'fieldDecay', entityId: field.id, x: field.x, y: field.y, cause });
 }
 
-/** Тик полей: истёкшие по ENGINEER_DEVICE.durationTicks распадаются. */
+/** Тик полей: истёкшие по ENGINEER_DEVICE.durationTicks распадаются (cause 'expired'). */
 export function stepFields(s: SimState): void {
   if (s.blockers.count <= 0) return;
   for (const e of s.entities) {
     const state = e.field;
     if (state === null || e.removed) continue;
-    if (s.tick >= state.expireTick) removeField(s, e);
+    if (s.tick >= state.expireTick) removeField(s, e, 'expired');
   }
 }
 
-/** Атака поглощена полем: запас −1; исчерпанное поле распадается в тот же тик. */
+/**
+ * Атака поглощена полем (событие fieldHit — вспышка удара, DESIGN §2.8):
+ * запас −1; исчерпанное поле распадается в тот же тик — fieldHit, за ним
+ * fieldDecay ('exhausted'). Одна атака — одно событие, обе точки поглощения
+ * здесь (луч врага о клетку поля и атака на оперативника через поле).
+ */
 function absorbField(s: SimState, field: EntityState): void {
   const state = field.field;
   if (state === null || field.removed) return;
   state.absorbLeft -= 1;
-  if (state.absorbLeft <= 0) removeField(s, field);
+  s.events.emit(s.tick + 1, { kind: 'fieldHit', entityId: field.id, x: field.x, y: field.y });
+  if (state.absorbLeft <= 0) removeField(s, field, 'exhausted');
 }
 
 /** Поглотить атаку полем из клетки (cx, cy). false — поля там нет. */

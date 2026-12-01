@@ -67,7 +67,7 @@
  * означает «дверей нет».
  */
 import type { DoorSnapshot, EntitySnapshot, MapSnapshot, PlayerSnapshot, ProjectileSnapshot, ZoneRegion } from '../../sim/types';
-import { NO_EVENT_AGE, type EnemyHitAges } from './combat-events';
+import { NO_EVENT_AGE, type EnemyHitAges, type FieldDecayGhost, type FieldEventAges } from './combat-events';
 import type { ZonePlaneStyle } from './style';
 import type { Door, EngineWorld } from './world';
 import type { EngineSprite } from './sprites';
@@ -99,6 +99,13 @@ const NO_PROJECTILES: readonly ProjectileSnapshot[] = Object.freeze([]);
 const NO_PLAYERS: readonly PlayerSnapshot[] = Object.freeze([]);
 /** Место не задано: спрайт — не оперативник, поля seat не получает. */
 const NO_SEAT = -1;
+/**
+ * Canonical-ключ спрайта Силового поля — имя вида (контракт EntityKind,
+ * src/sim/types.ts: «ключ спрайта — имя вида `field`, как у врагов»).
+ * Нужен призраку распада: событие fieldDecay называет id и позицию, а вида у
+ * события нет — распад рисуется тем же спрайтом, каким поле стояло.
+ */
+const FIELD_SPRITE_KEY = 'field';
 
 /**
  * Стадия смерти по прогрессу падения 0..1 (PlayerSnapshot.animPhase погибшего;
@@ -165,6 +172,15 @@ interface SpriteRecord {
   vMove: number;
   /** Возраст вспышки попадания, тиков; NO_EVENT_AGE — спрайт рисуется обычно. */
   flashAge: number;
+  /** Возраст вспышки удара по Силовому полю, тиков; NO_EVENT_AGE — вспышки нет. */
+  fieldFlashAge: number;
+  /**
+   * Возраст распада Силового поля, тиков; undefined — спрайт обычный (не
+   * призрак). Задан — запись призрака распада: рисуется только кадром редения
+   * (EngineSprite.fieldDecayAge). Поле в записи есть всегда (создаётся с
+   * undefined), чтобы форма объекта не менялась между кадрами.
+   */
+  fieldDecayAge: number | undefined;
   /** Место Отряда оперативника-союзника; NO_SEAT — не оперативник. */
   seat: number;
 }
@@ -373,6 +389,16 @@ export class SnapshotWorld implements EngineWorld {
    * действуют. Не задан `players` — спрайтов союзников нет (сингл-фикстуры,
    * прежние смоуки); не задан `leadPlayerId` — Ведущий на месте 0.
    *
+   * СИЛОВОЕ ПОЛЕ (SUMWOLF-81) — `fields`, седьмой аргумент: возрасты событий
+   * fieldHit и fieldDecay (FieldEventAges, combat-events.ts). Удар по полю
+   * уходит в fieldFlashAge его записи — спрайт вспыхивает (field-flash.ts).
+   * Распад — ПРИЗРАКИ после Отряда: событие fieldDecay называет id и позицию
+   * поля, которого в сущностях уже нет; призрак ставится тем же видом (ключ
+   * `field`), с возрастом распада, и рисуется только кадром редения — после
+   * жизни распада SpriteRenderer его не рисует. Не задан — ни вспышек, ни
+   * призраков (смоуки, снапшоты без событий); для прочих сущностей возраст
+   * удара NO_EVENT_AGE — вспышки нет.
+   *
    * Почему Отряд — в том же вызове, а не отдельным методом «добавить союзников»
    * вслед: длина списка меняется один раз за кадр. Отдельный вызов каждый кадр
    * укорачивал список (сущности) и отращивал обратно (союзники) — V8 подрезал
@@ -397,6 +423,7 @@ export class SnapshotWorld implements EngineWorld {
     override?: SpriteOverride,
     players?: readonly PlayerSnapshot[],
     leadPlayerId?: number,
+    fields?: FieldEventAges,
   ): readonly EngineSprite[] {
     const source = entities ?? NO_ENTITIES;
     const shots = projectiles ?? NO_PROJECTILES;
@@ -404,9 +431,14 @@ export class SnapshotWorld implements EngineWorld {
     // Не задан — место 0 (сингл-фикстуры без поля: Ведущий — единственный).
     const lead = leadPlayerId ?? 0;
     let count = 0;
-    for (let i = 0; i < source.length; i++) count = this.placeEntity(source[i]!, count, hits, override);
+    for (let i = 0; i < source.length; i++) count = this.placeEntity(source[i]!, count, hits, override, fields);
     for (let i = 0; i < shots.length; i++) count = this.placeShot(shots[i]!, count);
     for (let i = 0; i < squad.length; i++) count = this.placeOperative(squad[i]!, lead, count);
+    // Призраки распада Силовых полей — после Отряда (SUMWOLF-81, см. шапку sprites).
+    if (fields !== undefined) {
+      const decays = fields.fieldDecays;
+      for (let i = 0; i < decays.length; i++) count = this.placeDecay(decays.at(i), count, fields);
+    }
     const list = this.spriteList;
     // Длину меняем только при реальном изменении числа спрайтов: запись length
     // заставляет V8 выбросить backing store, и следующая запись в массив его
@@ -421,27 +453,61 @@ export class SnapshotWorld implements EngineWorld {
    * Запись под ключом подмены (`override`) скрыта, кроме показанной: та
    * рисуется кадром подмены — базовым видом своего ключа (геометрия и
    * постановка на пол те же), вспышки попадания не имеет.
+   * Возраст вспышки удара по Силовому полю (fieldHit) — по id сущности, когда
+   * заданы `fields` (SUMWOLF-81): id уникальны по видам, поэтому проверка
+   * kind не нужна — у прочих сущностей события fieldHit не бывает.
    */
   private placeEntity(
     item: EntitySnapshot,
     slot: number,
     hits: EnemyHitAges | undefined,
     override: SpriteOverride | undefined,
+    fields: FieldEventAges | undefined,
   ): number {
     if (override !== undefined && item.spriteKey === override.key) {
       if (item.id !== override.entityId) return slot; // декор скрыт
       const asset = this.assetOf(override.key);
-      return asset === null ? slot : this.place(item, slot, NO_EVENT_AGE, asset, override.texture);
+      return asset === null ? slot : this.place(item, slot, NO_EVENT_AGE, asset, override.texture, NO_EVENT_AGE);
     }
     const asset = this.frameOf(item);
     if (asset === null) return slot;
-    return this.place(item, slot, hits !== undefined ? hits.ageOf(item.id, item.dead) : NO_EVENT_AGE, asset);
+    const flashAge = hits !== undefined ? hits.ageOf(item.id, item.dead) : NO_EVENT_AGE;
+    const fieldFlashAge = fields !== undefined ? fields.fieldHitAgeOf(item.id) : NO_EVENT_AGE;
+    return this.place(item, slot, flashAge, asset, asset.texture, fieldFlashAge);
   }
 
-  /** Записать снаряд: вида по ключу, без кадров состояний и без вспышки попадания. */
+  /** Записать снаряд: вида по ключу, без кадров состояний и без вспышек. */
   private placeShot(item: PositionedSprite, slot: number): number {
     const asset = this.assetOf(item.spriteKey);
     return asset === null ? slot : this.place(item, slot, NO_EVENT_AGE, asset);
+  }
+
+  /**
+   * Записать призрак распада Силового поля (SUMWOLF-81) — свой код записи, не
+   * общая place() (причина — у place(), SUMWOLF-28): вид — ключ `field`, тот же,
+   * каким поле стояло (геометрия и постановка на пол те же); в запись уходит
+   * возраст распада события fieldDecay, и рисуется она только кадром редения
+   * (EngineSprite.fieldDecayAge, sprites.ts). Возраст вспышки удара — по id
+   * поля: удар, исчерпавший поле, приходит в тик распада, и призрак вспыхивает
+   * прежде, чем редеть (sprites.ts: вспышка сильнее распада). Ключа `field` нет
+   * в таблице — заглушка-ошибка: у неё собранных кадров нет, призрак не рисуется.
+   */
+  private placeDecay(ghost: FieldDecayGhost, slot: number, fields: FieldEventAges): number {
+    const asset = this.assetOf(FIELD_SPRITE_KEY);
+    if (asset === null) return slot;
+    const record = this.recordAt(slot);
+    record.x = ghost.x;
+    record.y = ghost.y;
+    record.texture = asset.texture;
+    record.width = asset.width;
+    record.height = asset.height;
+    record.vMove = asset.vMove;
+    record.flashAge = NO_EVENT_AGE;
+    record.fieldFlashAge = fields.fieldHitAgeOf(ghost.entityId);
+    record.fieldDecayAge = ghost.age;
+    record.seat = NO_SEAT;
+    this.spriteList[slot] = record;
+    return slot + 1;
   }
 
   /**
@@ -461,6 +527,8 @@ export class SnapshotWorld implements EngineWorld {
     record.height = asset.height;
     record.vMove = asset.vMove;
     record.flashAge = NO_EVENT_AGE;
+    record.fieldFlashAge = NO_EVENT_AGE;
+    record.fieldDecayAge = undefined;
     record.seat = item.id;
     this.spriteList[slot] = record;
     return slot + 1;
@@ -564,8 +632,10 @@ export class SnapshotWorld implements EngineWorld {
   /**
    * Записать спрайт сущности или снаряда в позицию `slot` списка с возрастом
    * попадания `flashAge` и видом `asset`; `texture` — id текстуры вместо
-   * базового кадра вида (кадр подмены). Не оперативник: место записи — NO_SEAT.
-   * Возвращает позицию следующего.
+   * базового кадра вида (кадр подмены); `fieldFlashAge` — возраст вспышки
+   * удара по Силовому полю (событие fieldHit, SUMWOLF-81; NO_EVENT_AGE —
+   * вспышки нет). Обычный спрайт, не призрак распада: fieldDecayAge не задан.
+   * Не оперативник: место записи — NO_SEAT. Возвращает позицию следующего.
    *
    * Оперативник Отряда записывается СВОИМ кодом (placeOperative), а не через
    * эту функцию — находка SUMWOLF-28 (замер tmp/render-153, смоук A11): при
@@ -574,7 +644,14 @@ export class SnapshotWorld implements EngineWorld {
    * в оптимизированном коде аллоцировала — 1002 GC на 400 000 вызовов sprites()
    * с Отрядом из пяти против 0, при том что каждый путь по отдельности чист.
    */
-  private place(item: Position, slot: number, flashAge: number, asset: SpriteAsset, texture: number = asset.texture): number {
+  private place(
+    item: Position,
+    slot: number,
+    flashAge: number,
+    asset: SpriteAsset,
+    texture: number = asset.texture,
+    fieldFlashAge: number = NO_EVENT_AGE,
+  ): number {
     const record = this.recordAt(slot);
     record.x = item.x;
     record.y = item.y;
@@ -583,6 +660,8 @@ export class SnapshotWorld implements EngineWorld {
     record.height = asset.height;
     record.vMove = asset.vMove;
     record.flashAge = flashAge;
+    record.fieldFlashAge = fieldFlashAge;
+    record.fieldDecayAge = undefined;
     record.seat = NO_SEAT;
     this.spriteList[slot] = record;
     return slot + 1;
@@ -593,7 +672,19 @@ export class SnapshotWorld implements EngineWorld {
     const pool = this.spritePool;
     let record = pool[slot];
     if (record === undefined) {
-      record = { x: 0, y: 0, texture: MISSING_TEXTURE_ID, width: 1, height: 1, vMove: 0, flashAge: NO_EVENT_AGE, seat: NO_SEAT };
+      record = {
+        x: 0,
+        y: 0,
+        texture: MISSING_TEXTURE_ID,
+        width: 1,
+        height: 1,
+        vMove: 0,
+        flashAge: NO_EVENT_AGE,
+        fieldFlashAge: NO_EVENT_AGE,
+        // Поле есть всегда (со значением undefined): форма записи не меняется между кадрами.
+        fieldDecayAge: undefined,
+        seat: NO_SEAT,
+      };
       pool[slot] = record;
     }
     return record;

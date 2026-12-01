@@ -13,7 +13,7 @@ import { leadOf } from '../../lib/lead.mjs';
 const m = await loadBundle('hit-flash');
 const {
   CanvasRenderer, frameText, createHudOverlay, Sim, createRaidMap, P, VIEW_3D, pixelToRgb, toPixel,
-  EnemyHitIndex, NO_EVENT_AGE, NO_FLASH_STYLE, createCombatAges, scanCombatAges,
+  EnemyHitIndex, FieldDecayList, NO_EVENT_AGE, NO_FLASH_STYLE, createCombatAges, scanCombatAges,
   createSimState, snapshotOf, stepSim,
 } = m;
 const hex = (c) => `0x${c.toString(16).padStart(6, '0')}`;
@@ -541,7 +541,8 @@ let rate = null;
   check(ageAt(limited, pellet, 0) === 0 && ageAt(limited, [...pellet, hit(3, 23, 6)], 23) === 23, 'F6 дробь: пять событий одного тика — одно включение; предел считают от тика включения, не от числа событий');
   // Рост индекса с пределом: 500 врагов, по два попадания с интервалом 10 тиков — включило первое.
   const many = new EnemyHitIndex(REPEAT);
-  const manyOut = { shotAge: NO_EVENT_AGE, shotStyle: NO_FLASH_STYLE, hitAge: NO_EVENT_AGE, enemyHits: many };
+  // Запись собрана руками (свой индекс врагов), поэтому поля Силового поля (SUMWOLF-81) — тоже руками.
+  const manyOut = { shotAge: NO_EVENT_AGE, shotStyle: NO_FLASH_STYLE, hitAge: NO_EVENT_AGE, enemyHits: many, fieldHits: new EnemyHitIndex(REPEAT), fieldDecays: new FieldDecayList() };
   const manyEvents = [];
   for (let i = 0; i < 500; i++) {
     manyEvents.push(hit(1000 + i, 100 - (i % 50), i * 2 + 1));
