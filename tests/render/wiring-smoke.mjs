@@ -2877,9 +2877,11 @@ const changedBelow = (before, after, yFrom) => changedIn(before, after, 0, yFrom
 // так проверяется проводка main.ts, а не комната.
 //   N1 — main.ts ХОСТ: комната из сетевого лобби → гость входит → «Начать Рейд» → драйвер
 //        тикает по hub.poll в кадре, хеш чекпоинта гостя совпал (драйвер подписан
-//        раньше комнаты), Esc → pause всем, «Продолжить» → resume, молчание гостя →
-//        'disconnected' → seatsLost и крест в ряду → возврат; pagehide → ссылка
-//        хоста закрыта, relay hostless → гость 4004.
+//        раньше комнаты), Esc → pause всем, «Продолжить» → resume; pauseReq гостя →
+//        пауза хоста + debounce (чаще раза в 5 с — отброс, часы хоста — синтетика
+//        мини-DOM), молчание гостя → 'disconnected' → seatsLost и крест в ряду →
+//        возврат; pagehide → ссылка хоста закрыта, relay hostless → гость 4004.
+//        Ожидания доставки — по состояниям, не по числу кадров (SUMWOLF-259).
 //   N2 — main.ts ГОСТЬ: код «abc-def» из поля → pick дошёл хосту → start хоста
 //        собирает Sim, кадр — глаза своего оперативника; W ведёт место 1; гибель
 //        своего → кадр Ведущего, desync → пересборка по журналу; Esc гостя →
@@ -3108,6 +3110,19 @@ export class CanvasRenderer extends Base {
     for (const p of polls) p();
   };
   /**
+   * Хвост доставки до условия (SUMWOLF-259): настоящий оборот WS не привязан к
+   * числу кадров, поэтому догоняем оборотами событий БЕЗ кадров «браузера»
+   * (хост ничего не выпускает — догоняющему не за чем гнаться), пока предикат
+   * не выполнен. Возвращает предикат: false — бюджет исчерпан, дальше FAIL.
+   */
+  const settleUntil = async (pred, tries, ...polls) => {
+    for (let i = 0; i < tries; i++) {
+      await settle(...polls);
+      if (pred()) break;
+    }
+    return pred();
+  };
+  /**
    * Брошенный локальный Рейд (путь игрока «поиграл — вышел — пошёл по сети»): меню → «Одиночная
    * игра» (выбор класса §4.5, SUMWOLF-257 — без лобби Отряда) → «Вход в пузырь» → Esc →
    * «В главное меню». Внутри main.ts Рейд остаётся (Sim не выбрасывается — ADR-0006 п. 3);
@@ -3162,7 +3177,7 @@ export class CanvasRenderer extends Base {
   await until(A, () => g1.driver !== null, 200, g1.poll);
   equal('N1 «Начать Рейд» хоста: машина в game, Sim собран по составу комнаты (класс места 0 + pick гостя), start ушёл гостю с Рейдом реестра', `${A.state()}/${probe.raids.length}/${probe.raids.at(-1)?.classId}/${probe.raids.at(-1)?.squad?.join('+')}/${g1.start?.squad.join('+')}/${g1.start?.raidId}/${g1.start?.seed}`, 'game/' + (localRaids + 1) + '/warrior/scout/warrior+scout/sumwolf-raid-1/20261126');
   await until(A, () => hostHub.emittedTick >= 125, 2000, g1.poll); // по тикам, не по кадрам: под нагрузкой хост чаще ждёт дедлайна
-  await settle(g1.poll);
+  await settleUntil(() => g1.driver.appliedTick === hostDriver.appliedTick, 25, g1.poll);
   const hostSha = sha(probe.raids.at(-1).sim.getSnapshot());
   equal('N1 125+ тиков: хост применил тики драйвером по hub.poll в кадре, гость — столько же', `${hostHub.emittedTick}/${hostDriver.appliedTick}/${g1.driver.appliedTick}`, `${hostHub.emittedTick}/${hostHub.emittedTick}/${hostHub.emittedTick}`);
   equal('N1 …sha256 снапшотов хоста и гостя равны', sha(g1.sim.getSnapshot()) === hostSha, 'true');
@@ -3173,31 +3188,56 @@ export class CanvasRenderer extends Base {
   equal('N1 Esc хоста → пауза', A.state(), 'sw-screen sw-pause');
   await turn(A, g1.poll); // кадр паузы: вентиль закрыт, hub.pause + pause всем
   const emittedBefore = hostHub.emittedTick;
+  await until(A, () => g1.control.some((m) => m.t === 'pause'), 100, g1.poll); // доставка — настоящий оборот WS, не один кадр (SUMWOLF-259)
   await run(A, 30, g1.poll);
   equal('N1 …hub.pause стоит, 30 кадров без пакетов, гость получил pause', `${hostHub.paused}/${hostHub.emittedTick === emittedBefore}/${g1.control.filter((m) => m.t === 'pause').length}`, 'true/true/1');
   A.button('Продолжить').click();
   await run(A, 30, g1.poll);
-  await settle(g1.poll);
+  await settleUntil(() => g1.control.some((m) => m.t === 'resume') && g1.driver.appliedTick === hostDriver.appliedTick, 25, g1.poll);
   isTrue('N1 «Продолжить» хоста → resume всем: каденция пошла, гость получил resume и догнал', !hostHub.paused && hostHub.emittedTick > emittedBefore && g1.control.some((m) => m.t === 'resume') && g1.driver.appliedTick === hostDriver.appliedTick, `emitted ${hostHub.emittedTick}, guest ${g1.driver.appliedTick}`);
   equal('N1 …возврат в game', A.state(), 'game');
   // Просьба гостя о паузе (pauseReq): у хоста main.ts — экран паузы со строкой и плашка HUD «Игрок 2 просит паузу» (§4.12.2).
+  // Доставка — настоящий оборот WS (гость → релей → хост), число оборотов не часть
+  // контракта: ждём СОСТОЯНИЕ хоста, а не один кадр — фиксированный кадр и был
+  // источником флейка (SUMWOLF-259: комната разбирает кадр в onFrame, вне poll()).
   g1.room.requestPause();
-  await turn(A, g1.poll);
+  await until(A, () => A.state() === 'sw-screen sw-pause' && A.text().includes('Игрок 2 просит паузу'), 100, g1.poll);
   equal('N1 pauseReq гостя → хост на паузе (решает хост, ADR-0007 п. 8), строка «Игрок 2 просит паузу»', `${A.state()}/${A.text().includes('Игрок 2 просит паузу')}`, 'sw-screen sw-pause/true');
   equal('NET pauseReq гостя → на HUD хоста pauseRequested(1) — производитель плашки «Игрок N просит паузу»', probe.huds.some((h) => h.net.includes('pauseRequested:1')) ? 'есть' : 'нет', 'есть');
-  A.button('Продолжить').click();
-  await run(A, 10, g1.poll);
+  // Debounce pauseReq (security-аудит 160, MEDIUM-6): чаще раза в 5 с на место —
+  // отброс в комнате, до экрана хоста не доходит. Часы хоста — инъекция
+  // (wallClock ← performance.now мини-DOM), окно 5 с тикаем кадрами хоста —
+  // синтетика, без реального ожидания.
+  const dropsBefore = hostRoom.stats.pauseReqDropped;
+  const raidHud = probe.huds.at(-1); // оверлей текущего Рейда хоста: плашки сети — ему (huds[0] — от брошенного локального)
+  const plates = () => raidHud.net.filter((e) => e === 'pauseRequested:1').length;
+  const platesBefore = plates();
+  g1.room.requestPause(); // сразу после принятой — в окно debounce
+  await until(A, () => hostRoom.stats.pauseReqDropped - dropsBefore === 1, 100, g1.poll);
+  equal('N1 debounce pauseReq: просьба чаще раза в 5 с отброшена (MEDIUM-6), плашка не повторяется', `${hostRoom.stats.pauseReqDropped - dropsBefore}/${plates() - platesBefore}`, '1/0');
+  A.button('Продолжить')?.click(); // хост продолжает — окно debounce тикает в game
+  await until(A, () => A.state() === 'game' && !hostHub.paused, 100, g1.poll);
+  await run(A, 310, g1.poll); // dt 1000/60 × 310 ≈ 5,2 с часов хоста — окно debounce истекло
+  g1.room.requestPause(); // окно истекло — просьба доходит, хост снова паузит
+  await until(A, () => plates() - platesBefore === 1, 100, g1.poll);
+  equal('N1 debounce pauseReq: окно истекло — просьба доходит (плашка повторно), отброса нет', `${hostRoom.stats.pauseReqDropped - dropsBefore}/${plates() - platesBefore}`, '1/1');
+  A.button('Продолжить')?.click();
+  await until(A, () => A.state() === 'game' && !hostHub.paused && g1.control.some((m) => m.t === 'resume'), 100, g1.poll);
   equal('N1 …«Продолжить» хоста после просьбы → resume всем, game', `${A.state()}/${!hostHub.paused}/${g1.control.filter((m) => m.t === 'resume').length >= 1}`, 'game/true/true');
-  // Потеря места: гость молчит > disconnectMs (5 с = 300 кадров) → 'disconnected' → пул и крест; возврат → снят.
+  // Потеря места: тишина дольше disconnectMs (5 с, часы хоста — синтетика) →
+  // 'disconnected' → пул и крест; возврат ввода → снят. Ждём СОСТОЯНИЕ
+  // концентратора и крест в кадре: последний ввод гостя доходит с запаздыванием
+  // на оборот WS — фиксированные «330 кадров с запасом» флейкали (SUMWOLF-259).
   const noCross = crossCount(A.frame(), 1);
   g1.silence();
-  await run(A, 330);
-  equal('N1 гость молчит 5,5 с: хост решил «отключён», место 1 ушло в пул seatsLost → оверлей читает тот же пул', `${hostHub.seatState(1)}/${JSON.stringify(probe.huds[0].pool())}`, 'disconnected/[1]');
+  await until(A, () => hostHub.seatState(1) === 'disconnected' && crossCount(A.frame(), 1) === crossInk, 340);
+  equal('N1 тишина гостя дольше disconnectMs: хост решил «отключён», место 1 ушло в пул seatsLost → оверлей читает тот же пул', `${hostHub.seatState(1)}/${JSON.stringify(probe.huds[0].pool())}`, 'disconnected/[1]');
   isTrue('N1 …крест связи в ячейке места 1 ряда Отряда (кадр main.ts, оверлей HUD)', crossCount(A.frame(), 1) === crossInk && noCross === 0, `${crossCount(A.frame(), 1)} px amber, глиф ${crossInk}; до потери ${noCross}`);
+  await settleUntil(() => g1.control.some((m) => m.t === 'seat' && m.seat === 1 && m.state === 'disconnected'), 25); // `seat` до гостя — тот же оборот WS
   isTrue('N1 …гостю ушли `seat` 1 lagging и disconnected (broadcastSeatState из hub.onSeatState)', g1.control.some((m) => m.t === 'seat' && m.seat === 1 && m.state === 'disconnected') && g1.control.some((m) => m.t === 'seat' && m.seat === 1 && m.state === 'lagging'));
   g1.unsilence();
-  await run(A, 10, g1.poll);
-  await settle(g1.poll);
+  await until(A, () => hostHub.seatState(1) === 'active' && probe.huds[0].pool().length === 0 && crossCount(A.frame(), 1) === 0, 200, g1.poll);
+  await settleUntil(() => g1.driver.appliedTick === hostDriver.appliedTick, 30, g1.poll);
   equal('N1 ввод гостя вернулся → место 1 снова активно, пул пуст, крест снят', `${hostHub.seatState(1)}/${JSON.stringify(probe.huds[0].pool())}/${crossCount(A.frame(), 1)}/${g1.driver.appliedTick === hostDriver.appliedTick}`, 'active/[]/0/true');
   // pagehide: ссылка хоста закрыта сразу; relay hostless 15 с → гость 4004.
   A.dom.window.dispatchEvent(new FakeEvent('pagehide'));
