@@ -9,7 +9,9 @@
  * ЧТО ХЕШИРУЕТСЯ — канонические поля Snapshot (types.ts; snapshotOf, state.ts):
  * тот же объект, что получает кадр, в том же порядке — Отряд по номерам,
  * сущности и снаряды по возрастанию id, двери в порядке данных, карта (ширина,
- * высота, клетки). Корень: seed, tick, outcome, stage, Ведущий, Таймер, секреты.
+ * высота, клетки, слои высот floorH / ceilH — байтами, как общие данные, по
+ * тегу «есть/нет»; ADR-0008 п. 10). Корень: seed, tick, outcome, stage,
+ * Ведущий, Таймер, секреты.
  * Числа — БИТЫ f64 (DataView, little-endian): равные значения с разными битами
  * (−0 и 0) различимы, NaN приводится к одному шаблону. Строки — кодовые единицы
  * UTF-16 с длиной, логические — байт, необязательные поля — тег «есть/нет» и
@@ -20,7 +22,9 @@
  * состояния; расходение событий — шум транспорта, не расхождение Рейда; устаревшее
  * PlayerSnapshot.passIds (types.ts: всегда пусто). Внутренние поля sim (замыкания
  * ИИ, поля пути, состояние ГПСЧ) в снапшот не входят и здесь не хешируются —
- * снапшот и есть контракт между машинами.
+ * снапшот и есть контракт между машинами. Зоны карты (MapSnapshot.zones) —
+ * данные окружения, игровой логики зон нет: в хеш не входят и с ADR-0008 не
+ * входят (высоты — другое дело: их читает sim — ступень, просвет, луч).
  *
  * ДВА ПРАВИЛА ТРАНСПОРТА (SUMWOLF-160):
  *  - СНАПШОТНЫЙ ХЕШ — ЗАПАЗДЫВАЮЩИЙ ДЕТЕКТОР: внутренние поля sim в него не
@@ -33,6 +37,9 @@
  *    (любой бит чисел) — значит поднять тег домена `sumwolf/state/N` тем же
  *    коммитом: клиенты разных сборок дают разные хеши одного Рейда. Транспорт
  *    сверяет тег с версией протокола при входе в комнату (PROTOCOL_VERSION).
+ *    ЖУРНАЛ ТЕГА: state/1 — ADR-0007 п. 7 (SUMWOLF-159); state/2 — ADR-0008
+ *    (SUMWOLF-247): в обход добавлены floorH / ceilH карты (после cells) и
+ *    z снаряда; PROTOCOL_VERSION поднят 2 → 3 тем же коммитом.
  *
  * АЛГОРИТМ: FNV-1a 32 по байтам (младший байт слова первым), в конце fmix32
  * (MurmurHash3) — у чистого FNV слабый лавинный эффект в младших битах, а
@@ -105,6 +112,26 @@ function numOrNull(x: number | null): void {
 function optNum(x: number | undefined): void {
   byte(x === undefined ? 0 : 1);
   if (x !== undefined) num(x);
+}
+
+/**
+ * Слой высот карты (ADR-0008 п. 10): тег «есть» + по байту на клетку (значение
+ * и есть u8 — биты f64 не нужны) либо тег «нет» (переходный `?` поля —
+ * types.ts). Длина не пишется: как у cells, она задана width × height.
+ * Обход по индексу до length, не for…of: хеш не бросает и на посторонней форме
+ * (после JSON-круга типизированный массив — объект без length: 0 байт). Такой
+ * объект — уже не снапшот контракта (карта по сети не ходит, ADR-0002), хеш
+ * его закономерно отличается от настоящего.
+ */
+function hashHeights(name: string, heights: Uint8Array | undefined): void {
+  tag(name);
+  if (heights === undefined) {
+    byte(0);
+    return;
+  }
+  byte(1);
+  const count = heights.length;
+  for (let i = 0; i < count; i++) byte(heights[i] ?? 0);
 }
 
 function hashWeapon(w: WeaponSnapshot): void {
@@ -184,6 +211,7 @@ function hashProjectile(p: ProjectileSnapshot): void {
   num(p.id);
   num(p.x);
   num(p.y);
+  optNum(p.z); // высота снаряда — состояние, не производная (ADR-0008 п. 9); переходный `?`
   str(p.spriteKey);
 }
 
@@ -205,7 +233,7 @@ function mix(): number {
  */
 export function snapshotHash(snap: Snapshot, seed: number): string {
   h = FNV_OFFSET;
-  tag('sumwolf/state/1');
+  tag('sumwolf/state/2');
   word(seed >>> 0);
   tag('tick');
   num(snap.tick);
@@ -213,6 +241,8 @@ export function snapshotHash(snap: Snapshot, seed: number): string {
   num(snap.map.width);
   num(snap.map.height);
   for (const c of snap.map.cells) num(c);
+  hashHeights('floorH', snap.map.floorH);
+  hashHeights('ceilH', snap.map.ceilH);
   tag('doors');
   for (const d of snap.doors) hashDoor(d);
   tag('entities');

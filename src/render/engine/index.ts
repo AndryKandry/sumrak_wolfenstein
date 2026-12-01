@@ -12,7 +12,12 @@
  *              RenderStyle (style.ts), Glyph / GlyphAtlas (text.ts); пары
  *              плоскостей по зонам заражения — ZonePlaneStyle (style.ts) и
  *              индекс пары клетки — EngineWorld.zoneAt (ADR-0004 п. 22).
- * Геометрия:   Camera (camera.ts), castRay / traceRay (raycast.ts).
+ *              Высоты (ADR-0008, SUMWOLF-247; контракты Ф0, реализация — Ф1):
+ *              EngineWorld.floorAt / ceilAt (Единицы высоты,
+ *              HEIGHT_UNITS_PER_CELL), ZonePlaneStyle.riser / soffit (материалы
+ *              граней), Camera.z (высота глаз), EngineSprite.z (низ спрайта).
+ * Геометрия:   Camera (camera.ts), castRay / traceRay (raycast.ts); пошаговый
+ *              обход луча RayWalk → RaySegment (raycast.ts, ADR-0008 п. 12).
  * Кадр:        FrameBuffer (frame.ts), Viewport — прямоугольник 3D-вида в кадре
  *              (frame.ts, ADR-0005), Raycaster (raycaster.ts).
  * Эффекты:     Degradation (degradation.ts) — полоса Пелены от краёв кадра по
@@ -76,7 +81,7 @@ export { DistanceShading } from './shading';
 export type { DistanceSample } from './shading';
 export type { Pixel, Rgb } from './pixel';
 export { castRay, createRay, createRayHit, traceRay } from './raycast';
-export type { Ray, RayHit } from './raycast';
+export type { Ray, RayHit, RaySegment, RayWalk } from './raycast';
 export { onFloor, SpriteRenderer, SILHOUETTE_HIDDEN, SILHOUETTE_STRIDE } from './sprites';
 export type { EngineSprite } from './sprites';
 export { SeatBadges, SEAT_BADGE_HEIGHT, SEAT_BADGE_WIDTH } from './seat-badges';
@@ -85,7 +90,7 @@ export { NEUTRAL_STYLE, sameStyle } from './style';
 export type { RenderStyle, ZonePlaneStyle } from './style';
 export { TEX_SIZE, createTexture } from './texture';
 export type { FullbrightMask, Texture, TexturePainter } from './texture';
-export { WALL_HEIGHT, GridMap } from './world';
+export { HEIGHT_UNITS_PER_CELL, WALL_HEIGHT, GridMap } from './world';
 export type { Door, DoorAxis, DoorState, EngineWorld } from './world';
 export { PlaneRenderer } from './planes';
 export { WallRenderer } from './walls';

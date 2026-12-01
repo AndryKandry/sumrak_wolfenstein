@@ -69,7 +69,7 @@
 import type { DoorSnapshot, EntitySnapshot, MapSnapshot, PlayerSnapshot, ProjectileSnapshot, ZoneRegion } from '../../sim/types';
 import { NO_EVENT_AGE, type EnemyHitAges, type FieldDecayGhost, type FieldEventAges } from './combat-events';
 import type { ZonePlaneStyle } from './style';
-import type { Door, EngineWorld } from './world';
+import { HEIGHT_UNITS_PER_CELL, type Door, type EngineWorld } from './world';
 import type { EngineSprite } from './sprites';
 import type { OperativeAssetSource, OperativeTable, SpriteAsset, SpriteFrameAsset, SpriteTable } from './sprite-table';
 
@@ -322,6 +322,21 @@ export class SnapshotWorld implements EngineWorld {
     const map = this.map;
     if (!map || x < 0 || y < 0 || x >= map.width || y >= map.height) return 0;
     return this.zoneSlot[y * map.width + x] ?? 0;
+  }
+
+  /**
+   * Ф0 ADR-0008 (SUMWOLF-247): заглушка контракта EngineWorld.floorAt — адаптер
+   * высоты из MapSnapshot.floorH ещё не читает, отвечает «плоско» (0 единиц);
+   * реализация — Ф1 (engine-dev): чтение массива по стабильной ссылке карты,
+   * отсутствие поля — плоско. Кадр любой карты до Ф1 — прежний.
+   */
+  floorAt(): number {
+    return 0;
+  }
+
+  /** Ф0 ADR-0008: заглушка контракта EngineWorld.ceilAt — «плоско» (потолок на высоте стены); реализация — Ф1. */
+  ceilAt(): number {
+    return HEIGHT_UNITS_PER_CELL;
   }
 
   /** Число построений индекса дверей за жизнь адаптера — диагностика и тесты. */

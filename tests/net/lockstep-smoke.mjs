@@ -114,7 +114,7 @@ console.log('\n== C. Кодек: protocol + codec ==');
 {
   equal('C0 COMMAND_KINDS — порядок объединения Command (commands.ts)', COMMAND_KINDS.join(','), 'move,turn,use,fire,switch,trigger,special,scheme,select,angleDelta');
   equal('C0 …коды = индексы (move 0, trigger 5, angleDelta 9)', Object.entries(COMMAND_KIND_CODES).map(([k, v]) => `${k}=${v}`).join(','), 'move=0,turn=1,use=2,fire=3,switch=4,trigger=5,special=6,scheme=7,select=8,angleDelta=9');
-  equal('C0 …версия протокола и лимит (v2 — SUMWOLF-160: токен в welcome, pick, пауза, hash, rejoin)', `${PROTOCOL_VERSION}/${COMMANDS_PER_SEAT_MAX}`, '2/64');
+  equal('C0 …версия протокола и лимит (v3 — SUMWOLF-247/ADR-0008: тег хеша state/2; v2 — SUMWOLF-160: токен, pick, пауза, hash, rejoin)', `${PROTOCOL_VERSION}/${COMMANDS_PER_SEAT_MAX}`, '3/64');
 
   // Золотые байты — посчитаны руками по схеме (codec.ts, шапка).
   // Золотой пакет: тик 0x01020304, 3 места, 3 команды — move(место 1, dir 1),
@@ -324,7 +324,7 @@ console.log('\n== C. Кодек: protocol + codec ==');
   ];
   const checks = msgs.map((m) => [m.t, deepEqual(decodeControl(encodeControl(m)), m) && encodeControl(decodeControl(encodeControl(m))) === encodeControl(m)]);
   allOf('C7 encodeControl/decodeControl: round-trip шести типов (объект и текст)', checks);
-  equal('C7 …ключи в тексте: t, v, затем поля', encodeControl(msgs[0]), '{"t":"join","v":2,"from":"node-guest-7"}');
+  equal('C7 …ключи в тексте: t, v (3 — SUMWOLF-247), затем поля', encodeControl(msgs[0]), '{"t":"join","v":3,"from":"node-guest-7"}');
   equal('C7 …start с squad из одного класса (Отряд из одного) декодится', decodeControl(encodeControl({ ...msgs[3], squad: ['scout'] }))?.squad.length, 1);
   isTrue('C7 …join с чужой версией декодится (политика версий — у комнаты)', decodeControl('{"t":"join","v":7,"from":"x"}') !== null);
   const bad = [
@@ -335,10 +335,10 @@ console.log('\n== C. Кодек: protocol + codec ==');
     '{"t":"welcome","v":1,"to":"x","seat":2,"seats":2,"token":"0123456789abcdef"}', '{"t":"welcome","v":1,"to":"x","seat":5,"seats":5,"token":"0123456789abcdef"}', '{"t":"welcome","v":1,"to":"x","seat":0,"seats":0,"token":"0123456789abcdef"}',
     '{"t":"welcome","v":1,"to":"x","seat":0,"seats":6,"token":"0123456789abcdef"}', '{"t":"welcome","v":1,"to":"x","seat":0,"seats":5.5,"token":"0123456789abcdef"}', '{"t":"welcome","v":1,"seat":0,"seats":5,"token":"0123456789abcdef"}',
     // v2 (SUMWOLF-160): welcome без token — форма v1, декодером v2 не разбирается; токен — ровно 16 hex.
-    '{"t":"welcome","v":2,"to":"x","seat":1,"seats":3}', '{"t":"welcome","v":2,"to":"x","seat":1,"seats":3,"token":"0123456789abcde"}', '{"t":"welcome","v":2,"to":"x","seat":1,"seats":3,"token":"0123456789ABCDEF"}',
-    '{"t":"rejoin","v":2,"from":"x","token":"0123456789abcdef","applied":-2}', '{"t":"rejoin","v":2,"from":"x","token":"0123456789abcdef"}',
-    '{"t":"replay","v":2,"to":"x","first":5,"last":4}', '{"t":"desync","v":2}', '{"t":"kick","v":2,"seat":5}', '{"t":"pause","v":2,"from":"x"}',
-    '{"t":"hash","v":2,"from":"x","tick":120}', '{"t":"hash","v":2,"from":"x","tick":120,"h":"deadbee"}', '{"t":"pick","v":2,"from":"x","classId":""}', '{"t":"reject","v":2,"to":"x","reason":"ban"}',
+    '{"t":"welcome","v":3,"to":"x","seat":1,"seats":3}', '{"t":"welcome","v":3,"to":"x","seat":1,"seats":3,"token":"0123456789abcde"}', '{"t":"welcome","v":3,"to":"x","seat":1,"seats":3,"token":"0123456789ABCDEF"}',
+    '{"t":"rejoin","v":3,"from":"x","token":"0123456789abcdef","applied":-2}', '{"t":"rejoin","v":3,"from":"x","token":"0123456789abcdef"}',
+    '{"t":"replay","v":3,"to":"x","first":5,"last":4}', '{"t":"desync","v":3}', '{"t":"kick","v":3,"seat":5}', '{"t":"pause","v":3,"from":"x"}',
+    '{"t":"hash","v":3,"from":"x","tick":120}', '{"t":"hash","v":3,"from":"x","tick":120,"h":"deadbee"}', '{"t":"pick","v":3,"from":"x","classId":""}', '{"t":"reject","v":3,"to":"x","reason":"ban"}',
     '{"t":"reject","v":1,"to":"x","reason":"xx"}', '{"t":"reject","v":1,"to":"x"}',
     '{"t":"start","v":1,"seed":1,"raidId":"r","squad":[],"inputDelayTicks":2}',
     '{"t":"start","v":1,"seed":1,"raidId":"r","squad":["a","b","c","d","e","f"],"inputDelayTicks":2}',
