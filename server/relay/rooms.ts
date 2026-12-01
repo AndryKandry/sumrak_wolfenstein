@@ -22,6 +22,16 @@
  * ждёт host-claim; не дождалась — все гости 4004 (hostLost), комната удалена.
  * Пустая комната удаляется сразу.
  *
+ * МЁРТВОЕ МЕСТО (ревью 160, HIGH): сеть гостя умерла «молча» — close-кадр до
+ * relay не дошёл, сокет держится до deadAfterMs (45 с), а клиент сдаётся за 10 с
+ * (DEAD_AFTER_MS) и возвращается rejoin. В полную комнату rejoin не влезал →
+ * reject{full} — гость изгнан из Рейда, место занято призраком. Поэтому до
+ * проверки вместимости места с тишиной дольше staleSeatMs выселяются (4001
+ * 'stale', хосту leave): порог больше keepalive клиента (5 с — ping WsLink) и
+ * меньше его dead-таймаута (10 с) — живой гость тише 8 с не бывает, а мёртвый к
+ * моменту rejoin уже молчит 10 с. Хосту приходит leave и новый rejoin на то же
+ * место — тот же путь, что и обычный обрыв.
+ *
  * ТАЙМАУТЫ (tick(now), время — фейковые часы смоука или Date.now процесса):
  * handshake 5 с; join-wait 10 с; тишина сокета 15 с → ws.ping(), 45 с → 4001;
  * hostless 15 с; статистика раз в минуту; вёдра join по IP вытесняются.
@@ -119,7 +129,7 @@ export interface Room {
   readonly seatOf: Map<number, string>;
 }
 
-/** Источники случайности — инъекция (index.ts: node:crypto; смоук считает вызовы). */
+/** Источники случайности — инъекция: прод и смоуки получают cryptoDeps (index.ts, node:crypto). */
 export interface RelayDeps {
   readonly newConnId: () => string;
   readonly newRoomCode: () => string;
@@ -454,6 +464,9 @@ export class RelayRooms {
       this.send(conn, rejectFrame(conn.id, 'noHost'));
       return;
     }
+    // Мёртвые места — до проверки вместимости (ревью 160, HIGH): молчащий дольше
+    // staleSeatMs сокет выселяется, его место освобождается для входа/rejoin.
+    this.evictStaleSeats(room, now);
     if (room.conns.size >= room.seats) {
       this.send(conn, rejectFrame(conn.id, 'full'));
       return;
@@ -584,7 +597,9 @@ export class RelayRooms {
   private deliverKick(room: Room, msg: Extract<ControlMsg, { t: 'kick' }>): void {
     const targetId = room.seatOf.get(msg.seat);
     const target = targetId === undefined ? null : (room.conns.get(targetId) ?? null);
-    if (target === null || target.closed) {
+    // Место 0 — сам хост: kick по нему закрывал бы сокет хоста, не запуская
+    // hostless-таймер (unlink обнулял room) — комната висела (ревью 160, MEDIUM).
+    if (msg.seat === 0 || target === null || target === room.host || target.closed) {
       this.counters.drop('noTarget');
       return;
     }
@@ -693,6 +708,21 @@ export class RelayRooms {
       this.send(host, this.controlFrame({ t: 'leave', v: PROTOCOL_VERSION, from: conn.id }));
     }
     if (room.conns.size === 0) this.deleteRoom(room);
+  }
+
+  /**
+   * Выселить места, чьи сокеты молчат дольше staleSeatMs (4001 'stale', хосту
+   * leave — как при обрыве): мёртвый гость не держит место в полной комнате.
+   * Хост не трогается — его молчание ведёт к hostless, не к выселению.
+   */
+  private evictStaleSeats(room: Room, now: number): void {
+    for (const conn of [...room.conns.values()]) {
+      if (conn === room.host || conn.closed || conn.seat === NO_SEAT) continue;
+      if (now - conn.lastSeenMs <= this.limits.staleSeatMs) continue;
+      this.counters.event('evicted_stale');
+      this.logger.info('stale seat evicted', { room: room.alias, seat: conn.seat, silentMs: now - conn.lastSeenMs });
+      this.closeByRelay(conn, CLOSE.HANDSHAKE, 'stale', now);
+    }
   }
 
   private deleteRoom(room: Room): void {

@@ -36,8 +36,6 @@
  * счётчиком в минутной статистике (security-аудит 160, MEDIUM-4: 1490 warn
  * за 0.6 с глушат journald целиком, вплоть до security-событий).
  */
-import { SQUAD_MAX } from '../../src/sim/types';
-import { isSquadSize } from '../../src/net/protocol';
 import { FRAME_MAX } from '../../src/net/ws-protocol';
 import { isIpAddress } from './ip';
 import { createLogger, newLogSecret, type Logger, type LogLevel } from './log';
@@ -54,6 +52,12 @@ export interface RelayLimits {
   readonly deadAfterMs: number;
   /** Комната без хоста живёт столько, потом все гости 4004 и комната удаляется, мс. */
   readonly hostlessMs: number;
+  /**
+   * Место, чей сокет молчит дольше этого, выселяется при входе/rejoin в комнату
+   * (4001 'stale'): больше keepalive клиента (5 с) и меньше его dead-таймаута
+   * (10 с) — живой гость тише не бывает, мёртвый к моменту rejoin молчит 10 с.
+   */
+  readonly staleSeatMs: number;
   /** Соединений с одного IP. */
   readonly maxConnsPerIp: number;
   /** Всего соединений. */
@@ -100,6 +104,7 @@ export const DEFAULT_LIMITS: RelayLimits = Object.freeze({
   pingEveryMs: 15_000,
   deadAfterMs: 45_000,
   hostlessMs: 15_000,
+  staleSeatMs: 8_000,
   maxConnsPerIp: 10,
   maxConns: 200,
   maxRoomsPerIp: 4,
@@ -134,15 +139,8 @@ export interface RelayConfig {
   readonly limits: RelayLimits;
   /** Часы процесса: события ставят метки через now(), tick(now) продвигает таймауты. */
   readonly now: () => number;
-  /** Максимальный размер Отряда комнат (SQUAD_MAX; меньше — только для смоука). */
-  readonly maxSeats: number;
 }
 
-/** Допустимые названия мест (2..SQUAD_MAX) — гость не может создать комнату на 100 мест. */
-export function isRoomSeats(value: unknown, maxSeats: number): value is number {
-  return isSquadSize(value) && value >= 2 && value <= maxSeats;
-}
-void isRoomSeats; // декодер create уже держит 2..SQUAD_MAX (decodeRelay); предикат — для будущих проверок Seats в конфиге
 
 /** RELAY_TRUSTED_PROXY — адрес (IPv4/IPv6) или пусто; иное — ошибка старта. */
 function parseProxy(raw: string | undefined): string {
@@ -236,7 +234,6 @@ export function loadConfig(env: Record<string, string | undefined>, overrides: P
     logger: createLogger(level),
     limits: DEFAULT_LIMITS,
     now: () => Date.now(),
-    maxSeats: SQUAD_MAX,
   };
   // Логгер по умолчанию — stdout (systemd читает journal); переопределение — смоук.
   return { ...base, ...overrides, limits: { ...base.limits, ...(overrides.limits ?? {}) } };

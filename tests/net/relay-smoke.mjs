@@ -632,6 +632,41 @@ console.log('\n== S. Security-аудит 160: темпы ролей, backpressur
     ['не адрес — сырая строка', relayMod.clientKey('garbage') === 'garbage'],
     ['isIpAddress', relayMod.isIpAddress('203.0.113.5') && relayMod.isIpAddress('2001:db8::1') && !relayMod.isIpAddress('evil.local')],
   ]);
+  // S8 (ревью 160, HIGH): мёртвый сокет места не держит полную комнату — rejoin принят.
+  const full = await startRelay({ port: 0, limits: { ...LIMITS, maxRoomsPerIp: 10, joinPerMinute: 1000 } });
+  const h2 = new Client(full.url);
+  await opened(h2);
+  h2.sendMsg(ROUTE_ALL, { t: 'create', v: PROTOCOL_VERSION, seats: 2 });
+  await waitFor(() => h2.msgs.some((m) => m?.t === 'created'));
+  const roomF = h2.msgs.find((m) => m?.t === 'created').room;
+  const ga = new Client(full.url);
+  await opened(ga);
+  ga.sendMsg(ROUTE_ALL, { t: 'join', v: PROTOCOL_VERSION, room: roomF });
+  await waitFor(() => h2.msgs.some((m) => m?.t === 'join' && m.from === ga.id));
+  h2.sendMsg(ROUTE_CONN, { t: 'welcome', v: PROTOCOL_VERSION, to: ga.id, seat: 1, seats: 2, token: TOKEN });
+  await waitFor(() => ga.msgs.some((m) => m?.t === 'welcome'));
+  const gb = new Client(full.url);
+  await opened(gb);
+  gb.sendMsg(ROUTE_ALL, { t: 'rejoin', v: PROTOCOL_VERSION, room: roomF, token: TOKEN, applied: 5 });
+  await waitFor(() => gb.msgs.some((m) => m?.t === 'reject'));
+  equal('S8 живое место в полной комнате: rejoin другого сокета → reject full (как прежде)', gb.msgs.find((m) => m?.t === 'reject')?.reason, 'full');
+  // Сеть гостя умерла молча: сокет молчит дольше staleSeatMs (8 с) — выселяется до проверки вместимости.
+  clock.advance(relayMod.DEFAULT_LIMITS.staleSeatMs + 1);
+  const evicted0 = counter(full, 'ev_evicted_stale');
+  const leavesF = h2.msgs.filter((m) => m?.t === 'leave').length;
+  const rejectsF = gb.msgs.filter((m) => m?.t === 'reject').length;
+  gb.sendMsg(ROUTE_ALL, { t: 'rejoin', v: PROTOCOL_VERSION, room: roomF, token: TOKEN, applied: 5 });
+  await waitFor(() => h2.msgs.some((m) => m?.t === 'rejoin' && m.from === gb.id));
+  await closedWith(ga, CLOSE.HANDSHAKE);
+  equal('S8 мёртвый сокет: rejoin прошёл (хосту rejoin{from: новый сокет}), без нового reject, призрак выселен 4001 stale, хосту leave{from: призрак}', `${h2.msgs.some((m) => m?.t === 'rejoin' && m.from === gb.id)}/${gb.msgs.filter((m) => m?.t === 'reject').length - rejectsF}/${ga.closeInfo?.code}/${ga.closeInfo?.reason}/${h2.msgs.filter((m) => m?.t === 'leave').length - leavesF}/${counter(full, 'ev_evicted_stale') - evicted0}`, 'true/0/4001/stale/1/1');
+  isTrue('S8 …место 1 свободно до welcome хоста: seated = 1 (хост)', full.stats().seated === 1);
+  // S9 (ревью 160, MEDIUM): kick{seat:0} — место хоста, drop noTarget; хост и комната живы.
+  const noTarget9 = counter(full, 'noTarget');
+  h2.sendMsg(ROUTE_ALL, { t: 'kick', v: PROTOCOL_VERSION, seat: 0 });
+  await pause(40);
+  equal('S9 kick{seat:0} → drop noTarget: сокет хоста жив, комната жива, hostless 0', `${counter(full, 'noTarget') - noTarget9}/${h2.closeInfo === null}/${full.stats().rooms}/${full.stats().hostless}`, '1/true/1/0');
+  await closeAll([h2, gb]);
+  await full.close();
 }
 
 await relay.close();
