@@ -1,0 +1,616 @@
+/**
+ * Комнаты relay (SUMWOLF-160, ADR-0007 п. 7–8): состояние — ТОЛЬКО
+ * маршрутизация. Relay не знает ни тиков, ни пакетов, ни состояния Рейда: он
+ * знает, какой сокет — хост комнаты, какие сокеты в комнате и какой сокет
+ * сидит на каком месте (посадку сообщает welcome хоста, проходя через relay).
+ * Игровая логика — у хоста в браузере (ADR-0007 п. 7, «Почему» 2).
+ *
+ * СОЕДИНЕНИЕ (Conn) — роль + комната + место + метки времени:
+ *  - `new`: сокет без комнаты. Первый relay-кадр (create/host-claim/join/
+ *    rejoin) — за handshakeMs, иначе 4001. ping/leave разрешены всегда.
+ *  - `host`: создал комнату или вернулся по ownership-токену (host-claim).
+ *    Единственный, кому разрешены welcome/reject/start/seat/pause/resume/
+ *    replay/desync/kick и тик-пакеты (protocol.ts). Пишет гостям адресно
+ *    (route 1..SQUAD_MAX — месту, 255 — соединению из `to`) или всем (0).
+ *  - `guest`: вошёл (join) или вернулся (rejoin). Место −1, пока хост не
+ *    прислал welcome с местом; ждёт его joinWaitMs, иначе 4001 + leave хосту.
+ *    Всё от гостя идёт только хосту; `from` relay ПЕРЕЗАПИСЫВАЕТ номером
+ *    сокета (identity = сокет, security-аудит 158, C2) — поле гостя не читается.
+ *
+ * КОМНАТА (Room) — код (6 знаков), ownership-токен, размер Отряда (из create),
+ * хост, сокеты, место → сокет. Хост отвалился — комната живёт hostlessMs и
+ * ждёт host-claim; не дождалась — все гости 4004 (hostLost), комната удалена.
+ * Пустая комната удаляется сразу.
+ *
+ * ТАЙМАУТЫ (tick(now), время — фейковые часы смоука или Date.now процесса):
+ * handshake 5 с; join-wait 10 с; тишина сокета 15 с → ws.ping(), 45 с → 4001;
+ * hostless 15 с; статистика раз в минуту; вёдра join по IP вытесняются.
+ *
+ * ЛИМИТЫ (limits.ts): ≤ 10 соединений с IP (Отряд за одним NAT + переподключения), ≤ 200 всего, ≤ 4 комнаты с IP,
+ * ≤ 50 всего, гостей ≤ seats − 1 (место 0 — хост), join/rejoin/host-claim —
+ * 10 в минуту с IP (одно ведро: перебор кода и флуд входами), кадры гостя
+ * 600 в залпе / 120 в секунду (хост не ограничен: его реплей — залп), кадр
+ * ≤ FRAME_MAX — ws закрывает 1009 сам (maxPayload).
+ *
+ * SUPERSEDE (security-аудит 158, H1/H2, C4): welcome хоста сажает сокет на
+ * место; если место занято другим живым сокетом, тот закрывается 4006 —
+ * вернувшийся клиент (rejoin по токену) занимает место, прежнее соединение
+ * (та же вкладка после обрыва, вторая вкладка) уходит. Один хост на комнату:
+ * host-claim с верным токеном закрывает прежний сокет хоста тем же кодом.
+ *
+ * KICK: kick{seat} хоста доставляется месту, затем relay отвязывает сокет и
+ * закрывает его 4005 — место свободно, сокет не задерживается, даже если
+ * гость не закрылся сам. Хосту leave от исключённого не шлётся: он это место
+ * уже забыл.
+ *
+ * ВХОД НЕДОВЕРЕННЫЙ: frame() ничего не бросает; всё, что не прошло
+ * классификацию по роли, — drop + счётчик (log.ts), кадр до клиентов не доходит.
+ */
+import { PROTOCOL_VERSION, encodeControl, type ControlMsg } from '../../src/net/protocol';
+import { ROUTE_ALL, ROUTE_CONN, encodeFrame, isSeatRoute, type RelayMsg } from '../../src/net/ws-protocol';
+import type { RelayConfig } from './config';
+import { RelayCounters, Redactor, type Logger } from './log';
+import { KeyedBuckets, KeyedCounts, TokenBucket } from './limits';
+import { CLOSE, classifyFrame, connFrame, relayFrame, rejectFrame, type ConnRole } from './protocol';
+
+/** Доставка сокету: index.ts оборачивает ws, смоук — настоящий сокет. */
+export interface ConnTransport {
+  send(data: Uint8Array): void;
+  close(code: number, reason: string): void;
+  ping(): void;
+}
+
+/** Состояние соединения — только маршрутизация. */
+export interface Conn {
+  readonly id: string;
+  readonly ip: string;
+  readonly transport: ConnTransport;
+  readonly openedMs: number;
+  /** Кадры гостя: залп/темп (limits.ts); хост не считает. */
+  readonly frameBucket: TokenBucket;
+  role: ConnRole;
+  room: Room | null;
+  /** Место сокета по welcome хоста; NO_SEAT — не посажен (хост — 0). */
+  seat: number;
+  /** Первый relay-кадр пришёл — handshake завершён. */
+  handshaken: boolean;
+  lastSeenMs: number;
+  lastPingMs: number;
+  /** Ждёт welcome хоста до этого момента; −1 — не ждёт. */
+  joinWaitUntilMs: number;
+  closed: boolean;
+}
+
+export interface Room {
+  readonly code: string;
+  /** Для логов: r1, r2… — код в лог не пишется. */
+  readonly alias: string;
+  readonly seats: number;
+  /** Ownership-токен хоста (в лог не пишется). */
+  readonly ownerToken: string;
+  readonly ownerIp: string;
+  readonly createdMs: number;
+  host: Conn | null;
+  /** С какого момента без хоста; −1 — хост есть. */
+  hostlessSinceMs: number;
+  readonly conns: Map<string, Conn>;
+  /** Место → connId (посадка — из welcome хоста). */
+  readonly seatOf: Map<number, string>;
+}
+
+/** Источники случайности — инъекция (index.ts: node:crypto; смоук считает вызовы). */
+export interface RelayDeps {
+  readonly newConnId: () => string;
+  readonly newRoomCode: () => string;
+  readonly newToken: () => string;
+}
+
+/** Снимок состояния для точки входа и смоука — без побочных эффектов. */
+export interface RelayStats {
+  readonly conns: number;
+  readonly rooms: number;
+  /** Комнаты без хоста (ждут host-claim). */
+  readonly hostless: number;
+  /** Посаженных мест во всех комнатах (включая хостов). */
+  readonly seated: number;
+  /** Счётчики (log.ts RelayCounters.peek): отбраковки по причинам, закрытия по кодам, входы, пересылки. */
+  readonly counters: Readonly<Record<string, string | number | boolean>>;
+}
+
+const NO_SEAT = -1;
+/** Обычное закрытие по leave клиента. */
+const NORMAL_CLOSE = 1000;
+const PAYLOAD_ENCODER = new TextEncoder();
+
+export class RelayRooms {
+  private readonly conns = new Map<string, Conn>();
+  private readonly rooms = new Map<string, Room>();
+  private readonly joinBuckets: KeyedBuckets;
+  private readonly connsPerIp = new KeyedCounts();
+  private readonly roomsPerIp = new KeyedCounts();
+  private readonly counters = new RelayCounters();
+  private readonly redactor: Redactor;
+  private readonly limits;
+  private roomSeq = 0;
+  private lastStatsMs: number;
+
+  constructor(
+    private readonly config: RelayConfig,
+    private readonly deps: RelayDeps,
+    private readonly logger: Logger,
+    startMs: number,
+  ) {
+    this.limits = config.limits;
+    this.redactor = new Redactor(config.logSecret);
+    this.joinBuckets = new KeyedBuckets(this.limits.joinPerMinute, this.limits.joinPerMinute / 60, this.limits.bucketIdleMs);
+    this.lastStatsMs = startMs;
+  }
+
+  /** Сокет открыт: лимиты на IP и всего, hello с connId; лишний сокет закрывается 4003, не регистрируясь. */
+  open(conn: Conn): void {
+    const perIp = this.connsPerIp.get(conn.ip);
+    if (this.conns.size >= this.limits.maxConns || perIp >= this.limits.maxConnsPerIp) {
+      this.counters.close(CLOSE.LIMIT);
+      this.logger.warn('conn refused: limit', { ip: this.redactor.ip(conn.ip), conn: conn.id, conns: this.conns.size, perIp });
+      conn.closed = true;
+      conn.transport.close(CLOSE.LIMIT, 'limit');
+      return;
+    }
+    this.conns.set(conn.id, conn);
+    this.connsPerIp.inc(conn.ip);
+    this.counters.opened++;
+    this.logger.debug('conn open', { ip: this.redactor.ip(conn.ip), conn: conn.id });
+    this.send(conn, relayFrame({ t: 'hello', v: PROTOCOL_VERSION, to: conn.id }));
+  }
+
+  /** Кадр от сокета: классификация по роли, затем — relay-сообщение или пересылка. Ничего не бросает. */
+  frame(conn: Conn, data: unknown, now: number): void {
+    if (conn.closed || !this.conns.has(conn.id)) return;
+    conn.lastSeenMs = now;
+    if (conn.role === 'guest' && !conn.frameBucket.take(now)) {
+      this.counters.drop('rate');
+      return;
+    }
+    const classified = classifyFrame(data, conn.role);
+    if (!classified.ok) {
+      this.counters.drop(classified.reason);
+      return;
+    }
+    const incoming = classified.incoming;
+    switch (incoming.kind) {
+      case 'relay':
+        this.onRelayMsg(conn, incoming.msg, now);
+        return;
+      case 'tick':
+        this.fromHost(conn, classified.route, data, null);
+        return;
+      case 'input':
+        this.fromGuest(conn, data, null);
+        return;
+      case 'control':
+        if (conn.role === 'host') this.fromHost(conn, classified.route, null, incoming.msg);
+        else this.fromGuest(conn, null, incoming.msg);
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** Сокет закрылся (своим кодом или удалённо): отвязать; хост ушёл — таймер hostless. Идемпотентно. */
+  closed(conn: Conn, code: number, now: number): void {
+    if (!this.conns.delete(conn.id)) return;
+    conn.closed = true;
+    this.counters.close(code);
+    this.connsPerIp.dec(conn.ip);
+    this.logger.debug('conn closed', { conn: conn.id, code });
+    this.detach(conn, code, now, true);
+  }
+
+  /** Таймауты и статистика; вызывается извне с «сейчас» (точка входа — интервал, смоук — фейковые часы). */
+  tick(now: number): void {
+    for (const conn of [...this.conns.values()]) {
+      if (conn.closed) continue;
+      if (conn.role === 'new' && !conn.handshaken && now - conn.openedMs >= this.limits.handshakeMs) {
+        this.closeByRelay(conn, CLOSE.HANDSHAKE, 'handshake-timeout', now);
+        continue;
+      }
+      if (conn.role === 'guest' && conn.seat === NO_SEAT && conn.joinWaitUntilMs >= 0 && now >= conn.joinWaitUntilMs) {
+        // Хост не прислал welcome: гость уходит (detach пошлёт хосту leave), место не занято.
+        this.closeByRelay(conn, CLOSE.HANDSHAKE, 'join-timeout', now);
+        continue;
+      }
+      const silentMs = now - conn.lastSeenMs;
+      if (silentMs >= this.limits.deadAfterMs) {
+        this.closeByRelay(conn, CLOSE.HANDSHAKE, 'dead', now);
+        continue;
+      }
+      if (silentMs >= this.limits.pingEveryMs && now - conn.lastPingMs >= this.limits.pingEveryMs) {
+        conn.lastPingMs = now;
+        conn.transport.ping();
+      }
+    }
+    for (const room of [...this.rooms.values()]) {
+      if (room.hostlessSinceMs >= 0 && now - room.hostlessSinceMs >= this.limits.hostlessMs) {
+        this.logger.warn('room expired: host lost', { room: room.alias, guests: room.conns.size });
+        for (const guest of [...room.conns.values()]) this.closeByRelay(guest, CLOSE.HOST_LOST, 'hostLost', now);
+        if (this.rooms.has(room.code)) this.deleteRoom(room); // иначе удалил последний detach
+      }
+    }
+    this.joinBuckets.evict(now);
+    if (now - this.lastStatsMs >= this.limits.statsEveryMs) {
+      this.lastStatsMs = now;
+      this.logger.info('relay stats', { ...this.counters.take(), conns: this.conns.size, rooms: this.rooms.size });
+    }
+  }
+
+  stats(): RelayStats {
+    let hostless = 0;
+    let seated = 0;
+    for (const room of this.rooms.values()) {
+      if (room.hostlessSinceMs >= 0) hostless++;
+      seated += room.seatOf.size;
+    }
+    return { conns: this.conns.size, rooms: this.rooms.size, hostless, seated, counters: this.counters.peek() };
+  }
+
+  /** Токенов join-ведра IP сейчас (смоук). */
+  joinTokens(ip: string, now: number): number {
+    return this.joinBuckets.current(ip, now);
+  }
+
+  /** Сокет по connId (смоук/диагностика). */
+  conn(id: string): Conn | undefined {
+    return this.conns.get(id);
+  }
+
+  /** Bucket IP для логов точки входа (403 по Origin и т. п.). */
+  ipBucket(ip: string): string {
+    return this.redactor.ip(ip);
+  }
+
+  // ---------------------------------------------------------------- relay-сообщения клиента
+
+  private onRelayMsg(conn: Conn, msg: RelayMsg, now: number): void {
+    // Версия — на handshake-сообщениях (декодер пропускает любую целую, чтобы
+    // отказ дошёл): чужая → reject{protocol} + 4002. ping/leave — без версии не бывает.
+    if (msg.t !== 'ping' && msg.t !== 'leave' && msg.v !== PROTOCOL_VERSION) {
+      this.send(conn, rejectFrame(conn.id, 'protocol'));
+      this.closeByRelay(conn, CLOSE.PROTOCOL, 'version', now);
+      return;
+    }
+    switch (msg.t) {
+      case 'ping':
+        this.send(conn, relayFrame({ t: 'pong', v: PROTOCOL_VERSION, nonce: msg.nonce }));
+        return;
+      case 'leave':
+        this.closeByRelay(conn, NORMAL_CLOSE, 'leave', now);
+        return;
+      case 'create':
+        this.onCreate(conn, msg, now);
+        return;
+      case 'host-claim':
+        this.onHostClaim(conn, msg, now);
+        return;
+      case 'join':
+        this.onJoin(conn, msg, now);
+        return;
+      case 'rejoin':
+        this.onJoin(conn, msg, now);
+        return;
+      default:
+        return;
+    }
+  }
+
+  private onCreate(conn: Conn, msg: Extract<RelayMsg, { t: 'create' }>, now: number): void {
+    if (!this.takeJoinToken(conn.ip, now)) {
+      this.send(conn, rejectFrame(conn.id, 'rate'));
+      return;
+    }
+    if (this.roomsPerIp.get(conn.ip) >= this.limits.maxRoomsPerIp || this.rooms.size >= this.limits.maxRooms) {
+      this.counters.drop('rate');
+      this.logger.warn('create refused: limit', { ip: this.redactor.ip(conn.ip), conn: conn.id, rooms: this.rooms.size });
+      this.send(conn, rejectFrame(conn.id, 'rate'));
+      return;
+    }
+    let code = this.deps.newRoomCode();
+    for (let attempt = 0; attempt < 20 && this.rooms.has(code); attempt++) code = this.deps.newRoomCode();
+    if (this.rooms.has(code)) {
+      this.send(conn, rejectFrame(conn.id, 'rate'));
+      return;
+    }
+    const room: Room = {
+      code,
+      alias: `r${++this.roomSeq}`,
+      seats: msg.seats,
+      ownerToken: this.deps.newToken(),
+      ownerIp: conn.ip,
+      createdMs: now,
+      host: conn,
+      hostlessSinceMs: -1,
+      conns: new Map(),
+      seatOf: new Map(),
+    };
+    room.conns.set(conn.id, conn);
+    room.seatOf.set(0, conn.id);
+    this.rooms.set(code, room);
+    this.roomsPerIp.inc(conn.ip);
+    conn.role = 'host';
+    conn.room = room;
+    conn.seat = 0;
+    conn.handshaken = true;
+    this.logger.info('room created', { room: room.alias, seats: room.seats, ip: this.redactor.ip(conn.ip) });
+    this.send(conn, relayFrame({ t: 'created', v: PROTOCOL_VERSION, to: conn.id, room: room.code, token: room.ownerToken }));
+  }
+
+  private onHostClaim(conn: Conn, msg: Extract<RelayMsg, { t: 'host-claim' }>, now: number): void {
+    if (!this.takeJoinToken(conn.ip, now)) {
+      this.send(conn, rejectFrame(conn.id, 'rate'));
+      return;
+    }
+    const room = this.rooms.get(msg.room);
+    // Неверный токен и несуществующая комната — один ответ: перебор кодов и
+    // токенов не получает оракула «комната есть».
+    if (room === undefined || room.ownerToken !== msg.token) {
+      this.logger.debug('host-claim refused', { ip: this.redactor.ip(conn.ip), conn: conn.id });
+      this.send(conn, rejectFrame(conn.id, 'noRoom'));
+      return;
+    }
+    const previous = room.host;
+    if (previous !== null && previous !== conn && !previous.closed) {
+      // Один хост на комнату: прежний сокет хоста уходит (second tab, обрыв и возврат).
+      this.unlink(previous);
+      this.closeByRelay(previous, CLOSE.SUPERSEDED, 'superseded', now);
+    }
+    conn.role = 'host';
+    conn.room = room;
+    conn.seat = 0;
+    conn.handshaken = true;
+    room.host = conn;
+    room.hostlessSinceMs = -1;
+    room.conns.set(conn.id, conn);
+    room.seatOf.set(0, conn.id);
+    this.logger.info('host claimed', { room: room.alias, guests: room.conns.size - 1, wasHostless: previous === null });
+    this.send(conn, relayFrame({ t: 'created', v: PROTOCOL_VERSION, to: conn.id, room: room.code, token: room.ownerToken }));
+    // Гости без места — хосту заново: прежний хост мог не успеть их посадить.
+    for (const guest of room.conns.values()) {
+      if (guest === conn || guest.closed || guest.seat !== NO_SEAT) continue;
+      guest.joinWaitUntilMs = now + this.limits.joinWaitMs;
+      this.send(room.host, this.controlFrame({ t: 'join', v: PROTOCOL_VERSION, from: guest.id }));
+    }
+  }
+
+  private onJoin(conn: Conn, msg: Extract<RelayMsg, { t: 'join' | 'rejoin' }>, now: number): void {
+    if (!this.takeJoinToken(conn.ip, now)) {
+      this.send(conn, rejectFrame(conn.id, 'rate'));
+      return;
+    }
+    const room = this.rooms.get(msg.room);
+    if (room === undefined) {
+      this.send(conn, rejectFrame(conn.id, 'noRoom'));
+      return;
+    }
+    if (room.host === null || room.host.closed) {
+      this.send(conn, rejectFrame(conn.id, 'noHost'));
+      return;
+    }
+    if (room.conns.size >= room.seats) {
+      this.send(conn, rejectFrame(conn.id, 'full'));
+      return;
+    }
+    conn.role = 'guest';
+    conn.room = room;
+    conn.seat = NO_SEAT;
+    conn.handshaken = true;
+    conn.joinWaitUntilMs = now + this.limits.joinWaitMs;
+    room.conns.set(conn.id, conn);
+    if (msg.t === 'rejoin') {
+      this.counters.rejoins++;
+      this.logger.debug('rejoin', { room: room.alias, conn: conn.id });
+      this.send(room.host, this.controlFrame({ t: 'rejoin', v: PROTOCOL_VERSION, from: conn.id, token: msg.token, applied: msg.applied }));
+    } else {
+      this.counters.joins++;
+      this.logger.debug('join', { room: room.alias, conn: conn.id });
+      this.send(room.host, this.controlFrame({ t: 'join', v: PROTOCOL_VERSION, from: conn.id }));
+    }
+    this.counters.relayed++;
+  }
+
+  /** Ведро join на IP (create/host-claim/join/rejoin — одно): перебор кода закрыт темпом. */
+  private takeJoinToken(ip: string, now: number): boolean {
+    if (this.joinBuckets.take(ip, now)) return true;
+    this.counters.drop('rate');
+    this.logger.warn('join rate limited', { ip: this.redactor.ip(ip) });
+    return false;
+  }
+
+  // ---------------------------------------------------------------- пересылка
+
+  /** От хоста: тик-пакет (байты как есть) либо управляющее (перекодируется под route). */
+  private fromHost(conn: Conn, route: number, data: unknown, msg: ControlMsg | null): void {
+    const room = conn.room;
+    if (room === null || room.host !== conn) {
+      this.counters.drop('noHost');
+      return;
+    }
+    if (msg === null) {
+      // Тик-пакет: route-байт поставил хост, payload relay не читает; адресно по `to` нельзя — to нет.
+      if (route === ROUTE_ALL) this.broadcast(room, data as Uint8Array);
+      else if (isSeatRoute(route)) this.toSeat(room, route, data as Uint8Array);
+      else this.counters.drop('badText');
+      return;
+    }
+    if (msg.t === 'welcome') {
+      this.deliverWelcome(room, msg);
+      return;
+    }
+    if (msg.t === 'kick') {
+      this.deliverKick(room, msg);
+      return;
+    }
+    if (route === ROUTE_ALL) {
+      this.broadcast(room, this.controlFrame(msg));
+      return;
+    }
+    if (isSeatRoute(route)) {
+      this.toSeat(room, route, this.controlFrame(msg, route));
+      return;
+    }
+    if (route === ROUTE_CONN && 'to' in msg) {
+      this.toConn(room.conns.get(msg.to) ?? null, connFrame(msg));
+      return;
+    }
+    this.counters.drop('badText');
+  }
+
+  /** От гостя: ввод (байты как есть) или pick/pauseReq/hash — с from = сокет. Только хосту. */
+  private fromGuest(conn: Conn, data: unknown, msg: ControlMsg | null): void {
+    const host = conn.room?.host ?? null;
+    if (host === null || host.closed) {
+      this.counters.drop('noHost');
+      return;
+    }
+    if (msg === null) {
+      this.send(host, data as Uint8Array);
+    } else {
+      const out: ControlMsg = { ...msg, from: conn.id } as ControlMsg;
+      this.send(host, this.controlFrame(out));
+    }
+    this.counters.relayed++;
+  }
+
+  private deliverWelcome(room: Room, msg: Extract<ControlMsg, { t: 'welcome' }>): void {
+    const target = room.conns.get(msg.to) ?? null;
+    if (target === null || target.closed || msg.seat === 0) {
+      this.counters.drop('noTarget');
+      return;
+    }
+    const now = this.config.now();
+    const previousId = room.seatOf.get(msg.seat);
+    const previous = previousId === undefined ? null : (room.conns.get(previousId) ?? null);
+    if (previous !== null && previous !== target && !previous.closed) {
+      // Supersede: место занял вернувшийся клиент — прежний сокет места уходит (4006).
+      this.unlink(previous);
+      this.closeByRelay(previous, CLOSE.SUPERSEDED, 'superseded', now);
+    }
+    this.send(target, connFrame(msg));
+    target.seat = msg.seat;
+    target.joinWaitUntilMs = -1;
+    room.seatOf.set(msg.seat, target.id);
+    this.counters.relayed++;
+  }
+
+  private deliverKick(room: Room, msg: Extract<ControlMsg, { t: 'kick' }>): void {
+    const targetId = room.seatOf.get(msg.seat);
+    const target = targetId === undefined ? null : (room.conns.get(targetId) ?? null);
+    if (target === null || target.closed) {
+      this.counters.drop('noTarget');
+      return;
+    }
+    const now = this.config.now();
+    this.send(target, this.controlFrame(msg, msg.seat));
+    this.logger.info('kick', { room: room.alias, seat: msg.seat });
+    // Место свободно сейчас; хосту leave не шлём — он место уже забыл.
+    this.unlink(target);
+    this.closeByRelay(target, CLOSE.KICKED, 'kicked', now);
+  }
+
+  /** Всем местам комнаты, кроме хоста; гости без welcome (место −1) не получают. */
+  private broadcast(room: Room, data: Uint8Array | null): void {
+    if (data === null) {
+      this.counters.drop('badText'); // кодировщик строгий: сообщение, которое не собралось, не уходит
+      return;
+    }
+    for (const guest of room.conns.values()) {
+      if (guest === room.host || guest.closed || guest.seat === NO_SEAT) continue;
+      this.send(guest, data);
+    }
+    this.counters.relayed++;
+  }
+
+  private toSeat(room: Room, seat: number, data: Uint8Array | null): void {
+    const id = room.seatOf.get(seat);
+    this.toConn(id === undefined ? null : (room.conns.get(id) ?? null), data);
+  }
+
+  private toConn(target: Conn | null, data: Uint8Array | null): void {
+    if (target === null || target.closed) {
+      this.counters.drop('noTarget');
+      return;
+    }
+    if (data !== null) this.send(target, data);
+    this.counters.relayed++;
+  }
+
+  /** Управляющее → кадр (UTF-8 JSON, route). */
+  private controlFrame(msg: ControlMsg, route: number = ROUTE_ALL): Uint8Array | null {
+    return encodeFrame(route, PAYLOAD_ENCODER.encode(encodeControl(msg)));
+  }
+
+  // ---------------------------------------------------------------- жизненный цикл сокета
+
+  /** Закрыть сокет по решению relay (точка входа — текстовый кадр): код клиенту, место и комната освобождаются сразу. */
+  closeConn(conn: Conn, code: number, reason: string, now: number): void {
+    this.closeByRelay(conn, code, reason, now);
+  }
+
+  /** Закрыть сокет по решению relay: код клиенту, место и комната освобождаются сразу. */
+  private closeByRelay(conn: Conn, code: number, reason: string, now: number): void {
+    if (conn.closed) return;
+    conn.closed = true;
+    conn.transport.close(code, reason);
+    // Не ждём close-события сокета (оно придёт позже и будет проигнорировано).
+    this.conns.delete(conn.id);
+    this.counters.close(code);
+    this.connsPerIp.dec(conn.ip);
+    this.logger.debug('conn closed by relay', { conn: conn.id, code, reason });
+    this.detach(conn, code, now, true);
+  }
+
+  /** Только отвязать от комнаты, без последствий (supersede/kick вызывают закрытие сами). */
+  private unlink(conn: Conn): void {
+    const room = conn.room;
+    if (room === null) return;
+    conn.room = null;
+    room.conns.delete(conn.id);
+    if (conn.seat !== NO_SEAT && room.seatOf.get(conn.seat) === conn.id) room.seatOf.delete(conn.seat);
+    conn.seat = NO_SEAT;
+  }
+
+  /**
+   * Отвязать закрывшийся сокет и разобраться с комнатой: хост ушёл — таймер
+   * hostless (гостям ничего: 4004 придёт по таймауту, host-claim может успеть);
+   * гость ушёл — хосту leave; комната пуста — удалить.
+   */
+  private detach(conn: Conn, code: number, now: number, notifyHost: boolean): void {
+    const room = conn.room;
+    if (room === null) return;
+    const host = room.host;
+    this.unlink(conn);
+    if (host === conn) {
+      room.host = null;
+      if (room.conns.size === 0) {
+        this.deleteRoom(room);
+        return;
+      }
+      room.hostlessSinceMs = now;
+      this.logger.warn('host lost', { room: room.alias, guests: room.conns.size, code });
+      return;
+    }
+    if (notifyHost && host !== null && !host.closed) {
+      this.send(host, this.controlFrame({ t: 'leave', v: PROTOCOL_VERSION, from: conn.id }));
+    }
+    if (room.conns.size === 0) this.deleteRoom(room);
+  }
+
+  private deleteRoom(room: Room): void {
+    this.rooms.delete(room.code);
+    this.roomsPerIp.dec(room.ownerIp);
+    this.logger.info('room deleted', { room: room.alias, ageMs: this.config.now() - room.createdMs });
+  }
+
+  private send(conn: Conn, data: Uint8Array | null): void {
+    if (data === null || conn.closed) return;
+    conn.transport.send(data);
+  }
+}
