@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Сумрак: Рейд</title>
+    <!--
+      Favicon: эмблема МИСП — квадрат misp2 с пиксельной «Р» (misp1) на кольце
+      g0. Цвета — токены П-32 (docs/design/DESIGN.md §2.1), новых нет. Inline
+      data-URI, а не генерация в main.ts: иконка нужна до первого JS-тика,
+      иначе браузер всё равно запросит /favicon.ico и даст 404 в консоли.
+    -->
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000000'/%3E%3Crect x='2' y='2' width='28' height='28' fill='%235498d8'/%3E%3Cg fill='%231c3a58'%3E%3Crect x='4' y='4' width='18' height='3'/%3E%3Crect x='19' y='7' width='3' height='6'/%3E%3Crect x='4' y='13' width='18' height='3'/%3E%3Crect x='4' y='4' width='3' height='24'/%3E%3C/g%3E%3C/svg%3E"
+    />
+    <style>:root{--g0:#000;--g1:#14161a;--g2:#262a30;--g3:#3d434b;--g4:#5a616a;--g5:#8c939b;--g6:#adb3b8;--g7:#d8d5cd;--g8:#f4f1e9;--rust1:#3a1e12;--rust2:#74381a;--rust3:#b4602a;--amber:#f0a63a;--amber-hi:#ffd48a;--earth1:#413326;--earth2:#786244;--earth3:#b39868;--skin1:#7a4a34;--skin2:#b57a56;--skin3:#e0b28a;--olive1:#2b3020;--olive2:#4d5a30;--signal:#7dbb4e;--pelena1:#1c0509;--pelena2:#480c15;--pelena3:#8e1620;--pelena4:#f2656b;--misp1:#1c3a58;--misp2:#5498d8;--plasma1:#0f4a4e;--plasma2:#3cc8c8;--plasma3:#c8fbf6;--bg:var(--g0);--panel:var(--g2);--panel-well:var(--g1);--panel-head:var(--g3);--line:var(--g3);--line-hi:var(--g4);--line-lo:var(--g1);--ink:var(--g7);--ink-hi:var(--g8);--ink-soft:var(--g5);--ink-faint:var(--g4);--accent:var(--amber);--warn:var(--amber);--danger:var(--pelena4);--danger-fill:var(--pelena3);--success:var(--signal);--info:var(--misp2);--plasma:var(--plasma2)}html,body{height:100%;margin:0}body{background:var(--bg);grid-auto-flow:row;place-items:center;gap:12px;display:grid}#game{aspect-ratio:320/200;width:max(320px,min(round(down,95vw,320px),960px));height:auto;image-rendering:crisp-edges;image-rendering:pixelated;border:1px solid var(--line);display:block}#frame-area{place-items:center;display:grid}#hint{color:var(--ink-soft);-webkit-user-select:none;user-select:none;margin:0;font-family:monospace;font-size:13px}:fullscreen body{box-sizing:border-box;grid-template-rows:minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);padding:12px}:fullscreen #frame-area{place-self:stretch stretch;container-type:size}:fullscreen #game{width:max(320px,min(round(down,100cqw,320px),round(down,160cqh,320px)))}:fullscreen #hint{text-align:center}</style>
+    <script type="module" crossorigin src="/sumrak_wolfenstein/assets/index-B91vh72G.js"></script>
+  </head>
+  <body>
+    <div id="frame-area">
+      <canvas id="game"></canvas>
+    </div>
+    <p id="hint">WASD — движение · мышь — обзор · F / ЛКМ — огонь · E — использовать · Q — ствол · G / ПКМ — способность · R — Схема · V — во весь экран · Esc — пауза</p>
+  </body>
+</html>
