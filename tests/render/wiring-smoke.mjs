@@ -3138,7 +3138,9 @@ export class CanvasRenderer extends Base {
   const code = hostRoom.room.code;
   equal('N1 «Создать комнату»: комната на 2 места, концентратор и драйвер места 0 созданы', `${hostHub.seats}/${probe.hubs.length}/${probe.drivers.length}/${probe.hosts.length}`, '2/1/1/1');
   isTrue('N1 драйвер места 0 подписан на концентратор РАНЬШЕ комнаты (порядок создания) — хеш чекпоинта пишется после тика хоста', probe.drivers[0].seq < probe.hosts[0].seq, `driver #${probe.drivers[0].seq}, room #${probe.hosts[0].seq}`);
-  isTrue('N1 код комнаты показан в лобби (заголовок «Комната XXXXXX»)', A.text().includes(`Комната ${code}`), A.text().slice(0, 120));
+  // Код в углублении с экранной группировкой «ABC-DEF» (DESIGN §4.13.1): H2 —
+  // «Комната», тег режима «Хост»; код виден хосту всё ожидание (SUMWOLF-246).
+  isTrue('N1 код комнаты показан в углублении лобби («ABC-DEF») с кнопкой «Копировать код»', A.text().includes(`${code.slice(0, 3)}-${code.slice(3)}`) && A.text().includes('Копировать код'), A.text().slice(0, 160));
   equal('N1 «Начать Рейд» заблокирован, пока место 1 свободно', A.button('Начать Рейд').disabled, true);
   const g1 = rawGuest(code, 'scout');
   await until(A, () => g1.room.seat !== null && hostRoom.classOf(1) === 'scout', 200, g1.poll);

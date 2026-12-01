@@ -61,8 +61,10 @@ export function buildPauseScreen(deps: PauseDeps): PauseScreen {
   const panel = el('div', 'sw-panel sw-bevel-out sw-pause-panel');
   const head = el('div', 'sw-panel-head');
   head.append(el('h1', 'sw-h1', 'Пауза'));
-  // Пояснение паузы (сеть, SUMWOLF-160): строка под заголовком, скрыта по умолчанию.
-  const note = el('p', 'sw-help sw-pause-note');
+  // Пояснение паузы (сеть, SUMWOLF-160/246 §4.10): одна нота под H1, sans
+  // 13/18 g5, до двух строк, aria-live="polite" — объясняет состояние словами.
+  const note = el('p', 'sw-pause-note');
+  note.setAttribute('aria-live', 'polite');
   note.hidden = true;
 
   const items = el('div', 'sw-pause-items');

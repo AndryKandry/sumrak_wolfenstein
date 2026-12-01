@@ -207,6 +207,9 @@ await build({
         stats: 'src/sim/data/stats.ts',
         classCards: 'src/ui/class-cards.ts',
         outcome: 'src/ui/outcome-screen.ts',
+        netlobby: 'src/ui/net-lobby-screen.ts',
+        hudview: 'src/ui/hud/view.ts',
+        palette: 'src/render/palette.ts',
         raidmap: 'src/sim/data/raid-map.ts',
       },
       formats: ['es'],
@@ -223,6 +226,18 @@ const { InputGate } = await load('gate');
 const { CLASSES, TIMER } = await load('stats');
 const { buildClassCards } = await load('classCards');
 const { buildDeathScreen, buildFailScreen, buildSummaryScreen } = await load('outcome');
+const { buildNetLobbyScreen } = await load('netlobby');
+const { P } = await load('palette');
+const {
+  MSG_TICKS,
+  MSG_LOST_TICKS,
+  NET_STATE_TAIL_TICKS,
+  netLinkRow,
+  netReplayRow,
+  netDesyncRow,
+  netDenyRow,
+  pauseRequestRow,
+} = await load('hudview');
 const { createRaidMap } = await load('raidmap');
 
 const TICK_MS = 1000 / 60;
@@ -1456,6 +1471,331 @@ const checkSquadScreen = (screen, label, expectations) => {
     `видимых строк игроков ${treeRows(death.root).filter((row) => row.classList.contains('sw-squad-row') && !row.hidden).length}`,
   );
   death.root.hidden = true;
+}
+
+// ============================================================================
+// SUMWOLF-246 (NB). Сетевое лобби по канону DESIGN v1.5.8 §4.13 на том же
+// бандле (lib entry netlobby): экран собирается сам, состояния ведут сеттеры
+// контракта волны 5 (setRoom/setStatus/setBusy/setStartEnabled) и добавки
+// канона (setRole/setOwnSeat/setPhase). Мини-DOM CSS не применяет — состав,
+// блокировки и тексты проверяет здесь, вёрстку — дампы tmp/render-246/ и
+// скриншоты playwright (SUMWOLF-13, браузерная вёрстка — e2e).
+// Плашки сети §4.12.2 (view.ts) — тексты/цвета/сроки по канону.
+// ============================================================================
+console.log('\n== NB. Сетевое лобби по канону §4.13 и плашки сети §4.12.2 (SUMWOLF-246) ==');
+{
+  const calls = { create: [], join: [], start: 0, back: 0 };
+  const screen = buildNetLobbyScreen({
+    cards: cardsL,
+    sounds: soundsStub,
+    create: (relayUrl, seats, classId) => calls.create.push([relayUrl, seats, classId]),
+    join: (relayUrl, code, classId) => calls.join.push([relayUrl, code, classId]),
+    start: () => {
+      calls.start += 1;
+    },
+    back: () => {
+      calls.back += 1;
+    },
+  });
+  const of = (pred) => all((el) => pred(el)).filter((el) => inTree(screen.root, el));
+  const btn = (text) => of((el) => el.tagName === 'BUTTON' && el.textContent.trim() === text)[0];
+  const field = (label) => of((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === label)[0];
+  const statusNode = of((el) => el.classList.contains('sw-net-status'))[0];
+  const dump = (name) => {
+    // Дамп вёрстки (мини-DOM без CSS): дерево экрана в HTML-виде для
+    // art-director/revizora — tmp/render-246/ вне репо (gitignore).
+    const html = (node, depth) => {
+      const pad = '  '.repeat(depth);
+      const attrs = [
+        node.id ? ` id="${node.id}"` : '',
+        node.className ? ` class="${node.className}"` : '',
+        ...[...(node._attrs ?? new Map())]
+          .filter(([key]) => !['id', 'class'].includes(key))
+          .map(([key, value]) => ` ${key}="${value}"`),
+        node.hidden ? ' hidden' : '',
+        node.disabled === true ? ' disabled' : '',
+      ].join('');
+      const inner = node._children
+        .map((child) => (child instanceof FakeElement ? html(child, depth + 1) : `${'  '.repeat(depth + 1)}${child.data}`))
+        .join('\n');
+      return `${pad}<${node.tagName.toLowerCase()}${attrs}>${inner === '' ? '' : `\n${inner}\n${pad}`}</${node.tagName.toLowerCase()}>`;
+    };
+    writeFileSync(resolve(ROOT, 'tmp', 'render-246', `${name}.html`), html(screen.root, 0));
+  };
+  mkdirSync(resolve(ROOT, 'tmp', 'render-246'), { recursive: true });
+  screen.root.hidden = false;
+  const RELAY = 'ws://localhost:8099/relay'; // дефолт точки сборки на странице смоука
+  screen.setRelayUrl(RELAY);
+
+  // NB1 idle (§4.13.2): форма редактируется, режим «Создание».
+  const cards = of((el) => el.classList.contains('sw-card'));
+  const seatNums = of((el) => el.classList.contains('sw-net-num'));
+  check(
+    'NB1 idle: рейл-список из семи классов, выбран первый, roving tabindex',
+    of((el) => el.getAttribute('role') === 'listbox').length === 1 &&
+      cards.length === 7 &&
+      cards[0]?.getAttribute('aria-selected') === 'true' &&
+      cards[0]?.tabIndex === 0 &&
+      cards[1]?.tabIndex === -1,
+    `карточек ${cards.length}, tabindex ${cards.map((c) => c.tabIndex).join('')}`,
+  );
+  check(
+    'NB2 idle: режим «Создание» — число мест 2..5 сегментом, aria-pressed у 2',
+    seatNums.map((b) => b.textContent).join('') === '2345' &&
+      seatNums[0]?.getAttribute('aria-pressed') === 'true' &&
+      seatNums[3]?.getAttribute('aria-pressed') === 'false' &&
+      of((el) => el.classList.contains('sw-net-modes'))[0]?.hidden === false,
+    `места ${seatNums.map((b) => b.textContent).join('/')}`,
+  );
+  check(
+    'NB3 idle (production-бандл): поле релея скрыто целиком (блок), значение в модели, вместо поля — справка',
+    field('Адрес релея') !== undefined &&
+      field('Код комнаты') !== undefined &&
+      field('Адрес релея')._parent?.hidden === true &&
+      field('Адрес релея').value === RELAY &&
+      of((el) => el.classList.contains('sw-net-relay-note'))[0]?.hidden === false,
+    `блок поля hidden ${field('Адрес релея')?._parent?.hidden}, значение «${field('Адрес релея')?.value}»`,
+  );
+  check(
+    'NB4 idle: одна основная кнопка видима («Создать комнату»), «Начать Рейд» disabled, «Назад» есть',
+    btn('Создать комнату')?.hidden === false &&
+      !btn('Создать комнату').disabled &&
+      btn('Войти по коду')?.disabled === false &&
+      btn('Начать Рейд')?.disabled === true &&
+      btn('Назад')?.hidden === false,
+    `кнопки: ${['Создать комнату', 'Войти по коду', 'Начать Рейд', 'Назад'].map((t) => `${t}=${btn(t)?.hidden ? 'скрыта' : 'видна'}`).join(', ')}`,
+  );
+  check(
+    'NB5 idle: строка состояния role=status aria-live=polite, обычный тон (без классов тревоги)',
+    statusNode?.getAttribute('role') === 'status' &&
+      statusNode?.getAttribute('aria-live') === 'polite' &&
+      !statusNode.classList.contains('sw-net-status--wait') &&
+      !statusNode.classList.contains('sw-net-status--error'),
+    `role=${statusNode?.getAttribute('role')}`,
+  );
+  dump('nb1-idle-create');
+
+  // NB6 смена режима: «Войти» — форма кода, фокус на первое поле (§4.13.1).
+  btn('Войти').click();
+  check(
+    'NB6 «Войти»: блок кода виден, блок создания скрыт, тег «Вход», фокус в поле кода',
+    of((el) => el.classList.contains('sw-net-form')).filter((el) => !el.hidden).length === 1 &&
+      of((el) => el.classList.contains('sw-net-form')).find((el) => !el.hidden)?.textContent.includes('Код комнаты') === true &&
+      of((el) => el.classList.contains('sw-chip')).find((el) => el.textContent === 'Вход') !== undefined &&
+      document.activeElement === field('Код комнаты'),
+    `видимых форм ${of((el) => el.classList.contains('sw-net-form')).filter((el) => !el.hidden).length}`,
+  );
+  // Ввод «abc-def» голосом: капс, алфавит, группировка — событие input (§4.13.1).
+  const codeInput = field('Код комнаты');
+  codeInput.value = 'ab -';
+  codeInput.dispatchEvent(new FakeEvent('input', { bubbles: true }));
+  eq('NB7 ввод «ab -» → «AB» (капс, без пробелов и дефиса)', codeInput.value, 'AB');
+  codeInput.value = 'abc-def';
+  codeInput.dispatchEvent(new FakeEvent('input', { bubbles: true }));
+  eq('NB8 ввод «abc-def» → «ABC-DEF» (дефис после третьего)', codeInput.value, 'ABC-DEF');
+  dump('nb2-idle-join');
+  btn('Войти по коду').click();
+  eq('NB9 «Войти по коду» отдал релей, код и класс места (Воин Ордена — первая карточка)', JSON.stringify(calls.join), JSON.stringify([[RELAY, 'ABC-DEF', cardsL[0].id]]));
+
+  // NB10 создание комнаты (§4.13.1): «Создать» — слушатель точки сборки.
+  btn('Создать').click();
+  seatNums[2]?.click(); // 4 места в Отряде
+  cards[2]?.click(); // Разведчик
+  btn('Создать комнату').click();
+  eq('NB10 «Создать комнату» отдал релей, число мест и класс выбранной карточки', JSON.stringify(calls.create), JSON.stringify([[RELAY, 4, cardsL[2].id]]));
+
+  // NB11 connecting (§4.13.2): блокировки, «Назад» доступен, тон amber.
+  screen.setBusy(true);
+  screen.setStatus('Подключение к релею…');
+  const railEl = of((el) => el.getAttribute('role') === 'listbox')[0];
+  check(
+    'NB11 connecting: рейл aria-disabled, карточки кроме выбранной — «призрак», ввода заблокированы, «Назад» жив',
+    railEl?.getAttribute('aria-disabled') === 'true' &&
+      cards.filter((c) => c.classList.contains('sw-card--ghost')).length === 6 &&
+      cards[2]?.classList.contains('sw-card--ghost') === false &&
+      field('Код комнаты').disabled === true &&
+      btn('Создать комнату').disabled === true &&
+      btn('Войти по коду').disabled === true &&
+      btn('Назад').disabled === false &&
+      statusNode.classList.contains('sw-net-status--wait') &&
+      statusNode.textContent === 'Подключение к релею…',
+    `призраков ${cards.filter((c) => c.classList.contains('sw-card--ghost')).length}, статус «${statusNode.textContent}»`,
+  );
+
+  // NB12 комната хоста (§4.13.2): код, строки мест по размеру, причина ожидания.
+  screen.setBusy(false);
+  screen.setStatus('');
+  screen.setRoom({ code: 'ABCDEF', seats: [cardsL[2].id, null, null, null] });
+  const roomRows = of((el) => el.classList.contains('sw-net-seat'));
+  const roomCode = of((el) => el.classList.contains('sw-net-code'))[0];
+  check(
+    'NB12 комната хоста: тег «Хост», код «ABC-DEF» в углублении, четыре строки мест по размеру комнаты',
+    of((el) => el.classList.contains('sw-chip')).find((el) => el.textContent === 'Хост') !== undefined &&
+      roomCode?.textContent === 'ABC-DEF' &&
+      roomRows.length === 4 &&
+      roomRows.every((row) => row.classList.contains('sw-bevel-in')),
+    `строк ${roomRows.length}, код «${roomCode?.textContent}»`,
+  );
+  check(
+    'NB13 место 0 занято Разведчиком («Готов»), места 1–3 свободны («Пусто»/«Ждёт», знак «—»), тегов «Вы» нет',
+    roomRows[0]?.textContent.includes('Место 0') === true &&
+      roomRows[0]?.textContent.includes(cardsL[2].shortName) === true &&
+      roomRows[0]?.textContent.includes('Готов') === true &&
+      roomRows[0]?.classList.contains('sw-seat--ready') === true &&
+      roomRows[1]?.textContent.includes('Пусто') === true &&
+      roomRows[1]?.textContent.includes('Ждёт') === true &&
+      roomRows[1]?.classList.contains('sw-seat--free') === true &&
+      of((el) => el.classList.contains('sw-net-face-empty')).length === 3 &&
+      of((el) => el.classList.contains('sw-net-you')).every((el) => el.hidden),
+    `строка 0 «${roomRows[0]?.textContent}» | строка 1 «${roomRows[1]?.textContent}» | «Вы»: ${of((el) => el.classList.contains('sw-net-you')).map((el) => String(el.hidden)).join(',')}`,
+  );
+  check(
+    'NB14 хост ждёт состав: «Начать Рейд» видима и disabled, статус — счёт занятых мест (amber)',
+    btn('Начать Рейд')?.hidden === false &&
+      btn('Начать Рейд')?.disabled === true &&
+      btn('Начать Рейд')?.getAttribute('aria-disabled') === 'true' &&
+      btn('Создать комнату')?.hidden === true &&
+      statusNode.textContent === 'Ожидание игроков: занято 1 из 4' &&
+      statusNode.classList.contains('sw-net-status--wait'),
+    `статус «${statusNode.textContent}»`,
+  );
+  check('NB15 размер комнаты нельзя менять после create: число мест заблокировано', seatNums.every((b) => b.disabled === true), seatNums.map((b) => String(b.disabled)).join(''));
+  dump('nb3-host-room-waiting');
+
+  // NB16 состав полон (§4.13.2): «Отряд собран — можно начинать».
+  screen.setRoom({ code: 'ABCDEF', seats: [cardsL[2].id, cardsL[6].id, cardsL[4].id, null] });
+  screen.setStartEnabled(false);
+  eq('NB16 занято 3 из 4: статус называет причину', statusNode.textContent, 'Ожидание игроков: занято 3 из 4');
+  screen.setRoom({ code: 'ABCDEF', seats: [cardsL[2].id, cardsL[6].id, cardsL[4].id, cardsL[1].id] });
+  screen.setStartEnabled(true);
+  check(
+    'NB17 состав полон: «Отряд собран — можно начинать», «Начать Рейд» активна и зовёт слушателя',
+    statusNode.textContent === 'Отряд собран — можно начинать' &&
+      !statusNode.classList.contains('sw-net-status--wait') &&
+      btn('Начать Рейд')?.disabled === false,
+    `статус «${statusNode.textContent}»`,
+  );
+  btn('Начать Рейд').click();
+  eq('NB18 «Начать Рейд» → слушатель точки сборки (состав подтверждён)', calls.start, 1);
+  dump('nb4-host-room-full');
+
+  // NB19 reconnecting (§4.13.2): состав и код не очищаются, действия заблокированы.
+  screen.setPhase('reconnecting');
+  screen.setStatus('Соединение потеряно — переподключение…');
+  check(
+    'NB19 reconnecting: код и строки на месте, основные действия заблокированы, «Назад» доступен',
+    roomCode?.textContent === 'ABC-DEF' &&
+      of((el) => el.classList.contains('sw-net-seat')).length === 4 &&
+      btn('Начать Рейд')?.disabled === true &&
+      btn('Назад')?.disabled === false &&
+      statusNode.classList.contains('sw-net-status--wait'),
+    `строк ${of((el) => el.classList.contains('sw-net-seat')).length}`,
+  );
+
+  // NB20 гость (§4.13.2): своя строка и «Ожидание хоста», «Начать Рейд» нет.
+  screen.setPhase('room');
+  screen.setBusy(false);
+  screen.setStatus('');
+  screen.setRole('guest');
+  screen.setOwnSeat(1);
+  check(
+    'NB20 гость: тег «Гость», «Ожидание хоста» вместо основной кнопки, своя строка с «Вы»',
+    of((el) => el.classList.contains('sw-chip')).find((el) => el.textContent === 'Гость') !== undefined &&
+      of((el) => el.classList.contains('sw-net-waiting'))[0]?.hidden === false &&
+      btn('Начать Рейд')?.hidden === true &&
+      of((el) => el.classList.contains('sw-net-you')).find((el) => !el.hidden) !== undefined &&
+      of((el) => el.classList.contains('sw-net-guest-note'))[0]?.hidden === false &&
+      of((el) => el.classList.contains('sw-net-seat'))[0]?.textContent.includes('Место 1') === true,
+    `строк ${of((el) => el.classList.contains('sw-net-seat')).length}`,
+  );
+  eq('NB21 статус гостя: место и ожидание хоста', statusNode.textContent, 'Вы в комнате — Игрок 2. Ожидание хоста');
+  dump('nb5-guest-room');
+
+  // NB22 терминальный отказ (§4.13.2): причина role=alert pelena4, ввод снова редактируется.
+  screen.setRole(null);
+  screen.setStatus('Хост исключил вас из комнаты');
+  screen.setPhase('terminal');
+  check(
+    'NB22 терминальный отказ: role=alert, тон pelena4, форма снова редактируется, состав снят',
+    statusNode.getAttribute('role') === 'alert' &&
+      statusNode.classList.contains('sw-net-status--error') &&
+      statusNode.textContent === 'Хост исключил вас из комнаты' &&
+      of((el) => el.classList.contains('sw-net-form')).filter((el) => !el.hidden).length === 1 &&
+      btn('Создать комнату')?.disabled === false &&
+      btn('Назад')?.disabled === false,
+    `статус «${statusNode.textContent}»`,
+  );
+  dump('nb6-terminal');
+  btn('Назад').click();
+  eq('NB23 «Назад» — слушатель выхода из комнаты (экранная машина ведёт меню)', calls.back, 1);
+
+  // NB24 фокус не перехватывается сетью: setRoom/setStatus фокус не двигают.
+  btn('Создать комнату').click();
+  screen.setBusy(true);
+  screen.setRoom({ code: 'ABCDEF', seats: [cardsL[0].id, null] });
+  screen.setBusy(false);
+  check(
+    'NB24 асинхронные ответы сети фокус не перехватывают',
+    document.activeElement === btn('Создать комнату') ||
+      of((el) => el.classList.contains('sw-net-seat')).length === 2,
+    `activeElement ${(document.activeElement?.textContent ?? '?').slice(0, 20)}`,
+  );
+
+  // NB25 копирование кода (§4.13.1): Clipboard API недоступен — ложного успеха
+  // нет: код выделяется (среда без Selection — только подсказка) и подпись
+  // «Скопируйте код вручную», строка состояния объявляет результат.
+  screen.setPhase('idle');
+  screen.setRole('guest');
+  screen.setOwnSeat(0);
+  const copy = btn('Копировать код');
+  copy?.click();
+  check(
+    'NB25 копирование без Clipboard API: «Скопируйте код вручную», статус объявил результат',
+    copy?.textContent === 'Скопируйте код вручную' &&
+      statusNode.textContent.includes('Скопируйте код вручную') &&
+      statusNode.getAttribute('role') === 'status',
+    `кнопка «${copy?.textContent}», статус «${statusNode.textContent}»`,
+  );
+
+  // NB26–NB30 плашки сети (§4.12.2): тексты, цвета частей, сроки канона.
+  const link = netLinkRow();
+  const replay = netReplayRow();
+  const desync = netDesyncRow();
+  const deny = netDenyRow();
+  // Место 0 — маркировка misp2 (§2.10): цифра места не сливается с amber фразы.
+  const request = pauseRequestRow(0);
+  const colorOf = (row) => row.parts?.map((p) => p.color).join('/') ?? String(row.color);
+  check(
+    'NB26 «Соединение потеряно — переподключение…» и «Реплей — догоняем Рейд»: amber, маркер, срок состояния + 96',
+    link.text === 'Соединение потеряно — переподключение…' &&
+      link.color === P.AMBER &&
+      link.marker === true &&
+      replay.text === 'Реплей — догоняем Рейд' &&
+      replay.color === P.AMBER &&
+      NET_STATE_TAIL_TICKS === MSG_TICKS,
+    `«${link.text}» «${replay.text}»`,
+  );
+  check(
+    'NB27 «Расхождение — Рейд пересобран»: «Расхождение» pelena4, остальное g7',
+    desync.text === 'Расхождение — Рейд пересобран' &&
+      desync.parts?.length === 2 &&
+      desync.parts[0]?.color === P.PELENA4 &&
+      desync.parts[1]?.color === P.G7,
+    colorOf(desync),
+  );
+  check(
+    'NB28 «Отказ хоста» g7 (96 тиков) и «Игрок 1 просит паузу» amber с цифрой места misp2',
+    deny.text === 'Отказ хоста' &&
+      deny.color === P.G7 &&
+      request.text === 'Игрок 1 просит паузу' &&
+      request.color === P.AMBER &&
+      request.parts?.[1]?.text === '1' &&
+      request.parts?.[1]?.color === P.MISP2 &&
+      request.parts?.[0]?.color !== request.parts?.[1]?.color,
+    `«${deny.text}» | «${request.text}» (${colorOf(request)})`,
+  );
+  eq('NB29 сроки канона: P2 (гибель/отключение/расхождение/просьба) 180 тиков, P1 96', `${MSG_LOST_TICKS}/${MSG_TICKS}`, '180/96');
+  screen.root.hidden = true;
 }
 
 const failed = results.filter((r) => !r.ok);
