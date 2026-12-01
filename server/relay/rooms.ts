@@ -22,15 +22,19 @@
  * ждёт host-claim; не дождалась — все гости 4004 (hostLost), комната удалена.
  * Пустая комната удаляется сразу.
  *
- * МЁРТВОЕ МЕСТО (ревью 160, HIGH): сеть гостя умерла «молча» — close-кадр до
- * relay не дошёл, сокет держится до deadAfterMs (45 с), а клиент сдаётся за 10 с
- * (DEAD_AFTER_MS) и возвращается rejoin. В полную комнату rejoin не влезал →
- * reject{full} — гость изгнан из Рейда, место занято призраком. Поэтому до
- * проверки вместимости места с тишиной дольше staleSeatMs выселяются (4001
- * 'stale', хосту leave): порог больше keepalive клиента (5 с — ping WsLink) и
- * меньше его dead-таймаута (10 с) — живой гость тише 8 с не бывает, а мёртвый к
- * моменту rejoin уже молчит 10 с. Хосту приходит leave и новый rejoin на то же
- * место — тот же путь, что и обычный обрыв.
+ * МЁРТВОЕ МЕСТО (ревью 160, HIGH; ре-ревью — двухфазно): сеть гостя умерла
+ * «молча» — close-кадр до relay не дошёл, сокет держится до deadAfterMs (45 с),
+ * а клиент сдаётся за 10 с (DEAD_AFTER_MS) и возвращается rejoin. В полную
+ * комнату rejoin не влезал → reject{full} — гость изгнан, место занято призраком.
+ * Теперь до проверки вместимости места с тишиной дольше staleSeatMs (8 с)
+ * становятся кандидатами: им уходит probe-ping (транспортный WS-ping — браузер
+ * отвечает pong и в скрытой вкладке, где rAF-кадра и клиентского ping нет), и
+ * только если pong не пришёл за staleProbeMs (2 с) место выселяется при
+ * следующем входе (4001 'stale', хосту leave). Пока кандидат под наблюдением,
+ * лимит вместимости для входящего не применяется: вход ограничен join-wait 10 с,
+ * ведром 10/мин/IP и maxConnsPerIp, а место всё равно решает хост (welcome или
+ * reject{full}). Посаженным сокетам в тишине relay шлёт WS-ping каждые
+ * seatedPingEveryMs (5 с), а не 15 — живое место не выглядит молчащим.
  *
  * ТАЙМАУТЫ (tick(now), время — фейковые часы смоука или Date.now процесса):
  * handshake 5 с; join-wait 10 с; тишина сокета 15 с → ws.ping(), 45 с → 4001;
@@ -98,6 +102,8 @@ export interface Conn {
   frameBucket: TokenBucket;
   /** Подряд отброшенных по темпу кадров; ≥ frameAbuseStreak → 4002. */
   abuseStreak: number;
+  /** Момент probe-ping кандидату на выселение (мс); −1 — кандидат не под наблюдением. */
+  staleProbeAtMs: number;
   role: ConnRole;
   room: Room | null;
   /** Место сокета по welcome хоста; NO_SEAT — не посажен (хост — 0). */
@@ -274,7 +280,10 @@ export class RelayRooms {
         this.closeByRelay(conn, CLOSE.HANDSHAKE, 'dead', now);
         continue;
       }
-      if (silentMs >= this.limits.pingEveryMs && now - conn.lastPingMs >= this.limits.pingEveryMs) {
+      // Посаженным — чаще: их клиентские кадры идут из rAF-кадра (скрытая вкладка,
+      // лобби, пауза хоста — кадров нет), а транспортный pong браузер отвечает всегда.
+      const pingEvery = conn.seat === NO_SEAT ? this.limits.pingEveryMs : this.limits.seatedPingEveryMs;
+      if (silentMs >= pingEvery && now - conn.lastPingMs >= pingEvery) {
         conn.lastPingMs = now;
         conn.transport.ping();
       }
@@ -464,10 +473,21 @@ export class RelayRooms {
       this.send(conn, rejectFrame(conn.id, 'noHost'));
       return;
     }
-    // Мёртвые места — до проверки вместимости (ревью 160, HIGH): молчащий дольше
-    // staleSeatMs сокет выселяется, его место освобождается для входа/rejoin.
-    this.evictStaleSeats(room, now);
-    if (room.conns.size >= room.seats) {
+    // Мёртвые места — до проверки вместимости (ревью 160, HIGH, двухфазно): молчащему
+    // дольше staleSeatMs сокету — probe-ping; выселяется без pong за staleProbeMs.
+    // Пока кандидат под наблюдением (probed > 0), вместимость не блокирует вход:
+    // живой кандидат ответит pong и останется, мёртвый будет выселен следующим же
+    // входом, а место всё равно решает хост.
+    const probed = this.evictStaleSeats(room, now);
+    // Выселение могло закрыть и хоста (его буфер переполнился leave'ом — closeSlow):
+    // комната удалена, room.host === null. Перепроверяем — иначе send(null) в
+    // обработчике кадра уронил бы процесс релея (ре-аудит 160, R3c).
+    if (room.host === null || room.host.closed || !this.rooms.has(room.code)) {
+      this.counters.drop('noHost');
+      this.send(conn, rejectFrame(conn.id, 'noHost'));
+      return;
+    }
+    if (room.conns.size >= room.seats && probed === 0) {
       this.send(conn, rejectFrame(conn.id, 'full'));
       return;
     }
@@ -588,6 +608,7 @@ export class RelayRooms {
       this.closeByRelay(previous, CLOSE.SUPERSEDED, 'superseded', now);
     }
     this.send(target, connFrame(msg));
+    if (target.closed) return; // send мог закрыть медленного читателя — мёртвой записи seatOf не оставляем
     target.seat = msg.seat;
     target.joinWaitUntilMs = -1;
     room.seatOf.set(msg.seat, target.id);
@@ -711,28 +732,51 @@ export class RelayRooms {
   }
 
   /**
-   * Выселить места, чьи сокеты молчат дольше staleSeatMs (4001 'stale', хосту
-   * leave — как при обрыве): мёртвый гость не держит место в полной комнате.
-   * Хост не трогается — его молчание ведёт к hostless, не к выселению.
+   * Мёртвые места, двухфазно: молчащему дольше staleSeatMs сокету — probe-ping
+   * (если в полёте уже есть WS-ping моложе staleProbeMs — он и есть probe), и
+   * только если pong не пришёл за staleProbeMs — выселение при следующем входе
+   * (4001 'stale', хосту leave — как при обрыве). Pong живого сокета обновляет
+   * lastSeenMs и снимает наблюдение. Хост не трогается — его молчание ведёт к
+   * hostless, не к выселению. Возвращает число кандидатов под наблюдением.
    */
-  private evictStaleSeats(room: Room, now: number): void {
+  private evictStaleSeats(room: Room, now: number): number {
+    let probed = 0;
     for (const conn of [...room.conns.values()]) {
       if (conn === room.host || conn.closed || conn.seat === NO_SEAT) continue;
-      if (now - conn.lastSeenMs <= this.limits.staleSeatMs) continue;
+      if (now - conn.lastSeenMs <= this.limits.staleSeatMs) {
+        conn.staleProbeAtMs = -1; // ожил (pong/кадр) — наблюдение снято
+        continue;
+      }
+      if (conn.staleProbeAtMs < 0) {
+        conn.staleProbeAtMs = now - conn.lastPingMs < this.limits.staleProbeMs ? conn.lastPingMs : now;
+        if (conn.staleProbeAtMs === now) conn.transport.ping();
+        conn.lastPingMs = conn.staleProbeAtMs;
+        this.counters.event('stale_probe');
+        probed++;
+        continue;
+      }
+      if (now - conn.staleProbeAtMs < this.limits.staleProbeMs) {
+        probed++; // probe в полёте — ждём pong до staleProbeMs
+        continue;
+      }
       this.counters.event('evicted_stale');
       this.logger.info('stale seat evicted', { room: room.alias, seat: conn.seat, silentMs: now - conn.lastSeenMs });
       this.closeByRelay(conn, CLOSE.HANDSHAKE, 'stale', now);
     }
+    return probed;
   }
 
   private deleteRoom(room: Room): void {
-    this.rooms.delete(room.code);
+    // Идемпотентно (ре-аудит 160, R3b): вложенный detach (хост закрылся внутри
+    // detach гостя) вызывал deleteRoom дважды — roomsPerIp декрементировался
+    // дважды, лимит комнат обходился. Второй вызов — noop.
+    if (!this.rooms.delete(room.code)) return;
     this.roomsPerIp.dec(room.ownerKey);
     this.logger.info('room deleted', { room: room.alias, ageMs: this.config.now() - room.createdMs });
   }
 
-  private send(conn: Conn, data: Uint8Array | null): void {
-    if (data === null || conn.closed) return;
+  private send(conn: Conn | null, data: Uint8Array | null): void {
+    if (conn === null || data === null || conn.closed) return;
     conn.transport.send(data);
   }
 }

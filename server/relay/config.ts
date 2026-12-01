@@ -53,11 +53,23 @@ export interface RelayLimits {
   /** Комната без хоста живёт столько, потом все гости 4004 и комната удаляется, мс. */
   readonly hostlessMs: number;
   /**
-   * Место, чей сокет молчит дольше этого, выселяется при входе/rejoin в комнату
-   * (4001 'stale'): больше keepalive клиента (5 с) и меньше его dead-таймаута
-   * (10 с) — живой гость тише не бывает, мёртвый к моменту rejoin молчит 10 с.
+   * Место, чей сокет молчит дольше этого, — кандидат на выселение при
+   * входе/rejoin в комнату (двухфазно: сначала probe-ping, выселение 4001
+   * 'stale' только если pong не пришёл за staleProbeMs): больше keepalive
+   * клиента (5 с) и меньше его dead-таймаута (10 с) — живой гость тише не
+   * бывает (на WS-ping браузер отвечает и в скрытой вкладке), мёртвый к
+   * моменту rejoin молчит 10 с.
    */
   readonly staleSeatMs: number;
+  /** Probe-ping кандидату на выселение: без pong дольше этого — место свободно. */
+  readonly staleProbeMs: number;
+  /**
+   * Посаженным сокетам в тишине relay шлёт WS-ping так часто (вместо pingEveryMs):
+   * клиент шлёт свои кадры из rAF-кадра (скрытая вкладка, лобби, пауза хоста —
+   * кадров нет), а транспортный pong браузер отвечает всегда — живое место не
+   * выглядит молчащим дольше staleSeatMs.
+   */
+  readonly seatedPingEveryMs: number;
   /** Соединений с одного IP. */
   readonly maxConnsPerIp: number;
   /** Всего соединений. */
@@ -76,9 +88,11 @@ export interface RelayLimits {
   readonly newFrameBurst: number;
   readonly newFramesPerSec: number;
   /**
-   * Кадры хоста: залп вмещает реплей Рейда с нуля (≤ 43 200 пакетов за 12 мин,
-   * ADR-0007 п. 7.1) + запас; темп — 10× потока тиков на пятерых. Хост —
-   * авторитет своей комнаты, но без границы его сокет шлёт 5000 тиков/с (аудит).
+   * Кадры хоста: залп вмещает ОДНОВРЕМЕННЫЕ полные реплеи всем гостям — до
+   * (SQUAD_MAX − 1) × 43 200 пакетов Рейда за 12 мин (ADR-0007 п. 7.1) = 172 800,
+   * плюс управляющие; темп — 10× потока тиков на пятерых. Меньший залп (50 000)
+   * закрывал хоста его же релеем после двух реплеев → hostless → цикл (ре-аудит
+   * 160, R4). Память на токен не тратится — число только предел ведра.
    */
   readonly hostFrameBurst: number;
   readonly hostFramesPerSec: number;
@@ -105,6 +119,8 @@ export const DEFAULT_LIMITS: RelayLimits = Object.freeze({
   deadAfterMs: 45_000,
   hostlessMs: 15_000,
   staleSeatMs: 8_000,
+  staleProbeMs: 2_000,
+  seatedPingEveryMs: 5_000,
   maxConnsPerIp: 10,
   maxConns: 200,
   maxRoomsPerIp: 4,
@@ -114,7 +130,7 @@ export const DEFAULT_LIMITS: RelayLimits = Object.freeze({
   guestFramesPerSec: 120,
   newFrameBurst: 30,
   newFramesPerSec: 30,
-  hostFrameBurst: 50_000,
+  hostFrameBurst: 200_000,
   hostFramesPerSec: 600,
   frameAbuseStreak: 50,
   maxBufferedBytes: 1 << 20,

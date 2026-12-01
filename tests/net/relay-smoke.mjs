@@ -650,22 +650,68 @@ console.log('\n== S. Security-аудит 160: темпы ролей, backpressur
   gb.sendMsg(ROUTE_ALL, { t: 'rejoin', v: PROTOCOL_VERSION, room: roomF, token: TOKEN, applied: 5 });
   await waitFor(() => gb.msgs.some((m) => m?.t === 'reject'));
   equal('S8 живое место в полной комнате: rejoin другого сокета → reject full (как прежде)', gb.msgs.find((m) => m?.t === 'reject')?.reason, 'full');
-  // Сеть гостя умерла молча: сокет молчит дольше staleSeatMs (8 с) — выселяется до проверки вместимости.
+  // Сеть гостя умерла молча: сокет молчит дольше staleSeatMs (8 с). Двухфазно: первый вход
+  // шлёт призраку probe-ping и НЕ блокируется вместимостью; без pong за staleProbeMs
+  // следующий вход выселяет (4001 stale).
+  ga.ws._socket.pause(); // «мёртвый» сокет: TCP не читает — на probe-ping pong не придёт (как при обрыве сети)
   clock.advance(relayMod.DEFAULT_LIMITS.staleSeatMs + 1);
   const evicted0 = counter(full, 'ev_evicted_stale');
+  const probe0 = counter(full, 'ev_stale_probe');
   const leavesF = h2.msgs.filter((m) => m?.t === 'leave').length;
   const rejectsF = gb.msgs.filter((m) => m?.t === 'reject').length;
   gb.sendMsg(ROUTE_ALL, { t: 'rejoin', v: PROTOCOL_VERSION, room: roomF, token: TOKEN, applied: 5 });
   await waitFor(() => h2.msgs.some((m) => m?.t === 'rejoin' && m.from === gb.id));
-  await closedWith(ga, CLOSE.HANDSHAKE);
-  equal('S8 мёртвый сокет: rejoin прошёл (хосту rejoin{from: новый сокет}), без нового reject, призрак выселен 4001 stale, хосту leave{from: призрак}', `${h2.msgs.some((m) => m?.t === 'rejoin' && m.from === gb.id)}/${gb.msgs.filter((m) => m?.t === 'reject').length - rejectsF}/${ga.closeInfo?.code}/${ga.closeInfo?.reason}/${h2.msgs.filter((m) => m?.t === 'leave').length - leavesF}/${counter(full, 'ev_evicted_stale') - evicted0}`, 'true/0/4001/stale/1/1');
-  isTrue('S8 …место 1 свободно до welcome хоста: seated = 1 (хост)', full.stats().seated === 1);
+  await pause(40);
+  equal('S8 мёртвый сокет, фаза 1: rejoin прошёл (вместимость не блокирует при кандидате), призрак получил probe-ping и пока держится', `${h2.msgs.some((m) => m?.t === 'rejoin' && m.from === gb.id)}/${gb.msgs.filter((m) => m?.t === 'reject').length - rejectsF}/${counter(full, 'ev_stale_probe') - probe0}/${ga.closeInfo === null}`, 'true/0/1/true');
+  clock.advance(relayMod.DEFAULT_LIMITS.staleProbeMs + 1);
+  const gc2 = new Client(full.url);
+  await opened(gc2);
+  gc2.sendMsg(ROUTE_ALL, { t: 'join', v: PROTOCOL_VERSION, room: roomF });
+  await waitFor(() => h2.msgs.filter((m) => m?.t === 'leave').length === leavesF + 1 && counter(full, 'ev_evicted_stale') > evicted0);
+  await waitFor(() => gc2.msgs.some((m) => m?.t === 'reject'));
+  equal('S8 …фаза 2 (через 2 с без pong): следующий вход выселяет призрак (relay закрыл сокет), хосту leave{from: призрак}, счётчик ev_evicted_stale; вход сам получает full — комната занята хостом и вернувшимся rejoin', `${full.stats().seated}/${full.stats().conns}/${h2.msgs.filter((m) => m?.t === 'leave').length - leavesF}/${counter(full, 'ev_evicted_stale') - evicted0}/${gc2.msgs.find((m) => m?.t === 'reject')?.reason}`, '1/3/1/1/full');
+  ga.ws._socket.resume();
+  await waitFor(() => ga.closeInfo !== null, 8000);
+  equal('S8 …«мёртвый» клиент (после чтения буфера) видит 4001 stale', `${ga.closeInfo?.code}/${ga.closeInfo?.reason}`, `${CLOSE.HANDSHAKE}/stale`);
+  isTrue('S8 …место 1 свободно до welcome хоста (seated = 1: хост), призрак больше не в комнате', !full.core.conn(ga.id) && full.stats().seated === 1);
+
+  // S8b (ре-ревью 160): живой гость молчит (скрытая вкладка: клиентских кадров нет), но на
+  // transport-ping отвечает pong — не выселяется, место при нём.
+  const live = await startRelay({ port: 0, limits: { ...LIMITS, maxRoomsPerIp: 10, joinPerMinute: 1000 } });
+  const h3 = new Client(live.url);
+  await opened(h3);
+  h3.sendMsg(ROUTE_ALL, { t: 'create', v: PROTOCOL_VERSION, seats: 2 });
+  await waitFor(() => h3.msgs.some((m) => m?.t === 'created'));
+  const roomL = h3.msgs.find((m) => m?.t === 'created').room;
+  const quiet = new Client(live.url);
+  await opened(quiet);
+  quiet.sendMsg(ROUTE_ALL, { t: 'join', v: PROTOCOL_VERSION, room: roomL });
+  await waitFor(() => h3.msgs.some((m) => m?.t === 'join' && m.from === quiet.id));
+  h3.sendMsg(ROUTE_CONN, { t: 'welcome', v: PROTOCOL_VERSION, to: quiet.id, seat: 1, seats: 2, token: TOKEN });
+  await waitFor(() => quiet.msgs.some((m) => m?.t === 'welcome'));
+  clock.advance(relayMod.DEFAULT_LIMITS.staleSeatMs + 1000); // живой, но молчит 9 с
+  const newcomer = new Client(live.url);
+  await opened(newcomer);
+  const leavesL = h3.msgs.filter((m) => m?.t === 'leave').length;
+  newcomer.sendMsg(ROUTE_ALL, { t: 'join', v: PROTOCOL_VERSION, room: roomL });
+  await waitFor(() => h3.msgs.some((m) => m?.t === 'join' && m.from === newcomer.id));
+  await pause(60); // ws-клиент отвечает на WS-ping так же, как браузер в скрытой вкладке
+  equal('S8b живой молчащий гость: probe-ping → pong → НЕ выселен (сокет жив, leave хосту нет), вход прошёл к хосту', `${quiet.closeInfo === null}/${h3.msgs.filter((m) => m?.t === 'leave').length - leavesL}/${live.stats().seated}/${counter(live, 'ev_evicted_stale')}`, 'true/0/2/0');
+  clock.advance(relayMod.DEFAULT_LIMITS.staleProbeMs + 1000);
+  const again = new Client(live.url);
+  await opened(again);
+  again.sendMsg(ROUTE_ALL, { t: 'join', v: PROTOCOL_VERSION, room: roomL });
+  await waitFor(() => again.msgs.some((m) => m?.t === 'reject'));
+  equal('S8b …следующий вход через 3 с: гость больше не кандидат (pong обновил «виден») → полная комната даёт full', `${again.msgs.find((m) => m?.t === 'reject')?.reason}/${quiet.closeInfo === null}`, 'full/true');
+  isTrue('S8b …посаженному сокету в тишине relay шлёт WS-ping каждые 5 с (seatedPingEveryMs), а не 15', relayMod.DEFAULT_LIMITS.seatedPingEveryMs === 5000);
+  await closeAll([h3, quiet, newcomer, again]);
+  await live.close();
   // S9 (ревью 160, MEDIUM): kick{seat:0} — место хоста, drop noTarget; хост и комната живы.
   const noTarget9 = counter(full, 'noTarget');
   h2.sendMsg(ROUTE_ALL, { t: 'kick', v: PROTOCOL_VERSION, seat: 0 });
   await pause(40);
   equal('S9 kick{seat:0} → drop noTarget: сокет хоста жив, комната жива, hostless 0', `${counter(full, 'noTarget') - noTarget9}/${h2.closeInfo === null}/${full.stats().rooms}/${full.stats().hostless}`, '1/true/1/0');
-  await closeAll([h2, gb]);
+  await closeAll([h2, gb, gc2]);
   await full.close();
 }
 

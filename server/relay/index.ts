@@ -155,6 +155,7 @@ export function createRelayServer(config: RelayConfig): RelayServer {
       openedMs: now,
       frameBucket: new TokenBucket(config.limits.newFrameBurst, config.limits.newFramesPerSec, now), // роль new — ставит open()
       abuseStreak: 0,
+      staleProbeAtMs: -1,
       role: 'new',
       room: null,
       seat: -1,
@@ -220,6 +221,17 @@ export function createRelayServer(config: RelayConfig): RelayServer {
 /** Точка входа процесса: ENV → конфиг → relay; tick раз в секунду; SIGTERM/SIGINT — закрыть. */
 function main(): void {
   const config = loadConfig(process.env);
+  // Непойманное исключение в обработчике кадра роняло процесс молча (ре-аудит 160,
+  // R3c): причина — в журнал, выход кодом 1 — systemd (Restart=on-failure)
+  // перезапускает; комнаты при этом теряются, но релей не остаётся «живым трупом».
+  process.on('uncaughtException', (error: Error) => {
+    config.logger.error('uncaught exception — relay exits', { error: error.name, message: String(error.message).slice(0, 200) });
+    process.exit(1);
+  });
+  process.on('unhandledRejection', (reason: unknown) => {
+    config.logger.error('unhandled rejection — relay exits', { reason: reason instanceof Error ? reason.name : 'unknown' });
+    process.exit(1);
+  });
   const relay = createRelayServer(config);
   relay.listening.then(
     () => config.logger.info('relay listening', { port: relay.port, path: config.path, origins: config.origins.length, privateLan: config.allowPrivateLan, trustedProxy: config.trustedProxy.length > 0 }),

@@ -202,6 +202,8 @@ export class WsRoomHost {
   /** Пауза из-за обрыва сокета хоста — после возврата снять. */
   private pausedByLoss = false;
   private deliberate = false;
+  /** Терминальное состояние (roomLost/refused/superseded): close-событие закрытого нами сокета не перезапишет причину (ре-ревью 160). */
+  private terminal = false;
   private connSeq = 0;
 
   constructor(opts: WsRoomHostOptions) {
@@ -363,14 +365,16 @@ export class WsRoomHost {
   }
 
   private onClose(code: number): void {
-    if (this.deliberate) return;
+    if (this.deliberate || this.terminal) return;
     if (code === CLOSE.SUPERSEDED) {
       // Другая вкладка заняла хоста (тот же токен из sessionStorage): эта больше не хост.
+      this.terminal = true;
       this.link.close();
       this.emitState('superseded');
       return;
     }
     if (code === CLOSE.PROTOCOL) {
+      this.terminal = true;
       this.link.close();
       this.emitState('roomLost');
       return;
@@ -407,6 +411,7 @@ export class WsRoomHost {
       if (this.roomCode !== null && msg.reason === 'noRoom') {
         this.roomCode = null;
         this.ownerToken = null;
+        this.terminal = true;
         this.link.close();
         this.emitState('roomLost');
         return;
@@ -414,6 +419,7 @@ export class WsRoomHost {
       // create отвергнут лимитом relay (комнат с IP/всего, ведро join): релей
       // перегружен — не «переподключение», а отказ, который видит хост (ревью 160).
       if (this.roomCode === null && msg.reason === 'rate') {
+        this.terminal = true;
         this.link.close();
         this.emitState('refused');
       }
@@ -535,6 +541,13 @@ export class WsRoomHost {
   private onRejoin(connId: NodeId, token: Token, applied: number): void {
     const previous = this.byToken.get(token);
     if (previous === undefined) {
+      if (!this.started) {
+        // Лобби: токена больше нет (leave до старта удаляет запись) — клиент
+        // возвращается как новый вход, без петли reject/rejoin (ре-ревью 160).
+        this.counters.droppedForeign++;
+        this.onJoin(connId);
+        return;
+      }
       this.counters.droppedForeign++;
       this.link.sendMsg(ROUTE_CONN, { t: 'reject', v: PROTOCOL_VERSION, to: connId, reason: 'protocol' });
       return;
@@ -868,7 +881,12 @@ export class WsRoomGuest implements Transport {
   // ---------------------------------------------------------------- события ссылки
 
   private onOpen(): void {
-    if (this.rejoinToken !== null) {
+    // В лобби (start ещё не пришёл) — join, не rejoin (ре-ревью 160, HIGH): запись
+    // гостя в лобби живёт до leave (обрыв → relay шлёт leave → хост её удаляет с
+    // токеном), rejoin по мёртвому токену получал бы reject{protocol}, а за ним
+    // join-wait и новый rejoin — петля, жрущая ведро join 10/мин/IP всей ЛВС.
+    // В Рейде — rejoin: запись после старта не удаляется, токен действует.
+    if (this.rejoinToken !== null && this.start !== null) {
       this.link.sendMsg(ROUTE_ALL, { t: 'rejoin', v: PROTOCOL_VERSION, room: this.roomCode, token: this.rejoinToken, applied: this.lastDelivered });
       return;
     }
@@ -939,9 +957,10 @@ export class WsRoomGuest implements Transport {
           this.setState('reconnecting', 'retry');
           return;
         }
-        if (this.seatNo !== null && msg.reason === 'protocol') {
-          // Гость уже в комнате: protocol-отказ адресный (pick с чужим классом —
-          // LOW-8), а не отказ во входе. Соединение живо, слушатели покажут статус.
+        if (this.state === 'joined' && this.start === null && msg.reason === 'protocol') {
+          // Ответ на pick с чужим классом (LOW-8) в лобби: адресный отказ, соединение
+          // живо. В остальных состояниях protocol — отказ во входе (rejoin по токену,
+          // которого хост не знает): терминален, иначе петля rejoin (ре-ревью 160).
           for (const listener of [...this.controlListeners]) listener(msg);
           return;
         }

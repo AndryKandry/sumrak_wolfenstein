@@ -24,6 +24,9 @@
  *  - T — ревью 160: терминальный reject не переходит в reconnecting после close
  *    сокета; kick{seat:0} от хоста роняется relay; пауза хоста переживает обрыв
  *    и возврат хоста (гостям pause вслед за реплеем хвоста).
+ *  - U — ре-ревью 160: обрыв в лобби → возврат через join (петля rejoin по
+ *    мёртвому токену невозможна); refused/roomLost хоста не перезаписываются
+ *    reconnecting после close сокета.
  */
 import { ManualClock, bundle, equal, isTrue, snapshotHash, summary } from './lib.mjs';
 import { bundleRelay } from './relay-lib.mjs';
@@ -437,6 +440,60 @@ console.log('\n== T. Ревью 160: терминальный reject, kick{seat:
   await run3(hub3.emittedTick + 5);
   equal('T3 …resume хоста: каденция пошла, гость догнал, хвост реплея отброшен как повторы', `${!hub3.paused}/${a.driver.appliedTick === hub3.emittedTick}/${a.driver.stats.droppedDuplicates}`, 'true/true/17');
   link3.close();
+}
+
+// ============================================================================
+console.log('\n== U. Ре-ревью 160: петля rejoin в лобби, терминальные состояния хоста ==');
+{
+  const mkRelay = async (limits) => {
+    const r = relayMod.createRelayServer(relayMod.loadConfig({}, { port: 0, host: '127.0.0.1', origins: ['http://game.test'], logger: quiet, now: () => clock.now(), limits: { ...relayMod.DEFAULT_LIMITS, statsEveryMs: 10 ** 9, ...limits } }));
+    await r.listening;
+    return r;
+  };
+  // U1: обрыв в лобби → возврат через join (не rejoin по мёртвому токену) → welcome с новым токеном.
+  const hubU = new HostHub({ seats: 2, clock });
+  const linkU = new WsLink({ url: relay.url, clock });
+  const roomU = new WsRoomHost({ link: linkU, hub: hubU, clock, seats: 2 });
+  roomU.open();
+  await waitFor(() => roomU.room !== null);
+  const u = makeGuest(undefined, roomU.room.code);
+  await waitFor(() => u.room.seat !== null);
+  const tokenU = u.token;
+  const rejoins0 = relay.stats().counters.rejoins ?? 0;
+  const joins0 = relay.stats().counters.joins ?? 0;
+  relay.core.closeConn(relay.core.conn(u.room.id), CLOSE.HANDSHAKE, 'dead', clock.now());
+  await waitFor(() => u.room.netState === 'reconnecting');
+  clock.advance(600);
+  u.room.poll();
+  await waitFor(() => u.room.netState === 'joined' && u.room.seat !== null);
+  await pause(60);
+  equal('U1 обрыв в лобби: возврат через join → welcome (то же свободное место, новый токен), rejoin не шлётся — петли нет', `${u.room.netState}/${u.room.seat}/${u.token !== tokenU}/${relay.stats().counters.rejoins - rejoins0}/${relay.stats().counters.joins - joins0}/${u.room.stats.retries}`, 'joined/1/true/0/1/0');
+  isTrue('U1 …хост видит гостя на месте 1', roomU.seatedGuests().includes(1));
+  // U2: хост, чей create отвергнут лимитом relay (refused) — состояние не перезаписывается reconnecting.
+  const tight = await mkRelay({ maxRoomsPerIp: 0 });
+  const linkT = new WsLink({ url: tight.url, clock });
+  const statesT = [];
+  const roomT = new WsRoomHost({ link: linkT, hub: new HostHub({ seats: 2, clock }), clock, seats: 2 });
+  roomT.onNetState((st) => statesT.push(st));
+  roomT.open();
+  await waitFor(() => statesT.includes('refused'));
+  clock.advance(1000);
+  linkT.poll();
+  await pause(80);
+  equal('U2 reject{rate} на create → refused остаётся refused после close сокета (не reconnecting), ссылка closed', `${statesT.at(-1)}/${linkT.currentState}/${linkT.attempts}`, 'refused/closed/1');
+  // U3: host-claim по мёртвой комнате → reject{noRoom} → roomLost остаётся roomLost.
+  const linkR = new WsLink({ url: tight.url, clock });
+  const statesR = [];
+  const roomR = new WsRoomHost({ link: linkR, hub: new HostHub({ seats: 2, clock }), clock, seats: 2, roomCode: 'ZZZZZZ', ownerToken: 'ffffffffffffffff' });
+  roomR.onNetState((st) => statesR.push(st));
+  roomR.open();
+  await waitFor(() => statesR.includes('roomLost'));
+  clock.advance(1000);
+  linkR.poll();
+  await pause(80);
+  equal('U3 host-claim отвергнут (noRoom) → roomLost остаётся roomLost после close сокета, код и токен сброшены', `${statesR.at(-1)}/${linkR.currentState}/${roomR.room === null}`, 'roomLost/closed/true');
+  await tight.close();
+  linkU.close();
 }
 
 await relay.close();

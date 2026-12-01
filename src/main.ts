@@ -801,8 +801,10 @@ function main(): void {
         return;
       case 'connected':
         lobby.setBusy(false); // код и токен придут onRoom
+        if (raid !== null && raid.kind === 'net' && raid.session === session) hud?.netLink(false); // сокет поднят — плашка в хвост (§4.12.2)
         return;
       case 'reconnecting':
+        if (raid !== null && raid.kind === 'net' && raid.session === session) hud?.netLink(true); // «Соединение потеряно» и у хоста
         lobby.setStatus('Связь с релеем потеряна — переподключение…');
         return;
       case 'roomLost':

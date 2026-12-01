@@ -2939,7 +2939,16 @@ import { createHudOverlay as base } from '${ROOT}/src/ui/hud/overlay';
 const log = globalThis.__smoke;
 export function createHudOverlay(ft, seatsLost) {
   const overlay = base(ft, seatsLost);
-  log.huds.push({ seq: log.seq++, overlay, pool: seatsLost ?? (() => []) });
+  const entry = { seq: log.seq++, overlay, pool: seatsLost ?? (() => []), net: [] };
+  // Журнал производителей плашек сети (§4.12.2): что и когда позвала точка сборки.
+  for (const name of ['netLink', 'netReplay', 'netDesyncFixed', 'pauseRequested', 'pauseRequestDenied']) {
+    const fn = overlay[name].bind(overlay);
+    overlay[name] = (...args) => {
+      entry.net.push(name + (args.length ? ':' + args.join(',') : ''));
+      return fn(...args);
+    };
+  }
+  log.huds.push(entry);
   return overlay;
 }
 `,
@@ -3170,6 +3179,14 @@ export class CanvasRenderer extends Base {
   await settle(g1.poll);
   isTrue('N1 «Продолжить» хоста → resume всем: каденция пошла, гость получил resume и догнал', !hostHub.paused && hostHub.emittedTick > emittedBefore && g1.control.some((m) => m.t === 'resume') && g1.driver.appliedTick === hostDriver.appliedTick, `emitted ${hostHub.emittedTick}, guest ${g1.driver.appliedTick}`);
   equal('N1 …возврат в game', A.state(), 'game');
+  // Просьба гостя о паузе (pauseReq): у хоста main.ts — экран паузы со строкой и плашка HUD «Игрок 2 просит паузу» (§4.12.2).
+  g1.room.requestPause();
+  await turn(A, g1.poll);
+  equal('N1 pauseReq гостя → хост на паузе (решает хост, ADR-0007 п. 8), строка «Игрок 2 просит паузу»', `${A.state()}/${A.text().includes('Игрок 2 просит паузу')}`, 'sw-screen sw-pause/true');
+  equal('NET pauseReq гостя → на HUD хоста pauseRequested(1) — производитель плашки «Игрок N просит паузу»', probe.huds.some((h) => h.net.includes('pauseRequested:1')) ? 'есть' : 'нет', 'есть');
+  A.button('Продолжить').click();
+  await run(A, 10, g1.poll);
+  equal('N1 …«Продолжить» хоста после просьбы → resume всем, game', `${A.state()}/${!hostHub.paused}/${g1.control.filter((m) => m.t === 'resume').length >= 1}`, 'game/true/true');
   // Потеря места: гость молчит > disconnectMs (5 с = 300 кадров) → 'disconnected' → пул и крест; возврат → снят.
   const noCross = crossCount(A.frame(), 1);
   g1.silence();
@@ -3204,6 +3221,8 @@ export class CanvasRenderer extends Base {
   B.input('Код комнаты').value = `${code2.slice(0, 3).toLowerCase()}-${code2.slice(3)}`; // «abc-DEF» — как диктуют голосом
   B.button('Войти по коду').click();
   const guestRoom = probe.guests[0].inst;
+  /** Серия вызовов производителя без повторов подряд (оверлей дедуплицирует эпизоды — проверяем порядок эпизодов). */
+  const episodes = (seq) => seq.filter((e, i) => i === 0 || e !== seq[i - 1]);
   const pollHost2 = () => {
     h2.hub.poll();
     h2.link.poll();
@@ -3252,6 +3271,11 @@ export class CanvasRenderer extends Base {
   await until(B, () => guestDriver.appliedTick === h2.hub.emittedTick && h2.driver.appliedTick === h2.hub.emittedTick && sha(guestSim().getSnapshot()) === sha(h2.sim.getSnapshot()), 20, pollAll2);
   await turn(B, pollAll2);
   equal('N2 расхождение на чекпоинте → desync → гость пересобрал Sim по журналу (новый Sim), догнал, равен хосту, камера снова своя', `${guestRoom.stats.desyncs}/${probe.raids.length - raidsBefore}/${sha(guestSim().getSnapshot()) === sha(h2.sim.getSnapshot())}/${probe.lastFrame.leadPlayerId}/${guestDriver.appliedTick}/${h2.hub.emittedTick}/${guestSim().stateHash() === h2.sim.stateHash()}`, '1/2/true/1/' + `${h2.hub.emittedTick}/${h2.hub.emittedTick}/true`);
+  // Плашки сети (§4.12.2) — производители в main.ts: реплей → «Реплей» на время догона,
+  // по догона — хвост и «Расхождение — Рейд пересобран» (не в момент диагностики).
+  const guestHud = probe.huds.at(-1);
+  const guestNet = episodes(guestHud.net.filter((e) => e.startsWith('netReplay') || e.startsWith('netDesyncFixed')));
+  equal('NET desync гостя: эпизод «Реплей» (netReplay true→false) и по догона netDesyncFixed — ровно в таком порядке, без второго «Расхождения»', `${guestNet.join(' > ')}/${guestHud.net.filter((e) => e === 'netDesyncFixed').length}`, 'netReplay:true > netReplay:false > netDesyncFixed/1');
   // Пауза гостя: Esc → локальный оверлей + pauseReq; Sim гостя тикает дальше.
   const tickBefore = guestSim().getSnapshot().tick;
   press(B, 'Escape');
@@ -3285,6 +3309,17 @@ export class CanvasRenderer extends Base {
   await settle(pollAll2);
   equal('N2 …возврат места 2 → active, пул пуст, крест снят', `${h2.hub.seatState(2)}/${JSON.stringify(probe.huds.at(-1).pool())}/${crossCount(B.frame(), 2)}`, 'active/[]/0');
   equal('N2 своё место (1) в пул не пишется: гостя о его задержке ряд не крестит', probe.huds.at(-1).pool().includes(1), false);
+  // Обрыв сокета гостя (relay 4001) → плашка «Соединение потеряно» на всё время rejoin, по догона — хвост.
+  const guestHud2 = probe.huds.at(-1);
+  const netLinkBefore = guestHud2.net.filter((e) => e.startsWith('netLink')).length;
+  relay.core.closeConn(relay.core.conn(guestRoom.id), 4001, 'dead', globalThis.performance.now());
+  await until(B, () => guestRoom.netState === 'reconnecting', 1500, pollHost2);
+  await turn(B, pollHost2); // кадр с плашкой «Соединение потеряно» (§4.12.2)
+  const guestDriverTick = guestDriver.appliedTick;
+  await until(B, () => guestRoom.netState === 'inRaid' && guestDriver.appliedTick >= guestDriverTick, 4000, pollAll2);
+  await run(B, 3, pollAll2);
+  const linkSeq = episodes(guestHud2.net.filter((e) => e.startsWith('netLink')).slice(netLinkBefore));
+  equal('NET обрыв сокета гостя: эпизод «Соединение потеряно» (netLink true → false по возврату inRaid)', `${linkSeq.join(' > ')}/${guestRoom.netState}`, 'netLink:true > netLink:false/inRaid');
   // pagehide гостя → leave: хост увидел уход места 1, ссылка закрыта.
   B.dom.window.dispatchEvent(new FakeEvent('pagehide'));
   await run(B, 5, pollHost2);
