@@ -16,9 +16,10 @@
  * (файл с диска, среда без location) — запасной адрес локального релея: поле
  * редактируемое, игрок поправит.
  *
- * Порт 8099 и путь /relay — договорённость дизайн-гейта 160 для ЛВС; relay
- * слушает их, только если запущен с PORT=8099 RELAY_PATH=/relay (свои
- * умолчания в server/relay/config.ts иные) — задание ENV — за деплоем.
+ * Порт 8099 и путь /relay — договорённость дизайн-гейта 160 для ЛВС; это же —
+ * умолчания relay (server/relay/config.ts, PORT/RELAY_PATH; выровнены волной 7,
+ * SUMWOLF-255), поэтому ENV для порта и пути не нужен — только ORIGINS/HOST и
+ * флаг ЛВС (server/deploy/relay.env.example).
  */
 export const RELAY_PORT_LAN = 8099;
 export const RELAY_PATH = '/relay';
