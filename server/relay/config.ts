@@ -3,11 +3,19 @@
  * createRelayServer(config) (index.ts) среду не читает, поэтому тестируется
  * с явным конфигом и фейковыми часами.
  *
- * ENV (деплой — systemd/Caddy, отдельная задача; значения по умолчанию в скобках):
- *  - PORT (по умолчанию 4280; 0 — эфемерный порт для смоука), HOST (0.0.0.0)
- *  - RELAY_PATH — путь upgrade, по умолчанию /ws; иное → 404 до разбора
+ * ENV (деплой — server/deploy/: systemd unit, env-пример, Caddyfile, README;
+ * значения по умолчанию в скобках):
+ *  - PORT (по умолчанию 8099 — порт ЛВС, тот же, что ждёт клиент в
+ *    src/net/relay-url.ts; 0 — эфемерный порт для смоука), HOST (0.0.0.0;
+ *    на VPS за Caddy ставят 127.0.0.1 — релей наружу не светится)
+ *  - RELAY_PATH — путь upgrade, по умолчанию /relay (тот же, что у клиента);
+ *    иное → 404 до разбора
  *  - ORIGINS — список origins через запятую (scheme://host[:port]); без Origin
- *    (не-браузерный клиент) и с чужим Origin → 403 ДО upgrade
+ *    (не-браузерный клиент) и с чужим Origin → 403 ДО upgrade. Пустой ORIGINS —
+ *    НЕ «разрешить всё»: без флага ЛВС ни один браузер не пройдёт, с флагом —
+ *    только приватные адреса. Разрешить любой Origin нельзя: тогда чужая
+ *    страница могла бы молча открывать сокеты к релею (CSWSH). Для интернета
+ *    ORIGINS обязателен (см. server/deploy/relay.env.example)
  *  - RELAY_ALLOW_PRIVATE_LAN=1 — дополнительно пускать Origin с приватным
  *    адресом (10/8, 172.16/12, 192.168/16, 127/8, ::1, localhost, *.local):
  *    игра по локальной сети без домена
@@ -157,8 +165,8 @@ function parseSecret(raw: string | undefined): Uint8Array {
 }
 
 function parsePath(raw: string | undefined): string {
-  const path = raw ?? '/ws';
-  if (!/^\/[A-Za-z0-9/_-]{0,32}$/.test(path)) throw new Error(`relay: RELAY_PATH — «/ws» или иной путь из [A-Za-z0-9/_-], получено «${raw}»`);
+  const path = raw ?? '/relay';
+  if (!/^\/[A-Za-z0-9/_-]{0,32}$/.test(path)) throw new Error(`relay: RELAY_PATH — «/relay» или иной путь из [A-Za-z0-9/_-], получено «${raw}»`);
   return path;
 }
 
@@ -175,7 +183,7 @@ export function loadConfig(env: Record<string, string | undefined>, overrides: P
     .filter((item) => item.length > 0);
   const level = parseLevel(env['LOG_LEVEL']);
   const base: RelayConfig = {
-    port: parseNumber('PORT', env['PORT'], 4280),
+    port: parseNumber('PORT', env['PORT'], 8099),
     host: env['HOST'] ?? '0.0.0.0',
     path: parsePath(env['RELAY_PATH']),
     origins,

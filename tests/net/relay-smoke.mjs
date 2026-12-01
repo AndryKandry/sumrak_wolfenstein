@@ -142,7 +142,9 @@ const relay = await startRelay();
   const evil = new Client(relay.url, 'http://evil.test');
   await waitFor(() => evil.httpStatus !== null);
   equal('A2 чужой Origin → 403', evil.httpStatus, 403);
-  const wrongPath = new Client(relay.url.replace(/\/ws$/, '/other'));
+  // Путь, точно не равный RELAY_PATH: последний сегмент url заменяется целиком —
+  // проба не должна зависеть от умолчания RELAY_PATH в config.ts (было /ws, стало /relay).
+  const wrongPath = new Client(relay.url.replace(/\/[^/]+$/, '/other'));
   await waitFor(() => wrongPath.httpStatus !== null);
   equal('A3 путь не RELAY_PATH → 404', wrongPath.httpStatus, 404);
   equal('A3 …отказы не регистрируют соединений (только A1)', relay.stats().conns, 1);

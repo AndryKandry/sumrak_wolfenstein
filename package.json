@@ -30,6 +30,7 @@
     "test:balance": "node tests/sim/balance-smoke.mjs",
     "test:fx": "node tests/render/fx/fx.mjs && node tests/render/fx/ball.mjs && node tests/render/fx/hit-flash.mjs && node tests/render/fx/field-flash.mjs",
     "build:relay": "tsc --noEmit -p tsconfig.relay.json && vite build --config vite.relay.config.ts",
+    "start:relay": "node server/relay/dist/relay.mjs",
     "test:protocol": "node tests/net/protocol-v2-smoke.mjs",
     "test:relay": "node tests/net/relay-smoke.mjs",
     "lint:relay": "eslint server",

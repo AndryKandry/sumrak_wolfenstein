@@ -1,0 +1,30 @@
+# Caddy 2 для «Сумрак: Рейд» (SUMWOLF-160, волна 7): TLS-сертификат берёт сам
+# (Let's Encrypt/ZeroSSL), статику игры отдаёт сам, WebSocket на релей проксирует.
+#
+# Установка и запуск:
+#   sudo cp server/deploy/Caddyfile.example /etc/caddy/Caddyfile
+#   sudo sed -i 's/sumwolf.example.com/<ваш-домен>/' /etc/caddy/Caddyfile
+#   sudo systemctl reload caddy      # (или enable --now caddy)
+#
+# Перед этим: DNS A/AAAA домена → адрес сервера, порты 80 и 443 открыты
+# (80 — только для проверки владения доменом при выпуске сертификата).
+# Плейсхолдеры: sumwolf.example.com — домен; /opt/sumwolf — корень репозитория.
+#
+# Клиент сам выбирает адрес релея по схеме страницы (src/net/relay-url.ts):
+# страница https → wss://<домен>/relay — совпадает с блоком ниже, ENV в лобби
+# править не нужно.
+
+sumwolf.example.com {
+	# Статика игры: сборка `npm run build` → <корень>/dist (vite, клиентская).
+	root * /opt/sumwolf/dist
+	encode zstd gzip
+	file_server
+
+	# WebSocket-релей: страница https → wss://…/relay → 127.0.0.1:8099.
+	# Апгрейд WebSocket Caddy проксирует сам; ORIGINS на релее при этом содержит
+	# https://sumwolf.example.com (см. server/deploy/relay.env.example).
+	reverse_proxy /relay* 127.0.0.1:8099
+
+	# /healthz релея — живость для мониторинга снаружи (необязательно).
+	reverse_proxy /healthz 127.0.0.1:8099
+}

@@ -1,7 +1,7 @@
 /**
  * Точка входа relay (SUMWOLF-160, ADR-0007 п. 7): HTTP-сервер + WebSocketServer
- * (ws 8.23) и ядро комнат (rooms.ts). Сборка vite lib → dist-relay/relay.mjs,
- * запуск `node dist-relay/relay.mjs` (ENV — config.ts).
+ * (ws 8.23) и ядро комнат (rooms.ts). Сборка vite lib → server/relay/dist/relay.mjs,
+ * запуск `node server/relay/dist/relay.mjs` (ENV — config.ts; деплой — server/deploy/).
  *
  * ЧТО ЗДЕСЬ РЕШЕНО:
  *  - Origin — ДО upgrade: без Origin, чужой или вне списка → 403, сокет
@@ -19,7 +19,7 @@
  *    смоук поднимает настоящий сервер, деплой — тот же код.
  *
  * Отключение: SIGTERM/SIGINT → close(): всем сокетам terminate, сервер
- * закрыть. systemd/Caddy — деплой-задача (SUMWOLF-160, коммит 7).
+ * закрыть. systemd/Caddy — server/deploy/ (SUMWOLF-160, коммит 7).
  */
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
