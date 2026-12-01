@@ -72,10 +72,18 @@ jobs:
         if: steps.guard.outputs.skip != 'true'
         run: npm run build
 
+      - name: Create Pages project (idempotent)
+        if: steps.guard.outputs.skip != 'true'
+        continue-on-error: true
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages project create sumwolf-reid --production-branch=develop
       - name: Deploy dist → Cloudflare Pages
         if: steps.guard.outputs.skip != 'true'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy dist --project-name=sumwolf-reid
+          command: pages deploy dist --project-name=sumwolf-reid --commit-dirty=true
