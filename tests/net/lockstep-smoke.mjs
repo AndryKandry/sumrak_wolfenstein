@@ -114,7 +114,7 @@ console.log('\n== C. Кодек: protocol + codec ==');
 {
   equal('C0 COMMAND_KINDS — порядок объединения Command (commands.ts)', COMMAND_KINDS.join(','), 'move,turn,use,fire,switch,trigger,special,scheme,select,angleDelta');
   equal('C0 …коды = индексы (move 0, trigger 5, angleDelta 9)', Object.entries(COMMAND_KIND_CODES).map(([k, v]) => `${k}=${v}`).join(','), 'move=0,turn=1,use=2,fire=3,switch=4,trigger=5,special=6,scheme=7,select=8,angleDelta=9');
-  equal('C0 …версия протокола и лимит', `${PROTOCOL_VERSION}/${COMMANDS_PER_SEAT_MAX}`, '1/64');
+  equal('C0 …версия протокола и лимит (v2 — SUMWOLF-160: токен в welcome, pick, пауза, hash, rejoin)', `${PROTOCOL_VERSION}/${COMMANDS_PER_SEAT_MAX}`, '2/64');
 
   // Золотые байты — посчитаны руками по схеме (codec.ts, шапка).
   // Золотой пакет: тик 0x01020304, 3 места, 3 команды — move(место 1, dir 1),
@@ -316,7 +316,7 @@ console.log('\n== C. Кодек: protocol + codec ==');
   // Управляющие JSON: round-trip всех шести типов, строгий декодер.
   const msgs = [
     { t: 'join', v: PROTOCOL_VERSION, from: 'node-guest-7' },
-    { t: 'welcome', v: PROTOCOL_VERSION, to: 'node-guest-7', seat: 2, seats: 3 },
+    { t: 'welcome', v: PROTOCOL_VERSION, to: 'node-guest-7', seat: 2, seats: 3, token: '0123456789abcdef' },
     { t: 'reject', v: PROTOCOL_VERSION, to: 'node-guest-7', reason: 'full' },
     { t: 'start', v: PROTOCOL_VERSION, seed: 20261126, raidId: 'raid-main', squad: ['scout', 'soldier'], inputDelayTicks: 2 },
     { t: 'seat', v: PROTOCOL_VERSION, seat: 1, state: 'lagging' },
@@ -324,7 +324,7 @@ console.log('\n== C. Кодек: protocol + codec ==');
   ];
   const checks = msgs.map((m) => [m.t, deepEqual(decodeControl(encodeControl(m)), m) && encodeControl(decodeControl(encodeControl(m))) === encodeControl(m)]);
   allOf('C7 encodeControl/decodeControl: round-trip шести типов (объект и текст)', checks);
-  equal('C7 …ключи в тексте: t, v, затем поля', encodeControl(msgs[0]), '{"t":"join","v":1,"from":"node-guest-7"}');
+  equal('C7 …ключи в тексте: t, v, затем поля', encodeControl(msgs[0]), '{"t":"join","v":2,"from":"node-guest-7"}');
   equal('C7 …start с squad из одного класса (Отряд из одного) декодится', decodeControl(encodeControl({ ...msgs[3], squad: ['scout'] }))?.squad.length, 1);
   isTrue('C7 …join с чужой версией декодится (политика версий — у комнаты)', decodeControl('{"t":"join","v":7,"from":"x"}') !== null);
   const bad = [
@@ -332,8 +332,13 @@ console.log('\n== C. Кодек: protocol + codec ==');
     '{"t":"join"}', '{"t":"join","v":1}', '{"t":"join","from":"x"}', '{"t":"join","v":1,"from":""}', '{"t":"join","v":1,"from":7}',
     '{"t":"join","v":"1","from":"x"}', '{"t":"join","v":-1,"from":"x"}', '{"t":"join","v":1.5,"from":"x"}',
     '{"t":"join","v":1,"from":"x","extra":1}',
-    '{"t":"welcome","v":1,"to":"x","seat":2,"seats":2}', '{"t":"welcome","v":1,"to":"x","seat":5,"seats":5}', '{"t":"welcome","v":1,"to":"x","seat":0,"seats":0}',
-    '{"t":"welcome","v":1,"to":"x","seat":0,"seats":6}', '{"t":"welcome","v":1,"to":"x","seat":0,"seats":5.5}', '{"t":"welcome","v":1,"seat":0,"seats":5}',
+    '{"t":"welcome","v":1,"to":"x","seat":2,"seats":2,"token":"0123456789abcdef"}', '{"t":"welcome","v":1,"to":"x","seat":5,"seats":5,"token":"0123456789abcdef"}', '{"t":"welcome","v":1,"to":"x","seat":0,"seats":0,"token":"0123456789abcdef"}',
+    '{"t":"welcome","v":1,"to":"x","seat":0,"seats":6,"token":"0123456789abcdef"}', '{"t":"welcome","v":1,"to":"x","seat":0,"seats":5.5,"token":"0123456789abcdef"}', '{"t":"welcome","v":1,"seat":0,"seats":5,"token":"0123456789abcdef"}',
+    // v2 (SUMWOLF-160): welcome без token — форма v1, декодером v2 не разбирается; токен — ровно 16 hex.
+    '{"t":"welcome","v":2,"to":"x","seat":1,"seats":3}', '{"t":"welcome","v":2,"to":"x","seat":1,"seats":3,"token":"0123456789abcde"}', '{"t":"welcome","v":2,"to":"x","seat":1,"seats":3,"token":"0123456789ABCDEF"}',
+    '{"t":"rejoin","v":2,"from":"x","token":"0123456789abcdef","applied":-2}', '{"t":"rejoin","v":2,"from":"x","token":"0123456789abcdef"}',
+    '{"t":"replay","v":2,"to":"x","first":5,"last":4}', '{"t":"desync","v":2}', '{"t":"kick","v":2,"seat":5}', '{"t":"pause","v":2,"from":"x"}',
+    '{"t":"hash","v":2,"from":"x","tick":120}', '{"t":"hash","v":2,"from":"x","tick":120,"h":"deadbee"}', '{"t":"pick","v":2,"from":"x","classId":""}', '{"t":"reject","v":2,"to":"x","reason":"ban"}',
     '{"t":"reject","v":1,"to":"x","reason":"xx"}', '{"t":"reject","v":1,"to":"x"}',
     '{"t":"start","v":1,"seed":1,"raidId":"r","squad":[],"inputDelayTicks":2}',
     '{"t":"start","v":1,"seed":1,"raidId":"r","squad":["a","b","c","d","e","f"],"inputDelayTicks":2}',
@@ -821,7 +826,7 @@ console.log('\n== D. Драйвер тик-пакетов (фейк-sim) ==');
 console.log('\n== L. Контур: две вкладки на настоящем BroadcastChannel ==');
 {
   const roomCode = createRoomCode();
-  equal('L0 код комнаты: 4 знака из алфавита без 0/O/1/I', `${roomCode.length}/${/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/.test(roomCode)}`, '4/true');
+  equal('L0 код комнаты: 6 знаков из алфавита без 0/O/1/I (SUMWOLF-160: один формат с relay)', `${roomCode.length}/${/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/.test(roomCode)}`, '6/true');
   isTrue('L0 …коды случайны: 20 кодов — больше 15 разных', new Set(Array.from({ length: 20 }, createRoomCode)).size > 15);
 
   const SEED = 20261126;
@@ -867,7 +872,8 @@ console.log('\n== L. Контур: две вкладки на настоящем
   guest.sendCommands(0, [{ kind: 'use', playerId: 1 }]); // до welcome — некуда, молча
   guest.join();
   await flush();
-  equal('L1 гость вошёл: welcome с местом 1 и размером Отряда; на хосте — событие', `${guest.seat}/${guest.seats}/${joins.join(',')}/${JSON.stringify(guestControl[0])}`, `1/2/1/${JSON.stringify({ t: 'welcome', v: PROTOCOL_VERSION, to: 'guest-tab', seat: 1, seats: 2 })}`);
+  const { token: welcomeToken, ...welcomeRest } = guestControl[0] ?? {};
+  equal('L1 гость вошёл: welcome с местом 1, размером Отряда и токеном rejoin (16 hex); на хосте — событие', `${guest.seat}/${guest.seats}/${joins.join(',')}/${JSON.stringify(welcomeRest)}/${/^[0-9a-f]{16}$/.test(welcomeToken)}/${guest.token === welcomeToken}`, `1/2/1/${JSON.stringify({ t: 'welcome', v: PROTOCOL_VERSION, to: 'guest-tab', seat: 1, seats: 2 })}/true/true`);
 
   // Лобби: чужая версия, третий гость — полный, после старта — поздний.
   const stranger = new BroadcastChannel(ROOM_CHANNEL(roomCode));
@@ -974,7 +980,7 @@ console.log('\n== L. Контур: две вкладки на настоящем
   host99.postMessage(JSON.stringify({ t: 'reject', v: 99, to: 'old-client', reason: 'protocol' }));
   await flush();
   equal('L8 reject{protocol} от хоста версии 99 дошёл гостю версии 1 (до правки — фильтр версии отбрасывал его, слушатель получал [])', JSON.stringify(control), JSON.stringify([{ t: 'reject', v: 99, to: 'old-client', reason: 'protocol' }]));
-  host99.postMessage(JSON.stringify({ t: 'welcome', v: 99, to: 'old-client', seat: 1, seats: 2 }));
+  host99.postMessage(JSON.stringify({ t: 'welcome', v: 99, to: 'old-client', seat: 1, seats: 2, token: '0123456789abcdef' }));
   host99.postMessage(JSON.stringify({ t: 'start', v: 99, seed: 1, raidId: 'r', squad: ['a', 'b'], inputDelayTicks: 2 }));
   host99.postMessage(JSON.stringify({ t: 'reject', v: 99, to: 'someone-else', reason: 'full' }));
   host99.postMessage(JSON.stringify({ t: 'reject', v: 1, to: 'old-client', reason: 'full' }));
@@ -982,7 +988,7 @@ console.log('\n== L. Контур: две вкладки на настоящем
   equal('L8 …фильтр версии на месте для остального: welcome/start чужой версии и reject чужому узлу не доставлены, место не занято; reject своей версии — доставлен',
     `${control.length}/${guest.seat}/${JSON.stringify(control.at(-1))}`, `2/null/${JSON.stringify({ t: 'reject', v: 1, to: 'old-client', reason: 'full' })}`);
   // Гейт 158 (MEDIUM-2, транспорт): ввод, который не кодируется, не теряется молча.
-  host99.postMessage(JSON.stringify({ t: 'welcome', v: 1, to: 'old-client', seat: 1, seats: 2 }));
+  host99.postMessage(JSON.stringify({ t: 'welcome', v: PROTOCOL_VERSION, to: 'old-client', seat: 1, seats: 2, token: '0123456789abcdef' }));
   await flush();
   const up = new BroadcastChannel(`${ROOM_CHANNEL(roomCode)}:up:old-client`);
   const wireUp = [];
@@ -1000,17 +1006,17 @@ console.log('\n== L. Контур: две вкладки на настоящем
 }
 {
   // Security-аудит 158 (C5/F5): код «ABCD:up:victim» склеивал down-канал с чужим
-  // up-каналом, nodeId с NUL/LF/TAB проходил. Теперь код — ровно 4 знака алфавита
+  // up-каналом, nodeId с NUL/LF/TAB проходил. Теперь код — ровно 6 знаков алфавита
   // createRoomCode, nodeId — [A-Za-z0-9_-]; неверное — исключение в конструкторе,
   // канал не открывается. (C3/C4): welcome — только до назначения места, start —
   // один раз за жизнь гостя.
   const roomCode = createRoomCode();
   const hubFor = () => new HostHub({ seats: 2, clock: new ManualClock() });
-  allOf('L9 код комнаты — ровно 4 знака алфавита, nodeId — [A-Za-z0-9_-]: иначе конструктор бросает, канал не открывается', [
+  allOf('L9 код комнаты — ровно 6 знаков алфавита, nodeId — [A-Za-z0-9_-]: иначе конструктор бросает, канал не открывается', [
     ['host: код «ABCD:up:victim» (склейка с чужим up-каналом)', throws(() => new LocalRoomHost({ roomCode: 'ABCD:up:victim', hub: hubFor(), seats: 2 })) instanceof Error],
     ['guest: код «ABCD:up:victim»', throws(() => new LocalRoomGuest({ roomCode: 'ABCD:up:victim' })) instanceof Error],
-    ['guest: код из 3 знаков', throws(() => new LocalRoomGuest({ roomCode: 'ABC' })) instanceof Error],
     ['guest: код из 5 знаков', throws(() => new LocalRoomGuest({ roomCode: 'ABCDE' })) instanceof Error],
+    ['guest: код из 7 знаков', throws(() => new LocalRoomGuest({ roomCode: 'ABCDEFG' })) instanceof Error],
     ['guest: строчные буквы', throws(() => new LocalRoomGuest({ roomCode: 'abcd' })) instanceof Error],
     ['guest: «0OI1» — вне алфавита', throws(() => new LocalRoomGuest({ roomCode: '0OI1' })) instanceof Error],
     ['guest: nodeId с LF', throws(() => new LocalRoomGuest({ roomCode, nodeId: 'a\nb' })) instanceof Error],
@@ -1018,9 +1024,9 @@ console.log('\n== L. Контур: две вкладки на настоящем
     ['host: nodeId с TAB', throws(() => new LocalRoomHost({ roomCode, nodeId: 'a\tb', hub: hubFor(), seats: 2 })) instanceof Error],
     ['guest: nodeId 65 знаков', throws(() => new LocalRoomGuest({ roomCode, nodeId: 'a'.repeat(65) })) instanceof Error],
     ['guest: nodeId пустой', throws(() => new LocalRoomGuest({ roomCode, nodeId: '' })) instanceof Error],
-    ['host: код «ABCD» — норма', throws(() => new LocalRoomHost({ roomCode: 'ABCD', hub: hubFor(), seats: 2 })) === null],
+    ['host: код «ABCDEF» — норма', throws(() => new LocalRoomHost({ roomCode: 'ABCDEF', hub: hubFor(), seats: 2 })) === null],
     ['guest: nodeId «a_b-9» и hex-16 — норма', throws(() => new LocalRoomGuest({ roomCode, nodeId: 'a_b-9' })) === null && throws(() => new LocalRoomGuest({ roomCode, nodeId: '0123456789abcdef' })) === null],
-    ['createRoomCode всегда проходит шаблон: 50 кодов', Array.from({ length: 50 }, () => createRoomCode()).every((c) => /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/.test(c))],
+    ['createRoomCode всегда проходит шаблон: 50 кодов', Array.from({ length: 50 }, () => createRoomCode()).every((c) => /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/.test(c))],
   ]);
   // Автомат гостя (C3/C4).
   const guest = new LocalRoomGuest({ roomCode, nodeId: 'guest-tab' });
@@ -1029,13 +1035,13 @@ console.log('\n== L. Контур: две вкладки на настоящем
   guest.join();
   await flush();
   const host = new BroadcastChannel(ROOM_CHANNEL(roomCode));
-  const welcome = (seat, seats) => JSON.stringify({ t: 'welcome', v: 1, to: 'guest-tab', seat, seats });
+  const welcome = (seat, seats) => JSON.stringify({ t: 'welcome', v: PROTOCOL_VERSION, to: 'guest-tab', seat, seats, token: '0123456789abcdef' });
   host.postMessage(welcome(1, 2));
   await flush();
   host.postMessage(welcome(0, 5)); // поддельный или повторный
   await flush();
   equal('L9 двойной welcome: второй (seat 0, seats 5) проигнорирован — место и состав не изменились, слушателю не ушёл', `${guest.seat}/${guest.seats}/${control.filter((m) => m.t === 'welcome').length}`, '1/2/1');
-  const start = JSON.stringify({ t: 'start', v: 1, seed: 7, raidId: 'r', squad: ['a', 'b'], inputDelayTicks: 2 });
+  const start = JSON.stringify({ t: 'start', v: PROTOCOL_VERSION, seed: 7, raidId: 'r', squad: ['a', 'b'], inputDelayTicks: 2 });
   host.postMessage(start);
   await flush();
   host.postMessage(start);

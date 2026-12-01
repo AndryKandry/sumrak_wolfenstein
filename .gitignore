@@ -8,3 +8,4 @@ dev-report/
 .DS_Store
 tmp/
 .playwright-cli/
+dist-relay/

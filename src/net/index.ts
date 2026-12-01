@@ -1,7 +1,10 @@
 /**
- * Barrel net-слоя (SUMWOLF-158): контур lockstep v0.4. Контракты сингл-пути
- * (sink.ts, gate.ts) и транспортный контракт (transport.ts) импортируются
- * напрямую — они объявлены раньше и в barrel не входят.
+ * Barrel net-слоя (SUMWOLF-158 → SUMWOLF-160): контур lockstep v0.4 и комната
+ * по WebSocket. Контракты сингл-пути (sink.ts, gate.ts) и транспортный контракт
+ * (transport.ts) импортируются напрямую — они объявлены раньше и в barrel
+ * не входят. Среда слоя (WebSocket — ws-link.ts, BroadcastChannel —
+ * local-room.ts, часы — clock.ts) в barrel есть: точка сборки и смоуки
+ * передают её инъекцией; сами модули среды не читают.
  */
 export {
   ANGLE_DELTA_MAX,
@@ -11,6 +14,7 @@ export {
   COMMANDS_PER_SEAT_MAX,
   CONTROL_KEYS_MAX,
   CONTROL_TEXT_MAX,
+  HASH_EVERY_TICKS,
   INPUT_DELAY_TICKS,
   INPUT_DELAY_TICKS_MAX,
   MSG_INPUT,
@@ -19,16 +23,52 @@ export {
   NODE_ID_MAX,
   PROTOCOL_VERSION,
   RAID_ID_MAX,
+  ROOM_CODE_ALPHABET,
+  ROOM_CODE_LENGTH,
   SEED_MAX,
+  TOKEN_LENGTH,
   decodeControl,
   encodeControl,
+  inputDelayForRtt,
   isNodeId,
+  isRoomCode,
+  isStateHash,
   isSquadSize,
+  isToken,
+  parseBoundedJson,
   type ControlMsg,
   type NodeId,
+  type RejectReason,
+  type RoomCode,
   type SeatNetState,
+  type StartMsg,
+  type Token,
 } from './protocol';
 export { decodeInput, decodeTickPacket, encodeInput, encodeTickPacket, isEncodableCommand, type InputMessage } from './codec';
+export {
+  CLOSE,
+  FRAME_MAX,
+  GUEST_ONLY_TYPES,
+  HOST_ONLY_TYPES,
+  RELAY_CLIENT_TYPES,
+  RELAY_TO_HOST_TYPES,
+  ROUTE_ALL,
+  ROUTE_CONN,
+  bytesOf,
+  decodeFrame,
+  decodeFrameMessage,
+  decodeRelay,
+  encodeFrame,
+  encodeMsgFrame,
+  encodeRelay,
+  isSeatRoute,
+  payloadKind,
+  type CloseCode,
+  type Frame,
+  type RelayMsg,
+  type WireMsg,
+} from './ws-protocol';
+export { createToken } from './token';
 export { wallClock, type Clock } from './clock';
 export { HostHub, type HostHubOptions, type HostHubStats } from './hub';
 export { LockstepDriver, type LockstepDriverOptions, type LockstepDriverStats, type TickableSim } from './driver';
