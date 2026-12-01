@@ -21,6 +21,12 @@
  *  - E — ядро с фейковыми транспортами: ws.ping на 15 с тишины, dead 45 с → 4001.
  *  - G — логи: ни IP, ни кода комнаты, ни токенов в строках; алиас r<N>;
  *    bucket 8 hex; статистика раз в минуту.
+ *  - S — security-аудит 160: темп кадров всех ролей (new-флуд → 4002, хост в
+ *    залпе не ограничен), backpressure (медленный читатель → 4001 slow),
+ *    reject хоста с причиной relay → drop, welcome с местом вне Отряда /
+ *    самому хосту → drop, доверенный прокси (X-Forwarded-For → лимиты на
+ *    клиента; без доверия заголовок игнорируется), ключ IPv6 /64, отказы под
+ *    лимитом — warn ≤ 1/мин на ключ + счётчики ev_*.
  */
 import http from 'node:http';
 import { WebSocket as WsClient } from 'ws';
@@ -37,11 +43,11 @@ const TOKEN = '0123456789abcdef';
 
 // ---------- клиент ws с Origin ----------
 class Client {
-  constructor(url, origin = ORIGIN) {
+  constructor(url, origin = ORIGIN, headers = {}) {
     this.frames = [];
     this.closeInfo = null;
     this.httpStatus = null;
-    this.ws = new WsClient(url, { origin: origin ?? undefined });
+    this.ws = new WsClient(url, { origin: origin ?? undefined, headers });
     this.ws.on('message', (data, isBinary) => {
       if (isBinary) this.frames.push(new Uint8Array(data));
     });
@@ -470,8 +476,8 @@ console.log('\n== E. Ядро с фейковыми транспортами: pi
   const deps = { newConnId: () => 'a'.repeat(16), newRoomCode: () => 'ABCDEF', newToken: () => TOKEN };
   const core = new RelayRooms(config, deps, config.logger, clock.now());
   const mk = () => {
-    const transport = { sent: [], closed: null, pings: 0, send(d) { this.sent.push(d); }, close(code, reason) { this.closed = { code, reason }; }, ping() { this.pings++; } };
-    return { id: 'b'.repeat(16), ip: '10.0.0.9', transport, openedMs: clock.now(), frameBucket: new TokenBucket(5, 10, clock.now()), role: 'new', room: null, seat: -1, handshaken: false, lastSeenMs: clock.now(), lastPingMs: clock.now(), joinWaitUntilMs: -1, closed: false };
+    const transport = { sent: [], closed: null, pings: 0, send(d) { this.sent.push(d); }, close(code, reason) { this.closed = { code, reason }; }, ping() { this.pings++; }, bufferedBytes() { return 0; } };
+    return { id: 'b'.repeat(16), ip: '10.0.0.9', key: '10.0.0.9', transport, openedMs: clock.now(), frameBucket: new TokenBucket(5, 10, clock.now()), abuseStreak: 0, role: 'new', room: null, seat: -1, handshaken: false, lastSeenMs: clock.now(), lastPingMs: clock.now(), joinWaitUntilMs: -1, closed: false };
   };
   const c = mk();
   core.open(c);
@@ -520,6 +526,111 @@ console.log('\n== G. Логи: без IP, кодов комнаты и токе�
     ['warn host lost', logLines.some((l) => l.lvl === 'warn' && l.m === 'host lost')],
     ['warn upgrade refused: origin', logLines.some((l) => l.lvl === 'warn' && l.m === 'upgrade refused: origin')],
     ['error нет', !logLines.some((l) => l.lvl === 'error')],
+  ]);
+}
+
+// ============================================================================
+console.log('\n== S. Security-аудит 160: темпы ролей, backpressure, валидация хоста, прокси ==');
+{
+  // S1: сокет без комнаты флудит ping — ведро 30, серия отбраковок → 4002.
+  const flood = new Client(relay.url);
+  await opened(flood);
+  for (let i = 0; i < 100; i++) flood.sendMsg(ROUTE_ALL, { t: 'ping', v: PROTOCOL_VERSION, nonce: i });
+  await closedWith(flood, CLOSE.PROTOCOL);
+  const abuse0 = counter(relay, 'ev_closed_frame_abuse');
+  equal('S1 new-флуд (100 ping): 30 прошло, серия отбраковок по темпу → сокет закрыт 4002', `${flood.msgs.filter((m) => m?.t === 'pong').length}/${flood.closeInfo?.code}/${flood.closeInfo?.reason}/${abuse0 >= 1}`, `30/${CLOSE.PROTOCOL}/frame-rate/true`);
+  isTrue('S1 …по флуду — ни одной построчной warn (только счётчик)', !logLines.some((l) => l.lvl === 'warn' && String(l.conn) === flood.id));
+
+  // S2: хост в пределах залпа не ограничен (реплей — тысячи пакетов одним залпом).
+  const h = new Client(relay.url);
+  await opened(h);
+  h.sendMsg(ROUTE_ALL, { t: 'create', v: PROTOCOL_VERSION, seats: 3 });
+  await waitFor(() => h.msgs.some((m) => m?.t === 'created'));
+  const roomS = h.msgs.find((m) => m?.t === 'created').room;
+  const rate0 = counter(relay, 'rate');
+  for (let i = 0; i < 500; i++) h.sendMsg(ROUTE_ALL, { t: 'ping', v: PROTOCOL_VERSION, nonce: i });
+  await waitFor(() => h.msgs.filter((m) => m?.t === 'pong').length === 500);
+  equal('S2 хост: 500 кадров подряд — все прошли, не закрыт', `${h.msgs.filter((m) => m?.t === 'pong').length}/${h.closeInfo === null}/${counter(relay, 'rate') - rate0}`, '500/true/0');
+
+  // S3/S4: гость в комнате; reject хоста с причиной relay и welcome вне правил — drop.
+  const g = new Client(relay.url);
+  await opened(g);
+  g.sendMsg(ROUTE_ALL, { t: 'join', v: PROTOCOL_VERSION, room: roomS });
+  await waitFor(() => h.msgs.some((m) => m?.t === 'join' && m.from === g.id));
+  const badText0 = counter(relay, 'badText');
+  const noTarget0 = counter(relay, 'noTarget');
+  h.sendMsg(ROUTE_CONN, { t: 'welcome', v: PROTOCOL_VERSION, to: g.id, seat: 3, seats: 5, token: TOKEN }); // место вне Отряда комнаты (3): seats в welcome — слово хоста
+  h.sendMsg(ROUTE_CONN, { t: 'welcome', v: PROTOCOL_VERSION, to: h.id, seat: 1, seats: 3, token: TOKEN }); // самому хосту
+  await pause();
+  equal('S3 welcome с местом ≥ seats и welcome самому хосту — drop noTarget ×2, гость не посажен', `${counter(relay, 'noTarget') - noTarget0}/${relay.stats().seated}/${g.msgs.some((m) => m?.t === 'welcome')}`, '2/1/false');
+  h.sendMsg(ROUTE_CONN, { t: 'welcome', v: PROTOCOL_VERSION, to: g.id, seat: 1, seats: 3, token: TOKEN });
+  await waitFor(() => g.msgs.some((m) => m?.t === 'welcome'));
+  h.sendMsg(ROUTE_CONN, { t: 'reject', v: PROTOCOL_VERSION, to: g.id, reason: 'noRoom' });
+  h.sendMsg(ROUTE_CONN, { t: 'reject', v: PROTOCOL_VERSION, to: g.id, reason: 'rate' });
+  h.sendMsg(ROUTE_CONN, { t: 'reject', v: PROTOCOL_VERSION, to: g.id, reason: 'noHost' });
+  await pause();
+  equal('S4 reject от хоста с причинами relay (noRoom/rate/noHost) — drop badText ×3, гостю не дошло', `${counter(relay, 'badText') - badText0}/${g.msgs.filter((m) => m?.t === 'reject').length}`, '3/0');
+  h.sendMsg(ROUTE_CONN, { t: 'reject', v: PROTOCOL_VERSION, to: g.id, reason: 'protocol' });
+  await waitFor(() => g.msgs.some((m) => m?.t === 'reject'));
+  equal('S4 …reject хоста со своей причиной (protocol) доставлен', g.msgs.find((m) => m?.t === 'reject')?.reason, 'protocol');
+  h.sendMsg(ROUTE_CONN, { t: 'welcome', v: PROTOCOL_VERSION, to: g.id, seat: 1, seats: 3, token: TOKEN }); // повторный welcome — норма
+  await pause(50);
+  isTrue('S4 …kick{seat:1} послеwelcome хосту себе не закрыл хоста (владелец места 1 — гость)', h.closeInfo === null);
+
+  // S5: backpressure — гость не читает TCP; хост льёт 4 КБ кадры → сокет гостя 4001 slow, память релея не растёт.
+  const slow0 = counter(relay, 'ev_closed_slow');
+  const leaves0 = h.msgs.filter((m) => m?.t === 'leave').length;
+  g.ws._socket.pause();
+  const bigFrame = encodeFrame(ROUTE_ALL, new Uint8Array(FRAME_MAX - 1).fill(2));
+  // Буферы ядра на loopback вмещают мегабайты — льём 12 МБ, чтобы bufferedAmount релея
+  // превысил 1 МиБ (проба P7 аудита: 82 МБ → +106 МБ RSS до фикса).
+  for (let i = 0; i < 3000; i++) {
+    h.send(bigFrame);
+    if (h.ws.bufferedAmount > 4 << 20) while (h.ws.bufferedAmount > 4 << 20) await pause(2);
+  }
+  await waitFor(() => counter(relay, 'ev_closed_slow') > slow0 && h.msgs.filter((m) => m?.t === 'leave').length > leaves0);
+  equal('S5 медленный читатель: >1 МиБ неотправленного → сокет гостя закрыт 4001 slow, хосту leave', `${counter(relay, 'ev_closed_slow') - slow0}/${h.closeInfo === null}/${relay.stats().conns}`, '1/true/1');
+  g.ws._socket.resume();
+  await waitFor(() => g.closeInfo !== null, 8000);
+  equal('S5 …гость (после чтения буфера) видит закрытие 4001 slow', `${g.closeInfo?.code}/${g.closeInfo?.reason}`, `${CLOSE.HANDSHAKE}/slow`);
+  await closeAll([h]);
+
+  // S6: доверенный прокси — X-Forwarded-For → лимиты на клиента; без доверия заголовок игнорируется.
+  const proxied = await startRelay({ port: 0, trustedProxy: '127.0.0.1', limits: { ...LIMITS, maxConnsPerIp: 2, maxRoomsPerIp: 10 } });
+  const mk = (xff) => {
+    const c = new Client(proxied.url, ORIGIN, xff === null ? {} : { 'X-Forwarded-For': xff });
+    return c;
+  };
+  const a1 = mk('203.0.113.1');
+  const a2 = mk('203.0.113.1');
+  const a3 = mk('203.0.113.1');
+  const b1 = mk('203.0.113.2');
+  const b2 = mk('203.0.113.2');
+  const b3 = mk('203.0.113.2');
+  await waitFor(() => [a1, a2, a3, b1, b2, b3].every((c) => c.id !== null || c.closeInfo !== null));
+  equal('S6 RELAY_TRUSTED_PROXY=127.0.0.1: лимит 2 считается по X-Forwarded-For (у каждого клиента свой)', `${a1.id !== null}/${a2.id !== null}/${a3.closeInfo?.code}/${b1.id !== null}/${b2.id !== null}/${b3.closeInfo?.code}`, `true/true/${CLOSE.LIMIT}/true/true/${CLOSE.LIMIT}`);
+  const refuses = counter(proxied, 'ev_refused_conn_limit');
+  const refuseWarns = logLines.filter((l) => l.lvl === 'warn' && l.m === 'conn refused: limit').length;
+  equal('S6 …каждый отказ посчитан (ev_refused_conn_limit), warn — один на ключ за минуту (MEDIUM-4)', `${refuses}/${refuseWarns}`, '2/2');
+  await closeAll([a1, a2, b1, b2]);
+  await proxied.close();
+  const untrusted = await startRelay({ port: 0, trustedProxy: '10.9.9.9', limits: { ...LIMITS, maxConnsPerIp: 2, maxRoomsPerIp: 10 } });
+  const c1 = new Client(untrusted.url, ORIGIN, { 'X-Forwarded-For': '203.0.113.9' });
+  const c2 = new Client(untrusted.url, ORIGIN, { 'X-Forwarded-For': '203.0.113.10' });
+  const c3 = new Client(untrusted.url, ORIGIN, { 'X-Forwarded-For': '203.0.113.11' });
+  await waitFor(() => [c1, c2, c3].every((c) => c.id !== null || c.closeInfo !== null));
+  equal('S6 …remoteAddress ≠ доверенному: X-Forwarded-For игнорируется, лимит общий (третий сокет → 4003)', `${c1.id !== null}/${c2.id !== null}/${c3.closeInfo?.code}`, `true/true/${CLOSE.LIMIT}`);
+  await closeAll([c1, c2]);
+  await untrusted.close();
+  allOf('S7 ключ клиента (ip.ts): IPv6 свёрнут до /64, mapped → IPv4, IPv4 как есть', [
+    ['2001:db8::1 и 2001:db8::ffff — один ключ', relayMod.clientKey('2001:db8::1') === relayMod.clientKey('2001:db8::ffff')],
+    ['ключ /64 — первые 4 группы', relayMod.clientKey('2001:db8:1:2::1') === '2001:db8:1:2/64'],
+    ['другой /64 — другой ключ', relayMod.clientKey('2001:db8:1:2::1') !== relayMod.clientKey('2001:db8:1:3::1')],
+    ['::ffff:10.1.2.3 → 10.1.2.3', relayMod.clientKey('::ffff:10.1.2.3') === '10.1.2.3'],
+    ['IPv4 как есть', relayMod.clientKey('192.168.1.5') === '192.168.1.5'],
+    ['[::1%lo0] → 0:0:0:0/64 (скобки и зона сняты)', relayMod.clientKey('[::1%lo0]') === '0:0:0:0/64'],
+    ['не адрес — сырая строка', relayMod.clientKey('garbage') === 'garbage'],
+    ['isIpAddress', relayMod.isIpAddress('203.0.113.5') && relayMod.isIpAddress('2001:db8::1') && !relayMod.isIpAddress('evil.local')],
   ]);
 }
 

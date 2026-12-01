@@ -3050,7 +3050,8 @@ export class CanvasRenderer extends Base {
     h.sim = new Sim(20261126, createRaidMap(), squad[0], squad.slice(1));
     h.driver = new LockstepDriver({ transport: h.hub, sim: h.sim, seats: [0] });
     h.link = new WsLink({ url: relay.url, clock: wallClock });
-    h.room = new WsRoomHost({ link: h.link, hub: h.hub, seats, hostHash: () => h.sim.stateHash() });
+    // clock — debounce pauseReq (security-аудит 160, MEDIUM-6); isKnownClass — как в main.ts, pick здесь не шлётся.
+    h.room = new WsRoomHost({ link: h.link, hub: h.hub, clock: wallClock, seats, hostHash: () => h.sim.stateHash() });
     h.hub.onSeatState((seat, state) => h.room.broadcastSeatState(seat, state)); // проводка хоста main.ts
     h.room.onPauseRequest((seat) => h.pauseReqs.push(seat));
     h.room.onGuestLeave((seat) => h.leaves.push(seat));

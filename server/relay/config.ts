@@ -21,17 +21,25 @@
  *    игра по локальной сети без домена
  *  - LOG_LEVEL — debug|info|warn|error (info); LOG_SECRET — hex-секрет
  *    bucket'ов IP в логах (иначе случайный на процесс)
+ *  - RELAY_TRUSTED_PROXY — адрес обратного прокси (за Caddy на VPS —
+ *    127.0.0.1): только с него читается X-Forwarded-For (последняя запись) —
+ *    иначе лимиты «на IP» за прокси общие на всех (security-аудит 160, HIGH-2).
+ *    Пусто (ЛВС, релей напрямую) — всегда remoteAddress. Подробности — ip.ts
  *  - Лимиты (числа с суффиксами, единицы в названиях) — см. RelayLimits; в проде
  *    их менять не нужно, переопределяются для смоука.
  *
- * IP клиента — req.socket.remoteAddress. За обратным прокси (Caddy) все
- * клиенты видны как один адрес: лимиты «на IP» тогда общие на прокси, а
- * X-Forwarded-For не читается — его подделывает клиент. Доверенный прокси и
- * его заголовок — решение деплоя, не кода (открытый вопрос SUMWOLF-160).
+ * IP клиента — req.socket.remoteAddress, а за доверенным прокси
+ * (RELAY_TRUSTED_PROXY) — последняя запись X-Forwarded-For (ip.ts). Ключ
+ * keyed-лимитов — clientKey(ip): IPv6 свёрнут до /64 (ротация адреса внутри
+ * /64 не обходит лимиты), IPv4-mapped — до IPv4. Отказы по лимитам и Origin
+ * логируются не строкой на событие, а не чаще раза в минуту на ключ +
+ * счётчиком в минутной статистике (security-аудит 160, MEDIUM-4: 1490 warn
+ * за 0.6 с глушат journald целиком, вплоть до security-событий).
  */
 import { SQUAD_MAX } from '../../src/sim/types';
 import { isSquadSize } from '../../src/net/protocol';
 import { FRAME_MAX } from '../../src/net/ws-protocol';
+import { isIpAddress } from './ip';
 import { createLogger, newLogSecret, type Logger, type LogLevel } from './log';
 
 /** Лимиты relay; значения по умолчанию — баланс «комната на 5 мест по интернету». */
@@ -58,8 +66,26 @@ export interface RelayLimits {
   readonly joinPerMinute: number;
   /** Кадры гостя: залп. */
   readonly guestFrameBurst: number;
-  /** Кадры гостя: постоянно, в секунду. Хост не ограничен (реплей — залп). */
+  /** Кадры гостя: постоянно, в секунду. */
   readonly guestFramesPerSec: number;
+  /** Кадры сокета без комнаты: залп и в секунду — handshake-кадров мало, флудер закрывается. */
+  readonly newFrameBurst: number;
+  readonly newFramesPerSec: number;
+  /**
+   * Кадры хоста: залп вмещает реплей Рейда с нуля (≤ 43 200 пакетов за 12 мин,
+   * ADR-0007 п. 7.1) + запас; темп — 10× потока тиков на пятерых. Хост —
+   * авторитет своей комнаты, но без границы его сокет шлёт 5000 тиков/с (аудит).
+   */
+  readonly hostFrameBurst: number;
+  readonly hostFramesPerSec: number;
+  /** Подряд отброшенных по темпу кадров → сокет закрывается 4002 (флудер, а не игрок с рывком). */
+  readonly frameAbuseStreak: number;
+  /**
+   * Неотправленного в сокет больше этого (ws.bufferedAmount) — сокет закрывается
+   * 4001 'slow': гость, который не читает, иначе копит весь поток хоста в памяти
+   * релея (security-аудит 160, HIGH-1: +106 МБ за 0.4 с двумя сокетами).
+   */
+  readonly maxBufferedBytes: number;
   /** Строка статистики — раз в столько мс. */
   readonly statsEveryMs: number;
   /** Вёдра join по IP простояли столько — удалить (tick). */
@@ -81,6 +107,12 @@ export const DEFAULT_LIMITS: RelayLimits = Object.freeze({
   joinPerMinute: 10,
   guestFrameBurst: 600,
   guestFramesPerSec: 120,
+  newFrameBurst: 30,
+  newFramesPerSec: 30,
+  hostFrameBurst: 50_000,
+  hostFramesPerSec: 600,
+  frameAbuseStreak: 50,
+  maxBufferedBytes: 1 << 20,
   statsEveryMs: 60_000,
   bucketIdleMs: 120_000,
   maxPayload: FRAME_MAX,
@@ -93,6 +125,8 @@ export interface RelayConfig {
   /** Разрешённые Origin точно (scheme://host[:port]). */
   readonly origins: readonly string[];
   readonly allowPrivateLan: boolean;
+  /** Адрес доверенного обратного прокси ('' — нет): только с него читается X-Forwarded-For (ip.ts). */
+  readonly trustedProxy: string;
   readonly logLevel: LogLevel;
   /** Секрет bucket'ов IP в логах (log.ts Redactor). */
   readonly logSecret: Uint8Array;
@@ -109,6 +143,14 @@ export function isRoomSeats(value: unknown, maxSeats: number): value is number {
   return isSquadSize(value) && value >= 2 && value <= maxSeats;
 }
 void isRoomSeats; // декодер create уже держит 2..SQUAD_MAX (decodeRelay); предикат — для будущих проверок Seats в конфиге
+
+/** RELAY_TRUSTED_PROXY — адрес (IPv4/IPv6) или пусто; иное — ошибка старта. */
+function parseProxy(raw: string | undefined): string {
+  const value = (raw ?? '').trim();
+  if (value.length === 0) return '';
+  if (!isIpAddress(value)) throw new Error(`relay: RELAY_TRUSTED_PROXY — адрес прокси (например 127.0.0.1), получено «${raw}»`);
+  return value;
+}
 
 /**
  * Origin разрешён: точное совпадение с ORIGINS либо (флаг) приватный адрес.
@@ -188,6 +230,7 @@ export function loadConfig(env: Record<string, string | undefined>, overrides: P
     path: parsePath(env['RELAY_PATH']),
     origins,
     allowPrivateLan: parseBoolean(env['RELAY_ALLOW_PRIVATE_LAN'], false),
+    trustedProxy: parseProxy(env['RELAY_TRUSTED_PROXY']),
     logLevel: level,
     logSecret: parseSecret(env['LOG_SECRET']),
     logger: createLogger(level),

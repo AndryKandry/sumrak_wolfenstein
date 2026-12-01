@@ -47,6 +47,7 @@ const {
   encodeMsgFrame,
   encodeRelay,
   inputDelayForRtt,
+  isClassId,
   isRoomCode,
   isStateHash,
   isToken,
@@ -155,6 +156,17 @@ console.log('\n== P. Протокол v2: константы и декодер �
     good('чужая версия проходит (reject с v=99)', { t: 'reject', v: 99, to: 'c7', reason: 'protocol' }),
     good('start: inputDelayTicks 4 (inputDelayForRtt максимум)', { ...START, inputDelayTicks: 4 }),
     ['start: inputDelayTicks 5 — проходит (граница драйвера 16, не 4)', decodeControl(JSON.stringify({ ...START, inputDelayTicks: 5 })) !== null],
+  ]);
+  allOf('P2 …id класса (LOW-8): pick и squad — только [a-z0-9_-] до 32 знаков (сырой текст в лобби исключён)', [
+    ['pick scout', decodeControl(JSON.stringify({ t: 'pick', v: V, from: 'c7', classId: 'scout' })) !== null],
+    ['pick scout-2_x', decodeControl(JSON.stringify({ t: 'pick', v: V, from: 'c7', classId: 'scout-2_x' })) !== null],
+    ['pick Scout (заглавная)', decodeControl(JSON.stringify({ t: 'pick', v: V, from: 'c7', classId: 'Scout' })) === null],
+    ['pick «разведчик»', decodeControl(JSON.stringify({ t: 'pick', v: V, from: 'c7', classId: 'разведчик' })) === null],
+    ['pick с пробелом', decodeControl(JSON.stringify({ t: 'pick', v: V, from: 'c7', classId: 'scout ops' })) === null],
+    ['pick <script>', decodeControl(JSON.stringify({ t: 'pick', v: V, from: 'c7', classId: '<script>' })) === null],
+    ['start: squad из id классов', decodeControl(JSON.stringify(START)) !== null],
+    ['start: squad с заглавной', decodeControl(JSON.stringify({ ...START, squad: ['Assault', 'scout'] })) === null],
+    ['isClassId', isClassId('assault') && !isClassId('Assault') && !isClassId('a b')],
   ]);
   allOf('P3 лимиты декодера: текст ≤ 4096 ДО parse, ключей ≤ 6 сразу после', [
     ['длиннее 4096 знаков → null (до parse)', decodeControl(JSON.stringify(START) + ' '.repeat(CONTROL_TEXT_MAX)) === null],

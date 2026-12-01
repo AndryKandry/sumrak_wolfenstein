@@ -18,6 +18,9 @@
  *  - H — обрыв хоста: hub.pause, reconnecting → host-claim по токену → created →
  *    гостям start + хвост → resume → все продолжают, равенство; затем хост
  *    пропал навсегда → relay hostless 15 с → гости 4004, состояние rejected.
+ *  - S — security-аудит 160 (свежая комната хост + 1 гость): pick с чужим
+ *    классом → reject protocol без разрыва (LOW-8); шторм pauseReq → хосту одно
+ *    событие за 5 с (MEDIUM-6); три расхождения хеша подряд → авто-kick (MEDIUM-6).
  */
 import { ManualClock, bundle, equal, isTrue, snapshotHash, summary } from './lib.mjs';
 import { bundleRelay } from './relay-lib.mjs';
@@ -58,7 +61,8 @@ const hostDriver = new LockstepDriver({ transport: hub, sim: hostSim, seats: [0]
 const hostLink = new WsLink({ url: relay.url, clock });
 const hostStates = [];
 const desyncs = [];
-const room = new WsRoomHost({ link: hostLink, hub, seats: 3, hostHash: () => hostSim.stateHash() });
+const KNOWN_CLASSES = new Set(SQUAD);
+const room = new WsRoomHost({ link: hostLink, hub, clock, seats: 3, hostHash: () => hostSim.stateHash(), isKnownClass: (id) => KNOWN_CLASSES.has(id) });
 room.onNetState((s) => hostStates.push(s));
 room.onDesync((seat, tick) => desyncs.push([seat, tick]));
 const pauseReqs = []; // просьбы гостей о паузе (ADR-0007 п. 8) — решает хост
@@ -68,13 +72,13 @@ await waitFor(() => room.room !== null);
 const ROOM = room.room.code;
 
 /** Гость: комната + Sim + драйвер; hashes — хеши чекпоинтов, hashOverride — инъекция расхождения. */
-const makeGuest = (token = undefined) => {
+const makeGuest = (token = undefined, roomCode = ROOM) => {
   const g = { sim: null, driver: null, start: null, token: token ?? null, hashes: {}, hashOverride: null, lastTick: -1, control: [], states: [] };
   g.link = new WsLink({ url: relay.url, clock });
   g.room = new WsRoomGuest({
     link: g.link,
     clock,
-    roomCode: ROOM,
+    roomCode,
     token,
     stateHash: () => {
       // hashOverride — одноразовая инъекция чужого хеша (раздел X), затем снова честный.
@@ -298,6 +302,73 @@ console.log('\n== H. Обрыв хоста: host-claim по токену, дог
   await waitFor(() => g1.room.netState === 'rejected' && g2.room.netState === 'rejected');
   equal('H4 хост не вернулся за 15 с → relay закрыл гостей 4004, rejected/hostLost, переподключения нет, комната удалена', `${g1.room.netState}/${g1.states.at(-1)?.[1]}/${g1.link.currentState}/${relay.stats().rooms}`, 'rejected/hostLost/closed/0');
   isTrue('H4 …гость 2 тоже rejected/hostLost', g2.room.netState === 'rejected' && g2.states.at(-1)?.[1] === 'hostLost');
+}
+
+// ============================================================================
+console.log('\n== S. Security-аудит 160: pick, шторм pauseReq, серия desync ==');
+{
+  // После H4 комната удалена — свежая: хост + 1 гость (Отряд из 2).
+  const hub2 = new HostHub({ seats: 2, clock });
+  const sim2 = new Sim(SEED, createRaidMap(), SQUAD[0], SQUAD.slice(1, 2));
+  const driver2 = new LockstepDriver({ transport: hub2, sim: sim2, seats: [0] });
+  const link2 = new WsLink({ url: relay.url, clock });
+  const desyncs2 = [];
+  const reqs2 = [];
+  const room2 = new WsRoomHost({ link: link2, hub: hub2, clock, seats: 2, hostHash: () => sim2.stateHash(), isKnownClass: (id) => KNOWN_CLASSES.has(id) });
+  room2.onDesync((seat, tick) => desyncs2.push([seat, tick]));
+  room2.onPauseRequest((seat) => reqs2.push(seat));
+  room2.open();
+  await waitFor(() => room2.room !== null);
+  const g = makeGuest(undefined, room2.room.code);
+  await waitFor(() => g.room.seat !== null);
+  g.room.pick('not-a-class'); // charset проходит, CLASSES — нет
+  g.room.pick('Scout'); // и charset не проходит — декодер роняет до хоста
+  await pause(30);
+  equal('S1 pick с чужим классом → reject{protocol} адресу, pick отброшен, гость остался в комнате (joined)', `${g.control.filter((m) => m.t === 'reject' && m.reason === 'protocol').length}/${g.room.netState}/${g.link.currentState}/${room2.classOf(1)}`, '1/joined/open/assault');
+  g.room.pick('scout');
+  await waitFor(() => room2.classOf(1) === 'scout');
+  equal('S1 …pick с классом из CLASSES принят', room2.classOf(1), 'scout');
+
+  room2.startRaid({ seed: SEED, raidId: RAID_ID, squad: ['assault', 'scout'] });
+  driver2.start();
+  await waitFor(() => g.driver !== null);
+  const runUntil2 = async (target) => {
+    let guard = 0;
+    while (hub2.emittedTick < target && guard++ < 4000) {
+      clock.advance(TICK);
+      hub2.poll();
+      g.room.poll();
+      const emitted = hub2.emittedTick;
+      await waitFor(() => g.driver !== null && g.driver.appliedTick >= emitted);
+      await pause();
+    }
+  };
+  await runUntil2(10);
+  for (let i = 0; i < 10; i++) g.room.requestPause();
+  await pause(40);
+  equal('S2 шторм pauseReq (10 за долю секунды): хосту одно событие, 9 отброшены debounce (MEDIUM-6)', `${reqs2.length}/${room2.stats.pauseReqDropped}`, '1/9');
+  clock.advance(5000);
+  g.room.requestPause();
+  await waitFor(() => reqs2.length === 2);
+  equal('S2 …через 5 с просьба проходит снова', reqs2.length, 2);
+
+  // Три расхождения подряд на одном месте (по одному на чекпоинт 120/240/360) → авто-kick.
+  let streak = 0;
+  while (streak < 3) {
+    const nextCp = Math.floor(hub2.emittedTick / HASH_EVERY_TICKS) * HASH_EVERY_TICKS + HASH_EVERY_TICKS;
+    g.hashOverride = 'deadbeef';
+    await runUntil2(nextCp + 2);
+    await waitFor(() => room2.stats.hashMismatched === streak + 1);
+    streak++;
+    if (streak < 3) {
+      await waitFor(() => g.driver.appliedTick === hub2.emittedTick && g.room.netState === 'inRaid');
+      await runUntil2(hub2.emittedTick + 3);
+    }
+  }
+  await waitFor(() => g.room.netState === 'kicked');
+  equal('S3 три чужих хеша подряд: 1-й и 2-й — desync + реплей, 3-й → kick (DESYNC_KICK_STREAK), место свободно, событие onDesync с местом', `${room2.stats.hashMismatched}/${room2.stats.desyncKicks}/${g.control.filter((m) => m.t === 'desync').length}/${g.room.netState}/${room2.seatedGuests().length}/${desyncs2.at(-1)?.[0]}/${(desyncs2.at(-1)?.[1] ?? 0) >= 3 * HASH_EVERY_TICKS}`, '3/1/2/kicked/0/1/true');
+  isTrue('S3 …relay закрыл сокет гостя 4005, hostLost не при чём', g.link.currentState === 'closed');
+  link2.close();
 }
 
 await relay.close();

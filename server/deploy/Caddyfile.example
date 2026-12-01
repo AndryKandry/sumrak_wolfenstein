@@ -25,6 +25,8 @@ sumwolf.example.com {
 	# https://sumwolf.example.com (см. server/deploy/relay.env.example).
 	reverse_proxy /relay* 127.0.0.1:8099
 
-	# /healthz релея — живость для мониторинга снаружи (необязательно).
-	reverse_proxy /healthz 127.0.0.1:8099
+	# /healthz НАРУЖУ не проксируется: он отдаёт счётчики соединений и отказов
+	# релея (security-аудит 160, LOW-11). Живость проверяют на самом сервере:
+	#   curl -sS http://127.0.0.1:8099/healthz
+	# Мониторингу снаружи достаточно статики: curl -sSI https://<домен>/
 }

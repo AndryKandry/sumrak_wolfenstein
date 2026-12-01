@@ -6,7 +6,14 @@
  * ЧТО ЗДЕСЬ РЕШЕНО:
  *  - Origin — ДО upgrade: без Origin, чужой или вне списка → 403, сокет
  *    закрывается без рукопожатия (браузер всегда шлёт Origin; не-браузерный
- *    клиент — смоук — ставит заголовок явно). Путь не RELAY_PATH → 404.
+ *    клиент — смоук — ставит заголовок явно). Путь не RELAY_PATH → 404. Отказы
+ *    логируются не чаще раза в минуту на ключ (log.ts ThrottledWarn).
+ *  - АДРЕС КЛИЕНТА (security-аудит 160, HIGH-2): remoteAddress, а за
+ *    доверенным прокси (RELAY_TRUSTED_PROXY) — последняя запись X-Forwarded-For
+ *    (ip.ts); ключ лимитов — clientKey (IPv6 до /64, MEDIUM-5).
+ *  - BACKPRESSURE (HIGH-1): в transport.send кадр не уходит, если неотправленного
+ *    в сокет уже больше maxBufferedBytes (1 МиБ), и сокет закрывается 4001 'slow';
+ *    то же в tick (rooms.ts) — медленный читатель не копит поток хоста в памяти.
  *    GET /healthz → 200 + снимок счётчиков (деплой-проверка), прочее → 404.
  *  - createRelayServer(config) — фабрика БЕЗ среды: точка входа main() читает
  *    ENV и ставит интервал tick; смоук вызывает фабрику с явным конфигом
@@ -30,6 +37,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH, TOKEN_LENGTH } from '../../src/net/protocol';
 import { CLOSE } from '../../src/net/ws-protocol';
 import { isOriginAllowed, loadConfig } from './config';
+import { clientIp, clientKey } from './ip';
 import type { RelayConfig } from './config';
 import { TokenBucket } from './limits';
 import { RelayRooms, type Conn, type ConnTransport, type RelayDeps } from './rooms';
@@ -39,6 +47,8 @@ export { loadConfig, DEFAULT_LIMITS, isOriginAllowed, type RelayConfig, type Rel
 export { createLogger, type Logger, type LogLevel } from './log';
 export { KeyedBuckets, KeyedCounts, TokenBucket } from './limits';
 export { CLOSE, RELAY_PROTOCOL, classifyFrame, type ConnRole, type DropReason, type Incoming } from './protocol';
+export { clientIp, clientKey, isIpAddress } from './ip';
+export { RelayCounters, ThrottledWarn } from './log';
 
 /** Запущенный relay — для точки входа и смоука. */
 export interface RelayServer {
@@ -98,14 +108,16 @@ export function createRelayServer(config: RelayConfig): RelayServer {
   const wss = new WebSocketServer({ noServer: true, maxPayload: config.limits.maxPayload });
 
   server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const ip = req.socket.remoteAddress ?? '';
+    // Адрес клиента: remoteAddress, а за доверенным прокси — X-Forwarded-For (ip.ts, HIGH-2).
+    const ip = clientIp(req, config.trustedProxy);
+    const now = config.now();
     if (pathOf(req.url) !== config.path) {
-      config.logger.debug('upgrade refused: path', { ip: core.ipBucket(ip) });
+      core.refusedUpgrade('path', ip, now);
       refuse(socket, 404, 'Not Found');
       return;
     }
     if (!isOriginAllowed(req.headers.origin, config.origins, config.allowPrivateLan)) {
-      config.logger.warn('upgrade refused: origin', { ip: core.ipBucket(ip) });
+      core.refusedUpgrade('origin', ip, now);
       refuse(socket, 403, 'Forbidden');
       return;
     }
@@ -114,9 +126,18 @@ export function createRelayServer(config: RelayConfig): RelayServer {
 
   function attach(ws: WebSocket, ip: string): void {
     const now = config.now();
+    let connRef: Conn | null = null;
     const transport: ConnTransport = {
       send: (data) => {
-        if (ws.readyState === WebSocket.OPEN) ws.send(data);
+        if (ws.readyState !== WebSocket.OPEN) return;
+        // Backpressure (HIGH-1): медленный читатель копит поток хоста в памяти
+        // релея — вместо этого сокет закрывается 4001 'slow'. Проверка ДО send:
+        // после него буфер уже вырос бы ещё на кадр.
+        if (ws.bufferedAmount + data.byteLength > config.limits.maxBufferedBytes) {
+          if (connRef !== null) core.closeSlow(connRef, config.now());
+          return;
+        }
+        ws.send(data);
       },
       close: (code, reason) => {
         if (ws.readyState === WebSocket.OPEN) ws.close(code, reason);
@@ -124,13 +145,16 @@ export function createRelayServer(config: RelayConfig): RelayServer {
       ping: () => {
         if (ws.readyState === WebSocket.OPEN) ws.ping();
       },
+      bufferedBytes: () => ws.bufferedAmount,
     };
     const conn: Conn = {
       id: cryptoDeps.newConnId(),
       ip,
+      key: clientKey(ip),
       transport,
       openedMs: now,
-      frameBucket: new TokenBucket(config.limits.guestFrameBurst, config.limits.guestFramesPerSec, now),
+      frameBucket: new TokenBucket(config.limits.newFrameBurst, config.limits.newFramesPerSec, now), // роль new — ставит open()
+      abuseStreak: 0,
       role: 'new',
       room: null,
       seat: -1,
@@ -140,7 +164,8 @@ export function createRelayServer(config: RelayConfig): RelayServer {
       joinWaitUntilMs: -1,
       closed: false,
     };
-    core.open(conn);
+    connRef = conn;
+    core.open(conn, now);
     ws.on('message', (data, isBinary) => {
       if (!isBinary) {
         // Только бинарные кадры: текстовый кадр — не наш протокол (4002, сокет закрыт ядром).
@@ -197,7 +222,7 @@ function main(): void {
   const config = loadConfig(process.env);
   const relay = createRelayServer(config);
   relay.listening.then(
-    () => config.logger.info('relay listening', { port: relay.port, path: config.path, origins: config.origins.length, privateLan: config.allowPrivateLan }),
+    () => config.logger.info('relay listening', { port: relay.port, path: config.path, origins: config.origins.length, privateLan: config.allowPrivateLan, trustedProxy: config.trustedProxy.length > 0 }),
     (error) => {
       config.logger.error('relay failed to listen', { error: error.name });
       process.exit(1);

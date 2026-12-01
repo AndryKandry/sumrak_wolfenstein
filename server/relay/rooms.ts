@@ -26,11 +26,22 @@
  * handshake 5 с; join-wait 10 с; тишина сокета 15 с → ws.ping(), 45 с → 4001;
  * hostless 15 с; статистика раз в минуту; вёдра join по IP вытесняются.
  *
+ * ТЕМП КАДРОВ — ДЛЯ ВСЕХ РОЛЕЙ (security-аудит 160, MEDIUM-3): сокет без
+ * комнаты 30/с (залп 30 — handshake-кадров мало), хост 600/с с залпом 50 000
+ * (реплей Рейда с нуля — до 43 200 пакетов одним залпом), гость 120/с с залпом
+ * 600. Подряд отброшенных по темпу кадров ≥ frameAbuseStreak → 4002: это
+ * флудер, а не игрок с рывком. BACKPRESSURE (HIGH-1): неотправленного в сокет
+ * (ws.bufferedAmount) больше maxBufferedBytes → 4001 'slow' — гость, который
+ * не читает, иначе копит поток хоста в памяти релея.
+ *
  * ЛИМИТЫ (limits.ts): ≤ 10 соединений с IP (Отряд за одним NAT + переподключения), ≤ 200 всего, ≤ 4 комнаты с IP,
  * ≤ 50 всего, гостей ≤ seats − 1 (место 0 — хост), join/rejoin/host-claim —
- * 10 в минуту с IP (одно ведро: перебор кода и флуд входами), кадры гостя
- * 600 в залпе / 120 в секунду (хост не ограничен: его реплей — залп), кадр
- * ≤ FRAME_MAX — ws закрывает 1009 сам (maxPayload).
+ * 10 в минуту с IP (одно ведро: перебор кода и флуд входами), кадр
+ * ≤ FRAME_MAX — ws закрывает 1009 сам (maxPayload). «С IP» — по ключу
+ * клиента (ip.ts clientKey: IPv6 свёрнут до /64); за доверенным прокси адрес
+ * клиента — X-Forwarded-For (index.ts). Отказы под лимитом — через
+ * ThrottledWarn (warn ≤ 1/мин на ключ) + счётчик ev_<событие> в минутной
+ * строке: построчный warn под флудом глушит journald целиком (MEDIUM-4).
  *
  * SUPERSEDE (security-аудит 158, H1/H2, C4): welcome хоста сажает сокет на
  * место; если место занято другим живым сокетом, тот закрывается 4006 —
@@ -49,25 +60,34 @@
 import { PROTOCOL_VERSION, encodeControl, type ControlMsg } from '../../src/net/protocol';
 import { ROUTE_ALL, ROUTE_CONN, decodeFrame, encodeFrame, isSeatRoute, type RelayMsg } from '../../src/net/ws-protocol';
 import type { RelayConfig } from './config';
-import { RelayCounters, Redactor, type Logger } from './log';
+import { clientKey } from './ip';
+import { RelayCounters, Redactor, ThrottledWarn, type Logger } from './log';
 import { KeyedBuckets, KeyedCounts, TokenBucket } from './limits';
 import { CLOSE, classifyFrame, connFrame, relayFrame, rejectFrame, type ConnRole } from './protocol';
 
 /** Доставка сокету: index.ts оборачивает ws, смоук — настоящий сокет. */
 export interface ConnTransport {
+  /** Отправить; relay проверяет backpressure ДО вызова (bufferedBytes), не внутри. */
   send(data: Uint8Array): void;
   close(code: number, reason: string): void;
   ping(): void;
+  /** Байт, ещё не отправленных в сокет (ws.bufferedAmount) — backpressure в tick. */
+  bufferedBytes(): number;
 }
 
 /** Состояние соединения — только маршрутизация. */
 export interface Conn {
   readonly id: string;
+  /** Адрес сокета (или X-Forwarded-For за доверенным прокси) — только для лога (bucket). */
   readonly ip: string;
+  /** Ключ клиента для keyed-лимитов (ip.ts clientKey) — соединения, комнаты, ведро join. */
+  readonly key: string;
   readonly transport: ConnTransport;
   readonly openedMs: number;
-  /** Кадры гостя: залп/темп (limits.ts); хост не считает. */
-  readonly frameBucket: TokenBucket;
+  /** Кадры сокета: залп/темп по РОЛИ (new/host/guest) — ставит ядро в open() и при смене роли. */
+  frameBucket: TokenBucket;
+  /** Подряд отброшенных по темпу кадров; ≥ frameAbuseStreak → 4002. */
+  abuseStreak: number;
   role: ConnRole;
   room: Room | null;
   /** Место сокета по welcome хоста; NO_SEAT — не посажен (хост — 0). */
@@ -88,7 +108,8 @@ export interface Room {
   readonly seats: number;
   /** Ownership-токен хоста (в лог не пишется). */
   readonly ownerToken: string;
-  readonly ownerIp: string;
+  /** Ключ клиента создателя — лимит комнат (ip.ts clientKey). */
+  readonly ownerKey: string;
   readonly createdMs: number;
   host: Conn | null;
   /** С какого момента без хоста; −1 — хост есть. */
@@ -117,6 +138,8 @@ export interface RelayStats {
   readonly counters: Readonly<Record<string, string | number | boolean>>;
 }
 
+/** Причины reject, которые хост имеет право отправлять гостю (остальные — прерогатива relay, LOW-10). */
+const HOST_REJECT_REASONS: ReadonlySet<string> = new Set(['protocol', 'full', 'started']);
 const NO_SEAT = -1;
 /** Обычное закрытие по leave клиента. */
 const NORMAL_CLOSE = 1000;
@@ -130,6 +153,7 @@ export class RelayRooms {
   private readonly roomsPerIp = new KeyedCounts();
   private readonly counters = new RelayCounters();
   private readonly redactor: Redactor;
+  private readonly throttle: ThrottledWarn;
   private readonly limits;
   private roomSeq = 0;
   private lastStatsMs: number;
@@ -142,35 +166,46 @@ export class RelayRooms {
   ) {
     this.limits = config.limits;
     this.redactor = new Redactor(config.logSecret);
+    this.throttle = new ThrottledWarn(logger, this.limits.statsEveryMs);
     this.joinBuckets = new KeyedBuckets(this.limits.joinPerMinute, this.limits.joinPerMinute / 60, this.limits.bucketIdleMs);
     this.lastStatsMs = startMs;
   }
 
-  /** Сокет открыт: лимиты на IP и всего, hello с connId; лишний сокет закрывается 4003, не регистрируясь. */
-  open(conn: Conn): void {
-    const perIp = this.connsPerIp.get(conn.ip);
-    if (this.conns.size >= this.limits.maxConns || perIp >= this.limits.maxConnsPerIp) {
+  /** Сокет открыт: лимиты на клиента и всего, hello с connId; лишний сокет закрывается 4003, не регистрируясь. */
+  open(conn: Conn, now: number): void {
+    const perKey = this.connsPerIp.get(conn.key);
+    if (this.conns.size >= this.limits.maxConns || perKey >= this.limits.maxConnsPerIp) {
       this.counters.close(CLOSE.LIMIT);
-      this.logger.warn('conn refused: limit', { ip: this.redactor.ip(conn.ip), conn: conn.id, conns: this.conns.size, perIp });
+      this.counters.event('refused_conn_limit');
+      this.throttle.warn(`conn-limit:${conn.key}`, 'conn refused: limit', now, { ip: this.redactor.ip(conn.ip), conn: conn.id, conns: this.conns.size, perKey });
       conn.closed = true;
       conn.transport.close(CLOSE.LIMIT, 'limit');
       return;
     }
+    conn.frameBucket = new TokenBucket(this.limits.newFrameBurst, this.limits.newFramesPerSec, now);
+    conn.abuseStreak = 0;
     this.conns.set(conn.id, conn);
-    this.connsPerIp.inc(conn.ip);
+    this.connsPerIp.inc(conn.key);
     this.counters.opened++;
     this.logger.debug('conn open', { ip: this.redactor.ip(conn.ip), conn: conn.id });
     this.send(conn, relayFrame({ t: 'hello', v: PROTOCOL_VERSION, to: conn.id }));
   }
 
-  /** Кадр от сокета: классификация по роли, затем — relay-сообщение или пересылка. Ничего не бросает. */
+  /** Кадр от сокета: темп по роли → классификация → relay-сообщение или пересылка. Ничего не бросает. */
   frame(conn: Conn, data: unknown, now: number): void {
     if (conn.closed || !this.conns.has(conn.id)) return;
     conn.lastSeenMs = now;
-    if (conn.role === 'guest' && !conn.frameBucket.take(now)) {
+    if (!conn.frameBucket.take(now)) {
+      // Темп по роли (MEDIUM-3): одиночный рывок — drop; серия — флудер, сокет закрывается.
       this.counters.drop('rate');
+      conn.abuseStreak++;
+      if (conn.abuseStreak >= this.limits.frameAbuseStreak) {
+        this.counters.event('closed_frame_abuse');
+        this.closeByRelay(conn, CLOSE.PROTOCOL, 'frame-rate', now);
+      }
       return;
     }
+    conn.abuseStreak = 0;
     const classified = classifyFrame(data, conn.role);
     if (!classified.ok) {
       this.counters.drop(classified.reason);
@@ -201,7 +236,7 @@ export class RelayRooms {
     if (!this.conns.delete(conn.id)) return;
     conn.closed = true;
     this.counters.close(code);
-    this.connsPerIp.dec(conn.ip);
+    this.connsPerIp.dec(conn.key);
     this.logger.debug('conn closed', { conn: conn.id, code });
     this.detach(conn, code, now, true);
   }
@@ -217,6 +252,11 @@ export class RelayRooms {
       if (conn.role === 'guest' && conn.seat === NO_SEAT && conn.joinWaitUntilMs >= 0 && now >= conn.joinWaitUntilMs) {
         // Хост не прислал welcome: гость уходит (detach пошлёт хосту leave), место не занято.
         this.closeByRelay(conn, CLOSE.HANDSHAKE, 'join-timeout', now);
+        continue;
+      }
+      if (conn.transport.bufferedBytes() > this.limits.maxBufferedBytes) {
+        // Медленный читатель (HIGH-1): неотправленное копится в памяти релея — сокет закрывается.
+        this.closeSlow(conn, now);
         continue;
       }
       const silentMs = now - conn.lastSeenMs;
@@ -253,9 +293,20 @@ export class RelayRooms {
     return { conns: this.conns.size, rooms: this.rooms.size, hostless, seated, counters: this.counters.peek() };
   }
 
-  /** Токенов join-ведра IP сейчас (смоук). */
-  joinTokens(ip: string, now: number): number {
-    return this.joinBuckets.current(ip, now);
+  /** Токенов join-ведра клиента сейчас (смоук); ключ — clientKey(ip). */
+  joinTokens(key: string, now: number): number {
+    return this.joinBuckets.current(key, now);
+  }
+
+  /** Ключ клиента по адресу (ip.ts) — точка входа считает его для Conn.key; смоук — для ведра. */
+  clientKey(ip: string): string {
+    return clientKey(ip);
+  }
+
+  /** Отказ до upgrade (Origin/путь): счётчик + warn не чаще раза в минуту на ключ. */
+  refusedUpgrade(kind: 'origin' | 'path', ip: string, now: number): void {
+    this.counters.event(`refused_${kind}`);
+    this.throttle.warn(`${kind}:${ip}`, `upgrade refused: ${kind}`, now, { ip: this.redactor.ip(ip) });
   }
 
   /** Сокет по connId (смоук/диагностика). */
@@ -309,13 +360,14 @@ export class RelayRooms {
   }
 
   private onCreate(conn: Conn, msg: Extract<RelayMsg, { t: 'create' }>, now: number): void {
-    if (!this.takeJoinToken(conn.ip, now)) {
+    if (!this.takeJoinToken(conn.key, now)) {
       this.send(conn, rejectFrame(conn.id, 'rate'));
       return;
     }
-    if (this.roomsPerIp.get(conn.ip) >= this.limits.maxRoomsPerIp || this.rooms.size >= this.limits.maxRooms) {
+    if (this.roomsPerIp.get(conn.key) >= this.limits.maxRoomsPerIp || this.rooms.size >= this.limits.maxRooms) {
       this.counters.drop('rate');
-      this.logger.warn('create refused: limit', { ip: this.redactor.ip(conn.ip), conn: conn.id, rooms: this.rooms.size });
+      this.counters.event('refused_room_limit');
+      this.throttle.warn(`room-limit:${conn.key}`, 'create refused: limit', now, { ip: this.redactor.ip(conn.ip), conn: conn.id, rooms: this.rooms.size });
       this.send(conn, rejectFrame(conn.id, 'rate'));
       return;
     }
@@ -330,7 +382,7 @@ export class RelayRooms {
       alias: `r${++this.roomSeq}`,
       seats: msg.seats,
       ownerToken: this.deps.newToken(),
-      ownerIp: conn.ip,
+      ownerKey: conn.key,
       createdMs: now,
       host: conn,
       hostlessSinceMs: -1,
@@ -340,8 +392,9 @@ export class RelayRooms {
     room.conns.set(conn.id, conn);
     room.seatOf.set(0, conn.id);
     this.rooms.set(code, room);
-    this.roomsPerIp.inc(conn.ip);
+    this.roomsPerIp.inc(conn.key);
     conn.role = 'host';
+    conn.frameBucket = new TokenBucket(this.limits.hostFrameBurst, this.limits.hostFramesPerSec, now);
     conn.room = room;
     conn.seat = 0;
     conn.handshaken = true;
@@ -350,7 +403,7 @@ export class RelayRooms {
   }
 
   private onHostClaim(conn: Conn, msg: Extract<RelayMsg, { t: 'host-claim' }>, now: number): void {
-    if (!this.takeJoinToken(conn.ip, now)) {
+    if (!this.takeJoinToken(conn.key, now)) {
       this.send(conn, rejectFrame(conn.id, 'rate'));
       return;
     }
@@ -372,6 +425,7 @@ export class RelayRooms {
     conn.room = room;
     conn.seat = 0;
     conn.handshaken = true;
+    conn.frameBucket = new TokenBucket(this.limits.hostFrameBurst, this.limits.hostFramesPerSec, now);
     room.host = conn;
     room.hostlessSinceMs = -1;
     room.conns.set(conn.id, conn);
@@ -387,7 +441,7 @@ export class RelayRooms {
   }
 
   private onJoin(conn: Conn, msg: Extract<RelayMsg, { t: 'join' | 'rejoin' }>, now: number): void {
-    if (!this.takeJoinToken(conn.ip, now)) {
+    if (!this.takeJoinToken(conn.key, now)) {
       this.send(conn, rejectFrame(conn.id, 'rate'));
       return;
     }
@@ -409,6 +463,7 @@ export class RelayRooms {
     conn.seat = NO_SEAT;
     conn.handshaken = true;
     conn.joinWaitUntilMs = now + this.limits.joinWaitMs;
+    conn.frameBucket = new TokenBucket(this.limits.guestFrameBurst, this.limits.guestFramesPerSec, now);
     room.conns.set(conn.id, conn);
     if (msg.t === 'rejoin') {
       this.counters.rejoins++;
@@ -422,11 +477,12 @@ export class RelayRooms {
     this.counters.relayed++;
   }
 
-  /** Ведро join на IP (create/host-claim/join/rejoin — одно): перебор кода закрыт темпом. */
-  private takeJoinToken(ip: string, now: number): boolean {
-    if (this.joinBuckets.take(ip, now)) return true;
+  /** Ведро join на клиента (create/host-claim/join/rejoin — одно): перебор кода закрыт темпом. */
+  private takeJoinToken(key: string, now: number): boolean {
+    if (this.joinBuckets.take(key, now)) return true;
     this.counters.drop('rate');
-    this.logger.warn('join rate limited', { ip: this.redactor.ip(ip) });
+    this.counters.event('join_rate_limited');
+    this.throttle.warn(`join-rate:${key}`, 'join rate limited', now, { ip: this.redactor.ip(key) });
     return false;
   }
 
@@ -452,6 +508,12 @@ export class RelayRooms {
     }
     if (msg.t === 'kick') {
       this.deliverKick(room, msg);
+      return;
+    }
+    if (msg.t === 'reject' && !HOST_REJECT_REASONS.has(msg.reason)) {
+      // LOW-10: причины relay (noRoom/noHost/rate) хосту не принадлежат — иначе он
+      // прикидывается relay перед гостем. Хост отказывает только по-своему.
+      this.counters.drop('badText');
       return;
     }
     if (route === ROUTE_ALL) {
@@ -498,7 +560,9 @@ export class RelayRooms {
 
   private deliverWelcome(room: Room, msg: Extract<ControlMsg, { t: 'welcome' }>): void {
     const target = room.conns.get(msg.to) ?? null;
-    if (target === null || target.closed || msg.seat === 0) {
+    // LOW-9: место — из Отряда комнаты (1..seats−1), адресат — гость, не сам хост
+    // (иначе kick{seat} закрывал хоста).
+    if (target === null || target.closed || target === room.host || !isSeatRoute(msg.seat) || msg.seat >= room.seats) {
       this.counters.drop('noTarget');
       return;
     }
@@ -538,7 +602,8 @@ export class RelayRooms {
       this.counters.drop('badText'); // кодировщик строгий: сообщение, которое не собралось, не уходит
       return;
     }
-    for (const guest of room.conns.values()) {
+    for (const guest of [...room.conns.values()]) {
+      // Копия: send может закрыть медленного читателя и удалить его из карты (HIGH-1).
       if (guest === room.host || guest.closed || guest.seat === NO_SEAT) continue;
       this.send(guest, data);
     }
@@ -571,6 +636,16 @@ export class RelayRooms {
     this.closeByRelay(conn, code, reason, now);
   }
 
+  /**
+   * Медленный читатель (HIGH-1): сокет закрывается 4001 'slow' — и из send
+     * (bufferedAmount + кадр > maxBufferedBytes), и из tick (буфер стоит без
+     * новых кадров). Событие считается один раз здесь.
+   */
+  closeSlow(conn: Conn, now: number): void {
+    this.counters.event('closed_slow');
+    this.closeByRelay(conn, CLOSE.HANDSHAKE, 'slow', now);
+  }
+
   /** Закрыть сокет по решению relay: код клиенту, место и комната освобождаются сразу. */
   private closeByRelay(conn: Conn, code: number, reason: string, now: number): void {
     if (conn.closed) return;
@@ -579,7 +654,7 @@ export class RelayRooms {
     // Не ждём close-события сокета (оно придёт позже и будет проигнорировано).
     this.conns.delete(conn.id);
     this.counters.close(code);
-    this.connsPerIp.dec(conn.ip);
+    this.connsPerIp.dec(conn.key);
     this.logger.debug('conn closed by relay', { conn: conn.id, code, reason });
     this.detach(conn, code, now, true);
   }
@@ -622,7 +697,7 @@ export class RelayRooms {
 
   private deleteRoom(room: Room): void {
     this.rooms.delete(room.code);
-    this.roomsPerIp.dec(room.ownerIp);
+    this.roomsPerIp.dec(room.ownerKey);
     this.logger.info('room deleted', { room: room.alias, ageMs: this.config.now() - room.createdMs });
   }
 

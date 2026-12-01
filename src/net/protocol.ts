@@ -266,8 +266,12 @@ export type ControlMsg =
 
 const REJECT_REASONS: readonly RejectReason[] = ['protocol', 'full', 'started', 'noRoom', 'noHost', 'rate'];
 const SEAT_STATES: readonly SeatNetState[] = ['active', 'lagging', 'disconnected'];
-/** Максимальная длина id класса — это данные content, не свободный текст. */
-const CLASS_ID_MAX = 32;
+/**
+ * Id класса — данные content (CLASSES, sim/data/stats.ts), не свободный текст:
+ * 1..32 знака [a-z0-9_-] (security-аудит 160, LOW-8: иначе сырой текст гостя
+ * попадает в лобби хоста). Принадлежность CLASSES проверяет хост (ws-room.ts).
+ */
+const CLASS_ID_PATTERN = /^[a-z0-9_-]{1,32}$/;
 /**
  * Идентификатор узла: 1..NODE_ID_MAX знаков [A-Za-z0-9_-]. В BroadcastChannel
  * имя up-канала склеено из кода комнаты и nodeId разделителями «:» и «:up:» —
@@ -333,8 +337,9 @@ function isVersion(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0;
+/** Id класса: 1..32 знака [a-z0-9_-] (pick и состав Отряда в start). */
+export function isClassId(value: unknown): value is string {
+  return typeof value === 'string' && CLASS_ID_PATTERN.test(value);
 }
 
 /** Строка ограниченной длины: 1..max знаков. */
@@ -346,11 +351,9 @@ function isOneOf<T extends string>(value: unknown, allowed: readonly T[]): value
   return typeof value === 'string' && (allowed as readonly string[]).includes(value);
 }
 
-/** Состав Отряда: непустой список классов (место 0 первым), не длиннее SQUAD_MAX. */
+/** Состав Отряда: непустой список id классов (место 0 первым), не длиннее SQUAD_MAX. */
 function isSquadList(value: unknown): value is readonly string[] {
-  return (
-    Array.isArray(value) && isSquadSize(value.length) && value.every((item) => isNonEmptyString(item) && item.length <= CLASS_ID_MAX)
-  );
+  return Array.isArray(value) && isSquadSize(value.length) && value.every((item) => isClassId(item));
 }
 
 /**
@@ -407,7 +410,7 @@ export function parseBoundedJson(text: string): { readonly rec: Record<string, u
  * границы места/размера Отряда/причины/состояния проверены, `raidId` ≤ RAID_ID_MAX,
  * `seed` — u32, `inputDelayTicks` — 1..INPUT_DELAY_TICKS_MAX (декодер и драйвер
  * держат одну константу: сообщение, которое драйвер не соберёт, до сборки не
- * доходит), `classId` ≤ 32, `from`/`to` — charset isNodeId, `token` — 16 hex,
+ * доходит), `classId` — 1..32 знака [a-z0-9_-] (pick и squad), `from`/`to` — charset isNodeId, `token` — 16 hex,
  * `h` — 8 hex, `tick` — u32, `applied` — −1 или u32, реплей — 0 ≤ first ≤ last
  * ≤ u32. Лишнее поле — null: расширение схемы требует новой версии протокола.
  */
@@ -466,7 +469,7 @@ export function decodeControl(text: string): ControlMsg | null {
     case 'leave':
       return shape === 'from,t,v' && isNodeId(rec['from']) ? { t: 'leave', v, from: rec['from'] } : null;
     case 'pick':
-      return shape === 'classId,from,t,v' && isNodeId(rec['from']) && isBoundedString(rec['classId'], CLASS_ID_MAX)
+      return shape === 'classId,from,t,v' && isNodeId(rec['from']) && isClassId(rec['classId'])
         ? { t: 'pick', v, from: rec['from'], classId: rec['classId'] }
         : null;
     case 'pause':

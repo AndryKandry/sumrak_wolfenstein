@@ -13,11 +13,13 @@
  *    машину);
  *  - причины отбраковки — ключами-счётчиками, не текстом кадра.
  *
- * Счётчики отбраковок и закрытий копятся и уходят ОДНОЙ строкой раз в минуту
- * (rooms.ts → tick), затем обнуляются: при флуде лог не растёт с числом
- * кадров. Уровень — LOG_LEVEL (debug|info|warn|error); debug-строки —
- * жизненный цикл соединений (open/close с кодом), info — комнаты и статы,
- * warn — аномалии (хост пропал, лимиты), error — только ошибки сокетов.
+ * Счётчики отбраковок, закрытий и отказов копятся и уходят ОДНОЙ строкой раз в
+ * минуту (rooms.ts → tick), затем обнуляются: при флуде лог не растёт с числом
+ * кадров (security-аудит 160, MEDIUM-4). Уровень — LOG_LEVEL (debug|info|warn|
+ * error); debug-строки — жизненный цикл соединений (open/close с кодом), info —
+ * комнаты и статы, warn — аномалии (хост пропал, лимиты; отказы под лимитом —
+ * через ThrottledWarn: не чаще раза в минуту на ключ), error — только ошибки
+ * сокетов.
  */
 import { createHmac, randomBytes } from 'node:crypto';
 import type { DropReason } from './protocol';
@@ -76,7 +78,7 @@ export class Redactor {
 /** Случайный секрет на процесс — когда LOG_SECRET не задан. */
 export const newLogSecret = (): Uint8Array => new Uint8Array(randomBytes(32));
 
-/** Счётчики relay: отбраковки по причинам, закрытия по кодам, входы/выходы. */
+/** Счётчики relay: отбраковки по причинам, закрытия по кодам, входы/выходы, события отказов. */
 export class RelayCounters {
   private readonly drops: Record<DropReason, number> = {
     badFrame: 0,
@@ -90,6 +92,8 @@ export class RelayCounters {
     noTarget: 0,
   };
   private readonly closed: Record<string, number> = {};
+  /** Отказы и аномалии по ключам (conn_limit, origin, path, join_rate, abuse…) — в минутную строку. */
+  private readonly events: Record<string, number> = {};
   opened = 0;
   joins = 0;
   rejoins = 0;
@@ -98,6 +102,11 @@ export class RelayCounters {
 
   drop(reason: DropReason): void {
     this.drops[reason]++;
+  }
+
+  /** Событие отказа/аномалии по имени (ключ строки статистики ev_<name>). */
+  event(name: string): void {
+    this.events[name] = (this.events[name] ?? 0) + 1;
   }
 
   close(code: number): void {
@@ -109,16 +118,21 @@ export class RelayCounters {
   peek(): Record<string, string | number | boolean> {
     const out: Record<string, string | number | boolean> = { opened: this.opened, joins: this.joins, rejoins: this.rejoins, relayed: this.relayed };
     for (const [reason, count] of Object.entries(this.drops)) if (count > 0) out[reason] = count;
+    for (const [name, count] of Object.entries(this.events)) if (count > 0) out[`ev_${name}`] = count;
     for (const [code, count] of Object.entries(this.closed)) if (count > 0) out[code] = count;
     return out;
   }
 
-  /** Снимок для строки статистики (drop_<причина>, closed_<код>); затем — сброс (строка раз в минуту). */
+  /** Снимок для строки статистики (drop_<причина>, ev_<событие>, closed_<код>); затем — сброс (строка раз в минуту). */
   take(): Record<string, string | number | boolean> {
     const out: Record<string, string | number | boolean> = { opened: this.opened, joins: this.joins, rejoins: this.rejoins, relayed: this.relayed };
     for (const [reason, count] of Object.entries(this.drops)) {
       if (count > 0) out[`drop_${reason}`] = count;
       this.drops[reason as DropReason] = 0;
+    }
+    for (const [name, count] of Object.entries(this.events)) {
+      if (count > 0) out[`ev_${name}`] = count;
+      this.events[name] = 0;
     }
     for (const [code, count] of Object.entries(this.closed)) {
       if (count > 0) out[`closed_${code}`] = count;
@@ -129,5 +143,31 @@ export class RelayCounters {
     this.rejoins = 0;
     this.relayed = 0;
     return out;
+  }
+}
+
+/**
+ * Предупреждения «не чаще раза в период на ключ» (security-аудит 160, MEDIUM-4):
+ * отказ по лимиту соединений с одного адреса, rate-limit join, чужой Origin —
+ * события, которые атакующий вызывает тысячами в секунду; построчный warn
+ * глушит journald RateLimit'ом весь лог сервиса. Каждое событие считается
+ * (RelayCounters.event), а в warn уходит первое за период на ключ —
+ * оператор видит событие сразу, журнал не захлёбывается.
+ */
+export class ThrottledWarn {
+  private readonly lastAt = new Map<string, number>();
+
+  constructor(
+    private readonly logger: Logger,
+    private readonly periodMs: number,
+  ) {}
+
+  warn(key: string, message: string, now: number, fields?: Fields): boolean {
+    const last = this.lastAt.get(key);
+    if (last !== undefined && now - last < this.periodMs) return false;
+    if (this.lastAt.size > 10_000) this.lastAt.clear(); // ключей мало (bucket + вид), но память — не бесконечная
+    this.lastAt.set(key, now);
+    this.logger.warn(message, fields);
+    return true;
   }
 }

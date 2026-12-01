@@ -17,6 +17,11 @@ Description=Sumrak:Reid relay — WebSocket-релей коопа (без игр
 Documentation=file:/opt/sumwolf/server/deploy/README.md
 After=network-online.target
 Wants=network-online.target
+# Предел рестартов: битый ENV/занятый порт не должны крутить релей бесконечно —
+# после 5 запусков за минуту systemd останавливается и ждёт человека (журнал:
+# journalctl -u sumwolf-relay). Security-аудит 160, INFO-14.
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -27,11 +32,17 @@ Group=sumwolf
 EnvironmentFile=/etc/sumwolf/relay.env
 WorkingDirectory=/opt/sumwolf
 ExecStart=/usr/bin/node /opt/sumwolf/server/relay/dist/relay.mjs
-# Релей обязан быть доступен: падение/ошибка конфига → рестарт с паузой 3 с.
-Restart=always
+# Релей обязан быть доступен: падение → рестарт с паузой 3 с.
+# Только on-failure: чистый выход рестартом не наказывается, а старт-петля с
+# битым конфигом обрывается StartLimit* в [Unit] (Restart=always её не обрывал).
+Restart=on-failure
 RestartSec=3
 # SIGTERM (systemctl stop) → релей закрывает сокеты и выходит сам (см. server/relay/index.ts).
 TimeoutStopSec=15
+# Потолок памяти: релей копит в буфере лишь до maxBufferedBytes на сокет
+# (backpressure, server/relay/rooms.ts), но потолок превращает любую утечку в
+# рестарт с журналом, а не в OOM всей машины. Security-аудит 160, HIGH-1.
+MemoryMax=512M
 
 # Хардненинг (Node совместим: MemoryDenyWriteExecute НЕ ставить — JIT V8 падает).
 NoNewPrivileges=true

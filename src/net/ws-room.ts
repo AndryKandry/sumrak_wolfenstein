@@ -26,13 +26,15 @@
  *    терминальные: переподключения нет, onNetState говорит почему.
  *  - ПАУЗА — ТОЛЬКО ХОСТ (ADR-0007 п. 8): pause() → hub.pause + `pause` всем;
  *    resume() → hub.resume + `resume` всем. pauseReq гостя — событие
- *    onPauseRequest, решает UI хоста. Пауза гостя — локальный оверлей.
+ *    onPauseRequest, решает UI хоста (debounce: не чаще раза в 5 с на место —
+ *    MEDIUM-6). Пауза гостя — локальный оверлей.
  *  - ХЕШ: на тиках чекпоинта (checkpoint.ts) хост пишет СВОЙ хеш в журнал в
  *    момент выпуска пакета — hostHash() зовётся ПОСЛЕ драйвера хоста, поэтому
  *    драйвер хоста подписывается на hub.onTickPacket РАНЬШЕ комнаты (создайте
  *    комнату после драйвера). `hash` гостя → ledger.compare → mismatch →
  *    `desync{to}` + replay с 0 + пакеты: гость пересобирает Sim по журналу
- *    (хост — эталон). unknown — без последствий.
+ *    (хост — эталон). unknown — без последствий. Три расхождения подряд на
+ *    место — авто-kick (DESYNC_KICK_STREAK): клиент стабильно расходится.
  *  - KICK: kick{seat} адресу + hub.disconnect + запись удалена; relay закроет
  *    сокет 4005.
  *  - leave (relay по закрытию сокета гостя): hub.disconnect; до start — запись
@@ -87,6 +89,17 @@ import { BACKOFF_MS, type WsLink, type WsLinkEvents } from './ws-link';
 export const CATCH_UP_TICKS = 16;
 /** Класс места, если гость не выбрал (pick) до старта. */
 export const DEFAULT_CLASS_ID = 'assault';
+/**
+ * pauseReq гостя — не чаще раза в этот интервал на место (security-аудит 160,
+ * MEDIUM-6: вошедший гость штормил просьбами — экран паузы хоста 120 раз/с).
+ */
+export const PAUSE_REQ_MIN_INTERVAL_MS = 5000;
+/**
+ * Подряд пришедших расхождений хеша на место → авто-kick (MEDIUM-6: ложные
+ * hash заставляли хост пересылать реплей с 0 каждый чекпоинт — аплинк и CPU).
+ * Одно расхождение лечится реплеем; три подряд — клиент стабильно расходится.
+ */
+export const DESYNC_KICK_STREAK = 3;
 
 /** Задержка ввода гостя: не меньше стартовой хоста и по своему RTT (граница драйвера). */
 export function guestInputDelay(start: StartMsg, rttMs: number): number {
@@ -121,6 +134,8 @@ interface HostGuest {
 export interface WsRoomHostOptions {
   readonly link: WsLink;
   readonly hub: HostHub;
+  /** Часы — debounce pauseReq по местам (время инъекцией, как у концентратора). */
+  readonly clock: Clock;
   readonly seats: number;
   /** Код и ownership-токен прежней комнаты (sessionStorage): open() шлёт host-claim, а не create. */
   readonly roomCode?: RoomCode;
@@ -131,6 +146,12 @@ export interface WsRoomHostOptions {
    * раньше комнаты). Нет — чекпоинты не сверяются, хеши гостей игнорируются.
    */
   readonly hostHash?: () => string;
+  /**
+   * Принадлежность classId данным сборки (CLASSES): pick с чужим id — drop +
+   * reject{protocol} гостю (security-аудит 160, LOW-8: сырой текст в лобби
+   * хоста). Нет — декодер держит только charset [a-z0-9_-].
+   */
+  readonly isKnownClass?: (classId: string) => boolean;
 }
 
 export type HostNetState = 'connecting' | 'connected' | 'reconnecting' | 'roomLost' | 'superseded';
@@ -144,14 +165,20 @@ export interface WsRoomHostStats {
   readonly replaysSent: number;
   /** Отбраковки: join/rejoin/pick/hash/ввод от неизвестных или отключённых, токен не найден. */
   readonly droppedForeign: number;
+  /** pauseReq, отброшенные debounce (чаще раза в PAUSE_REQ_MIN_INTERVAL_MS на место). */
+  readonly pauseReqDropped: number;
+  /** Места, исключённые за DESYNC_KICK_STREAK расхождений подряд. */
+  readonly desyncKicks: number;
 }
 
 /** Комната хоста: relay-сокет + концентратор; правила — в шапке модуля. */
 export class WsRoomHost {
   private readonly link: WsLink;
   private readonly hub: HostHub;
+  private readonly clock: Clock;
   private readonly seats: number;
   private readonly hostHash: (() => string) | undefined;
+  private readonly isKnownClass: ((classId: string) => boolean) | undefined;
   private readonly guests = new Map<NodeId, HostGuest>();
   private readonly byToken = new Map<Token, HostGuest>();
   private readonly ledger = new HashLedger();
@@ -162,7 +189,11 @@ export class WsRoomHost {
   private readonly roomListeners: ((room: RoomCode, token: Token) => void)[] = [];
   private readonly stateListeners: ((state: HostNetState) => void)[] = [];
   private readonly desyncListeners: ((seat: PlayerId, tick: number) => void)[] = [];
-  private readonly counters = { hashMatched: 0, hashMismatched: 0, hashUnknown: 0, replaysSent: 0, droppedForeign: 0 };
+  private readonly counters = { hashMatched: 0, hashMismatched: 0, hashUnknown: 0, replaysSent: 0, droppedForeign: 0, pauseReqDropped: 0, desyncKicks: 0 };
+  /** Последняя пропущенная pauseReq по месту, мс Clock. */
+  private readonly pauseReqAt = new Map<PlayerId, number>();
+  /** Подряд расхождений хеша по месту. */
+  private readonly desyncStreak = new Map<PlayerId, number>();
   private roomCode: RoomCode | null;
   private ownerToken: Token | null;
   private raid: Omit<StartMsg, 't' | 'v'> | null = null;
@@ -176,8 +207,10 @@ export class WsRoomHost {
     if (!Number.isInteger(opts.seats) || opts.seats < 2 || opts.seats > SQUAD_MAX) throw new Error(`WsRoomHost: комната — Отряд из 2..${SQUAD_MAX} мест`);
     this.link = opts.link;
     this.hub = opts.hub;
+    this.clock = opts.clock;
     this.seats = opts.seats;
     this.hostHash = opts.hostHash;
+    this.isKnownClass = opts.isKnownClass;
     this.roomCode = opts.roomCode ?? null;
     this.ownerToken = opts.ownerToken ?? null;
     this.hub.onTickPacket((packet) => this.onPacket(packet));
@@ -295,6 +328,8 @@ export class WsRoomHost {
     this.link.sendMsg(seat, { t: 'kick', v: PROTOCOL_VERSION, seat });
     this.hub.disconnect(guest.conn);
     this.removeGuest(guest);
+    this.pauseReqAt.delete(seat);
+    this.desyncStreak.delete(seat);
     for (const listener of [...this.leaveListeners]) listener(seat);
   }
 
@@ -403,6 +438,12 @@ export class WsRoomHost {
           this.counters.droppedForeign++;
           return;
         }
+        if (this.isKnownClass !== undefined && !this.isKnownClass(msg.classId)) {
+          // LOW-8: сырой текст в лобби хоста — класс обязан быть из данных сборки.
+          this.counters.droppedForeign++;
+          this.link.sendMsg(ROUTE_CONN, { t: 'reject', v: PROTOCOL_VERSION, to: msg.from, reason: 'protocol' });
+          return;
+        }
         guest.classId = msg.classId;
         for (const listener of [...this.pickListeners]) listener(guest.seat, msg.classId);
         return;
@@ -413,6 +454,13 @@ export class WsRoomHost {
           this.counters.droppedForeign++;
           return;
         }
+        const now = this.clock.now();
+        const last = this.pauseReqAt.get(guest.seat) ?? Number.NEGATIVE_INFINITY;
+        if (now - last < PAUSE_REQ_MIN_INTERVAL_MS) {
+          this.counters.pauseReqDropped++; // MEDIUM-6: шторм просьб не доходит до экрана хоста
+          return;
+        }
+        this.pauseReqAt.set(guest.seat, now);
         for (const listener of [...this.pauseReqListeners]) listener(guest.seat);
         return;
       }
@@ -423,10 +471,22 @@ export class WsRoomHost {
           return;
         }
         const verdict = this.ledger.compare(msg.tick, msg.h);
-        if (verdict === 'match') this.counters.hashMatched++;
-        else if (verdict === 'unknown') this.counters.hashUnknown++;
+        if (verdict === 'match') {
+          this.counters.hashMatched++;
+          this.desyncStreak.delete(guest.seat);
+        } else if (verdict === 'unknown') this.counters.hashUnknown++;
         else {
           this.counters.hashMismatched++;
+          const streak = (this.desyncStreak.get(guest.seat) ?? 0) + 1;
+          this.desyncStreak.set(guest.seat, streak);
+          if (streak >= DESYNC_KICK_STREAK) {
+            // MEDIUM-6: клиент стабильно расходится (или шлёт ложные hash) — каждый
+            // чекпоинт стоил бы хосту реплея с 0. Место освобождается.
+            this.counters.desyncKicks++;
+            for (const listener of [...this.desyncListeners]) listener(guest.seat, msg.tick);
+            this.kick(guest.seat);
+            return;
+          }
           this.desyncGuest(guest);
         }
         return;
@@ -848,6 +908,12 @@ export class WsRoomGuest implements Transport {
           this.retryAttempt++;
           this.link.close(4000, 'retry');
           this.setState('reconnecting', 'retry');
+          return;
+        }
+        if (this.seatNo !== null && msg.reason === 'protocol') {
+          // Гость уже в комнате: protocol-отказ адресный (pick с чужим классом —
+          // LOW-8), а не отказ во входе. Соединение живо, слушатели покажут статус.
+          for (const listener of [...this.controlListeners]) listener(msg);
           return;
         }
         this.link.close();

@@ -31,6 +31,7 @@ export {
   encodeControl,
   inputDelayForRtt,
   isNodeId,
+  isClassId,
   isRoomCode,
   isStateHash,
   isSquadSize,

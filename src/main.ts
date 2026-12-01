@@ -285,8 +285,12 @@ type Raid = LocalRaid | NetRaid;
  * комнаты набран из pick гостей, но проверяется одинаково.
  */
 function buildRaidSim(seed: number, raidId: string, squad: readonly string[]): Sim {
-  const makeMap = RAIDS[raidId];
-  if (makeMap === undefined) throw new Error(`Рейд «${raidId}» этой сборке неизвестен`);
+  // Object.hasOwn: обычный объект отдаёт и прототип (security-аудит 160, LOW-7:
+  // 'constructor'/'toString' проходили реестр как «Рейд»).
+  if (!Object.hasOwn(RAIDS, raidId)) throw new Error(`Рейд «${raidId}» этой сборке неизвестен`);
+  const makeMap = RAIDS[raidId] ?? ((): never => {
+    throw new Error(`Рейд «${raidId}» этой сборке неизвестен`);
+  });
   if (!Array.isArray(squad) || squad.length < 1 || squad.length > SQUAD_MAX) {
     throw new Error(`Состав Отряда — ${String(squad?.length)} мест, допустимо 1..${SQUAD_MAX}`);
   }
@@ -957,10 +961,13 @@ function main(): void {
     const room = new WsRoomHost({
       link,
       hub,
+      clock: wallClock,
       seats,
       roomCode: stored?.code,
       ownerToken: stored?.token,
       hostHash: () => raid?.sim.stateHash() ?? '',
+      // pick гостя — только класс из данных сборки (security-аудит 160, LOW-8).
+      isKnownClass: (id) => Object.hasOwn(CLASSES, id),
     });
     const session: NetSession = { role: 'host', link, room, hub, driver, seats, terminal: false };
     net = session;
