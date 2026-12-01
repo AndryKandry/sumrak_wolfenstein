@@ -1,0 +1,55 @@
+# Публикация игры на GitHub Pages (SUMWOLF-254).
+#
+# Игра — статика без бэкенда (SPEC.md «Технологии»): сборка Vite целиком
+# живёт на Pages. Релей в Pages НЕ хостится — это отдельный процесс
+# (ADR-0007 п. 7 «relay — труба», SUMWOLF-160, server/relay/): WebSocket
+# github.io не поднимает. Адрес релея игрок вводит вручную в поле
+# «Адрес релея» сетевого лобби — ЛВС ws://<ip>:8099/relay или туннель/VPS
+# wss://<домен>/relay. Инструкция владельцу — docs/deploy-gh-pages.md.
+#
+# base подпапки задаётся ТОЛЬКО флагом сборки: прод-URL
+# https://andrykandry.github.io/sumrak_wolfenstein/ — репозиторий в подпапке
+# домена пользователя. vite.config.ts остаётся с base './' — локальный
+# `vite preview` (порт 4273) работает от корня.
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [develop]
+
+# peaceiris/actions-gh-pages пушит ветку gh-pages от GITHUB_TOKEN —
+# нужен write на contents (в приватных настройках репо по умолчанию read).
+permissions:
+  contents: write
+
+# Два быстрых пуша в develop подряд — гонка за ветку gh-pages; публикует
+# последний, незавершённый прогон отменяем.
+concurrency:
+  group: gh-pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build (base /sumrak_wolfenstein/)
+        run: npm run build -- --base=/sumrak_wolfenstein/
+
+      - name: Publish dist → gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./dist
+          publish_branch: gh-pages
+          # Каждый прогон — новая история ветки gh-pages: без накопления
+          # коммитов артефактов (сборка воспроизводима, история не нужна).
+          force_orphan: true
