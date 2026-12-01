@@ -227,7 +227,7 @@ export function bytesOf(data: unknown): Uint8Array | null {
 }
 
 /** Собрать кадр: route + payload; null — неверный route или длиннее FRAME_MAX (не уходит). */
-export function encodeFrame(route: number, payload: Uint8Array): Uint8Array | null {
+export function encodeFrame(route: number, payload: Uint8Array): Uint8Array<ArrayBuffer> | null {
   if (!isRoute(route) || !(payload instanceof Uint8Array) || payload.byteLength + 1 > FRAME_MAX) return null;
   const out = new Uint8Array(payload.byteLength + 1);
   out[0] = route;
@@ -260,7 +260,7 @@ function encodeWire(msg: WireMsg): string {
 }
 
 /** Собрать кадр с JSON-сообщением (управляющим или relay). */
-export function encodeMsgFrame(route: number, msg: WireMsg): Uint8Array | null {
+export function encodeMsgFrame(route: number, msg: WireMsg): Uint8Array<ArrayBuffer> | null {
   return encodeFrame(route, ENCODER.encode(encodeWire(msg)));
 }
 

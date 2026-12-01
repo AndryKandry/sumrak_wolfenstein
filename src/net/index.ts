@@ -70,6 +70,7 @@ export {
 } from './ws-protocol';
 export { createToken } from './token';
 export { wallClock, type Clock } from './clock';
+export { BACKOFF_MS, DEAD_AFTER_MS, PING_EVERY_MS, WsLink, type WsLinkEvents, type WsLinkOptions, type WsLinkState } from './ws-link';
 export { HostHub, type HostHubOptions, type HostHubStats } from './hub';
 export { LockstepDriver, type LockstepDriverOptions, type LockstepDriverStats, type TickableSim } from './driver';
 export { LocalRoomGuest, LocalRoomHost, createRoomCode, type LocalRoomGuestStats, type LocalRoomOptions } from './local-room';

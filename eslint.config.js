@@ -54,6 +54,22 @@
  * считается ссылкой — в четырёх слоях таких свойств нет (grep чист); понадобится
  * имя свойства self — переименовать. Проверяется негативной пробой в каждом слое.
  *
+ * Гвард среды доставки net-слоя (SUMWOLF-160): WebSocket/fetch/XMLHttpRequest/
+ * EventSource в src/net — ТОЛЬКО ws-link.ts (единая точка сокета; комната
+ * ws-room.ts знает только кадры и события ссылки), BroadcastChannel — ТОЛЬКО
+ * local-room.ts (две вкладки). В любом другом файле слоя эти имена запрещены
+ * глобалом — иначе второй сокет в обход лимитов/кодов CLOSE ссылки. В ws-link.ts
+ * и local-room.ts разрешено ровно по одному имени, остальные — по-прежнему
+ * запрещены; performance.now там так же запрещён, время — Clock.
+ *
+ * Гвард server/ (SUMWOLF-160): relay — процесс Node, но без eval/Function (вход
+ * из сети недоверенный — исполнять его нельзя), без Math.random (коды комнат,
+ * токены, connId — node:crypto), без child_process/fs/worker_threads/vm (relay
+ * ничего не запускает и не читает с диска: конфиг — ENV, лог — stdout).
+ * Оба гварда проверены негативными пробами по одному нарушению на файл
+ * (tmp/probe-160/run.sh, SUMWOLF-160): 22 пробы — 22 ошибки, в точечных файлах
+ * разрешено ровно одно имя среды.
+ *
  * Гвард математики sim (ADR-0007 п. 7 «Детерминизм между машинами», SUMWOLF-159):
  * в src/sim запрещены Math.sin/cos/tan/asin/acos/atan/atan2, гиперболические,
  * exp/expm1/log/log2/log10/log1p/pow/cbrt/hypot и оператор `**` — стандарт
@@ -146,15 +162,18 @@ function powOperatorSelectors(adr) {
 
 /**
  * Правила гварда net-слоя (ADR): ADR-0002-совместимые запреты — случайность,
- * часы среды, таймеры, DOM — плюс performance.now() вне clock.ts.
- * @param allowPerformance — true только для src/net/clock.ts.
+ * часы среды, таймеры, DOM — плюс performance.now() вне clock.ts и среда
+ * доставки (SUMWOLF-160): WebSocket/fetch/XHR/EventSource — только ws-link.ts,
+ * BroadcastChannel — только local-room.ts.
+ * @param env — какое имя среды этому файлу разрешено: 'performance' (clock.ts),
+ *   'WebSocket' (ws-link.ts), 'BroadcastChannel' (local-room.ts), '' — ничего.
  */
-function netRules(allowPerformance) {
+function netRules(env = '') {
   const restricted = [
     {
       object: 'Math',
       property: 'random',
-      message: 'ADR-0007: Math.random() в src/net запрещён — комната не знает случайности; код комнаты — crypto.getRandomValues (local-room.ts).',
+      message: 'ADR-0007: Math.random() в src/net запрещён — комната не знает случайности; код комнаты и токены — crypto.getRandomValues (local-room.ts, token.ts).',
     },
     {
       object: 'Date',
@@ -163,29 +182,78 @@ function netRules(allowPerformance) {
     },
   ];
   const globals = [
-    { name: 'window', message: 'ADR-0007: обращение к DOM/window в src/net запрещено — транспорт знает только среду доставки (BroadcastChannel).' },
+    { name: 'window', message: 'ADR-0007: обращение к DOM/window в src/net запрещено — транспорт знает только среду доставки (ws-link.ts, local-room.ts).' },
     { name: 'document', message: 'ADR-0007: обращение к DOM (document) в src/net запрещено.' },
     { name: 'navigator', message: 'ADR-0007: обращение к браузерному окружению в src/net запрещено.' },
-    { name: 'localStorage', message: 'ADR-0007: обращение к браузерному хранилищу в src/net запрещено.' },
+    { name: 'localStorage', message: 'ADR-0007: обращение к браузерскому хранилищу localStorage в src/net запрещено (токен rejoin хранит точка сборки).' },
+    { name: 'sessionStorage', message: 'ADR-0007: обращение к браузерскому хранилищу sessionStorage в src/net запрещено (токен rejoin хранит точка сборки).' },
     { name: 'requestAnimationFrame', message: 'ADR-0007: rAF в src/net запрещён — тики назначает концентратор по Clock, не расписание кадра.' },
-    { name: 'setTimeout', message: 'ADR-0007: таймеры реального времени в src/net запрещены — время только через Clock.' },
+    { name: 'setTimeout', message: 'ADR-0007: таймеры реального времени в src/net запрещены — время только через Clock (poll-паттерн ws-link.ts).' },
     { name: 'setInterval', message: 'ADR-0007: таймеры реального времени в src/net запрещены — время только через Clock.' },
     { name: 'setImmediate', message: 'ADR-0007: таймеры реального времени в src/net запрещены — время только через Clock.' },
     { name: 'process', message: 'ADR-0007: обращение к окружению процесса (process) в src/net запрещено.' },
     { name: 'self', message: 'ADR-0007: обращение к self (синоним window/globalThis) в src/net запрещено — это обход гварда.' },
-  ];
-  if (!allowPerformance) {
+    { name: 'WebSocket', message: 'SUMWOLF-160: WebSocket в src/net — только ws-link.ts (единая точка сокета: лимиты, keepalive, коды CLOSE); комната получает кадры через WsLink.onFrame.' },
+    { name: 'fetch', message: 'SUMWOLF-160: fetch в src/net запрещён — транспорт один: WebSocket через ws-link.ts.' },
+    { name: 'XMLHttpRequest', message: 'SUMWOLF-160: XMLHttpRequest в src/net запрещён — транспорт один: WebSocket через ws-link.ts.' },
+    { name: 'EventSource', message: 'SUMWOLF-160: EventSource в src/net запрещён — транспорт один: WebSocket через ws-link.ts.' },
+    { name: 'BroadcastChannel', message: 'SUMWOLF-160: BroadcastChannel в src/net — только local-room.ts (комната двух вкладок).' },
+  ].filter((rule) => rule.name !== env);
+  if (env !== 'performance') {
     restricted.push({
       object: 'performance',
       property: 'now',
-      message: 'ADR-0007: performance.now() в src/net разрешён только в src/net/clock.ts — передайте Clock (hub.ts, driver.ts не знают среды).',
+      message: 'ADR-0007: performance.now() в src/net разрешён только в src/net/clock.ts — передайте Clock (hub.ts, driver.ts, ws-link.ts не знают среды).',
     });
     globals.push({ name: 'performance', message: 'ADR-0007: часы среды в src/net — только src/net/clock.ts (wallClock); остальным время приходит Clock.' });
   }
   return {
-    ...noGlobalThis('ADR-0007', 'Время — Clock (src/net/clock.ts), случайность — crypto.getRandomValues (local-room.ts).'),
+    ...noGlobalThis('ADR-0007', 'Время — Clock (src/net/clock.ts), случайность — crypto.getRandomValues (local-room.ts, token.ts).'),
     'no-restricted-properties': ['error', ...restricted],
     'no-restricted-globals': ['error', ...globals],
+  };
+}
+
+/**
+ * Правила гварда server/ (SUMWOLF-160): relay — Node-процесс, среда ему
+ * разрешена (process, http, crypto), но исполнять вход из сети и читать диск
+ * он не должен: eval/Function, Math.random и модули child_process/fs/
+ * worker_threads/vm (импортом и через require) запрещены во всей папке.
+ */
+function serverRules() {
+  const adr = 'SUMWOLF-160';
+  const forbiddenModules = /^(node:)?(child_process|fs|fs\/promises|worker_threads|vm)$/;
+  return {
+    ...noGlobalThis(adr, 'Среда relay — config.ts (ENV) и index.ts (http/ws); globalThis — обход гварда.'),
+    'no-restricted-properties': [
+      'error',
+      {
+        object: 'Math',
+        property: 'random',
+        message: `${adr}: Math.random() в server запрещён — коды комнат, токены, connId и секрет лога только из node:crypto (randomBytes).`,
+      },
+    ],
+    'no-restricted-globals': [
+      'error',
+      { name: 'eval', message: `${adr}: eval в server запрещён — вход из сети недоверенный, исполнять его нельзя.` },
+      { name: 'Function', message: `${adr}: Function (new Function / Function(…) / алиас) в server запрещён — это eval без слова eval.` },
+    ],
+    'no-restricted-syntax': [
+      'error',
+      globalThisSelector(adr, 'Среда relay — config.ts (ENV) и index.ts (http/ws).'),
+      {
+        selector: `ImportDeclaration[source.value=${forbiddenModules}]`,
+        message: `${adr}: модуль child_process/fs/worker_threads/vm в server запрещён — relay ничего не запускает и не читает с диска (конфиг — ENV, лог — stdout).`,
+      },
+      {
+        selector: `ImportExpression[source.value=${forbiddenModules}]`,
+        message: `${adr}: динамический импорт child_process/fs/worker_threads/vm в server запрещён.`,
+      },
+      {
+        selector: `CallExpression[callee.name="require"][arguments.0.value=${forbiddenModules}]`,
+        message: `${adr}: require(child_process/fs/worker_threads/vm) в server запрещён.`,
+      },
+    ],
   };
 }
 
@@ -429,20 +497,40 @@ export default [
     },
   },
 
-  // Гвард net-слоя (ADR-0007 п. 7, SUMWOLF-158): правила sim — случайность,
-  // часы, таймеры, DOM — плюс performance.now(). Чтение среды разрешено только
-  // clock.ts (wallClock): концентратор и драйвер получают Clock инъекцией и
-  // проверяются в node с ManualClock.
+  // Гвард net-слоя (ADR-0007 п. 7, SUMWOLF-158, SUMWOLF-160): правила sim —
+  // случайность, часы, таймеры, DOM — плюс performance.now() и среда доставки.
+  // Чтение среды разрешено точечно: clock.ts — performance (wallClock),
+  // ws-link.ts — WebSocket, local-room.ts — BroadcastChannel; концентратор,
+  // драйвер, комната и ссылка получают Clock инъекцией и проверяются в node с
+  // ManualClock на настоящем relay.
   {
     files: ['src/net/**/*.ts'],
-    ignores: ['src/net/clock.ts'], // локальный ignores (при files) действует только на этот объект
+    ignores: ['src/net/clock.ts', 'src/net/ws-link.ts', 'src/net/local-room.ts'], // локальный ignores (при files) действует только на этот объект
     languageOptions: { parser: babelParser, parserOptions: tsParser },
-    rules: netRules(false),
+    rules: netRules(''),
   },
   {
     files: ['src/net/clock.ts'],
     languageOptions: { parser: babelParser, parserOptions: tsParser },
-    rules: netRules(true),
+    rules: netRules('performance'),
+  },
+  {
+    files: ['src/net/ws-link.ts'],
+    languageOptions: { parser: babelParser, parserOptions: tsParser },
+    rules: netRules('WebSocket'),
+  },
+  {
+    files: ['src/net/local-room.ts'],
+    languageOptions: { parser: babelParser, parserOptions: tsParser },
+    rules: netRules('BroadcastChannel'),
+  },
+
+  // Гвард server/ (SUMWOLF-160): relay — Node, но без eval/Function, Math.random
+  // и модулей child_process/fs/worker_threads/vm. Запуск: npm run lint:relay.
+  {
+    files: ['server/**/*.ts'],
+    languageOptions: { parser: babelParser, parserOptions: tsParser },
+    rules: serverRules(),
   },
 
   // Гвард audio-слоя (ADR-0006 «Звук», находка гейта SUMWOLF-196, SUMWOLF-200):
