@@ -601,6 +601,10 @@ function main(): void {
 
   /** Пауза в сети поставлена этим клиентом (кадр не повторяет запрос/остановку). */
   let netPaused = false;
+  /** Гость пересобирает Sim по журналу после desync: «Расхождение — Рейд пересобран» — по догоне, не сейчас. */
+  let desyncRebuilding = false;
+  /** Гость попросил паузу (pauseReq) и ответа хоста ещё не было: resume без pause — «Отказ хоста». */
+  let pauseReqPending = false;
   /** Хост держит паузу (гость узнаёт из `pause`/`resume`): «Продолжить» гостя ждёт. */
   let hostPaused = false;
 
@@ -654,6 +658,8 @@ function main(): void {
     // Пауза сети — с нового Рейда: ни этого клиента, ни хоста.
     netPaused = false;
     hostPaused = false;
+    desyncRebuilding = false;
+    pauseReqPending = false;
     screens.setResumeEnabled(true);
     screens.setPauseNote(null);
     gate.open(transport);
@@ -810,6 +816,11 @@ function main(): void {
         lobby.setStatus('Хост этой комнаты — другая вкладка');
         session.terminal = true;
         return;
+      case 'refused':
+        lobby.setBusy(false);
+        lobby.setStatus('Релей отказал в создании комнаты (лимит комнат или темп) — попробуйте через минуту');
+        session.terminal = true;
+        return;
     }
   };
 
@@ -824,6 +835,8 @@ function main(): void {
         lobby.setStatus('Подключение к релею…');
         return;
       case 'reconnecting':
+        // В Рейде — плашка в кадре на весь срок состояния (§4.12.2): соединение потеряно.
+        if (raid !== null && raid.kind === 'net' && raid.session === session) hud?.netLink(true);
         lobby.setStatus(detail === 'retry' ? 'Релей не принял подключение — повтор…' : 'Связь потеряна — переподключение…');
         return;
       case 'joined':
@@ -831,7 +844,24 @@ function main(): void {
         lobby.setStatus(`Вы в комнате — Игрок ${(room instanceof WsRoomGuest ? (room.seat ?? 0) : 0) + 1}. Ожидание хоста`);
         return;
       case 'inRaid':
+        // Сокет поднят, догон кончился: плашки связи и реплея уходят в хвост; после
+        // пересборки по журналу — «Расхождение — Рейд пересобран» (по догона, не в
+        // момент диагностики — оверлей §4.12.2).
+        if (raid !== null && raid.kind === 'net' && raid.session === session) {
+          hud?.netLink(false);
+          hud?.netReplay(false);
+          if (desyncRebuilding) {
+            hud?.netDesyncFixed();
+            desyncRebuilding = false;
+          }
+        }
         lobby.setBusy(false); // Рейд идёт: плашки сети в кадре — SUMWOLF-246
+        return;
+      case 'replaying':
+        if (raid !== null && raid.kind === 'net' && raid.session === session) {
+          hud?.netLink(false);
+          hud?.netReplay(true);
+        }
         return;
       case 'rejected':
         writeStoredRoom(GUEST_STORE_KEY, null);
@@ -851,7 +881,7 @@ function main(): void {
         session.terminal = true;
         return;
       default:
-        return; // 'replaying' (реплей в Рейде), 'left'
+        return; // 'left'
     }
   };
 
@@ -902,6 +932,7 @@ function main(): void {
     }
     raid.driver.reset(sim); // applied −1: пакеты реплея с 0 применятся как первые
     raid = { ...raid, sim }; // кадр, хеши и звук читают новый Sim
+    desyncRebuilding = true; // плашка «Расхождение — Рейд пересобран» — по догона (inRaid)
   };
 
   /** Управляющие хоста, дошедшие до гостя: место, пауза, состояние мест. */
@@ -915,6 +946,7 @@ function main(): void {
         return;
       case 'pause':
         hostPaused = true;
+        pauseReqPending = false; // просьба гостя удовлетворена — отказа не будет
         if (raid !== null && raid.kind === 'net' && raid.session === session && raid.sim.getSnapshot().outcome === undefined) {
           // Пауза хоста: локальный оверлей, «Продолжить» ждёт resume. Кадр не
           // шлёт pauseReq в ответ — это уже пауза хоста.
@@ -929,7 +961,9 @@ function main(): void {
         if (raid !== null && raid.kind === 'net' && raid.session === session) {
           screens.setResumeEnabled(true); // «Продолжить» гостя — жест для захвата курсора
           screens.setPauseNote(NOTE_HOST_RESUMED);
+          if (pauseReqPending) hud?.pauseRequestDenied(); // resume без pause: хост просьбу не принял
         }
+        pauseReqPending = false;
         return;
       case 'seat':
         onSeatNetState(msg.seat, msg.state);
@@ -997,6 +1031,7 @@ function main(): void {
     // паузы, что есть, — пауза хоста; «Продолжить» хоста и есть отказ.
     room.onPauseRequest((seat) => {
       if (raidIsRunning() && raid !== null && raid.kind === 'net' && raid.session === session) {
+        hud?.pauseRequested(seat); // плашка в кадре «Игрок N просит паузу» (§4.12.2)
         screens.setPauseNote(`Игрок ${seat + 1} просит паузу`);
         screens.show('pause');
       }
@@ -1146,6 +1181,7 @@ function main(): void {
       if (room instanceof WsRoomHost) room.pause();
       else if (room instanceof WsRoomGuest) {
         room.requestPause();
+        pauseReqPending = !hostPaused; // пауза хоста уже стоит — просить нечего
         screens.setResumeEnabled(!hostPaused);
         screens.setPauseNote(hostPaused ? NOTE_HOST_PAUSED : NOTE_PAUSE_REQUESTED);
       }

@@ -21,6 +21,9 @@
  *  - S — security-аудит 160 (свежая комната хост + 1 гость): pick с чужим
  *    классом → reject protocol без разрыва (LOW-8); шторм pauseReq → хосту одно
  *    событие за 5 с (MEDIUM-6); три расхождения хеша подряд → авто-kick (MEDIUM-6).
+ *  - T — ревью 160: терминальный reject не переходит в reconnecting после close
+ *    сокета; kick{seat:0} от хоста роняется relay; пауза хоста переживает обрыв
+ *    и возврат хоста (гостям pause вслед за реплеем хвоста).
  */
 import { ManualClock, bundle, equal, isTrue, snapshotHash, summary } from './lib.mjs';
 import { bundleRelay } from './relay-lib.mjs';
@@ -31,7 +34,7 @@ const { net, sim: simMod, raidmap } = await bundle();
 const relayMod = await bundleRelay();
 const { Sim } = simMod;
 const { createRaidMap } = raidmap;
-const { HostHub, LockstepDriver, WsLink, WsRoomGuest, WsRoomHost, isCheckpointTick, HASH_EVERY_TICKS, CLOSE, decodeInput, decodeFrame, PROTOCOL_VERSION } = net;
+const { HostHub, LockstepDriver, WsLink, WsRoomGuest, WsRoomHost, isCheckpointTick, HASH_EVERY_TICKS, CLOSE, ROUTE_ALL, PROTOCOL_VERSION } = net;
 
 const TICK = 1000 / 60;
 const SEED = 20261201;
@@ -369,6 +372,71 @@ console.log('\n== S. Security-аудит 160: pick, шторм pauseReq, сер�
   equal('S3 три чужих хеша подряд: 1-й и 2-й — desync + реплей, 3-й → kick (DESYNC_KICK_STREAK), место свободно, событие onDesync с местом', `${room2.stats.hashMismatched}/${room2.stats.desyncKicks}/${g.control.filter((m) => m.t === 'desync').length}/${g.room.netState}/${room2.seatedGuests().length}/${desyncs2.at(-1)?.[0]}/${(desyncs2.at(-1)?.[1] ?? 0) >= 3 * HASH_EVERY_TICKS}`, '3/1/2/kicked/0/1/true');
   isTrue('S3 …relay закрыл сокет гостя 4005, hostLost не при чём', g.link.currentState === 'closed');
   link2.close();
+}
+
+// ============================================================================
+console.log('\n== T. Ревью 160: терминальный reject, kick{seat:0}, пауза после возврата хоста ==');
+{
+  const hub3 = new HostHub({ seats: 2, clock });
+  const sim3 = new Sim(SEED, createRaidMap(), SQUAD[0], SQUAD.slice(1, 2));
+  const driver3 = new LockstepDriver({ transport: hub3, sim: sim3, seats: [0] });
+  const link3 = new WsLink({ url: relay.url, clock });
+  const room3 = new WsRoomHost({ link: link3, hub: hub3, clock, seats: 2, hostHash: () => sim3.stateHash(), isKnownClass: (id) => KNOWN_CLASSES.has(id) });
+  room3.open();
+  await waitFor(() => room3.room !== null);
+  const a = makeGuest(undefined, room3.room.code);
+  await waitFor(() => a.room.seat !== null);
+  // T1: третий в комнату из двух → reject full терминален: close-событие (1000) не превращает его в reconnecting.
+  const extra = makeGuest(undefined, room3.room.code);
+  await waitFor(() => extra.room.netState === 'rejected');
+  clock.advance(1000);
+  extra.room.poll();
+  await pause(60);
+  equal('T1 reject full → rejected остаётся rejected после close сокета (не reconnecting), ссылка closed, повторов нет', `${extra.room.netState}/${extra.states.at(-1)?.[0]}/${extra.link.currentState}/${extra.link.attempts}/${extra.room.stats.retries}`, 'rejected/rejected/closed/1/0');
+  extra.room.dispose();
+  // T2: kick{seat:0} сырым кадром от хоста — relay роняет, сокет хоста и комната живы.
+  link3.sendMsg(ROUTE_ALL, { t: 'kick', v: PROTOCOL_VERSION, seat: 0 });
+  await pause(40);
+  equal('T2 kick{seat:0} от хоста → drop: хост жив, комната жива, гость при месте', `${link3.currentState}/${relay.stats().rooms}/${room3.seatedGuests().join(',')}`, 'open/1/1');
+  // T3: пауза хоста (по воле хоста) → обрыв сокета хоста → host-claim → гостям start + хвост + pause.
+  room3.startRaid({ seed: SEED, raidId: RAID_ID, squad: ['assault', 'scout'] });
+  driver3.start();
+  await waitFor(() => a.driver !== null);
+  const run3 = async (target) => {
+    let guard = 0;
+    while (hub3.emittedTick < target && guard++ < 4000) {
+      clock.advance(TICK);
+      hub3.poll();
+      a.room.poll();
+      const emitted = hub3.emittedTick;
+      await waitFor(() => a.driver !== null && a.driver.appliedTick >= emitted);
+      await pause();
+    }
+  };
+  await run3(20);
+  room3.pause();
+  await waitFor(() => a.control.some((m) => m.t === 'pause'));
+  const pauseCount = a.control.filter((m) => m.t === 'pause').length;
+  const replayCount = a.control.filter((m) => m.t === 'replay').length;
+  const hostStates3 = [];
+  room3.onNetState((st) => hostStates3.push(st));
+  relay.core.closeConn(relay.core.hostOf(room3.room.code), 1011, 'test', clock.now());
+  await waitFor(() => hostStates3.at(-1) === 'reconnecting'); // close-событие сокета обработано — лестница стартовала
+  clock.advance(600);
+  link3.poll();
+  const reclaimed = await waitFor(() => hostStates3.at(-1) === 'connected', 8000);
+  const gotReplay = await waitFor(() => a.control.filter((m) => m.t === 'replay').length === replayCount + 1, 8000);
+  const gotPause = await waitFor(() => a.control.filter((m) => m.t === 'pause').length === pauseCount + 1, 8000);
+  await pause(50);
+  const ctl = a.control.map((m) => m.t);
+  const lastReplay = ctl.lastIndexOf('replay');
+  const lastPause = ctl.lastIndexOf('pause');
+  equal('T3 пауза хоста + обрыв: host-claim прошёл, гостю start + реплей хвоста + pause (кадр стоит по воле хоста), resume не послан', `${reclaimed}/${gotReplay}/${gotPause}/${hub3.paused}/${a.room.netState}/${lastPause > lastReplay}/${a.control.filter((m) => m.t === 'resume').length}`, 'true/true/true/true/inRaid/true/0');
+  room3.resume();
+  await waitFor(() => a.control.filter((m) => m.t === 'resume').length >= 1);
+  await run3(hub3.emittedTick + 5);
+  equal('T3 …resume хоста: каденция пошла, гость догнал, хвост реплея отброшен как повторы', `${!hub3.paused}/${a.driver.appliedTick === hub3.emittedTick}/${a.driver.stats.droppedDuplicates}`, 'true/true/17');
+  link3.close();
 }
 
 await relay.close();

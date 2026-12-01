@@ -70,6 +70,7 @@ import { decodeInput, decodeTickPacket, encodeInput, encodeTickPacket } from './
 import type { Clock } from './clock';
 import type { HostHub } from './hub';
 import {
+  INPUT_DELAY_TICKS,
   INPUT_DELAY_TICKS_MAX,
   PROTOCOL_VERSION,
   inputDelayForRtt,
@@ -154,7 +155,7 @@ export interface WsRoomHostOptions {
   readonly isKnownClass?: (classId: string) => boolean;
 }
 
-export type HostNetState = 'connecting' | 'connected' | 'reconnecting' | 'roomLost' | 'superseded';
+export type HostNetState = 'connecting' | 'connected' | 'reconnecting' | 'roomLost' | 'superseded' | 'refused';
 
 export interface WsRoomHostStats {
   /** Хеши гостей: совпало / разошлось / нечего сверять. */
@@ -269,7 +270,11 @@ export class WsRoomHost {
     this.roomListeners.push(listener);
   }
 
-  /** Состояние сокета хоста: roomLost — host-claim отвергнут (комната умерла), superseded — 4006. */
+  /**
+   * Состояние сокета хоста: roomLost — host-claim отвергнут (комната умерла),
+   * superseded — 4006, refused — relay отказал в create (лимит комнат/темп:
+   * релей перегружен, повтор — руками хоста).
+   */
   onNetState(listener: (state: HostNetState) => void): void {
     this.stateListeners.push(listener);
   }
@@ -300,7 +305,7 @@ export class WsRoomHost {
   startRaid(raid: { readonly seed: number; readonly raidId: string; readonly squad: readonly string[]; readonly inputDelayTicks?: number }): void {
     if (this.started || this.raid !== null) return;
     if (raid.squad.length !== this.seats) throw new Error(`WsRoomHost: состав — классы всех ${this.seats} мест, получено ${String(raid.squad.length)}`);
-    this.raid = { seed: raid.seed, raidId: raid.raidId, squad: [...raid.squad], inputDelayTicks: raid.inputDelayTicks ?? 2 };
+    this.raid = { seed: raid.seed, raidId: raid.raidId, squad: [...raid.squad], inputDelayTicks: raid.inputDelayTicks ?? INPUT_DELAY_TICKS };
     this.started = true;
     this.sendAll({ t: 'start', v: PROTOCOL_VERSION, ...this.raid });
     this.hub.start();
@@ -404,6 +409,13 @@ export class WsRoomHost {
         this.ownerToken = null;
         this.link.close();
         this.emitState('roomLost');
+        return;
+      }
+      // create отвергнут лимитом relay (комнат с IP/всего, ведро join): релей
+      // перегружен — не «переподключение», а отказ, который видит хост (ревью 160).
+      if (this.roomCode === null && msg.reason === 'rate') {
+        this.link.close();
+        this.emitState('refused');
       }
       return;
     }
@@ -582,14 +594,21 @@ export class WsRoomHost {
     this.counters.replaysSent++;
   }
 
-  /** Хост вернулся: местам — start и хвост (потерянные в полёте пакеты), затем resume. */
+  /**
+   * Хост вернулся: местам — start и хвост (потерянные в полёте пакеты); пауза
+   * хоста стоит (не по обрыву — pause() хоста) — вслед `pause`, как в onRejoin:
+   * вернувшийся за время обрыва гость догоняет и узнаёт, почему кадр стоит.
+   * Пауза из-за обрыва (pausedByLoss) снимается resume().
+   */
   private afterReclaim(): void {
     if (this.raid === null) return;
     const emitted = this.hub.emittedTick;
+    const paused = this.hub.paused;
     for (const guest of this.guests.values()) {
       if (!guest.connected) continue;
       this.link.sendMsg(guest.seat, { t: 'start', v: PROTOCOL_VERSION, ...this.raid });
       this.replayTo(guest, Math.max(0, emitted - CATCH_UP_TICKS), emitted);
+      if (paused && !this.pausedByLoss) this.link.sendMsg(guest.seat, { t: 'pause', v: PROTOCOL_VERSION });
     }
     if (this.pausedByLoss) this.resume();
   }
@@ -696,6 +715,12 @@ export class WsRoomGuest implements Transport {
   /** Тик, которым кончается реплей; −1 — реплея нет. */
   private replayUntil = -1;
   private deliberate = false;
+  /**
+   * Терминальное состояние (rejected/kicked/superseded): закрытый нами сокет
+   * даст close-событие (1000) — оно не должно перезаписать причину на
+   * «переподключение» (ревью 160, MEDIUM). Отдельно от deliberate (dispose).
+   */
+  private terminal = false;
   private retryAt = -1;
   private retryAttempt = 0;
 
@@ -851,22 +876,26 @@ export class WsRoomGuest implements Transport {
   }
 
   private onClose(code: number): void {
-    if (this.deliberate) return;
+    if (this.deliberate || this.terminal) return;
     switch (code) {
       case CLOSE.KICKED:
+        this.terminal = true;
         this.link.close();
         this.setState('kicked');
         return;
       case CLOSE.SUPERSEDED:
+        this.terminal = true;
         this.link.close();
         this.setState('superseded');
         return;
       case CLOSE.HOST_LOST:
         // Комната удалена relay: хост не вернулся за hostless-окно, по токену вернуться некуда.
+        this.terminal = true;
         this.link.close();
         this.setState('rejected', 'hostLost');
         return;
       case CLOSE.PROTOCOL:
+        this.terminal = true;
         this.link.close();
         this.setState('rejected', 'protocol');
         return;
@@ -916,6 +945,7 @@ export class WsRoomGuest implements Transport {
           for (const listener of [...this.controlListeners]) listener(msg);
           return;
         }
+        this.terminal = true;
         this.link.close();
         this.setState('rejected', msg.reason);
         for (const listener of [...this.controlListeners]) listener(msg);
@@ -954,6 +984,7 @@ export class WsRoomGuest implements Transport {
       }
       case 'kick': {
         if (msg.seat !== this.seatNo) return;
+        this.terminal = true;
         this.link.close();
         this.setState('kicked');
         break;

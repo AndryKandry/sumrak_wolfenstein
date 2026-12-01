@@ -5,9 +5,13 @@
 #
 # Два плейсхолдера заменить под свою машину:
 #   1) /opt/sumwolf          — корень репозитория на сервере (ExecStart, WorkingDirectory);
-#   2) /usr/bin/node         — путь к node 22+ (`command -v node`; при nvm путь
-#      вида /home/<user>/.nvm/versions/node/v22.x.x/bin/node — тогда проверьте,
-#      что он доступен пользователю sumwolf).
+#   2) /usr/bin/node         — путь к node 22+ (`command -v node`). Рекомендуется
+#      системный node (дистрибутива или NodeSource): файлы под /home закрыты для
+#      юнита харденингом ProtectHome=true. С node из nvm (/home/<user>/.nvm/…)
+#      нужно дать доступ только к его каталогу, не снимая ProtectHome:
+#        ProtectHome=read-only
+#        BindReadOnlyPaths=/home/<user>/.nvm/versions/node/v22.x.x
+#      и убедиться, что каталог читаем пользователю sumwolf (chmod o+rx по пути).
 #
 # ENV релея — ТОЛЬКО из /etc/sumwolf/relay.env (пример: server/deploy/relay.env.example);
 # в unit значения не дублируются, чтобы источник конфига был один.

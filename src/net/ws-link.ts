@@ -22,7 +22,9 @@
  *    hostLost 4004, reject) — тогда переподключения не будет.
  *  - KEEPALIVE: тишина 5 с → ping{nonce} (relay-словарь), тишина 10 с — сокет
  *    мёртв: закрыть и идти в 'reconnecting'. rttMs — по pong с тем же nonce
- *    (−1 — пока не измерен); комната берёт его для inputDelayForRtt.
+ *    (−1 — пока не измерен); комната берёт его для inputDelayForRtt. Попытка
+ *    соединения, не открывшаяся за те же 10 с (сервер «чёрная дыра» — браузер
+ *    держал бы её минутами), закрывается и уходит в ту же лестницу (ревью 160).
  *  - ЛИМИТ: кадр длиннее FRAME_MAX не уходит (send → false), текстовые кадры
  *    сервера игнорируются (протокол бинарный), битый кадр (route вне набора,
  *    короче 2 байтов) — мимо комнаты.
@@ -76,6 +78,8 @@ export class WsLink {
   private state: WsLinkState = 'idle';
   private attempt = 0;
   private reconnectAt = 0;
+  /** Момент начала текущей попытки соединения (connecting) — потолок DEAD_AFTER_MS. */
+  private connectAtMs = 0;
   private lastRxMs = 0;
   private lastPingMs = 0;
   private pingNonce = 0;
@@ -153,6 +157,15 @@ export class WsLink {
       if (now >= this.reconnectAt) this.open();
       return;
     }
+    if (this.state === 'connecting') {
+      // Попытка не открылась за DEAD_AFTER_MS: закрыть и идти по лестнице.
+      if (now - this.connectAtMs >= DEAD_AFTER_MS) {
+        this.deliberate = false;
+        this.ws?.close();
+        this.handleClose(4000, 'connect-timeout');
+      }
+      return;
+    }
     if (this.state !== 'open' || this.ws === null) return;
     const silentMs = now - this.lastRxMs;
     if (silentMs >= DEAD_AFTER_MS) {
@@ -174,6 +187,7 @@ export class WsLink {
     this.state = 'connecting';
     this.attempts++;
     this.deliberate = false;
+    this.connectAtMs = this.clock.now();
     let ws: WebSocket;
     try {
       ws = new WebSocket(this.url);

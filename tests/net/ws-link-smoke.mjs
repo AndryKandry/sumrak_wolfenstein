@@ -12,7 +12,10 @@
  *    возврат сервера → 'open', ступень сброшена; close() по нашей воле и
  *    закрытие комнатой внутри onClose (kick 4005) — без переподключения.
  *  - D — мёртвый сокет: тишина 10 с без pong (немой сервер) → 'reconnecting'.
+ *  - C — попытка без ответа (ревью 160): connecting дольше 10 с (TCP принят,
+ *    рукопожатия нет) → close + лестница переподключения.
  */
+import nodeNet from 'node:net';
 import { WebSocketServer } from 'ws';
 import { ManualClock, bundle, equal, isTrue, summary } from './lib.mjs';
 import { bundleRelay } from './relay-lib.mjs';
@@ -180,6 +183,32 @@ console.log('\n== D. Мёртвый сокет: 10 с без pong → reconnecti
   equal('D1 тишина 10 с без pong → onClose(4000, dead), reconnecting', `${log.closes.at(-1)?.code}/${log.closes.at(-1)?.reason}/${link.currentState}`, '4000/dead/reconnecting');
   link.close();
   await new Promise((r) => silent.close(() => r()));
+}
+
+// ============================================================================
+console.log('\n== C. Попытка без ответа (ревью 160): connecting дольше 10 с → лестница ==');
+{
+  // TCP-сервер принимает соединение и молчит: рукопожатия WebSocket нет, onopen не приходит.
+  const mute = nodeNet.createServer((socket) => {
+    socket.on('data', () => undefined);
+    socket.on('error', () => undefined);
+  });
+  await new Promise((r) => mute.listen(0, '127.0.0.1', r));
+  const { link, log } = mkLink(`ws://127.0.0.1:${mute.address().port}`);
+  link.connect();
+  clock.advance(DEAD_AFTER_MS - 1);
+  link.poll();
+  equal('C1 connecting < 10 с — попытка ещё ждёт open', `${link.currentState}/${link.attempts}`, 'connecting/1');
+  clock.advance(1);
+  link.poll();
+  await waitFor(() => link.currentState === 'reconnecting');
+  equal('C1 connecting ≥ 10 с (сервер молчит) → onClose(4000, connect-timeout), reconnecting', `${log.closes.at(-1)?.code}/${log.closes.at(-1)?.reason}/${link.currentState}`, '4000/connect-timeout/reconnecting');
+  clock.advance(BACKOFF_MS[0]);
+  link.poll();
+  await waitFor(() => link.attempts === 2 && link.currentState === 'connecting');
+  equal('C2 через ступень 0.5 с — новая попытка (лестница та же, что у обрыва)', `${link.attempts}/${link.currentState}`, '2/connecting');
+  link.close();
+  await new Promise((r) => mute.close(() => r()));
 }
 
 process.exitCode = summary() ? 1 : 0;
