@@ -3,8 +3,10 @@
 // дампы — tmp/engine-66-116/weapon-*.png
 //   npm run test:weapon   (или node tests/render/weapon-smoke.mjs)
 // Перенос из tmp/engine-66-116/weapon-smoke.mjs (SUMWOLF-127), хелперы — ./lib.mjs.
+import { execFileSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import {
-  W, H, loadBundle, makeCanvas, shown, copy, rgbFrame, crop, writeSheet, check, finish, gcsDuring,
+  W, H, ROOT, loadBundle, makeCanvas, shown, copy, rgbFrame, crop, writeSheet, check, finish, gcsDuring,
 } from './lib.mjs';
 
 import { leadOf } from '../lib/lead.mjs';
@@ -452,15 +454,26 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
     path.push(sn);
   }
   let k = 0;
-  const view5 = g5.game.weaponView;
-  const frame5 = g5.game.frame;
   // Сам этап оружия на пути (ходьба, стрельба, отдача, покачивание): 0 GC.
-  const onlyView = () => {
-    const sn = path[k++ % path.length];
-    view5.draw(frame5, leadOf(sn), sn.tick, 1);
-  };
-  const gcsView = await gcsDuring(onlyView, 20000);
-  check(gcsView === 0, 'A5 этап оружия на пути (240 снапшотов: ходьба, стрельба): 0 GC за 20 000 вызовов', `${gcsView} GC`);
+  // Замер — в СВЕЖЕМ дочернем процессе на том же собранном бандле
+  // (tmp/engine-66-116/out-bench, собран выше loadBundle('bench')), сценарий —
+  // tests/render/gc-a5.mjs (методика gc-a13.mjs, SUMWOLF-220): в процессе
+  // смоука (вить-сборка, сотни кадров и PNG-дампы до замера) счёт GC меряет
+  // и адаптивный размер young generation V8 — счёт «плавает» независимо от
+  // кода (SUMWOLF-203 поймал 80/81 именно на этом чеке), в свежем процессе
+  // мера детерминирована.
+  let a5 = null;
+  try {
+    a5 = execFileSync(
+      process.execPath,
+      ['--max-semi-space-size=1', resolve(ROOT, 'tests/render/gc-a5.mjs')],
+      { cwd: ROOT, encoding: 'utf8', timeout: 120000 },
+    );
+  } catch (e) {
+    a5 = `${e.stdout ?? ''}${e.stderr ?? ''}`;
+  }
+  const gcsView = Number(/A5_GC=(-?\d+)/.exec(a5)?.[1] ?? Number.NaN);
+  check(!Number.isNaN(gcsView) && gcsView === 0, 'A5 этап оружия на пути (240 снапшотов: ходьба, стрельба): 0 GC за 100000 вызовов — изолированный процесс', a5.trim());
   // Целый кадр — справочно: в движке есть фоновый мусор ~125 Б/кадр вне этого этапа (есть и на baseline).
   k = 0;
   const whole = () => {

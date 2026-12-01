@@ -68,12 +68,18 @@ import {
   MSG_PENDING,
   MSG_ROWS,
   MSG_TICKS,
+  NET_STATE_TAIL_TICKS,
   PRIO_DEATH,
   PRIO_LEAD,
   PRIO_LOW,
   HudBlocks,
   leadChangeRow,
   messageOf,
+  netDesyncRow,
+  netDenyRow,
+  netLinkRow,
+  netReplayRow,
+  pauseRequestRow,
   playerRow,
   type MsgRow,
   drawDamageDirection,
@@ -128,12 +134,26 @@ interface MsgEntry {
   left: number;
 }
 
-/** Оверлей HUD: рисование + блоки HUD + плашки потери/возврата пада (§4.12.2). */
+/** Оверлей HUD: рисование + блоки HUD + плашки Отряда и сети (§4.12.2). */
 export interface HudOverlay extends FrameOverlay, HudBlocksSource {
   /** Пад места потерян: плашка «Игрок N отключился» (P2) — только на переходе. */
   seatLost(player: PlayerId): void;
   /** Пад места вернулся: плашка «Игрок N подключился» (P1) — только на переходе. */
   seatBack(player: PlayerId): void;
+  /**
+   * Состояние связи с релеем (§4.12.2): true — «Соединение потеряно —
+   * переподключение…» на весь срок состояния; false — хвост 96 тиков. Повторы
+   * того же эпизода запись не дублируют и не продлевают.
+   */
+  netLink(active: boolean): void;
+  /** Догон по журналу (§4.12.2): «Реплей — догоняем Рейд» — как netLink. */
+  netReplay(active: boolean): void;
+  /** Хеш сошёлся после driver.reset: «Расхождение — Рейд пересобран» (P2, 180). */
+  netDesyncFixed(): void;
+  /** Гость попросил паузу: «Игрок N просит паузу» (P2, 180 тиков). */
+  pauseRequested(player: PlayerId): void;
+  /** Пришёл resume без предшествующего pause: «Отказ хоста» (P1, 96 тиков). */
+  pauseRequestDenied(): void;
 }
 
 /**
@@ -279,6 +299,47 @@ export function createHudOverlay(
     if (coop) post(playerRow(player, ' подключился', P.G7), PRIO_LOW, MSG_TICKS);
   };
 
+  /**
+   * Плашки сети (§4.12.2, SUMWOLF-246) — состояние СОБСТВЕННОГО соединения,
+   * приставки «Игрок N» не получают; зовёт их точка сборки по состоянию комнаты
+   * (GuestNetState/HostNetState), sim сети не знает (ADR-0007 п. 8). Записи
+   * «состояние + 96» ставятся один раз на вход в состояние и не стареют, пока
+   * состояние активно: их срок держится на текущем тике, при выходе — остаток
+   * 96 тиков (NET_STATE_TAIL_TICKS).
+   */
+  let linkEntry: MsgEntry | null = null;
+  let replayEntry: MsgEntry | null = null;
+  const enterState = (held: MsgEntry | null, row: MsgRow): MsgEntry | null => {
+    if (held !== null) return held; // тот же эпизод: не дублируется и не продлевается
+    const tick = lastTick < 0 ? 0 : lastTick;
+    const entry: MsgEntry = { row, prio: PRIO_DEATH, seq: synthSeq++, until: tick + 1, left: MSG_TICKS };
+    admit(entry, tick);
+    return entry;
+  };
+  const exitState = (held: MsgEntry | null): MsgEntry | null => {
+    if (held === null) return null;
+    const tick = lastTick < 0 ? 0 : lastTick;
+    held.until = tick + NET_STATE_TAIL_TICKS;
+    held.left = NET_STATE_TAIL_TICKS;
+    return null;
+  };
+  const netLink = (active: boolean): void => {
+    linkEntry = active ? enterState(linkEntry, netLinkRow()) : exitState(linkEntry);
+  };
+  const netReplay = (active: boolean): void => {
+    replayEntry = active ? enterState(replayEntry, netReplayRow()) : exitState(replayEntry);
+  };
+  const netDesyncFixed = (): void => {
+    // После успешного driver.reset, не в момент диагностики до пересборки.
+    post(netDesyncRow(), PRIO_DEATH, MSG_LOST_TICKS);
+  };
+  const pauseRequested = (player: PlayerId): void => {
+    post(pauseRequestRow(player), PRIO_DEATH, MSG_LOST_TICKS);
+  };
+  const pauseRequestDenied = (): void => {
+    post(netDenyRow(), PRIO_LOW, MSG_TICKS);
+  };
+
   const draw: FrameOverlay = (frame, snap) => {
     const p = leadOf(snap); // панель HUD и фронт ресурса — Ведущего (ADR-0007 п. 4)
     const tick = snap.tick;
@@ -338,7 +399,10 @@ export function createHudOverlay(
     }
 
     // Возраст видимых растёт только пока они видимы; освободившиеся места —
-    // ожидающим по приоритету (§4.12.2).
+    // ожидающим по приоритету (§4.12.2). Записи состояний сети (§4.12.2), пока
+    // состояние активно, не стареют: их срок держится на текущем тике.
+    if (linkEntry !== null) linkEntry.until = tick + 1;
+    if (replayEntry !== null) replayEntry.until = tick + 1;
     for (let i = visible.length - 1; i >= 0; i--) {
       if (visible[i]!.until <= tick) visible.splice(i, 1);
     }
@@ -386,5 +450,10 @@ export function createHudOverlay(
     getHudBlocks: (): readonly Viewport[] => blocks.drawn,
     seatLost,
     seatBack,
+    netLink,
+    netReplay,
+    netDesyncFixed,
+    pauseRequested,
+    pauseRequestDenied,
   });
 }

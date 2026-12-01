@@ -12,6 +12,11 @@
  * «Продолжить» — через слушатель resume (точка сборки заново открывает вентиль
  * ввода: он закрывается на каждом кадре вне 'game'). «В главное меню» — в
  * слушатель menu: Рейд при этом теряется, новый начинается с новым Sim.
+ *
+ * Сеть (SUMWOLF-160, ADR-0007 п. 8; тексты — SUMWOLF-246): паузу ставит только
+ * хост. Гость на паузе ждёт resume хоста — «Продолжить» блокируется точкой
+ * сборки (setResumeEnabled), Esc не продолжает; строка под заголовком (setNote)
+ * говорит, почему кадр стоит.
  */
 import { el } from './dom';
 import { controlsList } from './controls';
@@ -24,6 +29,15 @@ export interface PauseScreen {
   onShow(): void;
   /** Esc в паузе: true — Esc поглощён (закрыли «Управление»), false — продолжить. */
   escape(): boolean;
+  /**
+   * «Продолжить» доступна (SUMWOLF-160, пауза гостя в сети): пока хост не
+   * снял паузу, пункт заблокирован (§4.7 «призрак») и Esc не продолжает.
+   */
+  setResumeEnabled(enabled: boolean): void;
+  /** Доступна ли «Продолжить» (экранная машина не зовёт resume, пока нет). */
+  resumeEnabled(): boolean;
+  /** Строка-пояснение под заголовком (почему пауза; null — убрать). */
+  setNote(text: string | null): void;
 }
 
 export interface PauseDeps {
@@ -47,9 +61,16 @@ export function buildPauseScreen(deps: PauseDeps): PauseScreen {
   const panel = el('div', 'sw-panel sw-bevel-out sw-pause-panel');
   const head = el('div', 'sw-panel-head');
   head.append(el('h1', 'sw-h1', 'Пауза'));
+  // Пояснение паузы (сеть, SUMWOLF-160/246 §4.10): одна нота под H1, sans
+  // 13/18 g5, до двух строк, aria-live="polite" — объясняет состояние словами.
+  const note = el('p', 'sw-pause-note');
+  note.setAttribute('aria-live', 'polite');
+  note.hidden = true;
 
   const items = el('div', 'sw-pause-items');
+  let resumeEnabled = true;
   const resumeButton = pauseItem('Продолжить', () => {
+    if (!resumeEnabled) return; // гость: паузу снял не хост (мини-DOM кликает и заблокированное)
     deps.sounds.confirm(); // «Продолжить» — подтверждение действия (§ audio/api)
     deps.resume();
   });
@@ -76,7 +97,7 @@ export function buildPauseScreen(deps: PauseDeps): PauseScreen {
 
   const body = el('div', 'sw-pause-body');
   body.append(items, controls);
-  panel.append(head, body);
+  panel.append(head, note, body);
   root.append(panel);
 
   function toggleControls(): void {
@@ -90,13 +111,27 @@ export function buildPauseScreen(deps: PauseDeps): PauseScreen {
     onShow(): void {
       controls.hidden = true;
       deps.mute?.sync(); // состояние mute мог сменить другой экран (меню)
-      resumeButton.focus({ preventScroll: true });
+      if (resumeEnabled) resumeButton.focus({ preventScroll: true });
+      else controlsButton.focus({ preventScroll: true }); // заблокированной «Продолжить» фокус не дают
     },
     escape(): boolean {
-      if (controls.hidden) return false; // Esc не поглощён: продолжить
+      if (controls.hidden) return !resumeEnabled; // «Продолжить» заблокирована (гость, хост на паузе) — Esc поглощён
       controls.hidden = true;
-      resumeButton.focus({ preventScroll: true });
+      if (resumeEnabled) resumeButton.focus({ preventScroll: true });
       return true;
+    },
+      setResumeEnabled(enabled: boolean): void {
+      resumeEnabled = enabled;
+      resumeButton.disabled = !enabled;
+      resumeButton.setAttribute('aria-disabled', enabled ? 'false' : 'true');
+      if (!enabled && document.activeElement === resumeButton) controlsButton.focus({ preventScroll: true });
+    },
+    resumeEnabled(): boolean {
+      return resumeEnabled;
+    },
+    setNote(text: string | null): void {
+      note.hidden = text === null;
+      note.textContent = text ?? '';
     },
   };
 }

@@ -426,6 +426,56 @@ function seatOf(playerId: number): PlayerId {
   return playerId >= 0 && playerId < SEAT_ACCENTS.length ? (playerId as PlayerId) : 0;
 }
 
+// ── Плашки сети (SUMWOLF-246, §4.12.2) ──────────────────────────────────────
+/* Состояние собственного соединения приставки «Игрок N» не получает — это не
+   персональное событие. Маркер — ▪ из закрытого набора; новых глифов, второй
+   ленты и DOM-оверлея нет (§4.12.2). Записи со сроком «состояние + 96» ставит
+   оверлей один раз на вход в состояние (netLink/netReplay): повторные
+   уведомления того же эпизода их не дублируют и не продлевают. */
+
+/** Хвост срока записей «состояние reconnecting/replaying»: 96 тиков (--t-msg). */
+export const NET_STATE_TAIL_TICKS = MSG_TICKS;
+
+/** «Соединение потеряно — переподключение…» — amber, P2, всё состояние + 96. */
+export function netLinkRow(): MsgRow {
+  return { text: 'Соединение потеряно — переподключение…', color: P.AMBER, marker: true };
+}
+
+/** «Реплей — догоняем Рейд» — amber, P2, всё состояние + 96. */
+export function netReplayRow(): MsgRow {
+  return { text: 'Реплей — догоняем Рейд', color: P.AMBER, marker: true };
+}
+
+/**
+ * «Расхождение — Рейд пересобран» — P2 180 тиков (3 с): «Расхождение» pelena4,
+ * остальное g7. Ставится после успешного driver.reset, не в момент диагностики.
+ */
+export function netDesyncRow(): MsgRow {
+  return {
+    text: 'Расхождение — Рейд пересобран',
+    color: P.G7,
+    marker: true,
+    parts: [
+      { text: 'Расхождение', color: P.PELENA4 },
+      { text: ' — Рейд пересобран', color: P.G7 },
+    ],
+  };
+}
+
+/** «Отказ хоста» — P1 96 тиков (--t-msg): запрос паузы не погашен, пришёл resume. */
+export function netDenyRow(): MsgRow {
+  return { text: 'Отказ хоста', color: P.G7, marker: true };
+}
+
+/**
+ * «Игрок N просит паузу» — P2 180 тиков (3 с), amber, N — токеном места.
+ * Нота на панели паузы (§4.10) — та же фраза: плашка канала ноту не заменяет
+ * и поверх панели не дублируется.
+ */
+export function pauseRequestRow(playerId: PlayerId): MsgRow {
+  return playerRow(playerId, ' просит паузу', P.AMBER, { marker: true });
+}
+
 /** Токены дизера, преобразованные один раз (см. шапку: без смешения «в третий»). */
 const DITHER_LIGHT = toPixel(P.PELENA3);
 const DITHER_DARK = toPixel(P.PELENA2);

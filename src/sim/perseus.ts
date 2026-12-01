@@ -30,6 +30,9 @@
  *  - СНАРЯД «Шара»: медленный (канон — взрывающийся снаряд), летит в sim по
  *    тикам до стены или цели и взрывается радиусом splashCells. Выходит из дула —
  *    на PROJECTILE_SPAWN_OFFSET_CELLS вперёд по лучу, а не из центра стрелка.
+ *    Взрыв о стену — у ближней грани, со стороны стрелка: точка на грани для
+ *    лучей rays.ts — клетка стены, и без допуска FACE_EPS взрыв ранил сквозь
+ *    стену, а снаряд на грани летел сквозь (SUMWOLF-58, stepProjectiles).
  *
  * События (playerShot, perseusFailed, schemeSwitched) эмитит weapons.ts — он же
  * принимает команды; этот модуль о журнале не знает, как combat.ts не знает о
@@ -51,9 +54,10 @@ import { damageEnemy, firstTargetAlongRay, isEnemyTarget, makeNoise, targetsAlon
 import type { EntityState } from './entities';
 import { atan2, cos, sin } from './math';
 import type { PlayerState } from './player';
-import { lineClear, rayDistance } from './rays';
+import { lineClear, rayHitCell } from './rays';
 import type { SimState } from './state';
 import { TICK_SEC } from './tick';
+import { isBlockedCell } from './world';
 import type { PlayerId, ProjectileSnapshot } from './types';
 import { COMBAT, PERSEUS, PERSEUS_SCHEMES, PUPPETEER, type SchemeBalance, type SchemeId } from './data/stats';
 
@@ -84,6 +88,20 @@ const PERSEUS_HIT: HitOptions = {
  * же, куда раньше. На снапшоте снаряд впервые виден не ближе сдвига + шага.
  */
 const PROJECTILE_SPAWN_OFFSET_CELLS = 0.5;
+
+/**
+ * Допуск грани стены, клеток (SUMWOLF-58). Точка встречи со стеной считается как
+ * x + dir·reach, где reach — дистанция до грани (cell + 1 − x тем же
+ * вычитанием): для осевого выстрела сумма сходится РОВНО к целой грани. По
+ * floor такая точка принадлежит клетке СТЕНЫ, а лучи rays.ts (lineClear,
+ * rayDistance) стартовую клетку не проверяют — луч из неё стену не видит.
+ * Снаряд, вставший на грань, летел сквозь стену, взрыв на грани ранил врага
+ * ЗА стеной. Точка на грани относится к стороне, откуда пришли: взрыв
+ * отступает вдоль полёта на допуск, снаряд на грани считается встретившим
+ * стену. Допуск много больше round-off (1e-15 при x ~ 30 кл) и много меньше
+ * любого тела (радиус попадания ≥ 0,2).
+ */
+const FACE_EPS = 1e-9;
 
 /** «Персей» — внутреннее состояние Оператора. Мутирует только sim. */
 export interface PerseusState {
@@ -374,6 +392,19 @@ function fireArc(s: SimState, p: PlayerState, balance: SchemeBalance): void {
  * (PROJECTILE_SPAWN_OFFSET_CELLS), и отрезок идёт из позиции стрелка, так что
  * цель или стена вплотную к оперативнику снимаются тем же тиком, как и до
  * сдвига. Взорвавшийся в тик запуска снаряд в снапшоте не успевает появиться.
+ *
+ * ГРАНЬ СТЕНЫ (SUMWOLF-58). Точка ровно на грани по floor принадлежит клетке
+ * стены, а лучи rays.ts стартовую клетку не проверяют. Отсюда три правила:
+ *  - снаряд, стоящий на грани (клетка под ним закрыта), стену уже встретил:
+ *    дистанция 0, а не «стены на длине шага нет» — иначе он летел сквозь;
+ *  - стена в пределах шага ищется с допуском FACE_EPS (rayHitCell): стена ровно
+ *    в конце шага — встречена, взрыв сейчас, снаряд не встаёт на грань в кадре,
+ *    чтобы взорваться следующим тиком; дальше step + FACE_EPS стены нет —
+ *    снаряд летит и остаётся в открытой клетке;
+ *  - эпицентр взрыва о стену, оказавшийся в клетке стены (ровно на грани —
+ *    обычный исход осевого выстрела), отступает вдоль полёта на FACE_EPS:
+ *    иначе lineClear из клетки стены не видел бы стену между взрывом и врагом
+ *    за ней. Взрыв у ближней грани — со стороны стрелка.
  */
 export function stepProjectiles(s: SimState): void {
   const projectiles = s.projectiles;
@@ -381,8 +412,15 @@ export function stepProjectiles(s: SimState): void {
     const shot = projectiles[i];
     if (shot === undefined) continue;
     const step = shot.travel;
-    const wall = rayDistance(s.map, s.doors, shot.x, shot.y, shot.dirX, shot.dirY, step);
-    let reach = wall;
+    // Снаряд на грани: клетка под ним закрыта, луч из неё стену не видит —
+    // стена уже встречена (дистанция 0). Иначе — первая стена в пределах шага
+    // (с допуском: стена ровно в конце шага — тоже встречена, снаряд не встаёт
+    // на грань). rayHitCell, а не rayDistance: null — стены нет, дистанция
+    // ровно step означала бы и «нет стены», и «стена на шаге».
+    const onFace = isBlockedCell(s.map, Math.floor(shot.x), Math.floor(shot.y), s.doors);
+    const hit = onFace ? null : rayHitCell(s.map, s.doors, shot.x, shot.y, shot.dirX, shot.dirY, step + FACE_EPS);
+    const wallReached = onFace || hit !== null;
+    let reach = onFace ? 0 : hit === null ? step : hit.dist;
     let target: EntityState | null = null;
     for (const e of s.entities) {
       if (!isEnemyTarget(e)) continue;
@@ -392,7 +430,7 @@ export function stepProjectiles(s: SimState): void {
         target = e;
       }
     }
-    if (target === null && reach >= step) {
+    if (target === null && !wallReached) {
       // Ни цели, ни стены на длине шага: снаряд летит дальше.
       shot.x += shot.dirX * step;
       shot.y += shot.dirY * step;
@@ -408,8 +446,17 @@ export function stepProjectiles(s: SimState): void {
       projectiles.splice(i, 1);
       continue;
     }
-    if (target !== null) explode(s, shooter, target.x, target.y, shot);
-    else explode(s, shooter, shot.x + shot.dirX * reach, shot.y + shot.dirY * reach, shot);
+    if (target !== null) {
+      explode(s, shooter, target.x, target.y, shot);
+    } else {
+      let ex = shot.x + shot.dirX * reach;
+      let ey = shot.y + shot.dirY * reach;
+      if (isBlockedCell(s.map, Math.floor(ex), Math.floor(ey), s.doors)) {
+        ex -= shot.dirX * FACE_EPS;
+        ey -= shot.dirY * FACE_EPS;
+      }
+      explode(s, shooter, ex, ey, shot);
+    }
     projectiles.splice(i, 1);
   }
 }

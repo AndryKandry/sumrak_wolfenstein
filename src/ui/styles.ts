@@ -426,9 +426,11 @@ const CSS = `
 }
 
 /* ── Выбор класса (§4.5): рейл 304 + панель деталей 592 при k = 3 ─────── */
-/* .sw-lobby (SUMWOLF-151) делит раскладку рейла с выбором класса. */
+/* .sw-lobby (SUMWOLF-151) и .sw-netlobby (SUMWOLF-246, §4.13) делят раскладку
+   рейла с выбором класса: сетевое лобби — тот же DOM-каркас §4.1. */
 .sw-class,
-.sw-lobby {
+.sw-lobby,
+.sw-netlobby {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -511,6 +513,207 @@ const CSS = `
   min-width: 0;
   align-self: center;
   text-align: left;
+}
+
+/* ── Сетевое лобби (SUMWOLF-246, §4.13): поля, код, строки мест ─────────── */
+/* Сетевые модификаторы задают только раскладку полей, кода и строк мест;
+   второй kit кнопок, новые цвета и «сетевые» свечения запрещены (§4.13).
+   Код и адрес набираются системным --font-mono, растровый «М-8» не имитируется. */
+
+/* Переключатели режима (§4.13.1): средние вторичные, активная — лицо g3 и
+   планка 4 px amber слева; НЕ вторая основная кнопка подвала. Состояние —
+   aria-pressed, как у тегов настроек (§4.4). */
+.sw-net-modes {
+  display: flex;
+  gap: 8px;
+}
+.sw-net-mode[aria-pressed='true'] {
+  background: var(--panel-head);
+  color: var(--accent);
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+@media (hover: hover) {
+  .sw-net-mode[aria-pressed='true']:hover {
+    background: var(--panel-head);
+    color: var(--accent);
+    box-shadow: inset 4px 0 0 var(--accent);
+  }
+}
+
+/* Поля формы: подпись над контролем, шаг 4 (§4.3 — тело панели 16 px). */
+.sw-net-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sw-net-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Текстовое поле (§4.13.1): 40 px, bevel-in, mono 13/18 g7, поля 0 12,
+   user-select: text. hover — рамка g5; focus-visible — общее кольцо §4.11;
+   заблокированное — лицо g2, текст g4, без граней. */
+.sw-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  background: var(--panel-well);
+  border: 2px solid var(--bg);
+  box-shadow: inset 2px 2px 0 var(--line-lo), inset -2px -2px 0 var(--line-hi);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 700;
+  color: var(--ink);
+  user-select: text;
+  transition: border-color var(--t-fast) var(--ease-step),
+    background-color var(--t-fast) var(--ease-step);
+}
+@media (hover: hover) {
+  .sw-input:not(:disabled):hover { border-color: var(--ink-soft); }
+}
+.sw-input:disabled {
+  background: var(--panel);
+  color: var(--ink-faint);
+  box-shadow: none;
+}
+/* Код комнаты: mono 24/28, 700, капс, g8, табличные цифры (§4.13.1). */
+.sw-input--code {
+  font-size: 24px;
+  line-height: 28px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-hi);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+/* Справочная строка вместо поля в production (§4.13.1): смена релея —
+   настройка сборки, не скрытый dev-контрол в DOM. */
+.sw-net-relay-note { padding: 8px 0; }
+
+/* Число мест (§4.13.1): компактный сегментированный набор — исключение из
+   минимальной ширины 96: четыре ячейки 40×40 с шагом 8, mono 16, табличные.
+   Выбранное — лицо g3, планка 4 px amber слева и текст amber (§4.13.1). */
+.sw-net-segs {
+  display: flex;
+  gap: 8px;
+}
+.sw-net-num {
+  min-width: 0;
+  width: 40px;
+  flex: none;
+  padding: 0;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.sw-net-num[aria-pressed='true'],
+.sw-net-num[aria-pressed='true']:hover {
+  background: var(--panel-head);
+  color: var(--accent);
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+
+/* Код в комнате (§4.13.1): углубление, mono 32/36 700 капс g8, разрядка
+   +0.08em, user-select: text; рядом — малая вторичная кнопка 32 px. */
+.sw-net-code-row {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+}
+.sw-net-code-well {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  padding: 4px 16px;
+}
+.sw-net-code {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 32px;
+  line-height: 36px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-hi);
+  font-variant-numeric: tabular-nums lining-nums;
+  user-select: text;
+}
+.sw-net-copy {
+  height: 32px;
+  min-width: 0;
+  padding: 0 12px;
+  font-size: 13px;
+  line-height: 18px;
+}
+.sw-net-copy--done { color: var(--success); }
+
+/* Строки мест комнаты (§4.13.2): лицо бюста 32×32, «Место N», «Игрок N+1»,
+   класс и статус. Бюст — общий растр rail(classId) 24×24 в масштабе 1×,
+   image-rendering: pixelated; вторая миниатюра не создаётся. */
+.sw-net-seats {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sw-net-seat {
+  grid-template-columns: 32px 96px 104px minmax(0, 1fr);
+  min-height: 48px;
+}
+.sw-net-face {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  background: var(--panel-well);
+  border: 1px solid var(--line);
+}
+.sw-net-face .sw-bust { width: 24px; height: 24px; }
+.sw-net-face-empty {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  line-height: 20px;
+  font-weight: 700;
+  color: var(--ink-faint);
+}
+.sw-net-player {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.sw-net-you { color: var(--accent); }
+.sw-net-guest-note { padding: 0 2px; }
+
+/* Строка состояния лобби (§4.13.2): sans 13/18, максимум две строки; текст
+   важнее цвета — обычное g5, ожидание amber, терминальный отказ pelena4
+   и role="alert". Многоточие статично: спиннера и мигания нет. */
+.sw-net-status {
+  max-height: 36px;
+  overflow: hidden;
+}
+.sw-net-status--wait { color: var(--accent); }
+.sw-net-status--error { color: var(--danger); }
+.sw-net-waiting { flex: none; color: var(--accent); }
+
+/* Рейл заблокирован после create/join (§4.13.1): выбранная карточка — обычный
+   вид, остальные — «призрак» §4.7 (текст g4); портрет остаётся силуэтом. */
+.sw-card--ghost .sw-card-name,
+.sw-card--ghost .sw-card-role { color: var(--ink-faint); }
+@media (hover: hover) {
+  .sw-card--ghost:hover { border-color: var(--line); }
+  .sw-card--ghost:hover .sw-card-name { color: var(--ink-faint); }
+}
+
+/* Нота паузы (§4.10, сеть): sans 13/18 g5, поля 0 24 8, до двух строк,
+   aria-live="polite" (атрибут в pause-screen.ts). */
+.sw-pause-note {
+  max-height: 36px;
+  overflow: hidden;
+  padding: 0 24px 8px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--ink-soft);
 }
 
 .sw-rail {
@@ -1211,6 +1414,38 @@ const CSS = `
   line-height: 16px;
 }
 .sumwolf-ui--compact .sw-detail-foot { padding: 8px 16px; }
+
+/* Сетевое лобби компакт (SUMWOLF-246, §4.13.2): код 24/28 (канон 32/36 — по
+   месту k = 3), строки мест 32, лицо 26 + бюст 24 в 1×, подвал 4/16 — панель
+   с пятью местами и кодом помещается в кадр 400 px (проверено раскладкой). */
+.sumwolf-ui--compact .sw-net-modes { gap: 4px; }
+.sumwolf-ui--compact .sw-net-mode { height: 32px; padding: 0 12px; font-size: 13px; line-height: 16px; }
+.sumwolf-ui--compact .sw-net-form { gap: 4px; }
+.sumwolf-ui--compact .sw-net-field { gap: 2px; }
+.sumwolf-ui--compact .sw-net-relay-note { padding: 4px 0; }
+.sumwolf-ui--compact .sw-input--code { font-size: 24px; line-height: 28px; }
+.sumwolf-ui--compact .sw-net-code-row { gap: 8px; }
+.sumwolf-ui--compact .sw-net-code-well { padding: 2px 12px; }
+.sumwolf-ui--compact .sw-net-code { font-size: 24px; line-height: 28px; }
+.sumwolf-ui--compact .sw-net-copy { height: 28px; padding: 0 8px; font-size: 13px; line-height: 16px; }
+.sumwolf-ui--compact .sw-net-seats { gap: 4px; }
+.sumwolf-ui--compact .sw-net-seat {
+  grid-template-columns: 26px 64px 64px minmax(0, 1fr);
+  gap: 8px;
+  min-height: 32px;
+  padding: 2px 8px;
+}
+.sumwolf-ui--compact .sw-net-face { width: 26px; height: 26px; }
+.sumwolf-ui--compact .sw-net-face .sw-bust { width: 24px; height: 24px; }
+.sumwolf-ui--compact .sw-net-guest-note { padding: 0; line-height: 16px; }
+.sumwolf-ui--compact .sw-net-seat .sw-seat-id,
+.sumwolf-ui--compact .sw-net-seat .sw-seat-player,
+.sumwolf-ui--compact .sw-net-seat .sw-seat-class,
+.sumwolf-ui--compact .sw-net-seat .sw-seat-hint {
+  font-size: 13px;
+  line-height: 16px;
+}
+.sumwolf-ui--compact .sw-netlobby .sw-detail-foot { padding: 4px 16px; }
 
 /* Брифинг: панель 608 (поля 16 ≥ 16, §4.1), тело 13/18, таблица 5×2.
    Лейбл 192 — «Таймер необратимости» в одну строку; тексты действий —

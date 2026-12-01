@@ -37,7 +37,7 @@
    | Слой | Импортирует | Не импортирует |
    |---|---|---|
    | main.ts | ui, input, net, render, sim, данные Рейда (`createRaidMap`), audio (`AudioEngine`) | — |
-   | ui | render (`frameText`, `VIEW_3D`, палитра `P`, `engine/pixel` — слот HUD), `sim/types` (типы), `sim/data/stats` (данные; исключение SUMWOLF-7), `audio/api` (`UiAudio` — только тип) | `sim/sim.ts`, состояние sim, движок аудио |
+   | ui | render (`frameText`, `VIEW_3D`, палитра `P`, `engine/pixel` — слот HUD), `sim/types` (типы), `sim/data/stats` (данные; исключение SUMWOLF-7), `audio/api` (`UiAudio` — только тип) | `sim/sim.ts`, состояние sim, движок аудио, `input` (в обе стороны — ср. строку input; данные input-домена приходят в оверлей через main.ts, п. 5) |
    | input | net (`CommandSink`), `sim/commands` и `sim/types` (только типы) | ui, значения sim |
    | net | `sim/commands` (типы); терминал — Sim | ui, render |
    | audio | `sim/types` (типы) | ui, render, input, состояние sim |
@@ -110,6 +110,23 @@
      по возрастанию номера; место 0 — всегда, как прежде. В сингле закрытие —
      те же три команды. Пауза по Start пада (колбэк контроллера → ui) идёт
      тем же путём, что Esc: экран 'pause' → кадр вне 'game' → `gate.close()`.
+   - *(Дополнение SUMWOLF-220/246, ADR-0007 п. 8.)* **ui не импортирует input
+     ни в какую сторону** (строка ui в таблице п. 1): данные input-домена —
+     «пад места потерян» — приходят в оверлей через точку сборки, без связи
+     слоёв. `main.ts` держит пул потерянных мест: контроллер пада
+     (`onSeatTransition`: место → оперативник) и, в сети, решение Хоста о
+     состоянии места (`hub.onSeatState` у хоста, `seat` у гостя) пишут в него
+     по переходу состояния; на старте Рейда пул сеется уже потерянными местами
+     (`beginRaid`). Факт прокидывается той же сборочной границей, что
+     `getSnapshot`:
+     `renderer.setOverlay(createHudOverlay(frameText, () => seatsLost),
+     seatsLost)` — оверлей читает геттер каждый кадр (ряд Отряда, кресты
+     мест), рендер получает ту же ссылку вторым аргументом `setOverlay`
+     (`Renderer.setOverlay(overlay?, seatsLost?)`). Массив один, мутируется на
+     месте — аллокаций на кадре нет. Нового поля `Snapshot` нет: sim пада и
+     сокет не видит (ADR-0007 п. 5, 8). Контракт `Renderer.setOverlay` —
+     shared-файл architect (`src/render/renderer.ts`); канон вёрстки — DESIGN
+     §4.12.1–4.12.2.
    - Кадр для захвата курсора ввод получает от main.ts (SUMWOLF-65): сам
      input элементы страницы не ищет. Без захвата (отказ браузера, среда без
      API) mouse-look упирается в край окна — запасной режим, не ошибка;

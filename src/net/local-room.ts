@@ -24,8 +24,10 @@
  * версия ХОСТА; гость разбирает reject до сверки версии, иначе старый клиент
  * не увидит отказ — гейт SUMWOLF-158); места гостям 1..seats−1 по порядку
  * входа, нет мест → reject{full}; после start → reject{started}. Повторный
- * join известного узла — welcome с тем же местом. leave (или disconnect
- * узла) → место свободно, hub.disconnect(conn).
+ * join известного узла — welcome с тем же местом и токеном. leave (или
+ * disconnect узла) → место свободно, hub.disconnect(conn). pick и pauseReq
+ * гостя — слушателям (onGuestPick, onPauseRequest); hash и rejoin здесь не
+ * нужны — переподключение по журналу и сверка хешей у WS-комнаты (ws-room.ts).
  *
  * АВТОМАТ ГОСТЯ: welcome действует, пока место не назначено; start — один раз
  * за жизнь гостя; повторные до слушателей не доходят (security-аудит 158,
@@ -46,24 +48,21 @@ import type { PlayerCommand } from '../sim/commands';
 import { SQUAD_MAX, type PlayerId } from '../sim/types';
 import { decodeInput, decodeTickPacket, encodeInput, encodeTickPacket } from './codec';
 import type { HostHub } from './hub';
-import { PROTOCOL_VERSION, decodeControl, encodeControl, isNodeId, type ControlMsg, type NodeId } from './protocol';
+import { PROTOCOL_VERSION, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH, decodeControl, encodeControl, isNodeId, isRoomCode, type ControlMsg, type NodeId } from './protocol';
+import { createToken } from './token';
 import type { TickPacket, Transport } from './transport';
 
-/** Алфавит кода комнаты: 32 знака без 0/O/1/I — код диктуют голосом. */
-const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-/** Длина кода комнаты, знаков. */
-const ROOM_CODE_LENGTH = 4;
 /**
- * Код комнаты — РОВНО ROOM_CODE_LENGTH знаков алфавита, без исключений: код —
- * часть имён каналов с разделителями «:» и «:up:», и любой другой знак («:»,
- * NUL, LF, TAB) склеил бы down-канал одной комнаты с up-каналом гостя другой
- * (security-аудит SUMWOLF-158, C5/F5: код «ABCD:up:victim»). Валидация та же,
- * что выдаёт createRoomCode; nodeId — isNodeId (protocol.ts), по той же причине.
+ * Код комнаты, алфавит и длина — protocol.ts (SUMWOLF-160: один формат кода
+ * для обеих комнат, 6 знаков). Валидация — isRoomCode: код входит в имена
+ * каналов с разделителями «:» и «:up:», и любой другой знак («:», NUL, LF,
+ * TAB) склеил бы down-канал одной комнаты с up-каналом гостя другой
+ * (security-аудит SUMWOLF-158, C5/F5: код «ABCD:up:victim»). nodeId —
+ * isNodeId, по той же причине.
  */
-const ROOM_CODE_PATTERN = new RegExp(`^[${ROOM_CODE_ALPHABET}]{${ROOM_CODE_LENGTH}}$`);
 const CHANNEL_PREFIX = 'sumwolf:room:';
 
-/** Код комнаты: 4 знака, crypto.getRandomValues — без Math.random (гвард src/net). */
+/** Код комнаты: ROOM_CODE_LENGTH знаков, crypto.getRandomValues — без Math.random (гвард src/net). */
 export function createRoomCode(): string {
   const bytes = new Uint8Array(ROOM_CODE_LENGTH);
   crypto.getRandomValues(bytes);
@@ -81,11 +80,6 @@ function createNodeId(): NodeId {
 
 const downName = (code: string): string => `${CHANNEL_PREFIX}${code}`;
 const upName = (code: string, node: NodeId): string => `${CHANNEL_PREFIX}${code}:up:${node}`;
-
-/** Код комнаты: ровно 4 знака алфавита (ROOM_CODE_PATTERN). */
-function isRoomCode(value: unknown): value is string {
-  return typeof value === 'string' && ROOM_CODE_PATTERN.test(value);
-}
 
 /** Идентификатор узла из опций — иначе случайный; неверный — ошибка сборки, исключение. */
 function nodeIdOf(value: NodeId | undefined): NodeId {
@@ -112,6 +106,10 @@ interface Guest {
   readonly channel: BroadcastChannel;
   readonly conn: number;
   readonly seat: PlayerId;
+  /** Токен rejoin места — в welcome; здесь только выдаётся (переподключение по журналу — WS-комната, ws-room.ts). */
+  readonly token: string;
+  /** Класс, выбранный гостем в лобби (pick); '' — ещё не выбран. */
+  classId: string;
 }
 
 export class LocalRoomHost {
@@ -123,12 +121,14 @@ export class LocalRoomHost {
   private readonly takenSeats = new Set<PlayerId>();
   private readonly joinListeners: ((seat: PlayerId) => void)[] = [];
   private readonly leaveListeners: ((seat: PlayerId) => void)[] = [];
+  private readonly pickListeners: ((seat: PlayerId, classId: string) => void)[] = [];
+  private readonly pauseReqListeners: ((seat: PlayerId) => void)[] = [];
   private down: BroadcastChannel | null = null;
   private started = false;
   private nextConn = 1;
 
   constructor(opts: LocalRoomOptions & { readonly hub: HostHub; readonly seats: number }) {
-    if (!isRoomCode(opts.roomCode)) throw new Error(`LocalRoomHost: код комнаты — ${ROOM_CODE_LENGTH} знака алфавита ${ROOM_CODE_ALPHABET}`);
+    if (!isRoomCode(opts.roomCode)) throw new Error(`LocalRoomHost: код комнаты — ${ROOM_CODE_LENGTH} знаков алфавита ${ROOM_CODE_ALPHABET}`);
     if (opts.seats < 2 || opts.seats > SQUAD_MAX) throw new Error('LocalRoomHost: комната двух вкладок — Отряд из 2..SQUAD_MAX мест');
     this.code = opts.roomCode;
     this.nodeId = nodeIdOf(opts.nodeId);
@@ -163,6 +163,22 @@ export class LocalRoomHost {
     this.leaveListeners.push(listener);
   }
 
+  /** Гость выбрал класс в лобби (pick) — до start. */
+  onGuestPick(listener: (seat: PlayerId, classId: string) => void): void {
+    this.pickListeners.push(listener);
+  }
+
+  /** Гость просит паузу (pauseReq) — решает хост (ADR-0007 п. 8). */
+  onPauseRequest(listener: (seat: PlayerId) => void): void {
+    this.pauseReqListeners.push(listener);
+  }
+
+  /** Класс места по выбору гостя (pick); '' — не выбран. Место 0 — класс хоста, не здесь. */
+  classOf(seat: PlayerId): string {
+    for (const guest of this.guests.values()) if (guest.seat === seat) return guest.classId;
+    return '';
+  }
+
   /** Управляющее сообщение всем (start — переводит комнату в «Рейд идёт»: новых гостей отвергаем). */
   sendControl(msg: ControlMsg): void {
     if (this.down === null) return;
@@ -190,8 +206,21 @@ export class LocalRoomHost {
         if (seat !== null) for (const listener of [...this.leaveListeners]) listener(seat);
         return;
       }
+      case 'pick': {
+        if (this.started) return; // состав входит в Sim один раз — при создании Рейда
+        const guest = this.guests.get(msg.from);
+        if (guest === undefined) return;
+        guest.classId = msg.classId;
+        for (const listener of [...this.pickListeners]) listener(guest.seat, msg.classId);
+        return;
+      }
+      case 'pauseReq': {
+        const seat = this.seatOf(msg.from);
+        if (seat !== null) for (const listener of [...this.pauseReqListeners]) listener(seat);
+        return;
+      }
       default:
-        return; // welcome/reject/start/seat — не для хоста
+        return; // welcome/reject/start/seat/hash/rejoin — не для этой комнаты (hash и rejoin — WS-комната)
     }
   }
 
@@ -204,7 +233,7 @@ export class LocalRoomHost {
     }
     const known = this.guests.get(node);
     if (known !== undefined) {
-      down.postMessage(encodeControl({ t: 'welcome', v: PROTOCOL_VERSION, to: node, seat: known.seat, seats: this.seats }));
+      down.postMessage(encodeControl({ t: 'welcome', v: PROTOCOL_VERSION, to: node, seat: known.seat, seats: this.seats, token: known.token }));
       return;
     }
     if (this.started) {
@@ -218,7 +247,7 @@ export class LocalRoomHost {
     }
     const conn = this.nextConn++;
     const channel = new BroadcastChannel(upName(this.code, node));
-    const guest: Guest = { channel, conn, seat };
+    const guest: Guest = { channel, conn, seat, token: createToken(), classId: '' };
     channel.onmessage = (event) => {
       const bytes = bytesOf(event.data);
       if (bytes === null) return;
@@ -229,8 +258,13 @@ export class LocalRoomHost {
     this.guests.set(node, guest);
     this.takenSeats.add(seat);
     this.hub.connect(conn, [seat]);
-    down.postMessage(encodeControl({ t: 'welcome', v: PROTOCOL_VERSION, to: node, seat, seats: this.seats }));
+    down.postMessage(encodeControl({ t: 'welcome', v: PROTOCOL_VERSION, to: node, seat, seats: this.seats, token: guest.token }));
     for (const listener of [...this.joinListeners]) listener(seat);
+  }
+
+  /** Место гостя по узлу; null — узла нет в комнате. */
+  private seatOf(node: NodeId): PlayerId | null {
+    return this.guests.get(node)?.seat ?? null;
   }
 
   /** Место 1..seats−1 по порядку входа; null — свободных нет. */
@@ -272,13 +306,14 @@ export class LocalRoomGuest implements Transport {
   private up: BroadcastChannel | null = null;
   private joinedSeat: PlayerId | null = null;
   private squadSize = 0;
+  private rejoinToken: string | null = null;
   /** start обработан — один раз за жизнь гостя; повтор до слушателей не доходит. */
   private started = false;
   private disposed = false;
   private undecodableInputs = 0;
 
   constructor(opts: LocalRoomOptions) {
-    if (!isRoomCode(opts.roomCode)) throw new Error(`LocalRoomGuest: код комнаты — ${ROOM_CODE_LENGTH} знака алфавита ${ROOM_CODE_ALPHABET}`);
+    if (!isRoomCode(opts.roomCode)) throw new Error(`LocalRoomGuest: код комнаты — ${ROOM_CODE_LENGTH} знаков алфавита ${ROOM_CODE_ALPHABET}`);
     this.code = opts.roomCode;
     this.nodeId = nodeIdOf(opts.nodeId);
   }
@@ -296,6 +331,11 @@ export class LocalRoomGuest implements Transport {
   /** Размер Отряда из welcome; 0 — пока не в комнате. */
   get seats(): number {
     return this.squadSize;
+  }
+
+  /** Токен rejoin места из welcome; null — пока не в комнате. */
+  get token(): string | null {
+    return this.rejoinToken;
   }
 
   /** Войти: слушать down, опубликовать join. Welcome/reject придут в onControl. */
@@ -348,6 +388,7 @@ export class LocalRoomGuest implements Transport {
     this.up = null;
     this.joinedSeat = null; // вне комнаты: места нет
     this.squadSize = 0;
+    this.rejoinToken = null;
     this.packetListeners.length = 0;
     this.controlListeners.length = 0;
   }
@@ -373,6 +414,7 @@ export class LocalRoomGuest implements Transport {
           if (msg.to !== this.nodeId || this.joinedSeat !== null) return;
           this.joinedSeat = msg.seat;
           this.squadSize = msg.seats;
+          this.rejoinToken = msg.token;
           break;
         case 'reject':
           if (msg.to !== this.nodeId) return;

@@ -50,11 +50,16 @@ export function buildMenuScreen(
     sounds.click();
     go('lobby'); // Лобби отряда (SUMWOLF-151): места и выбор класса каждым местом
   });
+  // Сетевой Рейд (SUMWOLF-160): комната по коду через релей — отдельное лобби.
+  const netButton = menuItem('Сетевой Рейд', () => {
+    sounds.click();
+    go('netlobby');
+  });
   const aboutButton = menuItem('Об игре', () => {
     sounds.click();
     openAbout();
   });
-  items.append(startButton, aboutButton);
+  items.append(startButton, netButton, aboutButton);
   // «Звук: вкл/выкл» (SUMWOLF-12) — после навигационных пунктов, стиль тот же
   // (§4.4). Без аудио точки сборки кнопки нет: тумблер без состояния врал бы.
   if (mute !== undefined) items.append(mute.root);

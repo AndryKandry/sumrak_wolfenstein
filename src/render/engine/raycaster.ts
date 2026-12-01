@@ -31,6 +31,7 @@
  */
 import { projectionFocal, type Camera } from './camera';
 import type { FrameBuffer, Viewport } from './frame';
+import type { FieldFlashStyle } from './field-flash';
 import type { HitFlashStyle } from './hit-flash';
 import { PlaneRenderer } from './planes';
 import { createTexture, TEX_SIZE, type Texture } from './texture';
@@ -79,6 +80,14 @@ export interface RaycasterOptions {
    * enemyHit из окна журнала.
    */
   readonly hitFlash?: HitFlashStyle;
+  /**
+   * Стиль вспышки удара и распада Силового поля Инженера (field-flash.ts,
+   * DESIGN.md §2.8, SUMWOLF-81): подмена токенов misp2 → g8 / misp1 → g6,
+   * жизнь вспышки и ступени распада. Не передан — эффекта нет, а призрак
+   * распада (снятого поля) не рисуется. Возрасты выставляет адаптер снапшота
+   * (SnapshotWorld.sprites) по событиям fieldHit / fieldDecay из окна журнала.
+   */
+  readonly fieldFlash?: FieldFlashStyle;
   /**
    * Прямоугольник кадра, в котором рисуется 3D-вид, px (ADR-0005). Не задан —
    * весь кадр. Горизонт — середина вида: viewport.y + viewport.height / 2.
@@ -157,6 +166,7 @@ export class Raycaster {
     if (options.textures) this.walls.setTextures(options.textures);
     if (options.spriteTextures) this.sprites.setTextures(options.spriteTextures);
     if (options.hitFlash !== undefined) this.sprites.setHitFlash(options.hitFlash);
+    if (options.fieldFlash !== undefined) this.sprites.setFieldFlash(options.fieldFlash);
   }
 
   /** Стиль последнего применённого кадра — замороженная копия: только чтение. */
@@ -225,8 +235,18 @@ export class Raycaster {
   }
 
   /**
+   * Стиль вспышки удара и распада Силового поля (field-flash.ts, SUMWOLF-81);
+   * не задан — эффекта нет, призрак распада не рисуется. Кадры пересобираются
+   * под текущие текстуры спрайтов — аллокации только здесь, не на кадре.
+   */
+  setFieldFlash(style: FieldFlashStyle | undefined): void {
+    this.sprites.setFieldFlash(style);
+  }
+
+  /**
    * Reduced motion (DESIGN.md §5.5) для того, что рисует движок: вспышка
    * попадания не остывает — возраст зафиксирован на 1, без сплошного силуэта;
+   * распад Силового поля стоит на первой ступени и гаснет целиком;
    * пульсация обрастания стен останавливается — кадр покоя. Эффекты кадра
    * поверх оверлея (кайма «Урона», вспышка выстрела, Деградация) и разряды
    * аномальных узлов переключает сборщик — у каждого свой setReducedMotion.
