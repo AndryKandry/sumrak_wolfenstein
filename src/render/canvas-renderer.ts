@@ -168,6 +168,7 @@ import {
   type CombatAges,
   type DamageFlashStyle,
   type DegradationStyle,
+  type FieldFlashStyle,
   type NodeDischargeNode,
   type NodeDischargeStyle,
   type DrawTextOptions,
@@ -686,6 +687,34 @@ const HIT_FLASH_STYLE: HitFlashStyle = Object.freeze({
 const HIT_FLASH_REPEAT_TICKS = 24;
 
 /**
+ * Стиль вспышки удара и распада Силового поля Инженера (DESIGN.md §2.8,
+ * SUMWOLF-81; field-flash.ts) — канон строки «Силовое поле принимает удар» и
+ * числа распада, которого канон не задаёт. Заморожен: сборщик не аллоцирует.
+ *
+ * Удар: `misp2` → `g8`, `misp1` → `g6` — подмена по токену, не колормап:
+ * рамка и прутья (`misp2`) белеют, плёнка (`misp1`) светлеет до стали. Жизнь
+ * 2 тика — канон «1–2 кадра»: при пределе кадра 250 мс (контракт SimEvent)
+ * 1 тик мог выпасть из показа целиком. Предел включения — тот же, что у
+ * вспышки попадания (HIT_FLASH_REPEAT_TICKS): под частым огнём поле не
+ * стробирует (§2.8, §6).
+ *
+ * Распад: две ступени по 3 тика, редение дизером Байера 2/3 → 1/3 — шаг и
+ * доли каймы «Урона» (§2.8: «три ступени по 3 тика, 100 → 67 → 33 %») без её
+ * сплошной ступени: сплошным поле было до события. Всего 6 тиков (100 мс):
+ * поле не исчезает мгновенно, а редеет на месте — и не остаётся призраком,
+ * когда враг уже проходит сквозь клетку.
+ */
+const FIELD_FLASH_STYLE: FieldFlashStyle = Object.freeze({
+  remap: Object.freeze([
+    Object.freeze([P.MISP2, P.G8] as const),
+    Object.freeze([P.MISP1, P.G6] as const),
+  ]),
+  flashTicks: 2,
+  decaySteps: 2,
+  decayTicksPerStep: 3,
+});
+
+/**
  * Стиль бейджа места (DESIGN.md §2.10, SUMWOLF-153) — канонические токены и
  * числа. Заморожен: сборщик не аллоцирует на кадр.
  *
@@ -1116,6 +1145,7 @@ export class CanvasRenderer implements Renderer {
       textures: wallTextures,
       spriteTextures,
       hitFlash: HIT_FLASH_STYLE,
+      fieldFlash: FIELD_FLASH_STYLE,
     });
     // Пульсация обрастания: кадры — из той же таблицы стен, что у рейкастера.
     this.raycaster.setWallPulse(wallPulse);
@@ -1246,7 +1276,9 @@ export class CanvasRenderer implements Renderer {
     // в том числе кадром смерти в тик смертельного удара. Союзник — по классу
     // и месту, кадр по dead/anim/animPhase; его глаза — камера, спрайта нет.
     // Отряд — в том же вызове: длина списка меняется один раз за кадр (SUMWOLF-28).
-    const sprites = this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits, phantom?.override, players, leadId);
+    // Силовое поле (SUMWOLF-81): седьмой аргумент — возрасты fieldHit (вспышка
+    // удара по спрайту поля) и fieldDecay (призраки распада после Отряда).
+    const sprites = this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits, phantom?.override, players, leadId, combat);
     // Время кадра — тик снапшота: пульсация обрастания стен выбирает кадр
     // материала по клетке и тику. Стиль — тот, что применён (в v1 один на Рейд).
     this.raycaster.render(this.frame, this.world, this.camera, sprites, this.raycaster.style, snap.tick);

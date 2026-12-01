@@ -23,6 +23,15 @@
  * Отдельного прохода по спрайту нет. При reduced motion (DESIGN.md §5.5)
  * вспышка не остывает: любой возраст показан кадром возраста 1.
  *
+ * Силовое поле Инженера (field-flash.ts, SUMWOLF-81): тот же приём для спрайта
+ * поля — fieldFlashAge (событие fieldHit) подменяет токены текселов, а спрайт
+ * с fieldDecayAge — ПРИЗРАК РАСПАДА (событие fieldDecay; самого поля в снапшоте
+ * уже нет) — рисуется только кадром редения по возрасту и не рисуется вовсе,
+ * когда распад кончился или стиля нет: живым кадром поле, снятое с карты,
+ * не подменяется. Приоритет в одном спрайте: вспышка удара > распад >
+ * вспышка попадания > тексели текстуры. Маска светящихся текселов на кадры
+ * эффектов не действует — как у вспышки попадания.
+ *
  * Без аллокаций в цикле (SUMWOLF-28). Правило: через границу вызова не проходит
  * ни одно число вне Smi — V8 боксит такое в HeapNumber, если вызов не инлайнен
  * (Maglev не инлайнит большие функции). Поэтому drawSprite получает номер
@@ -40,6 +49,7 @@
  * столбец, без отдельных проходов.
  */
 import type { Camera } from './camera';
+import { bakeFieldFlash, type FieldFlash, type FieldFlashStyle } from './field-flash';
 import { bakeHitFlash, type HitFlash, type HitFlashStyle } from './hit-flash';
 import { shadeInt32 } from './pixel';
 import type { Texture } from './texture';
@@ -66,6 +76,22 @@ export interface EngineSprite {
    * enemyHit.
    */
   readonly flashAge?: number;
+  /**
+   * Возраст вспышки удара по Силовому полю, тиков — от события fieldHit
+   * (field-flash.ts, SUMWOLF-81). Не задан, отрицателен или не меньше жизни
+   * вспышки — спрайт рисуется обычно. Выставляет адаптер снапшота по событиям
+   * fieldHit из окна журнала: сильнее распада (поле, исчерпанное ударом,
+   * вспыхивает и затем редеет).
+   */
+  readonly fieldFlashAge?: number;
+  /**
+   * Возраст распада Силового поля, тиков — от события fieldDecay: спрайт с этим
+   * полем — ПРИЗРАК РАСПАДА, его ставит адаптер по событию (сама сущность поля
+   * покинула снапшот). Рисуется ТОЛЬКО кадром редения (field-flash.ts): без
+   * стиля, с негодным id текстуры или когда возраст не меньше жизни распада —
+   * не рисуется вовсе. Не задан — спрайт обычный.
+   */
+  readonly fieldDecayAge?: number;
   /**
    * Место Отряда (PlayerId 0..4) — спрайт оперативника-союзника (ADR-0007
    * п. 4); не задан или отрицателен — враг, предмет, снаряд или декор. По нему
@@ -117,7 +143,11 @@ export class SpriteRenderer {
   private flashStyle: HitFlashStyle | undefined;
   /** Кадры вспышки по id текстуры (hit-flash.ts); null — вспышка выключена. */
   private flash: HitFlash | null = null;
-  /** Reduced motion (DESIGN.md §5.5): вспышка попадания — сразу колормап, без сплошного силуэта. */
+  /** Стиль вспышки удара и распада Силового поля — тот, для которого собраны кадры; не задан — эффекта нет. */
+  private fieldStyle: FieldFlashStyle | undefined;
+  /** Кадры вспышки удара и распада по id текстуры (field-flash.ts); null — эффект выключен. */
+  private field: FieldFlash | null = null;
+  /** Reduced motion (DESIGN.md §5.5): вспышка попадания — сразу колормап, без сплошного силуэта; распад поля — без редения. */
   private reducedMotion = false;
 
   constructor(focal: number, viewport: Viewport, missing: Texture) {
@@ -127,10 +157,11 @@ export class SpriteRenderer {
     this.missing = missing;
   }
 
-  /** Текстуры спрайтов по id; вместо отсутствующей — заглушка. Кадры вспышки пересобираются под новую таблицу. */
+  /** Текстуры спрайтов по id; вместо отсутствующей — заглушка. Кадры вспышек пересобираются под новую таблицу. */
   setTextures(textures: readonly Texture[]): void {
     this.textures = [...textures];
     if (this.flashStyle !== undefined) this.flash = bakeHitFlash(this.textures, this.flashStyle);
+    if (this.fieldStyle !== undefined) this.field = bakeFieldFlash(this.textures, this.fieldStyle);
   }
 
   /**
@@ -146,9 +177,22 @@ export class SpriteRenderer {
   }
 
   /**
+   * Стиль вспышки удара и распада Силового поля (field-flash.ts, SUMWOLF-81).
+   * Кадры собираются здесь же, один раз на таблицу и стиль; не задан — эффекта
+   * нет, а призрак распада (снятого поля) не рисуется: живым кадром поле,
+   * которого в снапшоте нет, не подменяется.
+   */
+  setFieldFlash(style: FieldFlashStyle | undefined): void {
+    const field = style === undefined ? null : bakeFieldFlash(this.textures, style);
+    this.fieldStyle = style;
+    this.field = field;
+  }
+
+  /**
    * Reduced motion (DESIGN.md §5.5): вспышка попадания не остывает — возраст
    * зафиксирован на 1 (у вспышки в один тик — 0), весь срок жизни показан одним
    * кадром (колормап, без сплошного силуэта `solid`), затем спрайт обычный.
+   * Распад Силового поля стоит на первой ступени всю жизнь и гаснет целиком.
    */
   setReducedMotion(reduced: boolean): void {
     this.reducedMotion = reduced;
@@ -260,7 +304,25 @@ export class SpriteRenderer {
       // вся жизнь одним кадром (у вспышки в один тик другого кадра нет).
       flashPixels = flash.frame(id, this.reducedMotion ? Math.min(1, flash.ticks - 1) : flashAge);
     }
-    const texels = flashPixels ?? texture.pixels;
+
+    // Силовое поле (field-flash.ts): призрак распада — спрайт с fieldDecayAge —
+    // рисуется ТОЛЬКО кадром редения по возрасту: без стиля, с негодным id или
+    // после жизни распада он не рисуется вовсе (поле снято с карты, и живой
+    // кадр на его месте лгал бы о состоянии). Вспышка удара (fieldFlashAge,
+    // событие fieldHit) сильнее распада: исчерпанное ударом поле вспыхивает,
+    // затем редеет.
+    const field = this.field;
+    const fieldDecayAge = sprite.fieldDecayAge;
+    let fieldPixels: Uint32Array | null = null;
+    if (fieldDecayAge !== undefined) {
+      fieldPixels = field !== null && knownId ? field.decayFrame(id, fieldDecayAge, this.reducedMotion) : null;
+      if (fieldPixels === null) return;
+    }
+    const fieldFlashAge = sprite.fieldFlashAge;
+    if (field !== null && knownId && fieldFlashAge !== undefined && fieldFlashAge >= 0 && fieldFlashAge < field.flashTicks) {
+      fieldPixels = field.flashFrame(id, fieldFlashAge) ?? fieldPixels;
+    }
+    const texels = fieldPixels ?? flashPixels ?? texture.pixels;
 
     // Обе оси — от одного фокуса (изотропия, ADR-0005 п. 4): спрайт width × height
     // клеток занимает на экране width × height квадратов клетки, без поправки на
@@ -286,7 +348,7 @@ export class SpriteRenderer {
     // Маска светящихся текселов есть только у текстур, где их пометил художник
     // (глаза кукол); «маски нет» решено на текстуру, в цикле проверки нет.
     // На кадр вспышки маска не действует: его текселы — обычные, затемняются все.
-    const bright = flashPixels === null ? texture.fullbright : undefined;
+    const bright = flashPixels === null && fieldPixels === null ? texture.fullbright : undefined;
 
     // Силуэт видимых текселов (см. шапку): первый записанный тексел столбца
     // даёт верх, столбцы с записью — размах. Спрайт, закрытый стеной целиком,
