@@ -362,6 +362,23 @@ section('5. Инженер — Силовое поле (И-8, A-5)');
   const t = createSimState(REID, corridor([raider(2.5, 1.5)]), 'engineer');
   special(t);
   ok('в клетке стоит живой враг — поле не ставится (оно возникло бы в теле), ресурс цел', fieldsOf(t).length === 0 && t.players[0].resource === 3);
+  // SUMWOLF-94: радиус — фактический тело врага (ENEMY_BODY_RADIUS 0,3), не BODY_RADIUS 0,2.
+  // Рейдер восточнее клетки поля (2, 1): центр в `d` от её грани x = 3 — тело 0,3 задевает клетку при d < 0,3.
+  const R_BODY = C.ENEMY_BODY_RADIUS;
+  const beside = (d) => createSimState(REID, corridor([raider(3 + d, 1.5)]), 'engineer');
+  const q1 = beside(0.25);
+  special(q1);
+  ok(`враг в 0,25 кл от клетки поля (тело ${R_BODY} задевает её; прежний порог BODY_RADIUS 0,2 — нет): поле не ставится, враг не заперт, ресурс цел`,
+    fieldsOf(q1).length === 0 && q1.players[0].resource === 3, `полей ${fieldsOf(q1).length}, ресурс ${q1.players[0].resource}`);
+  const q2 = beside(0.2);
+  special(q2);
+  ok('враг ровно в 0,2 кл от клетки (граница прежней проверки — было «можно»): поле не ставится', fieldsOf(q2).length === 0 && q2.players[0].resource === 3);
+  const q3 = beside(0.35);
+  special(q3);
+  ok(`враг в 0,35 кл от клетки (за телом ${R_BODY}): поле ставится, ресурс 3 → 2`, fieldsOf(q3).length === 1 && q3.players[0].resource === 2);
+  const q4 = beside(0.5);
+  special(q4);
+  ok('враг в 0,5 кл от клетки: поле ставится как прежде', fieldsOf(q4).length === 1 && q4.players[0].resource === 2);
   const n = createSimState(REID, raid(), 'engineer');
   n.players[0].resource = 0;
   special(n);

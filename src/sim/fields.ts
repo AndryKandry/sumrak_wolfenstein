@@ -39,7 +39,6 @@
  * Числа — [К] ENGINEER_DEVICE (data/stats.ts). Детерминизм (ADR-0002): поле
  * ставит команда, rng не читается; id выдаёт состояние Рейда по порядку.
  */
-import { BODY_RADIUS } from './collision';
 import { ENGINEER_DEVICE } from './data/stats';
 import { createFieldEntity, type EntityState } from './entities';
 import { cos, sin } from './math';
@@ -171,6 +170,13 @@ export function fieldCellAhead(x: number, y: number, angle: number): Cell | null
  * Дверь в клетке не помеха: дверь и поле — две независимые преграды, закрытая
  * дверь и так стена, открытую поле запирает. Предметы, Точки и тела убитых
  * помехой не служат: оперативник проходит сквозь поле и подбирает груз.
+ *
+ * Радиус — ФАКТИЧЕСКИЙ тела врага (`EntityState.radius`: ENEMY_BODY_RADIUS,
+ * 0,3 — [К] В-16, SUMWOLF-90), а не BODY_RADIUS оперативника (0,2): с меньшим
+ * радиусом поле ставилось поверх врага, чей центр в 0,2–0,3 от клетки, — поле
+ * резалось в теле, и враг, для которого клетка непроходима, стоял запертым до
+ * распада (SUMWOLF-94). Геометрия та же, что у стен в collision.ts:
+ * расстояние от центра врага до ближайшей точки клетки меньше радиуса.
  */
 export function fieldPlaceable(s: SimState, cx: number, cy: number): boolean {
   const map = s.map;
@@ -184,7 +190,8 @@ export function fieldPlaceable(s: SimState, cx: number, cy: number): boolean {
     const py = e.y < cy ? cy : e.y > cy + 1 ? cy + 1 : e.y;
     const dx = e.x - px;
     const dy = e.y - py;
-    if (dx * dx + dy * dy < BODY_RADIUS * BODY_RADIUS) return false;
+    const r = e.radius;
+    if (dx * dx + dy * dy < r * r) return false;
   }
   return true;
 }
@@ -192,8 +199,8 @@ export function fieldPlaceable(s: SimState, cx: number, cy: number): boolean {
 /**
  * Поставить силовое поле перед оперативником (SpecialCmd Инженера): одно
  * устройство списывается с ресурса класса. false — «не к месту»: устройств нет,
- * впереди стена, второе поле в ту же клетку либо в клетке стоит живой враг.
- * Ресурс при этом не тратится.
+ * впереди стена, второе поле в ту же клетку либо клетку задевает телом живой
+ * враг (фактическим радиусом, fieldPlaceable). Ресурс при этом не тратится.
  */
 export function placeField(s: SimState, p: PlayerState): boolean {
   if (p.resource <= 0) return false;
