@@ -2,8 +2,10 @@ import { leadOf } from '../../../lib/lead.mjs';
 /**
  * Блок боёвки (SUMWOLF-5/12/8/35; ADR-0004 п. 14, 18-20): события боя
  * (playerShot / enemyHit / playerHit / perseusFailed и их порядок в тике),
- * снаряд «Шара» в снапшоте, перезарядка reloadProgress, Точка эвакуации как
- * сущность и ошибки данных Рейда, детерминизм журнала событий.
+ * снаряд «Шара» в снапшоте и его взрыв у грани стены (SUMWOLF-58: точка на
+ * грани — клетка стены, лучи её не проверяют), перезарядка reloadProgress,
+ * Точка эвакуации как сущность и ошибки данных Рейда, детерминизм журнала
+ * событий.
  *
  * Постановка — на ядре sim (createSimState / stepSim): урон, стволы и позиция
  * оперативника задаются тестом; числа урона и прогресс перезарядки считаются
@@ -337,6 +339,136 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
     const hits = ev(s, 'enemyHit').filter((h) => h.entityId === target.id);
     R.ok('цель ближе дула: взрыв в тик запуска — попадание есть, снаряда в списке нет',
       snap(s).projectiles.length === 0 && hits.length >= 1, `снарядов ${snap(s).projectiles.length}, попаданий ${hits.length}`);
+  }
+
+  // ══ 4b. «Шар» и грань стены (SUMWOLF-58) ══
+  // Точка ровно на грани по floor — клетка стены, а лучи rays.ts стартовую клетку
+  // не проверяют: снаряд, вставший на грань, летел сквозь стену; эпицентр взрыва
+  // ровно на грани (обычный исход осевого выстрела: x + (cell + 1 − x) → целое)
+  // ранил врага ЗА стеной — lineClear из клетки стены стену не видел.
+  R.section('Боёвка: снаряд «Шара» — грань стены, взрыв у ближней грани (SUMWOLF-58)');
+  {
+    const BALL = m.stats.PERSEUS_SCHEMES.ball;
+    const SPEED = BALL.projectileSpeedPerSec / 60;
+    const isBlockedCell = m.world.isBlockedCell;
+    /** Арена 12×7 с простенком x = 5 (клетка [5; 6), ряды 1..5); Оператор со «Шаром», без Отказа; враги стоят. */
+    const stage = (spawns, px, py) => {
+      const w = 12;
+      const h = 7;
+      const cells = new Array(w * h).fill(0);
+      for (let x = 0; x < w; x++) {
+        cells[x] = 1;
+        cells[(h - 1) * w + x] = 1;
+      }
+      for (let y = 0; y < h; y++) {
+        cells[y * w] = 1;
+        cells[y * w + w - 1] = 1;
+      }
+      for (let y = 1; y < 6; y++) cells[y * w + 5] = 1;
+      const raid = { map: { width: w, height: h, cells }, doors: [], spawns, playerSpawns: [{ x: px, y: py, angle: 0 }], passTiers: {}, secrets: [], evacPos: { x: 10.5, y: 5.5 } };
+      const s = createSimState(REID, raid, 'operator');
+      s.players[0].arsenal.perseus.scheme = 'ball';
+      s.players[0].resourceMax = PERSEUS.heatMaxUnits * 10;
+      for (const e of s.entities) {
+        if (e.enemy === null || e.ai === null) continue;
+        e.speed = 0;
+        e.ai.wander.ticksLeft = 10 ** 6;
+        if (e.kind === 'puppet') e.puppetState = 'active';
+      }
+      return s;
+    };
+    const puppet = (x, y) => ({ kind: 'puppet', x, y, wave: 'wave-1' });
+    const puppetsOf = (s) => s.entities.filter((e) => e.kind === 'puppet');
+    /** Выстрел и полёт до взрыва: позиции снаряда по кадрам (снимок ПОСЛЕ шага), кадры в клетке стены, тик взрыва. */
+    const fire = (s, px, py, angle = 0) => {
+      s.players[0].x = px;
+      s.players[0].y = py;
+      s.players[0].angle = angle;
+      const xs = [];
+      const inWall = [];
+      let boomTick = -1;
+      for (let t = 0; t < 60; t++) {
+        stepSim(s, t === 0 ? [{ kind: 'fire' }] : []);
+        for (const q of s.projectiles) {
+          xs.push(q.x);
+          if (isBlockedCell(s.map, Math.floor(q.x), Math.floor(q.y), s.doors)) inWall.push(`${s.tick}:${q.x}`);
+        }
+        if (t > 0 && s.projectiles.length === 0) {
+          boomTick = s.tick;
+          break;
+        }
+      }
+      return { xs, inWall, boomTick };
+    };
+    /** Постановка: снаряд в точке (x; y), направление (dx; dy), шаг — скорость «Шара». */
+    const put = (s, x, y, dx, dy) => {
+      s.projectiles.push({ id: s.nextProjectileId++, shooterId: 0, x, y, dirX: dx, dirY: dy, speed: SPEED, travel: SPEED, damage: BALL.damage[0], splashCells: BALL.splashCells, splashEdgePct: BALL.splashEdgePct });
+    };
+
+    // 1. Осевой выстрел из центра клетки: взрыв ровно на грани — враг за стеной в радиусе splash без урона, у стены со стороны стрелка — с уроном.
+    {
+      const s = stage([puppet(6.5, 2.5), puppet(4.3, 3.5)], 2.5, 2.5);
+      const [behind, near] = puppetsOf(s);
+      const f = fire(s, 2.5, 2.5);
+      R.ok('осевой выстрел в простенок: снаряд не бывает в клетке стены ни одним кадром, последний кадр — в пределах шага от грани, взрыв у грани',
+        f.inWall.length === 0 && f.boomTick > 0 && f.xs.at(-1) < 5 && f.xs.at(-1) > 5 - SPEED - 1e-9,
+        `кадров в стене ${f.inWall.length} ${f.inWall.join(',')}, последний x ${f.xs.at(-1)?.toFixed(4)}, взрыв на тике ${f.boomTick}`);
+      R.ok('враг ЗА стеной в радиусе splash (1,5 кл от эпицентра) — без урона: стена закрывает от взрыва на грани',
+        behind.hp === ENEMIES.puppet.hp, `hp за стеной ${behind.hp} (было ${ENEMIES.puppet.hp})`);
+      R.ok('враг у стены со стороны стрелка (1,2 кл от эпицентра) — splash работает как прежде', near.hp < ENEMIES.puppet.hp, `hp ${near.hp} (было ${ENEMIES.puppet.hp})`);
+    }
+    // 2. Позиция скана x0 = 4,1: снаряд доходил ровно до грани (x = 4,8 → 5 − 4,8 ≥ шага) и летел сквозь.
+    {
+      const s = stage([puppet(6.5, 2.5)], 4.1, 2.5);
+      const [behind] = puppetsOf(s);
+      const f = fire(s, 4.1, 2.5);
+      R.ok('x₀ = 4,1 (шаг 0,7 → ровно 4,8, до грани 0,2): взрыв у грани следующим тиком, ни одного кадра на грани и за стеной',
+        f.inWall.length === 0 && f.xs.length === 1 && Math.abs(f.xs[0] - 4.8) < 1e-12 && f.boomTick === 2 && behind.hp === ENEMIES.puppet.hp,
+        `позиции [${f.xs.map((v) => v.toFixed(4)).join(',')}], взрыв на тике ${f.boomTick}, hp за стеной ${behind.hp}`);
+    }
+    // 3. Постановка «снаряд ровно на грани» (в плюс: floor даёт клетку стены) — взрыв тем же тиком, не сквозь.
+    {
+      const s = stage([puppet(6.5, 2.5)], 2.5, 2.5);
+      const [behind] = puppetsOf(s);
+      put(s, 5.0, 2.5, 1, 0);
+      stepSim(s, []);
+      R.ok('снаряд ровно на грани x = 5,0 (dir +x): взрыв тем же тиком — раньше летел сквозь стену до 6,0; враг за стеной цел',
+        s.projectiles.length === 0 && behind.hp === ENEMIES.puppet.hp, `снарядов ${s.projectiles.length}, hp за стеной ${behind.hp}`);
+    }
+    // 4. То же в минус (грань x = 6,0 открытой клетки, dir −x): взрыв у грани, враг по другую сторону стены цел — было и прежде.
+    {
+      const s = stage([puppet(3.5, 2.5)], 2.5, 2.5);
+      const [across] = puppetsOf(s);
+      put(s, 6.0, 2.5, -1, 0);
+      stepSim(s, []);
+      R.ok('снаряд на грани x = 6,0 (dir −x): взрыв тем же тиком, враг за простенком (3,5) цел', s.projectiles.length === 0 && across.hp === ENEMIES.puppet.hp, `снарядов ${s.projectiles.length}, hp за стеной ${across.hp}`);
+    }
+    // 5. Стена ровно в конце шага (снаряд в 4,8 при шаге 0,2) — взрыв сейчас, не «встал на грань и взорвался следующим тиком».
+    {
+      const s = stage([puppet(6.5, 2.5)], 2.5, 2.5);
+      put(s, 4.8, 2.5, 1, 0);
+      stepSim(s, []);
+      R.ok('стена ровно в конце шага (4,8 + 0,2 = 5,0): взрыв этим тиком, снаряд не встаёт на грань в кадре', s.projectiles.length === 0 && snap(s).projectiles.length === 0, `снарядов ${s.projectiles.length}`);
+    }
+    // 6. Открытое поле не задето: «стены нет» — не «стена на шаге» (rayDistance давал ровно step в обоих случаях) — снаряд летит дальше.
+    {
+      const s = stage([], 10.5, 2.5);
+      const f = fire(s, 10.5, 2.5, Math.PI); // на запад по открытому ряду до простенка x = 6
+      R.ok('открытое поле: снаряд летит шагами по speed до стены, не взрывается в конце каждого шага', f.xs.length >= 10 && f.xs.every((v, i) => i === 0 || Math.abs(f.xs[i - 1] - v - SPEED) < 1e-9) && f.inWall.length === 0 && f.boomTick > 0, `кадров ${f.xs.length}, первый x ${f.xs[0]?.toFixed(3)}, последний ${f.xs.at(-1)?.toFixed(3)}, взрыв на тике ${f.boomTick}`);
+    }
+    // 7. Детерминизм сцены 1.
+    {
+      const run = () => {
+        const s = stage([puppet(6.5, 2.5), puppet(4.3, 3.5)], 2.5, 2.5);
+        const log = [];
+        for (let t = 0; t < 40; t++) {
+          stepSim(s, t === 0 ? [{ kind: 'fire' }] : []);
+          if (t % 5 === 4) log.push(JSON.stringify(snapshotOf(s)));
+        }
+        return log.join('|');
+      };
+      R.ok('взрыв у грани детерминирован: тот же сид и команды — те же снапшоты (8 точек)', run() === run());
+    }
   }
 
   // ══ 5. Точка эвакуации — сущность sim (SUMWOLF-35, ADR-0004 п. 14) ══

@@ -11,9 +11,12 @@
 //  4. Ближний бой — вне очереди: трое в радиусе удара бьют все.
 //  5. Тело врага 0,3: в коридор шириной в клетку двое не проходят рядом.
 //  6. Очередь детерминирована: тот же сид — те же снапшоты.
+//  7. Очередь держит только тот, кто вправе стрелять (SUMWOLF-95): ближний в
+//     радиусе удара и стоящий в боли места не держат — дальний с чистой линией
+//     начинает огонь в свою реакцию; ближний в дальности и не в боли — держит.
 export function runFireDisciplineProbe(R, L) {
-  const { S, stepSim, snapshotOf, ofKind, kill, god, arenaOf } = L;
-  const { ENEMIES, ENEMY_FIRE, ENEMY_BODY_RADIUS } = S;
+  const { S, stepSim, snapshotOf, ofKind, kill, god, hit, arenaOf } = L;
+  const { ENEMIES, ENEMY_FIRE, ENEMY_BODY_RADIUS, WEAPONS, COMBAT } = S;
   const WEST = Math.PI;
   R.section(`Регрессия ИИ: огневая дисциплина рядовых — allyBlocksLineOfFire=${ENEMY_FIRE.allyBlocksLineOfFire}, maxShooters рейдер ${ENEMIES.raider.maxShooters} / солдат ${ENEMIES.soldier.maxShooters}, тело врага ${ENEMY_BODY_RADIUS} (SUMWOLF-90)`);
 
@@ -192,5 +195,101 @@ export function runFireDisciplineProbe(R, L) {
       return log.join('|');
     };
     R.ok('очередь детерминирована: тот же сид и команды — те же снапшоты (6 точек за 3 с)', run() === run());
+  }
+
+  // ── 7. Очередь держит только тот, кто вправе стрелять (SUMWOLF-95) ──
+  {
+    const REACT = ENEMIES.raider.reactionTicks;
+    const WINDUP = ENEMIES.raider.ranged.windupTicks;
+    const REACH = ENEMIES.raider.melee.rangeCells;
+    R.section(`Регрессия ИИ: очередь стрелков — боль и радиус удара места не держат (SUMWOLF-95); реакция ${REACT} т, замах ${WINDUP} т, радиус удара ${REACH} кл, боль ${COMBAT.painTicks} т`);
+    // Арена 12×7, оперативник в (2,5; 2,5). Ближний рейдер в 1,0 кл (в радиусе удара),
+    // дальний в (8,5; 5,5) — 6,7 кл; его линия огня на оперативника не задевает
+    // силуэт ближнего (В-15a ни при каком исходе не блокирует).
+    const spawns = () => [raiderAt(3.5, 2.5, WEST), raiderAt(8.5, 5.5, Math.atan2(2.5 - 5.5, 2.5 - 8.5))];
+    /** Сцена «ближний + дальний на одной цели»: speed 0 — стоят, иначе штатная скорость вида. */
+    const stage95 = (speed = 0) => {
+      const s = stage(spawns(), 12, 7, 2, 2);
+      const [near, far] = ofKind(s, 'raider');
+      if (speed !== 0) for (const e of [near, far]) e.speed = ENEMIES.raider.speedPerSec;
+      return { s, near, far };
+    };
+
+    // 7a. Ближний в радиусе удара держал очередь вида — дальний с чистой линией не стрелял (до фикса: 300 т без замаха).
+    //     Считаются выстрелы и замахи (состояние атаки), не попадания: на 6,7 кл с разбросом 5° попадание — вопрос сида.
+    {
+      const { s, near, far } = stage95();
+      let swings = 0;
+      let prevPhase = null;
+      const w = watch(s, 'raider', 300, () => {
+        const a = near.ai.attack;
+        if (a !== null && a.kind === 'melee' && a.phase === 'recover' && prevPhase === 'windup') swings++;
+        prevPhase = a === null ? null : a.phase;
+      });
+      R.ok('ближний в радиусе удара + дальний в 6,7 кл сбоку: дальний начинает замах в свою реакцию (≤ реакции + 2 т после обнаружения), первый выстрел через замах',
+        far.ai.seesPlayer && w.starters.length === 1 && w.starters[0] === far.id && w.shots >= 2 && w.firstShot >= REACT + WINDUP && w.firstShot <= REACT + WINDUP + 2,
+        `дальний видит ${far.ai.seesPlayer}, начинали [${w.starters.join(',')}], выстрелов ${w.shots}, первый на тике ${w.firstShot} (реакция ${REACT} + замах ${WINDUP})`);
+      R.ok('ближний в это время бьёт в ближнем бою — огонь параллелен: удар вблизи и выстрел издали в одном окне', swings >= 2 && w.shots >= 2 && !w.starters.includes(near.id), `ударов вблизи ${swings}, выстрелов издали ${w.shots}, дальнюю атаку начинали [${w.starters.join(',')}]`);
+    }
+    // 7b. Штатная скорость: дальний стреляет на подходе, пока ближний бьёт вблизи, и лишь потом доходит до радиуса удара.
+    {
+      const { s, near, far } = stage95(ENEMIES.raider.speedPerSec);
+      let nearSwings = 0;
+      let shotBeforeReach = 0;
+      let firstMeleeTick = -1;
+      let prevShots = null;
+      let prevPhase = null;
+      for (let t = 0; t < 300; t++) {
+        stepSim(s, []);
+        god(s);
+        const a = far.ai.attack;
+        const rangedNow = a !== null && a.kind === 'ranged';
+        if (rangedNow && prevShots !== null && a.shotsLeft < prevShots && Math.hypot(far.x - s.players[0].x, far.y - s.players[0].y) > REACH) shotBeforeReach++;
+        if (a !== null && a.kind === 'melee' && firstMeleeTick < 0) firstMeleeTick = s.tick;
+        prevShots = rangedNow ? a.shotsLeft : null;
+        const n = near.ai.attack;
+        if (n !== null && n.kind === 'melee' && n.phase === 'recover' && prevPhase === 'windup') nearSwings++;
+        prevPhase = n === null ? null : n.phase;
+      }
+      R.ok('на подходе (штатная скорость): дальний стреляет, пока не дошёл до радиуса удара, — вблизи уже бьёт ближний', shotBeforeReach >= 1 && nearSwings >= 1 && firstMeleeTick > REACT + WINDUP && firstMeleeTick <= 300, `выстрелов до радиуса удара ${shotBeforeReach}, ударов ближнего ${nearSwings}, дальний в ближнем бою с тика ${firstMeleeTick}`);
+    }
+    // 7c. Боль: ближний в 2,5 кл ведёт огонь, дальний ждёт; удар кинжалом (боль 100 %) — дальний начинает замах первым тиком боли.
+    {
+      const knife = { piercing: WEAPONS.knife.piercing, piercesSlaveShield: false, painBonusPct: WEAPONS.knife.painBonusPct };
+      const run = (withHit) => {
+        const s = stage([raiderAt(5.0, 2.5, WEST), raiderAt(8.5, 5.5, Math.atan2(2.5 - 5.5, 2.5 - 8.5))], 12, 7, 2, 2);
+        const [near, far] = ofKind(s, 'raider');
+        let farStart = -1;
+        let farShots = 0;
+        let painUntil = -1;
+        let prevShots = null;
+        for (let t = 0; t < 200; t++) {
+          if (withHit && s.tick === 100) hit(s, near, WEAPONS.knife.damage, knife);
+          if (withHit && painUntil < 0 && near.ai.painUntilTick > s.tick) painUntil = near.ai.painUntilTick;
+          stepSim(s, []);
+          god(s);
+          const a = far.ai.attack;
+          if (a !== null && a.kind === 'ranged') {
+            if (farStart < 0) farStart = s.tick;
+            if (prevShots !== null && a.shotsLeft < prevShots) farShots++;
+          }
+          prevShots = a !== null && a.kind === 'ranged' ? a.shotsLeft : null;
+        }
+        return { farStart, farShots, painUntil, log: JSON.stringify(snapshotOf(s)) };
+      };
+      const calm = run(false);
+      const pain = run(true);
+      R.ok('без боли очередь прежняя: ближний в дальности (2,5 кл, вне удара) держит очередь — дальний за 200 т не начинал', calm.farStart < 0 && calm.farShots === 0, `дальний начал на тике ${calm.farStart}, выстрелов ${calm.farShots}`);
+      R.ok('ближний во флинче (боль 100 % с тика 100): дальний начинает замах не позже 2 т от начала боли и стреляет через замах, начатого болью не лишается',
+        pain.painUntil === 100 + COMBAT.painTicks && pain.farStart >= 100 && pain.farStart <= 102 && pain.farShots >= 1 && pain.farStart + WINDUP > pain.painUntil,
+        `боль до тика ${pain.painUntil}, дальний начал на тике ${pain.farStart}, выстрелов ${pain.farShots}`);
+      R.ok('сцена с болью детерминирована: тот же сид и тот же удар — тот же снапшот', run(true).log === pain.log);
+    }
+    // 7d. Кукла в радиусе удара — не стрелок и прежде: правило рядовых не задело (кукла maxShooters = 0).
+    {
+      const s = stage([puppet(3, 2), raiderAt(8.5, 5.5, Math.atan2(2.5 - 5.5, 2.5 - 8.5))], 12, 7, 2, 2);
+      const w = watch(s, 'raider', 200);
+      R.ok('кукла в радиусе удара + рейдер в 6,7 кл: рейдер стреляет (кукла — вне очереди, как прежде)', w.starters.length === 1 && w.shots >= 1, `начинали [${w.starters.join(',')}], выстрелов ${w.shots}`);
+    }
   }
 }
