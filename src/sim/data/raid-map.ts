@@ -133,6 +133,7 @@ import {
 import {
   HEIGHT_UNITS_PER_CELL,
   SQUAD_MAX,
+  type CellRect,
   type DoorAxis,
   type HeightSector,
   type MapSnapshot,
@@ -215,6 +216,16 @@ export interface RaidMapData {
    * производителей карты (Ф3 → отдельная задача, SUMWOLF-247 «Передача» п. 5).
    */
   readonly heightSectors?: readonly HeightSector[];
+  /**
+   * Очаги огня (Аура огня, SUMWOLF-267, [К] §7Б.4): АВТОРСКАЯ форма —
+   * прямоугольники клеток (CellRect, как регионы зон), из которых компилятор
+   * собирает слой MapSnapshot.fire (compileFireSectors). Рейд без огня поле
+   * НЕ выдаёт (отсутствие — значение контракта MapSnapshot.fire, types.ts;
+   * raid-1 — без огня). Слой статичный: рост огня, тушение и взрывы — v2
+   * (§7Б.4). Клетка огня в `cells` — 0 (не стена) и НЕПРОХОДИМА для тел:
+   * validateRaidData не пускает в неё ни спавн, ни дверь, ни ребро BFS.
+   */
+  readonly fireSectors?: readonly CellRect[];
   readonly doors: readonly RaidDoorDef[];
   readonly spawns: readonly EntitySpawn[];
   /**
@@ -623,10 +634,19 @@ const ZONE_REGIONS: readonly ZoneRegion[] = [
 ];
 
 /**
- * Шаблон → ячейки, построчно. Ошибка в данных не подменяется (ADR-0004): знак
- * вне легенды или строка не той длины — исключение при сборке карты.
+ * Шаблон → ячейки, построчно. Легенда — знак → значение ячейки (id текстуры,
+ * 0 — пусто); у каждой карты своя. Ошибка в данных не подменяется (ADR-0004):
+ * знак вне легенды или строка не той длины — исключение при сборке карты.
+ *
+ * Экспортируется: decoder общий для карт Рейда (R1 «Краковский пузырь»,
+ * krakow-map.ts — та же развёртка, свой шаблон и легенда).
  */
-function decodeTemplate(rows: readonly string[], width: number, height: number): number[] {
+export function decodeTemplate(
+  rows: readonly string[],
+  legend: Readonly<Record<string, number>>,
+  width: number,
+  height: number,
+): number[] {
   if (rows.length !== height) {
     throw new Error(`Шаблон карты: строк ${rows.length}, ожидалось ${height}`);
   }
@@ -636,7 +656,7 @@ function decodeTemplate(rows: readonly string[], width: number, height: number):
       throw new Error(`Шаблон карты: в строке «${row}» ячеек ${row.length}, ожидалось ${width}`);
     }
     for (const sign of row) {
-      const id = LEGEND[sign];
+      const id = legend[sign];
       if (id === undefined) throw new Error(`Шаблон карты: знак «${sign}» не описан в легенде`);
       cells.push(id);
     }
@@ -664,6 +684,8 @@ export interface RaidHeights {
   readonly floorH: Uint8Array;
   /** Высота ПОТОЛОКА той же клетки, Единицы высоты. */
   readonly ceilH: Uint8Array;
+  /** Слой огня (SUMWOLF-267, compileFireSectors); undefined — Рейд без огня. */
+  readonly fire?: Uint8Array;
 }
 
 /**
@@ -739,6 +761,61 @@ export function compileHeightSectors(
 }
 
 /**
+ * Развернуть очаги огня (fireSectors) в слой MapSnapshot.fire (SUMWOLF-267):
+ * 1 — клетка огня, 0 — нет. ЧИСТАЯ функция, тот же приём, что
+ * compileHeightSectors: клетка СТЕНЫ — ошибка данных (огонь ставится на
+ * свободную клетку пола, §7Б.4), клетка вне карты или пустой прямоугольник —
+ * ошибка с координатами. Повторное накрытие клетки — законно (тот же 1).
+ * `sectors === undefined` — Рейд без огня (отсутствие слоя — значение
+ * контракта MapSnapshot.fire).
+ */
+export function compileFireSectors(
+  sectors: readonly CellRect[] | undefined,
+  cells: readonly number[],
+  width: number,
+  height: number,
+): Uint8Array | undefined {
+  if (sectors === undefined) return undefined;
+  const fire = new Uint8Array(width * height);
+  for (let s = 0; s < sectors.length; s++) {
+    const rect = sectors[s];
+    if (rect === undefined) throw new Error(`Очаг огня №${s + 1}: запись отсутствует`);
+    if (rect.w < 1 || rect.h < 1) {
+      throw new Error(`Очаг огня №${s + 1}: прямоугольник (${rect.x},${rect.y}) размера ${rect.w}×${rect.h} пуст`);
+    }
+    if (rect.x < 0 || rect.y < 0 || rect.x + rect.w > width || rect.y + rect.h > height) {
+      throw new Error(`Очаг огня №${s + 1}: прямоугольник (${rect.x},${rect.y}, ${rect.w}×${rect.h}) выходит за карту ${width}×${height}`);
+    }
+    for (let yy = rect.y; yy < rect.y + rect.h; yy++) {
+      for (let xx = rect.x; xx < rect.x + rect.w; xx++) {
+        if ((cells[yy * width + xx] ?? 1) !== 0) {
+          throw new Error(`Очаг огня №${s + 1}: клетка (${xx},${yy}) — стена; огонь ставится на свободную клетку пола (§7Б.4)`);
+        }
+        fire[yy * width + xx] = 1;
+      }
+    }
+  }
+  return fire;
+}
+
+/**
+ * Размер и словарь пропусков проверяемой карты: валидатор общий для карт
+ * Рейда (raid-1 32×32 и R1 «Краковский пузырь» 40×40), поэтому размер —
+ * параметр, а не константа модуля. Значения по умолчанию — карта среза
+ * (RAID_MAP_W × RAID_MAP_H, PASS_TIERS): её вызов от параметра не зависит.
+ */
+export interface RaidValidationEnv {
+  /** Ширина сетки, клеток. */
+  readonly width: number;
+  /** Высота сетки, клеток. */
+  readonly height: number;
+  /** Ярус замка → id ключа-пропуска (та же единица, что lockTier дверей). */
+  readonly passTiers: Readonly<Record<number, string>>;
+  /** Очаги огня (SUMWOLF-267): без поля — Рейд без огня. */
+  readonly fireRects?: readonly CellRect[];
+}
+
+/**
  * Валидация данных карты и сборка слоя высот (ADR-0008 п. 4, Ф3). Возвращает
  * РАЗВЁРНУТЫЕ floorH / ceilH для карты: валидация и компиляция — один проход
  * развёртки, авторские Сектора высот проверяются здесь же (compileHeightSectors:
@@ -766,23 +843,31 @@ export function validateRaidData(
   playerSpawns: readonly RaidPlayerSpawn[],
   zones: readonly ZoneRegion[],
   sectors: readonly HeightSector[] | undefined,
+  env: RaidValidationEnv = { width: RAID_MAP_W, height: RAID_MAP_H, passTiers: PASS_TIERS },
 ): RaidHeights {
+  const width = env.width;
+  const height = env.height;
   // Сектора высот: развёртка и её ошибки данных — первое же действие валидации.
-  const heights = compileHeightSectors(sectors, cells, RAID_MAP_W, RAID_MAP_H);
-  const floorAt = (x: number, y: number): number => heights.floorH[y * RAID_MAP_W + x] ?? 0;
-  const ceilAt = (x: number, y: number): number => heights.ceilH[y * RAID_MAP_W + x] ?? HEIGHT_UNITS_PER_CELL;
-  const isWall = (x: number, y: number): boolean => cellAt(cells, RAID_MAP_W, RAID_MAP_H, x, y) !== 0;
-  /** Клетка, в которую тело входит ЦЕЛИКОМ: проход и просвет не меньше [К] ВЫ-3. */
+  const heights = compileHeightSectors(sectors, cells, width, height);
+  // Очаги огня (SUMWOLF-267): клетка огня НЕПРОХОДИМА для тел («огонь жжёт
+  // всех», §7Б.4) — как стена для спавнов, дверей и рёбер BFS ниже; для луча
+  // слой прозрачен, но лучей в данных нет.
+  const fire = compileFireSectors(env.fireRects, cells, width, height);
+  const fireAt = (x: number, y: number): boolean => (fire?.[y * width + x] ?? 0) === 1;
+  const floorAt = (x: number, y: number): number => heights.floorH[y * width + x] ?? 0;
+  const ceilAt = (x: number, y: number): number => heights.ceilH[y * width + x] ?? HEIGHT_UNITS_PER_CELL;
+  const isWall = (x: number, y: number): boolean => cellAt(cells, width, height, x, y) !== 0;
+  /** Клетка, в которую тело входит ЦЕЛИКОМ: проход, просвет не меньше [К] ВЫ-3 и не огонь. */
   const standable = (x: number, y: number): boolean =>
-    !isWall(x, y) && ceilAt(x, y) - floorAt(x, y) >= CLEARANCE_MIN;
+    !isWall(x, y) && !fireAt(x, y) && ceilAt(x, y) - floorAt(x, y) >= CLEARANCE_MIN;
   /** Просвет клетки, Единицы высоты — для текста ошибок. */
   const clearanceOf = (x: number, y: number): number => ceilAt(x, y) - floorAt(x, y);
   // Стены слоя высот — всегда (0, 16) независимо от секторов (ADR-0008 п. 2):
   // инвариант выходного слоя, а не только поведение компилятора.
   for (let idx = 0; idx < cells.length; idx++) {
     if ((cells[idx] ?? 1) === 0) continue;
-    const x = idx % RAID_MAP_W;
-    const y = (idx - x) / RAID_MAP_W;
+    const x = idx % width;
+    const y = (idx - x) / width;
     if (floorAt(x, y) !== 0 || ceilAt(x, y) !== HEIGHT_UNITS_PER_CELL) {
       throw new Error(`Стена (${x},${y}) в слое высот не (0, 16): (${floorAt(x, y)}, ${ceilAt(x, y)})`);
     }
@@ -799,23 +884,26 @@ export function validateRaidData(
   }
   for (const door of doors) {
     const key = `${door.x},${door.y}`;
-    if (cellAt(cells, RAID_MAP_W, RAID_MAP_H, door.x, door.y) !== 0) {
+    if (cellAt(cells, width, height, door.x, door.y) !== 0) {
       throw new Error(`Дверь (${key}) стоит в стене: ячейка должна быть пустой`);
     }
     // Косяки — стены вдоль линии двери, створы — пустые проходы по оси хода.
     const [dx, dy] = door.axis === 'x' ? [0, 1] : [1, 0];
-    const jambA = cellAt(cells, RAID_MAP_W, RAID_MAP_H, door.x - dx, door.y - dy);
-    const jambB = cellAt(cells, RAID_MAP_W, RAID_MAP_H, door.x + dx, door.y + dy);
+    const jambA = cellAt(cells, width, height, door.x - dx, door.y - dy);
+    const jambB = cellAt(cells, width, height, door.x + dx, door.y + dy);
     if (jambA === 0 || jambB === 0) {
       throw new Error(`Дверь (${key}): косяк должен быть стеной, найдено пусто`);
     }
-    const flankA = cellAt(cells, RAID_MAP_W, RAID_MAP_H, door.x - dy, door.y - dx);
-    const flankB = cellAt(cells, RAID_MAP_W, RAID_MAP_H, door.x + dy, door.y + dx);
+    const flankA = cellAt(cells, width, height, door.x - dy, door.y - dx);
+    const flankB = cellAt(cells, width, height, door.x + dy, door.y + dx);
     if (flankA !== 0 || flankB !== 0) {
       throw new Error(`Дверь (${key}): створ должен быть проходом, найдена стена`);
     }
-    if (door.lockTier !== 0 && PASS_TIERS[door.lockTier] === undefined) {
-      throw new Error(`Дверь (${key}): замок яруса ${door.lockTier} без пропуска в словаре PASS_TIERS`);
+    if (door.lockTier !== 0 && env.passTiers[door.lockTier] === undefined) {
+      throw new Error(`Дверь (${key}): замок яруса ${door.lockTier} без пропуска в словаре пропусков env.passTiers`);
+    }
+    if (fireAt(door.x, door.y)) {
+      throw new Error(`Дверь (${key}) стоит в клетке огня: огонь непроходим для тел — это ребро маршрута Рейда (SUMWOLF-267)`);
     }
     // Дверь плоская по валидации (Ф2/Ф3, ADR-0008 п. 4): пол и потолок клетки
     // двери равны ВСЕМ открытым соседям — ступеней под дверью нет, створ
@@ -849,8 +937,11 @@ export function validateRaidData(
   for (const spawn of spawns) {
     const cx = Math.floor(spawn.x);
     const cy = Math.floor(spawn.y);
-    if (cellAt(cells, RAID_MAP_W, RAID_MAP_H, cx, cy) !== 0) {
+    if (cellAt(cells, width, height, cx, cy) !== 0) {
       throw new Error(`Спавн «${spawn.kind}» в стене (${spawn.x}, ${spawn.y})`);
+    }
+    if (fireAt(cx, cy)) {
+      throw new Error(`Спавн «${spawn.kind}» (${spawn.x}, ${spawn.y}) в клетке огня (${cx},${cy}): огонь непроходим для тел (SUMWOLF-267, §7Б.4)`);
     }
     if (!standable(cx, cy)) {
       throw new Error(
@@ -876,8 +967,11 @@ export function validateRaidData(
     const cx = Math.floor(spawn.x);
     const cy = Math.floor(spawn.y);
     const key = `${cx},${cy}`;
-    if (cellAt(cells, RAID_MAP_W, RAID_MAP_H, cx, cy) !== 0) {
+    if (cellAt(cells, width, height, cx, cy) !== 0) {
       throw new Error(`Точка входа отряда (${spawn.x}, ${spawn.y}) в стене: ячейка должна быть пустой`);
+    }
+    if (fireAt(cx, cy)) {
+      throw new Error(`Точка входа отряда (${spawn.x}, ${spawn.y}) в клетке огня (${cx},${cy}): огонь непроходим для тел (SUMWOLF-267, §7Б.4)`);
     }
     if (!standable(cx, cy)) {
       throw new Error(
@@ -911,11 +1005,14 @@ export function validateRaidData(
   // делает в placeEvacPoint; здесь — статичная геометрия данных).
   const ex = Math.floor(evac.x);
   const ey = Math.floor(evac.y);
-  if (cellAt(cells, RAID_MAP_W, RAID_MAP_H, ex, ey) !== 0) {
+  if (cellAt(cells, width, height, ex, ey) !== 0) {
     throw new Error(`Точка эвакуации evacPos (${evac.x}, ${evac.y}) в стене: ячейка должна быть пустой`);
   }
   if (doorCells.has(`${ex},${ey}`)) {
     throw new Error(`Точка эвакуации evacPos (${evac.x}, ${evac.y}) в ячейке двери (${ex},${ey})`);
+  }
+  if (fireAt(ex, ey)) {
+    throw new Error(`Точка эвакуации evacPos (${evac.x}, ${evac.y}) в клетке огня (${ex},${ey}): огонь непроходим для тел (SUMWOLF-267, §7Б.4)`);
   }
   if (!standable(ex, ey)) {
     throw new Error(
@@ -937,9 +1034,9 @@ export function validateRaidData(
       if (rect.w < 1 || rect.h < 1) {
         throw new Error(`Зона «${region.zone}»: прямоугольник (${rect.x},${rect.y}) размера ${rect.w}×${rect.h} пуст`);
       }
-      if (rect.x < 0 || rect.y < 0 || rect.x + rect.w > RAID_MAP_W || rect.y + rect.h > RAID_MAP_H) {
+      if (rect.x < 0 || rect.y < 0 || rect.x + rect.w > width || rect.y + rect.h > height) {
         throw new Error(
-          `Зона «${region.zone}»: прямоугольник (${rect.x},${rect.y}, ${rect.w}×${rect.h}) выходит за карту ${RAID_MAP_W}×${RAID_MAP_H}`,
+          `Зона «${region.zone}»: прямоугольник (${rect.x},${rect.y}, ${rect.w}×${rect.h}) выходит за карту ${width}×${height}`,
         );
       }
       for (const other of checked) {
@@ -970,15 +1067,15 @@ export function validateRaidData(
     const cx = Math.floor(spawn.x);
     const cy = Math.floor(spawn.y);
     const label = spawn.kind === 'item' ? `Спавн предмета «${spawn.spriteKey}»` : `Спавн «${spawn.kind}»`;
-    targets.set(cy * RAID_MAP_W + cx, `${label} (${spawn.x}, ${spawn.y})`);
+    targets.set(cy * width + cx, `${label} (${spawn.x}, ${spawn.y})`);
   }
   playerSpawns.forEach((spawn, i) => {
-    targets.set(Math.floor(spawn.y) * RAID_MAP_W + Math.floor(spawn.x), `Точка входа отряда ${i} (${spawn.x}, ${spawn.y})`);
+    targets.set(Math.floor(spawn.y) * width + Math.floor(spawn.x), `Точка входа отряда ${i} (${spawn.x}, ${spawn.y})`);
   });
-  targets.set(ey * RAID_MAP_W + ex, `Точка эвакуации evacPos (${evac.x}, ${evac.y})`);
-  const start = Math.floor(playerSpawns[0]?.y ?? 0) * RAID_MAP_W + Math.floor(playerSpawns[0]?.x ?? 0);
-  const seen = new Uint8Array(RAID_MAP_W * RAID_MAP_H);
-  const queue = new Int32Array(RAID_MAP_W * RAID_MAP_H);
+  targets.set(ey * width + ex, `Точка эвакуации evacPos (${evac.x}, ${evac.y})`);
+  const start = Math.floor(playerSpawns[0]?.y ?? 0) * width + Math.floor(playerSpawns[0]?.x ?? 0);
+  const seen = new Uint8Array(width * height);
+  const queue = new Int32Array(width * height);
   let head = 0;
   let tail = 0;
   seen[start] = 1;
@@ -986,13 +1083,13 @@ export function validateRaidData(
   while (head < tail) {
     const cell = queue[head++];
     if (cell === undefined) break;
-    const cx = cell % RAID_MAP_W;
-    const cy = (cell - cx) / RAID_MAP_W;
+    const cx = cell % width;
+    const cy = (cell - cx) / width;
     const floor = floorAt(cx, cy);
     for (const [nx, ny] of [[cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]]) {
       if (nx === undefined || ny === undefined) continue;
-      if (nx < 0 || ny < 0 || nx >= RAID_MAP_W || ny >= RAID_MAP_H) continue;
-      const next = ny * RAID_MAP_W + nx;
+      if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+      const next = ny * width + nx;
       if (seen[next] === 1 || !standable(nx, ny)) continue;
       const nFloor = floorAt(nx, ny);
       if (nFloor - floor > STEP_UNITS || floor - nFloor > STEP_UNITS) continue;
@@ -1002,10 +1099,12 @@ export function validateRaidData(
   }
   for (const [cell, label] of targets) {
     if (seen[cell] !== 1) {
-      throw new Error(`${label}: клетка (${cell % RAID_MAP_W},${(cell - (cell % RAID_MAP_W)) / RAID_MAP_W}) недостижима от Точки входа (BFS со Ступенью, ADR-0008 п. 4)`);
+      throw new Error(`${label}: клетка (${cell % width},${(cell - (cell % width)) / width}) недостижима от Точки входа (BFS со Ступенью, ADR-0008 п. 4)`);
     }
   }
-  return heights;
+  return fire === undefined
+    ? { floorH: heights.floorH, ceilH: heights.ceilH }
+    : { floorH: heights.floorH, ceilH: heights.ceilH, fire };
 }
 
 /**
@@ -1025,7 +1124,7 @@ const HEIGHT_SECTORS: readonly HeightSector[] = [];
  * Чистая функция без состояния — sim вызывает один раз при старте Рейда.
  */
 export function createRaidMap(): RaidMapData {
-  const cells = decodeTemplate(ROWS, RAID_MAP_W, RAID_MAP_H);
+  const cells = decodeTemplate(ROWS, LEGEND, RAID_MAP_W, RAID_MAP_H);
   const heights = validateRaidData(ROWS, cells, DOORS, SPAWNS, EVAC_POS, PLAYER_SPAWNS, ZONE_REGIONS, HEIGHT_SECTORS);
   return {
     map: {

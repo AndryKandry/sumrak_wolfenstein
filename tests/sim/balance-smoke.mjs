@@ -386,5 +386,73 @@ const suleimanSlot = itemCells.includes('26.5,4.5');
 ok('Э-8', problems.length === 0 && dupCells.length === 0 && mapEnemies === 30 && mapTot.raiders === tot.raiders && mapTot.soldiers === tot.soldiers && mapTot.puppets === tot.puppets && suleimanSlot,
   `врагов в карте ${mapEnemies} (29 рядовых и Кукловод): рейдеры ${mapTot.raiders} (план ${tot.raiders}), солдаты ${mapTot.soldiers} (${tot.soldiers}), куклы ${mapTot.puppets} (${tot.puppets}); «Сулейман» — на месте ящика (26,5; 4,5)${suleimanSlot ? ' — слот есть' : ' — СЛОТА НЕТ'} (стволы ставит content, в карте пока временные ящики); все клетки свободны, повторов нет${problems.length ? '; ПРОБЛЕМЫ: ' + problems.join('; ') : ''}${dupCells.length ? '; ПОВТОРЫ: ' + dupCells.join(', ') : ''}`);
 
+console.log('\n== R1. «Краковский пузырь — база Искр» (SUMWOLF-267/260, [К] §7Б — карта content) ==');
+// Карта R1 — src/sim/data/krakow-map.ts (в raid-map.ts raid-1 не тронут: все
+// регексы выше читают только его источник). Модель здесь — та же, что для
+// raid-1: расстановка и клеточная геометрия по источнику, без sim.
+const r1Src = readFileSync(new URL('../../src/sim/data/krakow-map.ts', import.meta.url), 'utf8');
+const raidsSrc = readFileSync(new URL('../../src/sim/data/raids.ts', import.meta.url), 'utf8');
+const mainSrc = readFileSync(new URL('../../src/main.ts', import.meta.url), 'utf8');
+const R1_ROWS = [...r1Src.match(/const KRAKOW_ROWS: readonly string\[\] = \[([\s\S]*?)\];/)[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+if (R1_ROWS.length !== 40 || R1_ROWS.some((r) => r.length !== 40)) throw new Error('balance-smoke: сетка R1 не 40×40');
+const r1LegendBody = r1Src.match(/const KRAKOW_LEGEND[^=]*= \{([\s\S]*?)\n\};/)[1];
+const r1WallSigns = new Set(
+  [...r1LegendBody.matchAll(/(?:'([^'])'|([A-Za-z])):\s*([A-Za-z_][A-Za-z0-9_]*|\d+)/g)]
+    .filter(([, q, b, value]) => (value !== '0') && wallId(value) !== 0)
+    .map(([, q, b]) => (q !== undefined ? q : b)),
+);
+if (r1WallSigns.size === 0 || !r1WallSigns.has('#')) throw new Error('balance-smoke: легенда R1 не распознана');
+const r1Passable = (x, y) => x >= 0 && y >= 0 && x < 40 && y < 40 && !r1WallSigns.has(R1_ROWS[y][x]);
+const R1_DOORS = [...r1Src.matchAll(/\{ x: (\d+), y: (\d+), axis: '(x|y)', texture: DOOR_TEXTURE, lockTier: (\d+) \}/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), lockTier: Number(m[4]) }));
+const r1Spawns = [...r1Src.matchAll(/kind: '(raider|soldier|puppet|puppeteer|item)', x: ([0-9.]+), y: ([0-9.]+)/g)].map((m) => ({ kind: m[1], cell: `${m[2]},${m[3]}`, x: Number(m[2]), y: Number(m[3]) }));
+const r1Enemies = r1Spawns.filter((s) => s.kind !== 'item');
+const r1ByKind = {};
+for (const s of r1Enemies) r1ByKind[s.kind] = (r1ByKind[s.kind] ?? 0) + 1;
+const r1Problems = [];
+for (const s of r1Spawns) {
+  const [cx, cy] = [Math.floor(s.x), Math.floor(s.y)];
+  if (!r1Passable(cx, cy)) r1Problems.push(`(${s.cell}) — стена`);
+  if (R1_DOORS.some((d) => d.x === cx && d.y === cy)) r1Problems.push(`(${s.cell}) — клетка двери`);
+}
+const r1DupCells = r1Spawns.map((s) => s.cell).filter((k, i, a) => a.indexOf(k) !== i);
+const r1ItemCount = (id) => [...r1Src.matchAll(new RegExp(`item', x: [0-9.]+, y: [0-9.]+, spriteKey: [^\\n]*itemId: '${id}'`, 'g'))].length;
+const r1WaveSum = PUPPET_WAVES.reduce((s, w) => s + w.count, 0);
+const r1WaveTags = {};
+for (const m of r1Src.matchAll(/kind: 'puppet', x: [0-9.]+, y: [0-9.]+, wave: '([a-z0-9-]+)'/g)) r1WaveTags[m[1]] = (r1WaveTags[m[1]] ?? 0) + 1;
+const r1Insurance = [...r1Src.matchAll(/kind: 'puppet', x: [0-9.]+, y: [0-9.]+, insurance: true/g)].length;
+const r1FireCells = [[4, 10], [14, 8], [14, 14], [20, 16], [21, 16], [20, 17], [21, 17], [26, 8], [23, 26], [24, 26], [23, 27], [24, 27], [35, 17], [36, 17], [35, 18], [36, 18], [34, 4], [34, 5], [34, 6]];
+const r1FireProblems = [];
+for (const [fx, fy] of r1FireCells) {
+  if (!r1Passable(fx, fy)) r1FireProblems.push(`(${fx},${fy}) — не свободна`);
+  if (r1Spawns.some((s) => Math.floor(s.x) === fx && Math.floor(s.y) === fy)) r1FireProblems.push(`(${fx},${fy}) — занята спавном`);
+  if (R1_DOORS.some((d) => d.x === fx && d.y === fy)) r1FireProblems.push(`(${fx},${fy}) — дверь`);
+}
+const r1Locks1 = R1_DOORS.filter((d) => d.lockTier === 1).map((d) => `${d.x},${d.y}`).sort().join(' ');
+const r1Locks2 = R1_DOORS.filter((d) => d.lockTier === 2).map((d) => `${d.x},${d.y}`).sort().join(' ');
+const r1RegKeys = [...raidsSrc.matchAll(/'(sumwolf-raid-1|krakow-bubble)'/g)].map((m) => m[1]);
+const mainRaidId = mainSrc.match(/const RAID_ID = '([^']+)'/)?.[1];
+ok('R1-1', new Set(r1RegKeys).size === 2 && new Set(r1RegKeys).has(mainRaidId) && mainRaidId === 'sumwolf-raid-1',
+  `реестр RAID_MAPS (data, raids.ts) и RAID_ID точки сборки (main.ts) — те же литералы: {${[...new Set(r1RegKeys)].join(', ')}} vs «${mainRaidId}» (SUMWOLF-160)`);
+ok('R1-2', r1Enemies.length === 41 && r1ByKind.raider === 18 && r1ByKind.soldier === 9 && r1ByKind.puppet === 13 && r1ByKind.puppeteer === 1 && r1Problems.length === 0 && r1DupCells.length === 0,
+  `состав [К] §7Б.3: 40 рядовых и Кукловод — Искры (raider) ${r1ByKind.raider}, элита в броне Доминиона (soldier) ${r1ByKind.soldier}, куклы ${r1ByKind.puppet}, Кукловод ${r1ByKind.puppeteer}; все клетки свободны и не дверные, повторов нет${r1Problems.length ? '; ПРОБЛЕМЫ: ' + r1Problems.join('; ') : ''}${r1DupCells.length ? '; ПОВТОРЫ: ' + r1DupCells.join(', ') : ''}`);
+ok('R1-3', r1WaveTags['ante-room'] === 3 && r1WaveTags['wave-1'] === 3 && r1WaveTags['wave-2'] === 3 && r1WaveTags['wave-3'] === 2 && r1Insurance === 2 && Object.values(r1WaveTags).reduce((s, v) => s + v, 0) === r1WaveSum,
+  `волны кукол §7Б.6 (3 + 3 + 3 + 2, первая «Галерея» на входе штаба) по тегам PUPPET_WAVES: ${JSON.stringify(r1WaveTags)} = ${r1WaveSum}; «страхующих» ${r1Insurance} (канцелярия, канон ст. 1703)`);
+ok('R1-4', R1_DOORS.length === 13 && r1Locks1 === '18,12 18,29 25,33' && r1Locks2 === '34,23 34,33' && PICKUPS.pass.tiers === 2,
+  `дверей ${R1_DOORS.length} (5 запертых): ярус 1 — ${r1Locks1} (ворота базы и выход склада), ярус 2 — ${r1Locks2} (вход и выход штаба) — [К] §7Б.2; ярусов ${PICKUPS.pass.tiers}`);
+ok('R1-5', r1ItemCount('medkit') === 9 && r1ItemCount('ammoCrate') === 28 && r1ItemCount('pass') === 2 &&
+  ['shkval', 'marseleza', 'persival', 'rukh', 'suleiman'].every((w) => r1ItemCount(w) === 1),
+  `груз [К] §7Б.3: аптечек ${r1ItemCount('medkit')}, ящиков ${r1ItemCount('ammoCrate')} (13 по крыльям + 1 в секрете 1 = 14, плюс 14 маршрутных дропов), стволов 5 по одному («Шквал» дом 1, «Марсельеза» дом 5, «Персиваль» вход складского ряда, «Птица Рух» канцелярия, «Сулейман» кран-балка), пропусков 2`);
+ok('R1-6', r1Src.includes("id: 'watchtower-top', name: 'Площадка вышки', area: { x: 19, y: 2, w: 2, h: 2 }") &&
+  r1Src.includes("id: 'fuel-office', name: 'Канцелярия топливного склада', area: { x: 27, y: 29, w: 3, h: 4 }"),
+  `секретов [К] §7Б.2: «Площадка вышки» (19..20; 2..3) и «Канцелярия топливного склада» (27..29; 29..32)`);
+ok('R1-7', r1Src.includes('KRAKOW_SPAWN_LEAD: RaidPlayerSpawn = { x: 4.5, y: 35.5') && [...r1Src.matchAll(/\{ x: [0-9.]+, y: 3[56]\.5, angle: [^}]+\}/g)].length === 5 &&
+  r1Src.includes('KRAKOW_EVAC: EvacPos = { x: 5.5, y: 37.5 }'),
+  `Точки входа ×5 во дворе форта ((4,35), (5,35), (6,35), (4,36), (6,36), [0] — (4.5; 35.5), ОТ-1); Точка эвакуации (5.5; 37.5)`);
+const r1SparkKinds = [...r1Src.matchAll(/kind: '(raider|soldier|puppet|puppeteer|item)',[^}]*spark: true/g)].map((m) => m[1]);
+const r1Sparks = r1SparkKinds.length;
+ok('R1-8', r1FireProblems.length === 0 && r1Sparks === 27 && r1SparkKinds.every((k) => k === 'raider' || k === 'soldier') &&
+  r1Src.includes('KRAKOW_FIRE_RECTS: readonly CellRect[]') && [...r1Src.matchAll(/\{ x: \d+, y: \d+, w: \d+, h: \d+ \}, \/\/|x: \d+, y: \d+, w: \d+, h: \d+/g)].length > 0,
+  `очаги [К] §7Б.4 в данных (KRAKOW_FIRE_RECTS → fire, ${r1FireCells.length} клеток, 8 очагов) свободны: ни спавна, ни двери; Искр со spark: true — ${r1Sparks} (18 raider + 9 soldier, FIRE.affects), куклы и Кукловод — без флага${r1FireProblems.length ? '; ПРОБЛЕМЫ: ' + r1FireProblems.join('; ') : ''}`);
+
 console.log(`\nBALANCE CHECK: ${fails === 0 ? 'PASS' : 'FAIL'} (${oks} ok, ${fails} failed)`);
 process.exit(fails === 0 ? 0 : 1);

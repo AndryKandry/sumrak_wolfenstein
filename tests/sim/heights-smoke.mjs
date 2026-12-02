@@ -64,6 +64,8 @@ const ENTRIES = {
   entities: 'src/sim/entities.ts',
   stats: 'src/sim/data/stats.ts',
   raidMap: 'src/sim/data/raid-map.ts',
+  krakowMap: 'src/sim/data/krakow-map.ts',
+  raids: 'src/sim/data/raids.ts',
   types: 'src/sim/types.ts',
 };
 
@@ -1006,6 +1008,142 @@ R.section('K. Компилятор Секторов высот и валидац
     'снапшоты raid-1 побайтно равны вне новых слоёв карты: flat-массивы (0, 16) ≡ отсутствие слоёв (ADR-0008 п. 10)',
     JSON.stringify(strip(withLayers.snap)) === JSON.stringify(strip(noLayers.snap)) &&
       withLayers.snap.map.floorH instanceof Uint8Array,
+  );
+
+  // ── Карта R1 «Краковский пузырь — база Искр» (content, SUMWOLF-267): первая
+  // карта с высотами. Валидация Ф3 на авторских данных (выше — на синтетике)
+  // и пины [К] §7Б: R1-ПЛ (сетка и состав), R1-Т-3 (маршрут), R1-ЗМ (замки),
+  // R1-ВЫС (высоты пинов). Дубли [К] здесь: STEP 6 (ВЫ-1), CLEAR 16 (ВЫ-3) —
+  // пришиты секцией A этого смоука.
+  const r1 = m.krakowMap.createKrakowRaidMap();
+  const { RAID_MAPS } = m.raids;
+  const RW = r1.map.width, RH = r1.map.height;
+  const r1Pair = (x, y) => `${r1.map.floorH[y * RW + x]},${r1.map.ceilH[y * RW + x]}`;
+  let r1Free = 0, r1FlatLeft = 0;
+  for (let i = 0; i < RW * RH; i++) {
+    if (r1.map.cells[i] !== 0) continue;
+    r1Free++;
+    if (r1.map.floorH[i] === 0 && r1.map.ceilH[i] === HEIGHT_UNITS_PER_CELL) r1FlatLeft++;
+  }
+  R.ok(
+    'R1-ПЛ/R1-ВЫС: createKrakowRaidMap проходит валидацию Ф3 (плоские двери, просветы, BFS со Ступенью) — 40×40, 960 свободных, ни одной клетки со старым плоским (0, 16): все открытые накрыты (0, 48)',
+    RW === 40 && RH === 40 && r1.heightSectors.length === 13 && r1Free === 960 && r1FlatLeft === 0,
+    `${RW}×${RH}, свободных ${r1Free}, плоских остатков ${r1FlatLeft}, секторов ${r1.heightSectors.length}`,
+  );
+  R.ok(
+    'R1-ВЫС: высоты пинов — балкон (7,5) и галерея штаба (36,24) (16, 32); настил-галерея (25,3) и галерея вышки (19,5) (16, 48); кран-балка (27,17) (24, 48); площадка вышки (19,2) (32, 48), марш (20,3) (22, 48); насыпь (34,16) (6, 48); парапет (32,16) (7, 22) — просвет 15 < 16, непроходим по построению; улица (10,8) (0, 48)',
+    r1Pair(7, 5) === '16,32' && r1Pair(36, 24) === '16,32' && r1Pair(25, 3) === '16,48' && r1Pair(19, 5) === '16,48' &&
+      r1Pair(27, 17) === '24,48' && r1Pair(19, 2) === '32,48' && r1Pair(20, 3) === '22,48' &&
+      r1Pair(34, 16) === '6,48' && r1Pair(32, 16) === '7,22' && r1Pair(10, 8) === '0,48',
+    `балкон ${r1Pair(7, 5)}, настил ${r1Pair(25, 3)}, кран-балка ${r1Pair(27, 17)}, площадка ${r1Pair(19, 2)}, марш ${r1Pair(20, 3)}, насыпь ${r1Pair(34, 16)}, парапет ${r1Pair(32, 16)}`,
+  );
+  const r1Kind = {};
+  let r1Items = 0;
+  for (const s of r1.spawns) {
+    if (s.kind === 'item') r1Items++;
+    else r1Kind[s.kind] = (r1Kind[s.kind] ?? 0) + 1;
+  }
+  R.ok(
+    'R1-ПЛ: 40 рядовых и Кукловод — 18 Искр (raider), 9 элитных Искр (soldier, броня Доминиона), 13 кукол (11 волн §7Б.6 + 2 «страхующие»); плотность 960 / 40 = 24,0 (рамка 20–25)',
+    r1Kind.raider === 18 && r1Kind.soldier === 9 && r1Kind.puppet === 13 && r1Kind.puppeteer === 1 && Math.abs(r1Free / 40 - 24) < 1e-9,
+    `рейдеры ${r1Kind.raider}, солдаты ${r1Kind.soldier}, куклы ${r1Kind.puppet}, Кукловод ${r1Kind.puppeteer}; плотность ${(r1Free / 40).toFixed(1)}`,
+  );
+  // R1-Т-3: маршрут с обоими секретами (вейпоинты рига game-designer
+  // tmp/gd-r1/r1-skeleton.mjs), BFS со Ступенью, двери открыты. [К]: 194 кл =
+  // 71,9 с = 10,0 % Таймера «Глубины» ≤ 15 %; крюк на кран-балку +24 кл.
+  const r1Tier = (x, y) => r1.doors.find((d) => d.x === x && d.y === y)?.lockTier ?? 0;
+  // как isPassableCell (world.ts): стена, закрытая дверь, клетка огня,
+  // просвет < 16 и перепад > 6 — всё непроходимо для тела
+  const r1Standable = (x, y) => x >= 0 && y >= 0 && x < RW && y < RH && r1.map.cells[y * RW + x] === 0 &&
+    r1.map.fire?.[y * RW + x] !== 1 &&
+    r1.map.ceilH[y * RW + x] - r1.map.floorH[y * RW + x] >= 16;
+  const r1Bfs = (sx, sy, tier) => {
+    const dist = new Int32Array(RW * RH).fill(-1);
+    const q = [sy * RW + sx];
+    dist[q[0]] = 0;
+    while (q.length) {
+      const i = q.shift();
+      const x = i % RW, y = (i - x) / RW;
+      const f = r1.map.floorH[i];
+      for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+        const n = ny * RW + nx;
+        if (dist[n] >= 0 || !r1Standable(nx, ny) || r1Tier(nx, ny) > tier) continue;
+        if (Math.abs(r1.map.floorH[n] - f) > 6) continue;
+        dist[n] = dist[i] + 1;
+        q.push(n);
+      }
+    }
+    return dist;
+  };
+  const RP = {
+    spawn: [5, 35], evac: [5, 37], fortGate: [9, 34], p1: [4, 22], gate1: [18, 12], towerDoor: [20, 11],
+    towerTop: [19, 2], hangarDoor: [23, 15], beam: [27, 17], p2: [28, 20], yard: [31, 15], lairDoor: [34, 23],
+    lairGal: [36, 24], boss: [36, 31], lairExit: [34, 33], depotExit: [25, 33], office: [28, 31],
+  };
+  const r1Leg = (a, b) => r1Bfs(a[0], a[1], 2)[b[1] * RW + b[0]];
+  const r1Route = ['spawn', 'fortGate', 'p1', 'gate1', 'towerDoor', 'towerTop', 'towerDoor', 'hangarDoor', 'p2', 'hangarDoor', 'yard', 'lairDoor', 'lairGal', 'boss', 'lairExit', 'depotExit', 'office', 'depotExit', 'fortGate', 'evac'];
+  let r1Cells = 0;
+  for (let i = 0; i < r1Route.length - 1; i++) r1Cells += r1Leg(RP[r1Route[i]], RP[r1Route[i + 1]]);
+  const r1Beam = 2 * r1Leg(RP.hangarDoor, RP.beam);
+  const r1MoveSec = r1Cells / 2.7; // самый медленный класс — Воин Ордена 2,7 кл/с ([К] И-3)
+  R.ok(
+    'R1-Т-3: маршрут с обоими секретами — 194 кл = 71,9 с = 10,0 % Таймера «Глубины» (≤ 15 %); крюк на кран-балку +24 кл',
+    r1Cells === 194 && r1Beam === 24 && r1MoveSec / 720 <= 0.15,
+    `${r1Cells} кл, ${r1MoveSec.toFixed(1)} с = ${((100 * r1MoveSec) / 720).toFixed(1)} %; крюк +${r1Beam} кл`,
+  );
+  const r1Full = r1Bfs(5, 35, 2), r1D0 = r1Bfs(5, 35, 0), r1D1 = r1Bfs(5, 35, 1);
+  const r1Reach = (d, p) => d[p[1] * RW + p[0]] >= 0;
+  R.ok(
+    'R1-ЗМ: пропуск 1 (дом 5) — без замков; двор и склад топлива — нет без яруса 1, да с ним; штаб (логово) — нет с ярусом 1, да с ярусом 2; каждый выход на дорогу несёт замок своего крыла ((25,33) — 1, (34,33) — 2); Точка эвакуации достижима',
+    r1Reach(r1D0, RP.p1) && !r1Reach(r1D0, RP.yard) && r1Reach(r1D1, RP.yard) && !r1Reach(r1D0, RP.depotExit) &&
+      !r1Reach(r1D1, RP.boss) && r1Reach(r1Full, RP.boss) && r1Reach(r1Full, RP.evac) &&
+      r1.doors.find((d) => d.x === 25 && d.y === 33)?.lockTier === 1 && r1.doors.find((d) => d.x === 34 && d.y === 33)?.lockTier === 2,
+    'замки: 2 яруса, 5 запертых дверей из 13',
+  );
+  const r1ZoneOf = new Int8Array(RW * RH).fill(-1);
+  r1.map.zones.forEach((region, zi) => {
+    for (const rect of region.rects) {
+      for (let y = rect.y; y < rect.y + rect.h; y++) {
+        for (let x = rect.x; x < rect.x + rect.w; x++) r1ZoneOf[y * RW + x] = zi;
+      }
+    }
+  });
+  let r1Unzoned = 0, r1Reachable = 0;
+  for (let y = 0; y < RH; y++) {
+    for (let x = 0; x < RW; x++) {
+      const i = y * RW + x;
+      if (r1.map.cells[i] !== 0) continue;
+      if (r1Full[i] >= 0) r1Reachable++;
+      if (r1ZoneOf[i] < 0 && !r1.doors.some((d) => d.x === x && d.y === y)) r1Unzoned++;
+    }
+  }
+  R.ok(
+    'R1-зоны: каждая свободная клетка, кроме 13 клеток дверей, в регионе зоны (буквы A/B/C временные до D/E/F, DESIGN §2.5.1); достижимо 934 из 960 — 7 клеток парапета и 19 клеток огня непроходимы для тел по построению ([К] §7Б.2/§7Б.4)',
+    r1Unzoned === 0 && r1Reachable === 934,
+    `вне зон ${r1Unzoned}, достижимо ${r1Reachable} из ${r1Free}`,
+  );
+  R.ok(
+    'R1-Э: все спавны достижимы от Точки входа (валидация Ф3), предметов 45 — аптечек 9, ящиков 28 (план §7Б.3: 13 по крыльям + 1 в секрете 1 = 14, плюс 14 маршрутных дропов SUMWOLF-176), стволов 5, пропусков 2',
+    r1Items === 45 &&
+      r1.spawns.filter((s) => s.kind === 'item' && s.itemId === 'medkit').length === 9 &&
+      r1.spawns.filter((s) => s.kind === 'item' && s.itemId === 'ammoCrate').length === 28 &&
+      r1.spawns.filter((s) => s.kind === 'item' && s.itemId === 'ammoCrate' && Math.floor(s.y) === 35).length === 5 &&
+      ['shkval', 'marseleza', 'persival', 'rukh', 'suleiman'].every((w) => r1.spawns.some((s) => s.itemId === w)) &&
+      r1.spawns.filter((s) => s.itemId === 'pass').length === 2,
+    `аптечек ${r1.spawns.filter((s) => s.itemId === 'medkit').length}, ящиков ${r1.spawns.filter((s) => s.itemId === 'ammoCrate').length}, стволов 5, пропусков 2`,
+  );
+  let r1FireOnes = 0;
+  for (let i = 0; i < RW * RH; i++) if (r1.map.fire?.[i] === 1) r1FireOnes++;
+  R.ok(
+    'R1-огонь ([К] §7Б.4): слой fire — 19 клеток в 8 очагах (перечень KRAKOW_FIRE_RECTS), в клетках очагов ни спавна и ни двери (валидация отвергает); fireSectors — авторская форма в данных, fireAura данных НЕ выдаёт (его строит sim); raid-1 — без слоя',
+    r1FireOnes === 19 && r1.map.fire?.[10 * RW + 4] === 1 && r1.map.fire?.[17 * RW + 35] === 1 && r1.map.fire?.[6 * RW + 34] === 1 &&
+      r1.map.fireAura === undefined && r1.fireSectors?.length === 8 && raidFlat.map.fire === undefined,
+    `клеток огня ${r1FireOnes}, очагов ${r1.fireSectors?.length}`,
+  );
+  R.ok(
+    'реестр RAID_MAPS (SUMWOLF-160, data-сторона): два Рейда — raid-1 и «krakow-bubble», фабрика R1 совпадает с createKrakowRaidMap',
+    Object.keys(RAID_MAPS).length === 2 && RAID_MAPS['krakow-bubble'] === m.krakowMap.createKrakowRaidMap && RAID_MAPS['sumwolf-raid-1'] === m.raidMap.createRaidMap,
+    Object.keys(RAID_MAPS).join(', '),
   );
 }
 
