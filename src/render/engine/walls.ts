@@ -171,8 +171,8 @@ export class WallRenderer {
    * таблицы зон; ключ — Smi, Map.get без аллокаций.
    */
   private readonly segmentColors: Map<number, Int32Array> = new Map();
-  /** Затемнение сегментов — то же, что у граней кадра (задаёт draw). */
-  private shadingValue: DistanceShading = new DistanceShading(1, 18, 16, 1);
+  /** Затемнение сегментов — то же, что у граней кадра (задаёт draw до столбцов). */
+  private shadingValue!: DistanceShading;
   /** Глубина строк сегмента по тому же ключу: k / сдвиг дальнего края пикселя. */
   private readonly segmentDepths: Map<number, Float32Array> = new Map();
   /** Параметры грани для blitColumn: double — в полях, не в аргументах (SUMWOLF-28). */
