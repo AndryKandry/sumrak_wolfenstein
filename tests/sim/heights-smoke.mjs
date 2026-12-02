@@ -1118,9 +1118,22 @@ R.section('K. Компилятор Секторов высот и валидац
     }
   }
   R.ok(
-    'R1-зоны: каждая свободная клетка, кроме 13 клеток дверей, в регионе зоны (буквы A/B/C временные до D/E/F, DESIGN §2.5.1); достижимо 934 из 960 — 7 клеток парапета и 19 клеток огня непроходимы для тел по построению ([К] §7Б.2/§7Б.4)',
+    'R1-зоны: каждая свободная клетка, кроме 13 клеток дверей, в регионе зоны (буквы D/E/F — словарь сожжённого города, DESIGN §2.5.1, SUMWOLF-269); достижимо 934 из 960 — 7 клеток парапета и 19 клеток огня непроходимы для тел по построению ([К] §7Б.2/§7Б.4)',
     r1Unzoned === 0 && r1Reachable === 934,
     `вне зон ${r1Unzoned}, достижимо ${r1Reachable} из ${r1Free}`,
+  );
+  // SUMWOLF-269: словари зон разделены по картам реестра — R1 целиком в D/E/F, raid-1 в A/B/C.
+  const r1Letters = r1.map.zones.map((region) => region.zone).join('');
+  const r1ZoneCells = {};
+  for (let i = 0; i < RW * RH; i++) {
+    if (r1.map.cells[i] !== 0 || r1ZoneOf[i] < 0) continue;
+    const letter = r1.map.zones[r1ZoneOf[i]].zone;
+    r1ZoneCells[letter] = (r1ZoneCells[letter] ?? 0) + 1;
+  }
+  R.ok(
+    'R1-зоны-2: регионы R1 — ровно D, E, F (по порядку), свободных клеток D 472 / E 276 / F 202 — букв A/B/C на карте нет; raid-1 — ровно A, B, C',
+    r1Letters === 'DEF' && r1ZoneCells.D === 472 && r1ZoneCells.E === 276 && r1ZoneCells.F === 202 && raidFlat.map.zones.map((region) => region.zone).join('') === 'ABC',
+    `${r1Letters}: ${JSON.stringify(r1ZoneCells)}; raid-1 ${raidFlat.map.zones.map((region) => region.zone).join('')}`,
   );
   R.ok(
     'R1-Э: все спавны достижимы от Точки входа (валидация Ф3), предметов 45 — аптечек 9, ящиков 28 (план §7Б.3: 13 по крыльям + 1 в секрете 1 = 14, плюс 14 маршрутных дропов SUMWOLF-176), стволов 5, пропусков 2',

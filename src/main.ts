@@ -106,7 +106,8 @@ import { LoopbackSink, seatSinkOf, type CommandSink } from './net/sink';
 import { CanvasRenderer, frameText } from './render/canvas-renderer';
 import { VIEW_3D } from './render/renderer';
 import { Sim } from './sim/sim';
-import { createRaidMap, type RaidMapData } from './sim/data/raid-map';
+import type { RaidMapData } from './sim/data/raid-map';
+import { RAID1_ID, RAID_MAPS } from './sim/data/raids';
 import { CLASSES, type ClassId } from './sim/data/stats';
 import { SQUAD_MAX, leadOf, type PlayerId, type RaidOutcome, type Snapshot } from './sim/types';
 import { createHudOverlay, type HudOverlay } from './ui/hud/overlay';
@@ -124,12 +125,19 @@ import type { OutcomeData, ScreenState, SquadEntry } from './ui/types';
 const RAID_SEED = 20261126;
 
 /**
- * Реестр Рейдов для сети (SUMWOLF-160): id в `start` (StartMsg.raidId) →
- * фабрика карты. Хост называет RAID_ID, гость собирает Sim по реестру —
- * неизвестный id не собирается (buildRaidSim). Пополнение — с задачей content.
+ * Выбор Рейда (SUMWOLF-160, SUMWOLF-269). Карты — из реестра данных
+ * `RAID_MAPS` (src/sim/data/raids.ts): id в `start` (StartMsg.raidId) →
+ * фабрика карты; своя копия реестра в точке сборки не держится — новая карта
+ * Рейда (R1 «Краковский пузырь» и следующие) — одна запись в данных, main.ts
+ * не правится. Неизвестный id не собирается (raidMapOf / buildRaidSim).
+ *
+ * SELECTED_RAID_ID — Рейд, который эта сборка начинает, пока выбора нет:
+ * «Одиночная игра» собирает его локально, хост называет его же в `start`.
+ * Полный экран выбора Рейда (netlobby-стиль) — отдельная задача ui: тогда
+ * здесь появится выбор игрока (id из RAID_MAPS), а маршруты не меняются —
+ * локальный берёт карту по id, гость собирает по start.raidId.
  */
-const RAID_ID = 'sumwolf-raid-1';
-const RAIDS: Readonly<Record<string, () => RaidMapData>> = { [RAID_ID]: createRaidMap };
+const SELECTED_RAID_ID = RAID1_ID;
 
 /** Защита от спирали смерти: кадр длиннее 250 мс считается как 250 мс. */
 const MAX_FRAME_MS = 250;
@@ -278,6 +286,21 @@ interface NetRaid {
 type Raid = LocalRaid | NetRaid;
 
 /**
+ * Карта Рейда по id — единственное место, где id превращается в данные
+ * (локальный путь и сеть). Id недоверенный (сеть): сверяется с реестром ДО
+ * фабрики, ошибка — исключение с именем Рейда, его ловит вызывающий.
+ */
+function raidMapOf(raidId: string): RaidMapData {
+  // Object.hasOwn: обычный объект отдаёт и прототип (security-аудит 160, LOW-7:
+  // 'constructor'/'toString' проходили реестр как «Рейд»).
+  if (!Object.hasOwn(RAID_MAPS, raidId)) throw new Error(`Рейд «${String(raidId)}» этой сборке неизвестен`);
+  const makeMap = RAID_MAPS[raidId] ?? ((): never => {
+    throw new Error(`Рейд «${String(raidId)}» этой сборке неизвестен`);
+  });
+  return makeMap();
+}
+
+/**
  * Собрать Sim Рейда по данным сети (security-аудит 158, требование 6): вход
  * недоверенный — Рейд, состав и классы сверяются с данными сборки ДО
  * конструктора Sim, ошибка — исключение с именем поля, его ловит вызывающий
@@ -285,12 +308,7 @@ type Raid = LocalRaid | NetRaid;
  * комнаты набран из pick гостей, но проверяется одинаково.
  */
 function buildRaidSim(seed: number, raidId: string, squad: readonly string[]): Sim {
-  // Object.hasOwn: обычный объект отдаёт и прототип (security-аудит 160, LOW-7:
-  // 'constructor'/'toString' проходили реестр как «Рейд»).
-  if (!Object.hasOwn(RAIDS, raidId)) throw new Error(`Рейд «${raidId}» этой сборке неизвестен`);
-  const makeMap = RAIDS[raidId] ?? ((): never => {
-    throw new Error(`Рейд «${raidId}» этой сборке неизвестен`);
-  });
+  if (!Object.hasOwn(RAID_MAPS, raidId)) throw new Error(`Рейд «${String(raidId)}» этой сборке неизвестен`);
   if (!Array.isArray(squad) || squad.length < 1 || squad.length > SQUAD_MAX) {
     throw new Error(`Состав Отряда — ${String(squad?.length)} мест, допустимо 1..${SQUAD_MAX}`);
   }
@@ -299,7 +317,7 @@ function buildRaidSim(seed: number, raidId: string, squad: readonly string[]): S
     return id as ClassId;
   });
   const [lead, ...mates] = classes;
-  return new Sim(seed, makeMap(), lead ?? '', mates);
+  return new Sim(seed, raidMapOf(raidId), lead ?? '', mates);
 }
 
 /** Текст исключения для плашки: Error.message, иное — как есть. */
@@ -690,7 +708,7 @@ function main(): void {
     // не доходит, UI остаётся на брифинге.
     const sim = new Sim(
       RAID_SEED,
-      createRaidMap(),
+      raidMapOf(SELECTED_RAID_ID), // карта «Одиночной игры» — из реестра данных, как и в сети
       classId,
       mates.map((entry) => entry.classId),
     );
@@ -1121,14 +1139,14 @@ function main(): void {
     }
     let sim: Sim;
     try {
-      sim = buildRaidSim(RAID_SEED, RAID_ID, squad);
+      sim = buildRaidSim(RAID_SEED, SELECTED_RAID_ID, squad);
     } catch (error) {
       screens.netLobby.setStatus(`Рейд не собран: ${messageOf(error)}`);
       return;
     }
     raid = { kind: 'net', role: 'host', sim, session, driver, input: driver, seat: 0 };
     driver.reset(sim); // Sim места 0 подключается к драйверу, подписка жива с комнатой
-    room.startRaid({ seed: RAID_SEED, raidId: RAID_ID, squad }); // start всем, hub.start — расписание с этого момента
+    room.startRaid({ seed: RAID_SEED, raidId: SELECTED_RAID_ID, squad }); // start всем, hub.start — расписание с этого момента
     driver.start(); // ввод тиков 0..D−1 уходит сразу
     beginRaid(driver, netMateSeats(squad.length, 0), [], true);
     syncHostLobby(session);

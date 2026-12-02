@@ -102,8 +102,10 @@ const TAN_HALF = Math.tan(((66 * Math.PI) / 180) / 2);
 /**
  * Ожидаемый кадр по прямой формуле (та же геометрия, без отрезков): пиксели и
  * маска пикселей, чья точка мира лежит на ребре клетки (в пределах EDGE_EPS).
+ * Пары плоскостей — по умолчанию копия смоука (A/B/C); секция K подаёт
+ * настоящую таблицу сборщика (шесть строк).
  */
-function reference(px, py, angle, world, width = W, height = H, vx = VIEW_3D.x, vy = VIEW_3D.y, vw = VIEW_3D.width, vh = VIEW_3D.height) {
+function reference(px, py, angle, world, width = W, height = H, vx = VIEW_3D.x, vy = VIEW_3D.y, vw = VIEW_3D.width, vh = VIEW_3D.height, floorPx = FLOOR_PX, ceilPx = CEIL_PX) {
   const out = new Uint32Array(width * height);
   const edge = new Uint8Array(width * height);
   const dirX = Math.cos(angle), dirY = Math.sin(angle);
@@ -120,8 +122,8 @@ function reference(px, py, angle, world, width = W, height = H, vx = VIEW_3D.x, 
       const wx = px + dist * (dirX + planeX * cx);
       const wy = py + dist * (dirY + planeY * cx);
       const zone = world.zoneAt(Math.floor(wx), Math.floor(wy));
-      const base = zone >= 0 && zone < FLOOR_PX.length ? zone : 0;
-      out[y * width + col] = shadeInt32(isCeiling ? CEIL_PX[base] : FLOOR_PX[base], factor) >>> 0;
+      const base = zone >= 0 && zone < floorPx.length ? zone : 0;
+      out[y * width + col] = shadeInt32(isCeiling ? ceilPx[base] : floorPx[base], factor) >>> 0;
       const fx = Math.abs(wx - Math.round(wx)), fy = Math.abs(wy - Math.round(wy));
       if (fx < EDGE_EPS * (1 + Math.abs(wx)) || fy < EDGE_EPS * (1 + Math.abs(wy))) edge[y * width + col] = 1;
     }
@@ -387,6 +389,153 @@ console.log('\n== A. Точка сборки: зоны A/B/C на настоящ
   const ms = msPerCall(draw, 6000);
   const gcs = await gcsDuring(draw, 20000);
   console.log(`  (замер: CanvasRenderer.draw, 7 точек A/B/C и стыков: ${ms.toFixed(4)} мс/кадр, ${gcs} GC / 20 000 кадров)`);
+}
+
+console.log('\n== K. Краков: зоны D/E/F — словарь §2.5.1, настоящая таблица сборщика и карта R1 (SUMWOLF-269) ==');
+{
+  const { createKrakowRaidMap, createWallTextures, textureIds, RAID_MAPS, RAID1_ID, KRAKOW_RAID_ID, WALL_STONE, WALL_BARRACKS, WALL_METAL } = m;
+  const { canvas, state } = makeCanvas();
+  const game = new CanvasRenderer(canvas);
+  game.setOverlay(createHudOverlay(frameText));
+  // Таблица сборщика — НАСТОЯЩАЯ (canvas-renderer.ts, ZONE_PLANE_STYLES): у рейкастера
+  // она закрытое поле TS — в рантайте обычное поле (прецедент: sim.s в integration-smoke).
+  const table = game.raycaster.zoneStyles;
+  const keys = table.map((z) => z.zone).join('');
+  check(keys === 'ABCDEF', 'K1 таблица сборщика закрыта по ZoneId: шесть строк A..F по порядку ключей Record; D/E/F после A/B/C — индексы raid-1 (1..3) не сдвинулись', keys);
+  const strip = (rows) => rows.map((z) => ({ zone: z.zone, floor: z.floor, ceiling: z.ceiling }));
+  check(JSON.stringify(strip(table.slice(0, 3))) === JSON.stringify(ZONES), 'K1 …первые три строки — те же числа, что копия смоука (ZONES): A g2/g1, B earth1/g1, C pelena1/g0', JSON.stringify(strip(table.slice(0, 3))));
+  const row = (zone) => table.find((z) => z.zone === zone);
+  const DEF = [['D', P.ASH2, P.ASH1], ['E', P.G2, P.G1], ['F', P.ASH1, P.G0]];
+  check(DEF.every(([z, f, c]) => row(z)?.floor === f && row(z)?.ceiling === c),
+    'K2 пол / потолок D/E/F — базовые токены таблицы §2.5.1: D «Пепелище» ash2 / ash1, E «База Искр» g2 / g1, F «Огненный разлом» ash1 / g0 (без багрового и морока в плоскостях — §2.11)',
+    DEF.map(([z]) => `${z} ${tokenName(row(z)?.floor)}/${tokenName(row(z)?.ceiling)}`).join('; '));
+  // Грани: id обязан быть настоящей стеной таблицы — иначе грань рисуется заглушкой-ошибкой.
+  const wallTex = createWallTextures();
+  const live = (id) => Number.isInteger(id) && id > 0 && wallTex[id] !== undefined && wallTex[id].pixels.some((p) => p !== 0);
+  const faceText = table.map((z) => `${z.zone} ${z.riser}/${z.soffit}`).join('; ');
+  check(table.every((z) => live(z.riser) && live(z.soffit)), 'K3 riser / soffit всех шести строк — id настоящих стен (не 0, не пустая заглушка «id не используется»)', faceText);
+  // Храповик: канонические id §2.5.1 (11 кирпич, 12 бетон, 13 металл) — как только visuals их заведёт.
+  const canonReady = ['BRICK', 'CONCRETE', 'METAL'].every((n) => typeof textureIds[`WALL_KRAKOW_${n}`] === 'number');
+  const D = row('D');
+  const E = row('E');
+  const F = row('F');
+  if (canonReady) {
+    const { WALL_KRAKOW_BRICK, WALL_KRAKOW_CONCRETE, WALL_KRAKOW_METAL } = textureIds;
+    check(D.riser === WALL_KRAKOW_BRICK && D.soffit === WALL_KRAKOW_CONCRETE && E.riser === WALL_KRAKOW_CONCRETE && E.soffit === WALL_KRAKOW_METAL && F.riser === WALL_KRAKOW_METAL && F.soffit === WALL_KRAKOW_METAL,
+      'K4 WALL_KRAKOW_* заведены (visuals): грани D/E/F — словарь §2.5.1 (11/12, 12/13, 13/13); временные подмены сняты', faceText);
+  } else {
+    check(D.riser === WALL_BARRACKS && D.soffit === WALL_STONE && E.riser === WALL_STONE && E.soffit === WALL_METAL && F.riser === WALL_METAL && F.soffit === WALL_METAL,
+      'K4 WALL_KRAKOW_* в словаре ещё нет (visuals): грани D/E/F — ВРЕМЕННЫЕ подмены материала легенды R1 (кирпич → казарма, бетон → кладка МИСП, сталь → WALL_METAL); с появлением id проверка потребует словарь §2.5.1', faceText);
+  }
+  check(RAID1_ID === 'sumwolf-raid-1' && KRAKOW_RAID_ID === 'krakow-bubble' && Object.keys(RAID_MAPS).join(',') === `${RAID1_ID},${KRAKOW_RAID_ID}` && RAID_MAPS[KRAKOW_RAID_ID] === createKrakowRaidMap,
+    'K5 реестр RAID_MAPS (данные): raid-1 «sumwolf-raid-1» и R1 «krakow-bubble»; фабрика R1 — та же, что собрала карту в этой секции', Object.keys(RAID_MAPS).join(', '));
+
+  // Плоский мир-прямоугольники D/E/F против по пиксельного эталона — с НАСТОЯЩЕЙ таблицей.
+  const floorPx6 = [toPixel(STYLE.floor), ...table.map((z) => toPixel(z.floor))];
+  const ceilPx6 = [toPixel(STYLE.ceiling), ...table.map((z) => toPixel(z.ceiling))];
+  const worldDEF = rectWorld([
+    { zone: 'D', x: 0, y: 0, w: 4, h: 4 },
+    { zone: 'E', x: 4, y: 0, w: 4, h: 4 },
+    { zone: 'F', x: 0, y: 4, w: 8, h: 4 },
+  ], table);
+  const planesDEF = new PlaneRenderer(W, H, FOCAL, VIEW_3D, STYLE, shading, table);
+  const frameDEF = new FrameBuffer(W, H);
+  const cam = new Camera();
+  let seed = 11;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  let poses = 0;
+  let bad = 0;
+  let worst = 0;
+  for (let i = 0; i < 200; i++) {
+    const x = -0.5 + rnd() * 9;
+    const y = -0.5 + rnd() * 9;
+    const a = rnd() * 2 * Math.PI;
+    cam.set(x, y, a);
+    frameDEF.pixels.fill(0);
+    planesDEF.draw(frameDEF, worldDEF, cam);
+    const { diff } = compare(frameDEF, reference(x, y, a, worldDEF, W, H, VIEW_3D.x, VIEW_3D.y, VIEW_3D.width, VIEW_3D.height, floorPx6, ceilPx6));
+    poses++;
+    if (diff > 0) {
+      bad++;
+      worst = Math.max(worst, diff);
+    }
+  }
+  check(bad === 0, `K6 ${poses} поз плоского мира D | E / F: кадр побайтно равен по пиксельному эталону с настоящей таблицей (пар 7: базовая + 6)`, bad ? `${bad} поз расходятся, худшая ${worst} px` : 'расхождений нет');
+  // Токены по клетке: пол в строке у ног (159) и потолок в строке 0 — дистанция 1,55 < 1,567,
+  // ступень затемнения 15 = без затемнения (строка 1 уже на ступени 14).
+  const probes = [
+    ['D «Пепелище»', 1.5, 2.5, 0, P.ASH2, P.ASH1],
+    ['E «База Искр»', 5.5, 2.5, 0, P.G2, P.G1],
+    ['F «Огненный разлом»', 2.5, 5.5, 0, P.ASH1, P.G0],
+  ];
+  for (const [name, x, y, a, floor, ceiling] of probes) {
+    cam.set(x, y, a);
+    frameDEF.pixels.fill(0);
+    planesDEF.draw(frameDEF, worldDEF, cam);
+    const cols = [0, W / 2, W - 1];
+    const floorPx = cols.map((col) => pixelToRgb(frameDEF.pixels[159 * W + col]));
+    const ceilPx = cols.map((col) => pixelToRgb(frameDEF.pixels[0 * W + col]));
+    check(floorPx.every((v) => v === floor) && ceilPx.every((v) => v === ceiling),
+      `K7 ${name}: пол в строке у ног (159) — ${tokenName(floor)}, потолок в строке 0 — ${tokenName(ceiling)} (три столбца, без затемнения)`,
+      `пол ${floorPx.map(tokenName).join(' ')}; потолок ${ceilPx.map(tokenName).join(' ')}`);
+  }
+
+  // Настоящая карта R1 через точку сборки: индекс адаптера по клетке, пол в кадре у ног, дамп.
+  const r1Map = createKrakowRaidMap().map;
+  const RW = r1Map.width;
+  const RH = r1Map.height;
+  const simK = new Sim(20261126, createKrakowRaidMap(), 'assault');
+  simK.update(DT);
+  const baseK = simK.getSnapshot();
+  const openAllK = (snap) => ({ ...snap, doors: snap.doors.map((d) => ({ ...d, openness: 1, state: 'open' })) });
+  const atK = (x, y, angle) => openAllK({ ...baseK, players: [{ ...baseK.players[baseK.leadPlayerId], x, y, angle }], entities: [], events: [] });
+  game.draw(atK(10.5, 8.5, -Math.PI / 2));
+  const zAt = (x, y) => game.world.zoneAt(x, y);
+  const counts = [0, 0, 0, 0, 0, 0, 0];
+  let freeK = 0;
+  for (let y = 0; y < RH; y++) {
+    for (let x = 0; x < RW; x++) {
+      if (r1Map.cells[y * RW + x] !== 0) continue;
+      freeK++;
+      counts[zAt(x, y)]++;
+    }
+  }
+  check(freeK === 960 && zAt(10, 8) === 4 && zAt(26, 5) === 5 && zAt(26, 15) === 6 && zAt(9, 34) === 0 && counts[4] === 472 && counts[5] === 276 && counts[6] === 202 && counts[1] + counts[2] + counts[3] === 0,
+    'K8 карта R1 (SnapshotWorld.setMap): улица (10,8) → D = 4, складской ряд (26,5) → E = 5, ангар (26,15) → F = 6, ворота форта (9,34) — клетка двери → 0 (базовая пара); 960 свободных: D 472 / E 276 / F 202, остатка A/B/C на карте нет',
+    `свободных ${freeK}; по индексам ${counts.join('/')}`);
+  const planesK = new FrameBuffer(W, H);
+  // Строки пола с дистанцией ≤ 1,6 клетки (строки 158–159: глаз 0,5 над базовым полом, горизонт 80):
+  // конус обеих строк целиком лежит на плоских клетках (0, 48) зоны — пол побайтно по формуле с токеном
+  // зоны (строка 159 — без затемнения, 158 — ступень 14).
+  const nearFloor = (x, y, angle, token) => {
+    game.draw(atK(x, y, angle));
+    planesK.pixels.fill(0);
+    game.raycaster.planes.draw(planesK, game.world, game.camera);
+    let badPx = 0;
+    let n = 0;
+    for (let row = 80; row < 160; row++) {
+      const dist = EYE / (row + 0.5 - 80);
+      if (dist > 1.6) continue;
+      const px = shadeInt32(toPixel(token), shading.factor(dist)) >>> 0;
+      for (let col = 0; col < W; col++) {
+        n++;
+        if (planesK.pixels[row * W + col] !== px) badPx++;
+      }
+    }
+    return { badPx, n };
+  };
+  const shotsK = [
+    ['D «Пепелище», главная улица посёлка', 10.5, 4.5, Math.PI / 2, 4, P.ASH2],
+    ['E «База Искр», складской ряд', 24.5, 4.5, Math.PI / 2, 5, P.G2],
+    ['F «Огненный разлом», ангар — кран-балка впереди', 26.5, 14.5, Math.PI / 2, 6, P.ASH1],
+  ];
+  const framesK = [];
+  for (const [name, x, y, angle, want, token] of shotsK) {
+    const { badPx, n } = nearFloor(x, y, angle, token);
+    framesK.push(copy(shown(state)));
+    check(zAt(Math.floor(x), Math.floor(y)) === want && badPx === 0, `K9 ${name} (${x}, ${y}): строки пола ближе 1,6 клетки — токен ${tokenName(token)} зоны, побайтно по формуле (${n} px)`, `${badPx} px различий из ${n}`);
+  }
+  console.log(writeSheet('zones-Krakow-DEF', framesK.map((p) => rgbFrame(p, pixelToRgb)), 2), '— D «Пепелище» / E «База Искр» / F «Огненный разлом» (R1, карта с высотами)');
 }
 
 console.log('\nДампы: tmp/engine-66-116/zones-*.png');

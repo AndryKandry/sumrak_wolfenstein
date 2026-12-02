@@ -34,5 +34,10 @@ export { createSpriteTable, createSpriteTextures } from '../../src/assets/sprite
 // Живой мир (SUMWOLF-116 → SUMWOLF-137): стеновые текстуры и id пульсирующих
 // «Пелена»-стен для WallPulse.bake (living-world.mjs).
 export { createWallTextures, WALL_PELENA_SPARK, WALL_PELENA_SPARK2 } from '../../src/assets/textures';
-export { WALL_STONE, WALL_BARRACKS } from '../../src/assets/texture-ids';
+export { WALL_STONE, WALL_BARRACKS, WALL_METAL } from '../../src/assets/texture-ids';
+// Реестр Рейдов и карта R1 «Краковский пузырь» (SUMWOLF-269): зоны D/E/F на
+// настоящей карте и храповик WALL_KRAKOW_* (zones-smoke.mjs, секция K).
+export { createKrakowRaidMap } from '../../src/sim/data/krakow-map';
+export { RAID1_ID, KRAKOW_RAID_ID, RAID_MAPS } from '../../src/sim/data/raids';
+export * as textureIds from '../../src/assets/texture-ids';
 export { createWeaponViews, MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS } from '../../src/assets/weapon-view';

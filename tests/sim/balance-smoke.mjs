@@ -430,9 +430,11 @@ for (const [fx, fy] of r1FireCells) {
 const r1Locks1 = R1_DOORS.filter((d) => d.lockTier === 1).map((d) => `${d.x},${d.y}`).sort().join(' ');
 const r1Locks2 = R1_DOORS.filter((d) => d.lockTier === 2).map((d) => `${d.x},${d.y}`).sort().join(' ');
 const r1RegKeys = [...raidsSrc.matchAll(/'(sumwolf-raid-1|krakow-bubble)'/g)].map((m) => m[1]);
-const mainRaidId = mainSrc.match(/const RAID_ID = '([^']+)'/)?.[1];
-ok('R1-1', new Set(r1RegKeys).size === 2 && new Set(r1RegKeys).has(mainRaidId) && mainRaidId === 'sumwolf-raid-1',
-  `реестр RAID_MAPS (data, raids.ts) и RAID_ID точки сборки (main.ts) — те же литералы: {${[...new Set(r1RegKeys)].join(', ')}} vs «${mainRaidId}» (SUMWOLF-160)`);
+// SUMWOLF-269: точка сборки своего реестра не держит — берёт RAID_MAPS/RAID1_ID из raids.ts;
+// id raid-1 — литерал только в данных (тот же уходит в `start` и берёт «Одиночная игра»).
+const mainOnRegistry = /import \{[^}]*\bRAID_MAPS\b[^}]*\} from '\.\/sim\/data\/raids'/.test(mainSrc) && !/\bconst RAIDS?\b/.test(mainSrc);
+ok('R1-1', new Set(r1RegKeys).size === 2 && /RAID1_ID = 'sumwolf-raid-1'/.test(raidsSrc) && mainOnRegistry,
+  `реестр RAID_MAPS (data, raids.ts): {${[...new Set(r1RegKeys)].join(', ')}}, RAID1_ID = 'sumwolf-raid-1'; main.ts — без своего реестра, берёт RAID_MAPS из raids.ts (SUMWOLF-160/269)`);
 ok('R1-2', r1Enemies.length === 41 && r1ByKind.raider === 18 && r1ByKind.soldier === 9 && r1ByKind.puppet === 13 && r1ByKind.puppeteer === 1 && r1Problems.length === 0 && r1DupCells.length === 0,
   `состав [К] §7Б.3: 40 рядовых и Кукловод — Искры (raider) ${r1ByKind.raider}, элита в броне Доминиона (soldier) ${r1ByKind.soldier}, куклы ${r1ByKind.puppet}, Кукловод ${r1ByKind.puppeteer}; все клетки свободны и не дверные, повторов нет${r1Problems.length ? '; ПРОБЛЕМЫ: ' + r1Problems.join('; ') : ''}${r1DupCells.length ? '; ПОВТОРЫ: ' + r1DupCells.join(', ') : ''}`);
 ok('R1-3', r1WaveTags['ante-room'] === 3 && r1WaveTags['wave-1'] === 3 && r1WaveTags['wave-2'] === 3 && r1WaveTags['wave-3'] === 2 && r1Insurance === 2 && Object.values(r1WaveTags).reduce((s, v) => s + v, 0) === r1WaveSum,

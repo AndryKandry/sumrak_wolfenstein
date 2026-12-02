@@ -199,6 +199,8 @@ await build({
         squadRow: 'src/ui/hud/squad-row.ts',
         palette: 'src/render/palette.ts',
         raidmap: 'src/sim/data/raid-map.ts',
+        raids: 'src/sim/data/raids.ts',
+        krakowmap: 'src/sim/data/krakow-map.ts',
       },
       formats: ['es'],
       fileName: (_format, entryName) => `${entryName}.mjs`,
@@ -515,6 +517,54 @@ check('R11 Арсенал Штурмовика: «Марсельеза» в сл
 check('R12 зажатая в меню клавиша не перетекла в Рейд (W держали с N3)', samePose(0, spawn0), showPose(spawn0) + ' → ' + showPose(pose(0)));
 check('R13 HUD рисуется: статусбар (строки 160–199) залит', litPixels(160, 200) >= 320 * 40 * 0.9, `${litPixels(160, 200)} из ${320 * 40} px`);
 document.body.dispatchEvent(key('keyup', 'KeyW'));
+
+// ============================================================================
+// SUMWOLF-269. Точка сборки больше не держит свой реестр карт: id Рейда →
+// фабрика — из данных (src/sim/data/raids.ts, RAID_MAPS). «Одиночная игра»
+// берёт карту тем же реестром по RAID1_ID — маршрут сингла (R3, секция D)
+// побайтно прежний; R1 «Краковский пузырь» в реестре доступна (id krakow-bubble),
+// экран выбора Рейда — отдельная задача ui.
+// ============================================================================
+console.log('\n== RG. Реестр Рейдов: точка сборки берёт карты из данных (SUMWOLF-160/269) ==');
+{
+  const { RAID_MAPS, RAID1_ID, KRAKOW_RAID_ID } = await load('raids');
+  const { createKrakowRaidMap } = await load('krakowmap');
+  const mainSrc = readFileSync(resolve(ROOT, 'src/main.ts'), 'utf8');
+  check(
+    'RG1 main.ts без своего реестра: RAID1_ID/RAID_MAPS импортированы из src/sim/data/raids.ts; ни const RAIDS/RAID_ID, ни прямого createRaidMap() в точке сборки нет',
+    /import \{ RAID1_ID, RAID_MAPS \} from '\.\/sim\/data\/raids'/.test(mainSrc) && !/\bconst RAIDS?\b/.test(mainSrc) && !/createRaidMap\(/.test(mainSrc),
+    `import: ${/import \{ RAID1_ID, RAID_MAPS \} from '\.\/sim\/data\/raids'/.test(mainSrc)}`,
+  );
+  eq('RG2 RAID1_ID — тот же id, что хост называет в start и что берёт «Одиночная игра»', RAID1_ID, 'sumwolf-raid-1');
+  eq('RG3 KRAKOW_RAID_ID — R1 «Краковский пузырь»', KRAKOW_RAID_ID, 'krakow-bubble');
+  check('RG4 RAID_MAPS[RAID1_ID] — та же фабрика, что createRaidMap(): карта «Одиночной игры» побайтно прежняя (R3)', RAID_MAPS[RAID1_ID] === createRaidMap);
+  check('RG5 RAID_MAPS[KRAKOW_RAID_ID] — createKrakowRaidMap', RAID_MAPS[KRAKOW_RAID_ID] === createKrakowRaidMap);
+  // Обе карты реестра собираются: фабрика = validateRaidData (внутри — compileHeightSectors и
+  // compileFireSectors); ошибки данных роняют сборку, а не играют молча.
+  const built = Object.keys(RAID_MAPS).map((id) => {
+    const data = RAID_MAPS[id]();
+    const cells = data.map.cells;
+    let free = 0;
+    for (let i = 0; i < cells.length; i++) if (cells[i] === 0) free++;
+    let fire = 0;
+    if (data.map.fire) for (let i = 0; i < data.map.fire.length; i++) if (data.map.fire[i] === 1) fire++;
+    const flat = data.map.floorH.every((v, i) => v === 0 && data.map.ceilH[i] === 16);
+    return {
+      id, w: data.map.width, h: data.map.height, free, fire, flat,
+      letters: data.map.zones.map((region) => region.zone).join(''),
+      heights: data.heightSectors.length,
+      fireSectors: data.fireSectors?.length ?? 0,
+    };
+  });
+  const r1 = built.find((b) => b.id === RAID1_ID);
+  const k1 = built.find((b) => b.id === KRAKOW_RAID_ID);
+  check(
+    'RG6 обе карты реестра собираются и проходят валидацию: raid-1 32×32 плоская, зоны A/B/C, без секторов и огня; R1 40×40, 960 свободных, 13 секторов высот, 8 очагов / 19 клеток огня, зоны D/E/F',
+    built.length === 2 && r1.w === 32 && r1.h === 32 && r1.flat && r1.letters === 'ABC' && r1.heights === 0 && r1.fireSectors === 0 && r1.fire === 0 &&
+      k1.w === 40 && k1.h === 40 && k1.free === 960 && k1.heights === 13 && k1.fireSectors === 8 && k1.fire === 19 && k1.letters === 'DEF',
+    built.map((b) => `${b.id}: ${b.w}×${b.h}, свободных ${b.free}, зоны ${b.letters}, секторов ${b.heights}, огонь ${b.fireSectors}/${b.fire}, плоская ${b.flat}`).join(' | '),
+  );
+}
 
 console.log('\n== I. Ввод: клавиатура и мышь идут через вентиль ==');
 const moves = () => commands().filter((c) => c.kind === 'move');

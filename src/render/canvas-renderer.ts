@@ -95,9 +95,10 @@
  * всё это собирается здесь, в единственном модуле, что соединяет движок с
  * src/assets и src/render/palette.ts (а пороги Деградации — справочные [К]
  * из src/sim/data/stats.ts: читать их сборщику разрешено, ADR-0004 п. 13):
- *  - стиль кадра — из токенов «П-32» (DESIGN.md §2.5, §2.7): базовая пара
+ *  - стиль кадра — из токенов «П-44» (DESIGN.md §2.5, §2.7): базовая пара
  *    «вне зон» и таблица пар по зонам заражения A/B/C (ZONE_PLANE_STYLES,
- *    SUMWOLF-116) — исчерпывающая по ZoneId, из токенов §2.5; с ADR-0008 —
+ *    SUMWOLF-116) и D/E/F — сожжённый город Краков (SUMWOLF-269) —
+ *    исчерпывающая по ZoneId, из токенов §2.5 / §2.5.1; с ADR-0008 —
  *    и материалы граней высоты (riser / soffit — стены зон, ZONE_FACE);
  *  - высота глаз камеры (ADR-0008 п. 13) — пол клетки Ведущего / 16 +
  *    HEIGHTS.eyeHeightUnits / 16 ([К] ВЫ-2 — читать сборщику разрешено,
@@ -196,7 +197,7 @@ import {
   type ZonePlaneStyle,
 } from './engine';
 import { createSpriteTextures, createWallTextures } from '../assets/textures';
-import { WALL_BARRACKS, WALL_PELENA_GROWTH, WALL_PELENA_SPARK, WALL_PELENA_SPARK2, WALL_STONE } from '../assets/texture-ids';
+import { WALL_BARRACKS, WALL_METAL, WALL_PELENA_GROWTH, WALL_PELENA_SPARK, WALL_PELENA_SPARK2, WALL_STONE } from '../assets/texture-ids';
 import { createOperativeTable, createSpriteTable } from '../assets/sprites';
 import { createFontM8, createHudIcons } from '../assets/font';
 import { MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS, createWeaponViews, type WeaponViewAtlas } from '../assets/weapon-view';
@@ -212,9 +213,11 @@ import { leadOf, type PlayerId, type Snapshot, type ZoneId } from '../sim/types'
  *
  * БАЗОВАЯ ПАРА — клетки ВНЕ ЗОН (ADR-0004 п. 22): которым зону не назначили
  * (на карте среза — четыре стыковые двери). Это не ошибка, и рисуются они
- * той же парой, что зона A. Зоны A/B/C меняют только пару «пол / потолок» —
- * таблица ZONE_PLANE_STYLES ниже; затемнение (dark-near, dark-far, dark-levels,
- * side-shade) у всех зон одно — из этого стиля.
+ * той же парой, что зона A. Зоны A/B/C и D/E/F меняют только пару «пол /
+ * потолок» — таблица ZONE_PLANE_STYLES ниже; затемнение (dark-near, dark-far,
+ * dark-levels, side-shade) у всех зон одно — из этого стиля. Базовая пара
+ * общая для обоих словарей: в Кракове клеток вне зон нет (krakow-map.ts),
+ * поэтому «вне зон» там только клетки дверей — как в raid-1.
  *
  * Объект стабильный и замороженный: движок сравнивает стиль с прошлым кадром
  * по значениям и пересчитывает производные только при реальном изменении, а
@@ -232,26 +235,38 @@ const ZONE_RUBEZH_STYLE: RenderStyle = Object.freeze({
 });
 
 /**
- * Пары «пол / потолок» по зонам заражения (DESIGN.md §2.5; ADR-0004 п. 22) —
- * канонические токены таблицы §2.5: A «Рубеж» — порядок МИСП (`g2` / `g1`),
- * B «Рейдеры» — казармы и склад (`earth1` / `g1`), C «Логово» — Кукловод
- * (`pelena1` / `g0`). Запись — Record по ZoneId: стиль без зоны не
- * компилируется (то же правило, что у реестра видов событий); четвёртая зона —
- * ревизия дизайн-системы.
+ * Пары «пол / потолок» по зонам заражения (DESIGN.md §2.5 и §2.5.1; ADR-0004
+ * п. 22) — канонические токены таблиц, два словаря:
+ *  - базовый Рейд (§2.5): A «Рубеж» — порядок МИСП (`g2` / `g1`), B «Рейдеры» —
+ *    казармы и склад (`earth1` / `g1`), C «Логово» — Кукловод (`pelena1` / `g0`);
+ *  - сожжённый город Краков (§2.5.1, SUMWOLF-269): D «Пепелище» — асфальт,
+ *    выжженная почва, обугленное дерево (`ash2` / `ash1`), E «База Искр» —
+ *    асфальт и стальной настил (`g2` / `g1`), F «Огненный разлом» — выжженная
+ *    почва и настил, низкий потолок — оплавленная сталь (`ash1` / `g0`).
+ * Словарь D/E/F шкалу A/B/C не продолжает и её токенов не наследует: багрового
+ * и фиолетового в плоскостях Кракова нет (§2.11 — морок только в редких
+ * проявлениях поверх `ash`-основы, не пол и не потолок).
+ * Запись — Record по ZoneId: стиль без зоны не компилируется (то же правило,
+ * что у реестра видов событий); новая зона — ревизия дизайн-системы.
  *
  * Движок зон не знает: он получает таблицу записей (порядок — как в Record) и
  * индекс пары клетки от мира (SnapshotWorld.zoneAt; буква зоны карты — ключ
  * записи). Таблица уходит и рейкастеру, и адаптеру — одна и та же, заморожена.
+ * Порядок ключей — данные: A/B/C идут первыми, поэтому индексы raid-1 (1..3)
+ * от добавления D/E/F не сдвинулись.
  */
 const ZONE_FLOOR: Readonly<Record<ZoneId, Readonly<{ floor: Rgb; ceiling: Rgb }>>> = Object.freeze({
   A: Object.freeze({ floor: P.G2, ceiling: P.G1 }),
   B: Object.freeze({ floor: P.EARTH1, ceiling: P.G1 }),
   C: Object.freeze({ floor: P.PELENA1, ceiling: P.G0 }),
+  D: Object.freeze({ floor: P.ASH2, ceiling: P.ASH1 }),
+  E: Object.freeze({ floor: P.G2, ceiling: P.G1 }),
+  F: Object.freeze({ floor: P.ASH1, ceiling: P.G0 }),
 });
 
 /**
  * Материалы ВЕРТИКАЛЬНЫХ граней высоты по зонам (ADR-0008 п. 17; DESIGN.md
- * §2.5 — стены зоны): подступёнок («бок пола») и низ перемычки («бок
+ * §2.5, §2.5.2 — стены зоны): подступёнок («бок пола») и низ перемычки («бок
  * потолка») — id СУЩЕСТВУЮЩИХ стен зоны: A «Рубеж» — кладка, B «Рейдеры» —
  * шлакоблок казарм, C «Логово» — обрастание. Новых текстур нет (ADR-0004
  * п. 22); окончательный выбор — art-director по §2.5 (ADR-0008 п. 17:
@@ -259,11 +274,25 @@ const ZONE_FLOOR: Readonly<Record<ZoneId, Readonly<{ floor: Rgb; ceiling: Rgb }>
  * SUMWOLF-247): стены зон, грань читается тем же материалом, что комната;
  * ПРИЁМКА art-director до Ф3 (контент) обязательна — значения могут быть
  * заменены без правки движка.
+ *
+ * Краков D/E/F — по словарю §2.5.1: D кирпич / бетон, E бетон / сталь,
+ * F сталь / сталь (канонические id 11 `WALL_KRAKOW_BRICK`, 12
+ * `WALL_KRAKOW_CONCRETE`, 13 `WALL_KRAKOW_METAL`). Эти текстуры пока не
+ * существуют (visuals; id без генератора роняет таблицу стен —
+ * createWallTextures), поэтому до их появления строка несёт ВРЕМЕННЫЕ
+ * подмены того же материала, что и временная легенда R1 (krakow-map.ts:
+ * кирпич → шлакоблок казарм, бетон → кладка МИСП, сталь → WALL_METAL).
+ * Храповик — tests/render/zones-smoke.mjs (K4): как только в texture-ids
+ * появятся WALL_KRAKOW_*, смоук требует канонические id — подмены обязаны
+ * быть сняты тем же изменением, что и легенда карты.
  */
 const ZONE_FACE: Readonly<Record<ZoneId, Readonly<{ riser: number; soffit: number }>>> = Object.freeze({
   A: Object.freeze({ riser: WALL_STONE, soffit: WALL_STONE }),
   B: Object.freeze({ riser: WALL_BARRACKS, soffit: WALL_BARRACKS }),
   C: Object.freeze({ riser: WALL_PELENA_GROWTH, soffit: WALL_PELENA_GROWTH }),
+  D: Object.freeze({ riser: WALL_BARRACKS, soffit: WALL_STONE }),
+  E: Object.freeze({ riser: WALL_STONE, soffit: WALL_METAL }),
+  F: Object.freeze({ riser: WALL_METAL, soffit: WALL_METAL }),
 });
 
 const ZONE_PLANE_STYLES: readonly ZonePlaneStyle[] = Object.freeze(
