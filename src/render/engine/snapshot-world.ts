@@ -65,6 +65,21 @@
  *
  * sim двери пока не выдаёт (USE и карта с дверями — SUMWOLF-9): пустой список
  * означает «дверей нет».
+ *
+ * ВЫСОТЫ (ADR-0008, SUMWOLF-247). Пол и потолок клетки — MapSnapshot.floorH /
+ * ceilH (развернутые массивы по стабильной ссылке карты): адаптер читает их
+ * напрямую в floorAt / ceilAt — без индекса, как cellAt. Отсутствие полей —
+ * переходное (`?` снимает architect в Ф3): читается как «плоско» (0 / 16),
+ * кадр любой плоской карты — побитно прежний. НИЗ СПРАЙТА (EngineSprite.z,
+ * клетки над базовым полом): тело стоит на полу своей клетки (п. 6: z —
+ * производная (x, y) и карты, в снапшот не идёт), поэтому сущность, призрак
+ * распада и оперативник Отряда получают z = floorAt(клетки) / 16 — на плоской
+ * карте это 0, и спрайт рисуется прежней формулой. Снаряд — ProjectileSnapshot.z
+ * (п. 9, переходно необязательное: отсутствие = высота глаз, 0,5 клетки), и
+ * это ТОЧКА (высота полёта), не низ: адаптер переводит её в низ так, чтобы
+ * центр спрайта оказался на высоте точки, а на плоской карте (z = 0,5) кадр
+ * «Шара» остался прежним — его вертикальное положение задаёт ассет (vMove),
+ * поэтому при z = 0,5 запись получает z = 0 («как раньше»).
  */
 import type { DoorSnapshot, EntitySnapshot, MapSnapshot, PlayerSnapshot, ProjectileSnapshot, ZoneRegion } from '../../sim/types';
 import { NO_EVENT_AGE, type EnemyHitAges, type FieldDecayGhost, type FieldEventAges } from './combat-events';
@@ -100,6 +115,12 @@ const NO_PLAYERS: readonly PlayerSnapshot[] = Object.freeze([]);
 /** Место не задано: спрайт — не оперативник, поля seat не получает. */
 const NO_SEAT = -1;
 /**
+ * Высота снаряда на плоской карте — высота глаз, клетки (ADR-0008 п. 9:
+ * eyeHeightUnits / HEIGHT_UNITS_PER_CELL = 0,5; то же число хеш подставляет
+ * за отсутствие, п. 10). Снаряд с такой высотой рисуется как до высот.
+ */
+const PROJECTILE_EYE_Z = 0.5;
+/**
  * Canonical-ключ спрайта Силового поля — имя вида (контракт EntityKind,
  * src/sim/types.ts: «ключ спрайта — имя вида `field`, как у врагов»).
  * Нужен призраку распада: событие fieldDecay называет id и позицию, а вида у
@@ -130,20 +151,10 @@ function cycleStageOf(phase: number, frames: number): number {
   return Math.floor(phase * frames) % frames;
 }
 
-/** Позиция в мире, клетки, — всё, что запись спрайта читает из записи снапшота. */
+/** Позиция в мире, клетки, — всё, что запись спрайта читает из записи сущности или оперативника (снаряд — ProjectileSnapshot целиком: ключ вида и высота полёта). */
 interface Position {
   readonly x: number;
   readonly y: number;
-}
-
-/**
- * То общее, что адаптер читает из записи сущности и из записи снаряда:
- * позиция и canonical-ключ спрайта. Оперативнику Отряда ключа из снапшота не
- * нужно — его вид задаёт класс и место (OperativeTable), поэтому запись
- * спрайта принимает одну позицию (Position).
- */
-interface PositionedSprite extends Position {
-  readonly spriteKey: string;
 }
 
 /**
@@ -183,6 +194,8 @@ interface SpriteRecord {
   fieldDecayAge: number | undefined;
   /** Место Отряда оперативника-союзника; NO_SEAT — не оперативник. */
   seat: number;
+  /** Низ спрайта над базовым полом, клетки (EngineSprite.z); 0 — как раньше (плоская карта). */
+  z: number;
 }
 
 export class SnapshotWorld implements EngineWorld {
@@ -325,18 +338,25 @@ export class SnapshotWorld implements EngineWorld {
   }
 
   /**
-   * Ф0 ADR-0008 (SUMWOLF-247): заглушка контракта EngineWorld.floorAt — адаптер
-   * высоты из MapSnapshot.floorH ещё не читает, отвечает «плоско» (0 единиц);
-   * реализация — Ф1 (engine-dev): чтение массива по стабильной ссылке карты,
-   * отсутствие поля — плоско. Кадр любой карты до Ф1 — прежний.
+   * Высота ПОЛА клетки в Единицах высоты (ADR-0008 п. 2, п. 13–14): читается
+   * прямо из MapSnapshot.floorH — построчный Uint8-массив стабильной ссылки
+   * карты, без индекса и без аллокаций (спрашивают столбец на входе в каждую
+   * клетку и спрайты). Поле — переходно необязательное: отсутствие читается
+   * как «плоско» (0), вне карты — тоже 0, как cellAt вне карты отвечает 0.
    */
-  floorAt(): number {
-    return 0;
+  floorAt(x: number, y: number): number {
+    const map = this.map;
+    const floors = map?.floorH;
+    if (!floors || !map || x < 0 || y < 0 || x >= map.width || y >= map.height) return 0;
+    return floors[y * map.width + x] ?? 0;
   }
 
-  /** Ф0 ADR-0008: заглушка контракта EngineWorld.ceilAt — «плоско» (потолок на высоте стены); реализация — Ф1. */
-  ceilAt(): number {
-    return HEIGHT_UNITS_PER_CELL;
+  /** Высота ПОТОЛОКА клетки, Единицы высоты — пара к floorAt: MapSnapshot.ceilH, отсутствие — 16 (плоско). */
+  ceilAt(x: number, y: number): number {
+    const map = this.map;
+    const ceils = map?.ceilH;
+    if (!ceils || !map || x < 0 || y < 0 || x >= map.width || y >= map.height) return HEIGHT_UNITS_PER_CELL;
+    return ceils[y * map.width + x] ?? HEIGHT_UNITS_PER_CELL;
   }
 
   /** Число построений индекса дверей за жизнь адаптера — диагностика и тесты. */
@@ -482,19 +502,34 @@ export class SnapshotWorld implements EngineWorld {
     if (override !== undefined && item.spriteKey === override.key) {
       if (item.id !== override.entityId) return slot; // декор скрыт
       const asset = this.assetOf(override.key);
-      return asset === null ? slot : this.place(item, slot, NO_EVENT_AGE, asset, override.texture, NO_EVENT_AGE);
+      return asset === null ? slot : this.place(item, slot, NO_EVENT_AGE, asset, override.texture, NO_EVENT_AGE, this.floorZ(item.x, item.y));
     }
     const asset = this.frameOf(item);
     if (asset === null) return slot;
     const flashAge = hits !== undefined ? hits.ageOf(item.id, item.dead) : NO_EVENT_AGE;
     const fieldFlashAge = fields !== undefined ? fields.fieldHitAgeOf(item.id) : NO_EVENT_AGE;
-    return this.place(item, slot, flashAge, asset, asset.texture, fieldFlashAge);
+    return this.place(item, slot, flashAge, asset, asset.texture, fieldFlashAge, this.floorZ(item.x, item.y));
   }
 
-  /** Записать снаряд: вида по ключу, без кадров состояний и без вспышек. */
-  private placeShot(item: PositionedSprite, slot: number): number {
+  /** Низ спрайта тела — пол его клетки, клетки (ADR-0008 п. 6, п. 16): floorAt(cell) / 16; плоская карта — 0. */
+  private floorZ(x: number, y: number): number {
+    return this.floorAt(Math.floor(x) | 0, Math.floor(y) | 0) / HEIGHT_UNITS_PER_CELL;
+  }
+
+  /**
+   * Записать снаряд: вида по ключу, без кадров состояний и без вспышек.
+   * Высота полёта — ProjectileSnapshot.z (ADR-0008 п. 9: ТОЧКА, отсутствие =
+   * высота глаз 0,5 клетки): на плоской карте запись получает z = 0 и спрайт
+   * стоит по ассету (vMove), как до высот; иначе низ спрайта переводится из
+   * точки так, чтобы центр спрайта (z + 0,5 − vMove над базовым полом,
+   * sprites.ts) оказался на высоте точки.
+   */
+  private placeShot(item: ProjectileSnapshot, slot: number): number {
     const asset = this.assetOf(item.spriteKey);
-    return asset === null ? slot : this.place(item, slot, NO_EVENT_AGE, asset);
+    if (asset === null) return slot;
+    const point = item.z ?? PROJECTILE_EYE_Z;
+    const z = point === PROJECTILE_EYE_Z ? 0 : point - PROJECTILE_EYE_Z + asset.vMove;
+    return this.place(item, slot, NO_EVENT_AGE, asset, asset.texture, NO_EVENT_AGE, z);
   }
 
   /**
@@ -521,6 +556,7 @@ export class SnapshotWorld implements EngineWorld {
     record.fieldFlashAge = fields.fieldHitAgeOf(ghost.entityId);
     record.fieldDecayAge = ghost.age;
     record.seat = NO_SEAT;
+    record.z = this.floorZ(ghost.x, ghost.y);
     this.spriteList[slot] = record;
     return slot + 1;
   }
@@ -545,6 +581,7 @@ export class SnapshotWorld implements EngineWorld {
     record.fieldFlashAge = NO_EVENT_AGE;
     record.fieldDecayAge = undefined;
     record.seat = item.id;
+    record.z = this.floorZ(item.x, item.y);
     this.spriteList[slot] = record;
     return slot + 1;
   }
@@ -649,7 +686,8 @@ export class SnapshotWorld implements EngineWorld {
    * попадания `flashAge` и видом `asset`; `texture` — id текстуры вместо
    * базового кадра вида (кадр подмены); `fieldFlashAge` — возраст вспышки
    * удара по Силовому полю (событие fieldHit, SUMWOLF-81; NO_EVENT_AGE —
-   * вспышки нет). Обычный спрайт, не призрак распада: fieldDecayAge не задан.
+   * вспышки нет); `z` — низ спрайта над базовым полом, клетки (0 — как
+   * раньше). Обычный спрайт, не призрак распада: fieldDecayAge не задан.
    * Не оперативник: место записи — NO_SEAT. Возвращает позицию следующего.
    *
    * Оперативник Отряда записывается СВОИМ кодом (placeOperative), а не через
@@ -666,6 +704,7 @@ export class SnapshotWorld implements EngineWorld {
     asset: SpriteAsset,
     texture: number = asset.texture,
     fieldFlashAge: number = NO_EVENT_AGE,
+    z: number = 0,
   ): number {
     const record = this.recordAt(slot);
     record.x = item.x;
@@ -678,6 +717,7 @@ export class SnapshotWorld implements EngineWorld {
     record.fieldFlashAge = fieldFlashAge;
     record.fieldDecayAge = undefined;
     record.seat = NO_SEAT;
+    record.z = z;
     this.spriteList[slot] = record;
     return slot + 1;
   }
@@ -699,6 +739,7 @@ export class SnapshotWorld implements EngineWorld {
         // Поле есть всегда (со значением undefined): форма записи не меняется между кадрами.
         fieldDecayAge: undefined,
         seat: NO_SEAT,
+        z: 0,
       };
       pool[slot] = record;
     }

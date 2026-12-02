@@ -97,7 +97,11 @@
  * из src/sim/data/stats.ts: читать их сборщику разрешено, ADR-0004 п. 13):
  *  - стиль кадра — из токенов «П-32» (DESIGN.md §2.5, §2.7): базовая пара
  *    «вне зон» и таблица пар по зонам заражения A/B/C (ZONE_PLANE_STYLES,
- *    SUMWOLF-116) — исчерпывающая по ZoneId, из токенов §2.5;
+ *    SUMWOLF-116) — исчерпывающая по ZoneId, из токенов §2.5; с ADR-0008 —
+ *    и материалы граней высоты (riser / soffit — стены зон, ZONE_FACE);
+ *  - высота глаз камеры (ADR-0008 п. 13) — пол клетки Ведущего / 16 +
+ *    HEIGHTS.eyeHeightUnits / 16 ([К] ВЫ-2 — читать сборщику разрешено,
+ *    ADR-0004 п. 13): на плоской карте 0,5, кадр побитно прежний;
  *  - заглушка-ошибка — для ячеек и спрайтов с незаданным id текстуры;
  *  - текстуры стен и дверей, текстуры и таблица спрайтов — генераторы src/assets
  *    (кадры состояний врагов — стадии урона и смерти, SUMWOLF-139 — в записи
@@ -146,6 +150,7 @@ import {
   DamageFlash,
   Degradation,
   FrameBuffer,
+  HEIGHT_UNITS_PER_CELL,
   MuzzleFlash,
   NodeDischarge,
   PhantomStartle,
@@ -191,13 +196,13 @@ import {
   type ZonePlaneStyle,
 } from './engine';
 import { createSpriteTextures, createWallTextures } from '../assets/textures';
-import { WALL_PELENA_SPARK, WALL_PELENA_SPARK2 } from '../assets/texture-ids';
+import { WALL_BARRACKS, WALL_PELENA_GROWTH, WALL_PELENA_SPARK, WALL_PELENA_SPARK2, WALL_STONE } from '../assets/texture-ids';
 import { createOperativeTable, createSpriteTable } from '../assets/sprites';
 import { createFontM8, createHudIcons } from '../assets/font';
 import { MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS, createWeaponViews, type WeaponViewAtlas } from '../assets/weapon-view';
 import { OPERATIVE_CLASSES, SEAT_ACCENTS, operativeKey } from '../assets/operatives';
 import { P } from './palette';
-import { TICKS_PER_SEC, TIMER, WEAPONS, type WeaponId } from '../sim/data/stats';
+import { HEIGHTS, TICKS_PER_SEC, TIMER, WEAPONS, type WeaponId } from '../sim/data/stats';
 import { leadOf, type PlayerId, type Snapshot, type ZoneId } from '../sim/types';
 
 /**
@@ -244,10 +249,25 @@ const ZONE_FLOOR: Readonly<Record<ZoneId, Readonly<{ floor: Rgb; ceiling: Rgb }>
   C: Object.freeze({ floor: P.PELENA1, ceiling: P.G0 }),
 });
 
+/**
+ * Материалы ВЕРТИКАЛЬНЫХ граней высоты по зонам (ADR-0008 п. 17; DESIGN.md
+ * §2.5 — стены зоны): подступёнок («бок пола») и низ перемычки («бок
+ * потолка») — id СУЩЕСТВУЮЩИХ стен зоны: A «Рубеж» — кладка, B «Рейдеры» —
+ * шлакоблок казарм, C «Логово» — обрастание. Новых текстур нет (ADR-0004
+ * п. 22); окончательный выбор — art-director по §2.5 (Ф1 вехи SUMWOLF-247:
+ * взяты стены зон, грань читается тем же материалом, что комната).
+ */
+const ZONE_FACE: Readonly<Record<ZoneId, Readonly<{ riser: number; soffit: number }>>> = Object.freeze({
+  A: Object.freeze({ riser: WALL_STONE, soffit: WALL_STONE }),
+  B: Object.freeze({ riser: WALL_BARRACKS, soffit: WALL_BARRACKS }),
+  C: Object.freeze({ riser: WALL_PELENA_GROWTH, soffit: WALL_PELENA_GROWTH }),
+});
+
 const ZONE_PLANE_STYLES: readonly ZonePlaneStyle[] = Object.freeze(
   (Object.keys(ZONE_FLOOR) as ZoneId[]).map((zone) => {
     const pair = ZONE_FLOOR[zone];
-    return Object.freeze({ zone, floor: pair.floor, ceiling: pair.ceiling });
+    const face = ZONE_FACE[zone];
+    return Object.freeze({ zone, floor: pair.floor, ceiling: pair.ceiling, riser: face.riser, soffit: face.soffit });
   }),
 );
 
@@ -1245,7 +1265,15 @@ export class CanvasRenderer implements Renderer {
     const leadId = snap.leadPlayerId;
     const lead = leadOf(snap);
     const players = snap.players; // Отряд целиком — в общий список спрайтов, ниже
-    this.camera.set(lead.x, lead.y, lead.angle);
+    // Высота глаз (ADR-0008 п. 13): пол клетки Ведущего / 16 + eyeHeightUnits / 16
+    // (ВЫ-2, [К]) — на плоской карте ровно 0,5, как раньше: глаз = пол + 8 единиц.
+    this.camera.set(
+      lead.x,
+      lead.y,
+      lead.angle,
+      this.world.floorAt(Math.floor(lead.x) | 0, Math.floor(lead.y) | 0) / HEIGHT_UNITS_PER_CELL +
+        HEIGHTS.eyeHeightUnits / HEIGHT_UNITS_PER_CELL,
+    );
     // Смена Ведущего (погиб — кадр перешёл следующему живому): оружие от
     // первого лица начинается с чистого состояния — прыжок камеры с чужой
     // позиции не качает его, чужой ствол не опускается.

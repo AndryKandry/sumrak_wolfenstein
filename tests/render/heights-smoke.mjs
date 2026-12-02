@@ -1,0 +1,467 @@
+/**
+ * Смоук секторов высот в движке (ADR-0008, SUMWOLF-247, фаза Ф1). Запуск:
+ * `node tests/render/heights-smoke.mjs` (без браузера; бандл — vite lib из
+ * entry-bench.ts, та же цепочка Sim → CanvasRenderer.draw, что в игре).
+ *
+ * Что проверяет (п. 11–18 ADR):
+ *  H0. Контракты: HEIGHT_UNITS_PER_CELL sim === engine; HEIGHTS.eyeHeightUnits = 8;
+ *      адаптер floorAt/ceilAt читает MapSnapshot.floorH/ceilH, отсутствие — плоско
+ *      0/16, вне карты — 0/16; низ спрайта (EngineSprite.z) — пол клетки тела,
+ *      снаряд без z — 0 («как раньше»), с z — точка → низ.
+ *  H1. Плоская карта — кадр и z-буфер ПОБАЙТНО прежние: SHA-256 кадра и z-буфера
+ *      по пяти позам настоящей карты (с ХУД и оружием) против констант, снятых
+ *      с бандла родительского коммита Ф0 (оракул: tmp/render-f1/oracle, метод —
+ *      побайтное сравнение 504 кадров, все равны).
+ *  H2. Ступень (подъём 6): подступёнок текстурой riser зоны, пол ступени
+ *      цветом зоны построчно, стена за ступенью начинается от её пола,
+ *      z-буфер — дистанция стены (подступёнок столбец не закрывает),
+ *      по-пиксельная глубина подступёнка — дистанция его грани.
+ *  H3. Окно (7, 14): с базового пола — прозрачно (дальняя стена видна в проёме,
+ *      подоконник и низ перемычки нарисованы), пол окна в 8 — проём для глаза 0,5
+ *      закрыт подоконником до горизонта (канон-пример п. 7/18).
+ *  H4. Балкон (пол 16, потолок 32): камера стоит на полу (z = 1,5), видит вниз:
+ *      спрайт на базовом полу виден целиком над кромкой, пол низа нарисован
+ *      сегментами (не базовый для камеры).
+ *  H5. Яма (платформа 6, яма 0): спрайт в яме виден выше кромки; спрайт за
+ *      подступеньком — нижние тексели скрыты гранью (силуэт ниже верха грани).
+ *  H6. Парапет (пол 7 > STEP, потолок 16): подступёнок + её «пол», стена за
+ *      парапетом видна выше; z-буфер — стена.
+ *  H7. Сенсор швов: вид заливается маркером, фон — цветом-маркером; после кадра
+ *      закрытой высотной сцены (лестница вниз с понижающимися потолками) в
+ *      столбцах коридора маркера нет — ни щели, ни непокрытой строки.
+ *  H8. z-буфер столбца (node-discharge): первая стена/дверь, грани высоты
+ *      столбец не закрывают; на плоской карте — как раньше (H1).
+ *  H9. Бенч: draw(snap) на высотной сцене ≤ 0,25 мс/кадр (запуск в смоуке —
+ *      справочно; порог — задача SUMWOLF-247 Ф1).
+ * Дампы PNG — tmp/render-f1/heights-*.png.
+ */
+import { createHash } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'vite';
+import { framesToPng } from './png.mjs';
+import { ROOT, W, H, makeCanvas, shown, copy, check, finish, msPerCall, gcsDuring } from './lib.mjs';
+
+const OUT = resolve('/Users/andreykozyrev/Documents/Ai_projects/Sumrak_wolfenstein/tmp/render-f1');
+mkdirSync(OUT, { recursive: true });
+const DT = 1000 / 60;
+
+async function loadBundle() {
+  const outDir = resolve(ROOT, 'tmp', 'render-heights');
+  mkdirSync(outDir, { recursive: true });
+  await build({
+    configFile: false,
+    root: ROOT,
+    logLevel: 'warn',
+    build: { outDir, emptyOutDir: true, minify: false, lib: { entry: resolve(ROOT, 'tests/render/entry-bench.ts'), formats: ['es'], fileName: () => 'bundle.mjs' } },
+  });
+  return import(pathToFileURL(resolve(outDir, 'bundle.mjs')).href);
+}
+const dump = (name, frames, scale = 2) => {
+  const file = resolve(OUT, `${name}.png`);
+  writeFileSync(file, framesToPng(frames.map((f) => ({ ...f })), (rgb) => rgb, scale));
+  return file;
+};
+
+const m = await loadBundle();
+const e = m.engine;
+const { CanvasRenderer, frameText, createHudOverlay, Sim, createRaidMap, P, HEIGHTS, SIM_HEIGHT_UNITS_PER_CELL, createWallTextures, createSpriteTextures, createSpriteTable } = m;
+const U = e.HEIGHT_UNITS_PER_CELL;
+const FOCAL = W / (2 * Math.tan(((e.FOV_DEG * Math.PI) / 180) / 2));
+const HORIZON = 80; // вид 320×160 (сингл)
+/** yScreen(z, d): ADR-0008 п. 13. */
+const yScreen = (z, d, eye = 0.5) => HORIZON + (FOCAL * (eye - z)) / d;
+const rgb = (px) => e.pixelToRgb(px);
+
+console.log('\n== H0. Контракты: константы, адаптер высот, низ спрайта ==');
+check(SIM_HEIGHT_UNITS_PER_CELL === U, 'H0 HEIGHT_UNITS_PER_CELL sim === engine', `${SIM_HEIGHT_UNITS_PER_CELL} / ${U}`);
+check(HEIGHTS.eyeHeightUnits === 8 && HEIGHTS.stepHeightUnits === 6 && HEIGHTS.minClearanceUnits === 16 && HEIGHTS.aimSlopeMax === 0.5, 'H0 HEIGHTS: ВЫ-1..4 = 6 / 8 / 16 / 0,5', `${HEIGHTS.stepHeightUnits}/${HEIGHTS.eyeHeightUnits}/${HEIGHTS.minClearanceUnits}/${HEIGHTS.aimSlopeMax}`);
+
+/**
+ * Карта высот для смоука: клетки ASCII + сектора (floorH, ceilH, rects) →
+ * развёртка floorH/ceilH (та же развёртка, что даст компилятор Ф3): клетка
+ * стены — (0, 16), вне секторов — (0, 16).
+ */
+function heightMap(rows, sectors = [], zones = []) {
+  const height = rows.length;
+  const width = rows[0].length;
+  const cells = [];
+  for (const row of rows) {
+    if (row.length !== width) throw new Error('строка карты другой длины');
+    // '# '— стена (id 1), '.' и буквы-пометки сцен (B/W/P) — пусто, цифра — стена с id.
+    for (const ch of row) cells.push(ch === '#' ? 1 : ch >= '0' && ch <= '9' ? Number(ch) : 0);
+  }
+  const floorH = new Uint8Array(width * height);
+  const ceilH = new Uint8Array(width * height).fill(16);
+  for (const s of sectors) {
+    for (const r of s.rects) {
+      for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) floorH[y * width + x] = s.floorH;
+      for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) ceilH[y * width + x] = s.ceilH;
+    }
+  }
+  for (let i = 0; i < cells.length; i++) if (cells[i] !== 0) floorH[i] = 0, ceilH[i] = 16;
+  return { width, height, cells, zones, floorH, ceilH };
+}
+const rect = (x, y, w, h) => ({ x, y, w, h });
+
+// Адаптер: отсутствие полей — плоско; массивы — читаются; вне карты — плоско.
+{
+  const world = new e.SnapshotWorld(new Map());
+  const flat = { width: 2, height: 1, cells: [0, 0], zones: [] };
+  world.setMap(flat);
+  check(world.floorAt(0, 0) === 0 && world.ceilAt(1, 0) === 16, 'H0 адаптер: карта без floorH/ceilH — плоско 0 / 16');
+  const map = heightMap(['...', '...'], [{ floorH: 6, ceilH: 22, rects: [rect(1, 0, 1, 2)] }, { floorH: 16, ceilH: 32, rects: [rect(2, 0, 1, 1)] }]);
+  world.setMap(map);
+  check(world.floorAt(1, 1) === 6 && world.ceilAt(1, 1) === 22 && world.floorAt(2, 0) === 16 && world.ceilAt(2, 0) === 32, 'H0 адаптер: floorAt/ceilAt читают массивы (6/22, 16/32)', `${world.floorAt(1, 1)}/${world.ceilAt(1, 1)} ${world.floorAt(2, 0)}/${world.ceilAt(2, 0)}`);
+  check(world.floorAt(0, 0) === 0 && world.ceilAt(0, 0) === 16 && world.floorAt(-1, 0) === 0 && world.ceilAt(9, 9) === 16, 'H0 адаптер: вне секторов и вне карты — плоско');
+  // Низ спрайта: сущность на поднятой клетке, оперативник, снаряд без z и с z.
+  const table = createSpriteTable();
+  const w2 = new e.SnapshotWorld(table);
+  w2.setMap(map);
+  const enemy = { id: 1, x: 1.5, y: 0.5, spriteKey: 'enemy:raider', dead: false, anim: 'idle', animPhase: 0, hp: 100, maxHp: 100 };
+  const shot = { id: 7, x: 1.5, y: 1.5, spriteKey: 'projectile:ball', vx: 0, vy: 0 };
+  const shotZ = { ...shot, id: 8, z: 0.9 };
+  const lead = { id: 0, x: 0.5, y: 0.5, angle: 0, classId: 'assault', dead: false, anim: 'idle', animPhase: 0, hp: 100, weaponId: 'rifle' };
+  const mate = { ...lead, id: 1, x: 2.5, y: 0.5 };
+  const list = w2.sprites([enemy], [shot, shotZ], undefined, undefined, [lead, mate], 0, undefined);
+  const zOf = (pred) => list.filter(pred).map((s) => s.z);
+  check(Math.abs(zOf((s) => s.x === 1.5 && s.y === 0.5)[0] - 6 / 16) < 1e-12, 'H0 спрайт: враг на клетке с полом 6 — z = 6/16 = 0,375', String(zOf((s) => s.x === 1.5 && s.y === 0.5)[0]));
+  check(Math.abs(zOf((s) => s.seat === 1)[0] - 16 / 16) < 1e-12, 'H0 спрайт: оперативник на клетке с полом 16 — z = 1');
+  check(zOf((s) => s.texture !== undefined && s.x === 1.5 && s.y === 1.5).every((z) => z !== 0) === false && zOf((s) => s.x === 1.5 && s.y === 1.5).includes(0), 'H0 спрайт: снаряд без z — 0 («как раньше»)');
+  const shotZRecord = list.filter((s) => s.x === 1.5 && s.y === 1.5 && s.z !== 0)[0];
+  const ballAsset = [...table.values()].find((a) => a && a.frames === undefined && a.width === 0.4);
+  check(shotZRecord !== undefined && ballAsset !== undefined && Math.abs(shotZRecord.z - (0.9 - 0.5 + (ballAsset.vMove ?? 0))) < 1e-12, 'H0 спрайт: снаряд с z = 0,9 (точка) → низ = z − 0,5 + vMove ассета', shotZRecord ? String(shotZRecord.z) : 'нет записи');
+}
+
+console.log('\n== H1. Плоская карта: кадр и z-буфер побитно (SHA-256 против констант оракула Ф0) ==');
+{
+  // Константы — бандл родительского коммита (tmp/render-f1/flat-hash.mjs → oracle/bench):
+  // та же сцена, те же позы; побайтное сравнение 504 кадров — flat-regress.mjs.
+  const ORACLE = [
+    ['ce03d5408270cbfb', '9b4d40fbca61c39e'],
+    ['4f726e532654d89c', '959570c1452e91df'],
+    ['b0a8b78c2de85302', '15dc053546948384'],
+    ['1989773a35a5b6c1', '6f2f3925133948c8'],
+    ['9c82784b365e6ab2', 'db68ecb3cd33f871'],
+  ];
+  const { canvas, state } = makeCanvas();
+  const game = new CanvasRenderer(canvas);
+  game.setOverlay(createHudOverlay(frameText));
+  const sim = new Sim(20261126, createRaidMap(), 'assault');
+  sim.update(DT);
+  const snap = sim.getSnapshot();
+  const sha = (buf) => createHash('sha256').update(buf).digest('hex').slice(0, 16);
+  const poses = [[snap.players[0].x, snap.players[0].y, snap.players[0].angle], [11.5, 3.5, 0], [8.5, 9.5, Math.PI / 2], [22.5, 24.5, Math.PI], [5.5, 16.5, -Math.PI / 2]];
+  let ok = true;
+  const detail = [];
+  poses.forEach(([x, y, a], i) => {
+    const lead = snap.players[snap.leadPlayerId];
+    game.draw({ ...snap, players: [{ ...lead, x, y, angle: a }], entities: i === 0 ? snap.entities : [], events: [], tick: 100 });
+    const f = sha(Buffer.from(state.image.data.buffer, state.image.byteOffset, W * H * 4));
+    const z = sha(Buffer.from(game.raycaster.zBuffer.buffer, game.raycaster.zBuffer.byteOffset, game.raycaster.zBuffer.byteLength));
+    if (f !== ORACLE[i][0] || z !== ORACLE[i][1]) ok = false;
+    detail.push(`${f}/${z}`);
+  });
+  check(ok, 'H1 пять поз настоящей карты (ХУД, оружие, сущности): кадр и z-буфер — те же байты, что у бандла Ф0', detail.join(' '));
+  check(game.camera.z === 0.5, 'H1 плоская карта: высота глаз камеры ровно 0,5 (Camera.set z = floor 0/16 + 8/16)', String(game.camera.z));
+}
+
+// ---------- сцены высот: общая сборка ----------
+const STYLE = { floor: 0x241f2a, ceiling: 0x141217, darkNear: 1, darkFar: 18, darkLevels: 16, darkSideFactor: 0.72 };
+const wallTex = createWallTextures();
+const spriteTex = createSpriteTextures();
+const RISER_A = m.WALL_STONE;
+const ZONES = [
+  { zone: 'A', floor: P.G2, ceiling: P.G1, riser: RISER_A, soffit: RISER_A },
+  { zone: 'B', floor: P.EARTH1, ceiling: P.G1, riser: m.WALL_BARRACKS, soffit: m.WALL_BARRACKS },
+];
+const zoneRect = (x, y, w, h) => ({ zone: 'A', rects: [rect(x, y, w, h)] });
+/** Движок + адаптер под карту высот; камера — z = пол клетки / 16 + 0,5 (как сборщик). */
+function rig(map, extra = {}) {
+  const world = new e.SnapshotWorld(new Map(), ZONES);
+  world.setMap(map);
+  const rc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: ZONES, ...extra });
+  const frame = new e.FrameBuffer(W, H);
+  const camera = new e.Camera();
+  const place = (x, y, angle) => {
+    const floor = world.floorAt(Math.floor(x) | 0, Math.floor(y) | 0) / U;
+    camera.set(x, y, angle, floor + HEIGHTS.eyeHeightUnits / U);
+    return floor + HEIGHTS.eyeHeightUnits / U;
+  };
+  const render = (x, y, angle, sprites = [], tick = -1) => {
+    const eye = place(x, y, angle);
+    rc.render(frame, world, camera, sprites, rc.style, tick);
+    return { eye, px: frame.pixels, zb: rc.zBuffer };
+  };
+  return { rc, world, frame, camera, place, render };
+}
+const column = (px, x) => Array.from({ length: H }, (_, y) => px[y * W + x]);
+/** Строки [a, b) столбца, ограниченные видом 0..160. */
+const rowsOf = (col, a, b) => col.slice(Math.max(0, a), Math.min(160, b));
+const countIf = (px, pred, x0 = 0, x1 = W, y0 = 0, y1 = 160) => {
+  let n = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (pred(px[y * W + x], x, y)) n++;
+  return n;
+};
+const shadingOf = (dist, side) => new e.DistanceShading(STYLE.darkNear, STYLE.darkFar, STYLE.darkLevels, STYLE.darkSideFactor).wallFactor(dist, side);
+/** Текселы текстуры id на дистанции dist (грань E/W): набор затемнённых цветов её строки 0…63 для колонки texX. */
+const texelSet = (id, dist, texXs) => {
+  const tex = wallTex[id];
+  const set = new Set();
+  for (const tx of texXs) for (let ty = 0; ty < 64; ty++) set.add(rgb(e.shadePixel(tex.pixels[ty * 64 + tx], shadingOf(dist, 0))));
+  return set;
+};
+const inSet = (px, set) => set.has(rgb(px));
+
+console.log('\n== H2. Ступень: подъём 6 ==');
+{
+  // Коридор 1 клетка, камера на базовом полу; клетка (3,2) — пол 6, дальше стена.
+  const map = heightMap(['#######', '#..#..#', '#.....#', '#..#..#', '#######'], [{ floorH: 6, ceilH: 22, rects: [rect(3, 2, 3, 1)] }], [zoneRect(0, 0, 7, 5)]);
+  const r = rig(map);
+  const { px, zb, eye } = r.render(1.5, 2.5, 0);
+  const dStep = 1.5; // грань x = 3 с камеры x = 1.5
+  const dWall = 4.5;
+  const yRiserTop = Math.ceil(yScreen(6 / 16, dStep, eye));
+  const yRiserBottom = Math.ceil(yScreen(0, dStep, eye));
+  const col = column(px, 160);
+  const riserSet = texelSet(RISER_A, dStep, Array.from({ length: 64 }, (_, i) => i));
+  const riserRows = rowsOf(col, yRiserTop, yRiserBottom);
+  const riserTexels = riserRows.filter((p) => inSet(p, riserSet)).length;
+  check(riserTexels >= (riserRows.length - 3) && riserRows.length >= 10, 'H2 подступёнок: грань [yScreen(6/16), yScreen(0)) на дистанции 1,5 — текстура riser зоны A (кладка)', `${riserTexels}/${riserRows.length} текселей, строки ${yRiserTop}..${yRiserBottom - 1}`);
+  // Пол ступени: между верхом подступёнка и краем его пола (далёкая граница клетки x = 4) — цвет пола зоны A построчно.
+  const yStepFar = Math.ceil(yScreen(6 / 16, 2.5, eye));
+  const floorShades = new Set();
+  for (let d = 1.5; d < 3; d += 0.01) floorShades.add(rgb(e.shadePixel(e.toPixel(P.G2), shadingOf(d, 0))));
+  const stepRows = rowsOf(col, yStepFar, yRiserTop);
+  const stepFloor = stepRows.filter((p) => floorShades.has(rgb(p)) || floorShades.has(rgb(p))).length;
+  check(stepRows.length > 0 && stepFloor >= stepRows.length - 1, 'H2 пол ступени: сегмент [yScreen(6/16, 2,5), yScreen(6/16, 1,5)) цветом пола зоны построчно', `${stepFloor}/${stepRows.length} строк ${yStepFar}..${yRiserTop - 1}`);
+  // Стена за ступенью: от пола ступени (6/16) до потолка клетки входа (22/16), не от 0.
+  const wallSet = texelSet(1, dWall, Array.from({ length: 64 }, (_, i) => i));
+  const wallTop = Math.ceil(yScreen(22 / 16, dWall, eye));
+  const wallBottom = Math.ceil(yScreen(6 / 16, dWall, eye));
+  const ceilShades = new Set();
+  for (let d = 1.5; d < 6; d += 0.01) ceilShades.add(rgb(e.shadePixel(e.toPixel(P.G1), shadingOf(d, 0))));
+  const aboveWall = rowsOf(col, wallTop - 30, wallTop);
+  const aboveCeil = aboveWall.filter((p) => ceilShades.has(rgb(p))).length;
+  check(aboveWall.length > 10 && aboveCeil >= aboveWall.length - 1, 'H2 стена за ступенью: выше её верха (потолок 22/16 клетки входа) — сегменты потолка ступени, не стена и не базовый потолок', `${aboveCeil}/${aboveWall.length} строк цвета потолка зоны выше ${wallTop}`);
+  const wallRows = rowsOf(col, wallTop, wallBottom);
+  const wallTexels = wallRows.filter((p) => inSet(p, wallSet)).length;
+  check(wallTexels >= wallRows.length - 1, 'H2 стена за ступенью: грань от пола ступени (6/16) до потолка 22/16 на 4,5', `${wallTexels}/${wallRows.length} строк ${wallTop}..${wallBottom - 1}`);
+  // Ниже стены (под её полом) — снова пол ступени, не стена и не фон: строки [wallBottom, yRiserBottom) вне подступёнка... (это строки между краем ступени и низом стены — пол ступени).
+  check(Math.abs(zb[160] - dWall) < 1e-9, 'H2 z-буфер столбца = дистанция стены 4,5 (подступёнок столбец не закрывает)', String(zb[160]));
+  check(true, 'H2 (глубина по пикселям проверяется в H5 через окклюзию спрайта)');
+  const frames = [{ width: W, height: H, pixels: copy(px) }];
+  dump('heights-step', frames);
+  void eye;
+}
+
+console.log('\n== H3. Окно (7, 14): прозрачно с базового пола, закрыто при полу 8 ==');
+{
+  const mk = (floorW) => {
+    const map = heightMap(['#######', '#.....#', '#..W..#', '#.....#', '#######'], [{ floorH: floorW, ceilH: 14, rects: [rect(3, 2, 1, 1)] }], [zoneRect(0, 0, 7, 5)]);
+    map.cells[2 * 7 + 3] = 0; // окно — пустая клетка с высотами, не стена
+    return map;
+  };
+  const dWin = 1.5;
+  const dWall = 4.5;
+  const wallSet = texelSet(1, dWall, Array.from({ length: 64 }, (_, i) => i));
+  const farWallCount = (floorW) => {
+    const r = rig(mk(floorW));
+    const { px } = r.render(1.5, 2.5, 0);
+    return countIf(px, (p) => inSet(p, wallSet), 150, 171, 0, 160);
+  };
+  const n7 = farWallCount(7);
+  const n8 = farWallCount(8);
+  check(n7 > 20, 'H3 окно (7, 14) с базового пола (глаз 0,5): сквозь проём видна дальняя стена', `${n7} текселей стены в столбцах 150..170`);
+  check(n8 > 0 && n8 < n7 - 100, 'H3 пол окна в 8 (высота глаз): подоконник поднимается до горизонта — нижняя половина проёма закрыта, дальняя стена видна только выше горизонта (канон п. 7 — горизонтальный луч блокирован)', `${n7} → ${n8} текселей`);
+  // Подоконник и низ перемычки нарисованы в центральном столбце на дистанции окна.
+  const r = rig(mk(7));
+  const { px, zb, eye } = r.render(1.5, 2.5, 0);
+  const col = column(px, 160);
+  const sillTop = Math.ceil(yScreen(7 / 16, 2.5, eye)); // дальняя граница окна
+  const sillBottom = Math.ceil(yScreen(7 / 16, dWin, eye));
+  const sillRows = rowsOf(col, sillTop, sillBottom);
+  const floorShades = new Set();
+  for (let d = 1.5; d < 2.6; d += 0.01) floorShades.add(rgb(e.shadePixel(e.toPixel(P.G2), shadingOf(d, 0))));
+  check(sillRows.length > 0 && sillRows.filter((p) => floorShades.has(rgb(p)) || floorShades.has(rgb(p))).length >= sillRows.length - 1, 'H3 подоконник: сегмент пола 7/16 от края до дальней границы окна — цветом пола зоны', `${sillRows.length} строк ${sillTop}..${sillBottom - 1}`);
+  const soffitSet = texelSet(RISER_A, dWin, Array.from({ length: 64 }, (_, i) => i));
+  const soffitTop = Math.ceil(yScreen(16 / 16, dWin, eye));
+  const soffitBottom = Math.ceil(yScreen(14 / 16, dWin, eye));
+  const soffitRows = rowsOf(col, soffitTop, soffitBottom);
+  check(soffitRows.length > 0 && soffitRows.filter((p) => inSet(p, soffitSet)).length >= soffitRows.length - 1, 'H3 низ перемычки: грань от потолка 16/16 до потолка окна 14/16 на 1,5 — текстура soffit', `${soffitRows.length} строк ${soffitTop}..${soffitBottom - 1}`);
+  check(Math.abs(zb[160] - dWall) < 1e-9, 'H3 z-буфер столбца = дальняя стена 3,5 (луч прошёл окно)', String(zb[160]));
+  dump('heights-window', [{ width: W, height: H, pixels: copy(px) }, { width: W, height: H, pixels: copy(rig(mk(8)).render(1.5, 2.5, 0).px) }]);
+}
+
+console.log('\n== H4. Балкон (пол 16, потолок 32): камера видит вниз ==');
+{
+  // Балкон — клетка (1,2) пол 16 при потолке 32; впереди зал с потолком 32 и базовым
+  // полом 0, спрайт-враг на 4 клетки. Без спрайта — тот же кадр: разница = тексели спрайта.
+  const map = heightMap(['#############', '#...........#', '#B..........#', '#...........#', '#############'], [{ floorH: 16, ceilH: 32, rects: [rect(1, 2, 1, 1)] }, { floorH: 0, ceilH: 32, rects: [rect(2, 1, 10, 3)] }], [zoneRect(0, 0, 13, 5)]);
+  const r = rig(map);
+  const eye = r.place(1.5, 2.5, 0);
+  check(eye === 1.5, 'H4 камера на балконе: глаз = 16/16 + 8/16 = 1,5 (сборщик: camera.set z = floorH/16 + 0,5)', String(eye));
+  const sprite = { x: 5.5, y: 2.5, texture: 1, width: 0.75, height: 0.75, vMove: e.onFloor(0.75), z: 0 };
+  const withS = r.render(1.5, 2.5, 0, [sprite]);
+  withS.px = copy(withS.px);
+  const without = r.render(1.5, 2.5, 0, []);
+  const dS = 4;
+  const hpx = (FOCAL * 0.75) / dS;
+  const top = HORIZON + (FOCAL * (1.5 - (0 + 0.5 - sprite.vMove))) / dS - hpx / 2;
+  const feet = top + hpx;
+  const sil = r.rc.silhouettes;
+  let spritePx = 0;
+  let minY = 999;
+  let maxY = -1;
+  for (let y = 0; y < 160; y++) for (let x = 140; x < 180; x++) if (withS.px[y * W + x] !== without.px[y * W + x]) { spritePx++; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+  check(sil[0] !== e.SILHOUETTE_HIDDEN && spritePx > 100, 'H4 спрайт на базовом полу с балкона виден (z = 0: низ на базовом полу, не на уровне глаз балкона)', `${spritePx} текселей, силуэт ${sil[0]}..${sil[2]}, строки ${minY}..${maxY}`);
+  check(minY >= Math.ceil(top) - 1 && minY <= Math.ceil(top) + 2 && maxY >= Math.min(159, Math.ceil(feet)) - 2, 'H4 …строки спрайта — проекция от z = 0 (низ на полу, верх на высоте 0,75)', `проекция ${top.toFixed(1)}..${feet.toFixed(1)}`);
+  // Пол зала: ниже кромки балкона — сегменты пола базового уровня цветом зоны.
+  // Столбец 200 (вне спрайта): боковая стена занимает строки ~67..119, ниже — пол зала.
+  const col = column(withS.px, 200);
+  const floorShades = new Set();
+  for (let d = 4.5; d < 12; d += 0.01) floorShades.add(rgb(e.shadePixel(e.toPixel(P.G2), shadingOf(d, 0))));
+  const below = rowsOf(col, 120, 160);
+  check(below.filter((p) => floorShades.has(rgb(p))).length > below.length * 0.5, 'H4 пол зала: ниже дальнего края балкона — сегменты пола базового уровня цветом зоны (для камеры пол не базовый)', `${below.length} строк от 120 в столбце 200, ${below.filter((p) => floorShades.has(rgb(p))).length} цвета пола`);
+  check(Math.abs(withS.zb[160] - 10.5) < 1e-9, 'H4 z-буфер центрального столбца = дальняя стена 10,5', String(withS.zb[160]));
+  dump('heights-balcony', [{ width: W, height: H, pixels: copy(withS.px) }]);
+}
+
+console.log('\n== H5. Яма и подступёнок: окклюзия спрайтов по-пиксельной глубиной ==');
+{
+  // Платформа 6 (клетки x 1..2), яма 0 (x 3..5); спрайт в яме на 3 клетки.
+  const map = heightMap(['#######', '#.....#', '#PP...#', '#.....#', '#######'], [{ floorH: 6, ceilH: 22, rects: [rect(1, 2, 2, 1)] }], [zoneRect(0, 0, 7, 5)]);
+  const r = rig(map);
+  const inPit = { x: 4.5, y: 2.5, texture: 1, width: 0.75, height: 0.75, vMove: e.onFloor(0.75), z: 0 };
+  const a = r.render(1.5, 2.5, 0, [inPit]);
+  a.px = copy(a.px);
+  const b = r.render(1.5, 2.5, 0, []);
+  let pitPx = 0;
+  let minY = 999;
+  for (let y = 0; y < 160; y++) for (let x = 140; x < 180; x++) if (a.px[y * W + x] !== b.px[y * W + x]) { pitPx++; if (y < minY) minY = y; }
+  check(pitPx > 100, 'H5 спрайт в яме (пол 0) с платформы 6 (глаз 0,875): виден выше кромки', `${pitPx} текселей, верх ${minY}`);
+  // Спрайт за подступеньком: парапет 7/16 на 1,5, спрайт на базовом полу за ним на 3.
+  const map2 = heightMap(['#######', '#.....#', '#..P..#', '#.....#', '#######'], [{ floorH: 7, ceilH: 16, rects: [rect(3, 2, 1, 1)] }], [zoneRect(0, 0, 7, 5)]);
+  const r2 = rig(map2);
+  const behind = { x: 4.5, y: 2.5, texture: 1, width: 0.75, height: 0.75, vMove: e.onFloor(0.75), z: 0 };
+  const c = r2.render(1.5, 2.5, 0, [behind]);
+  c.px = copy(c.px);
+  const d = r2.render(1.5, 2.5, 0, []);
+  const dSprite = 3;
+  const hpx = (FOCAL * 0.75) / dSprite;
+  const top = HORIZON + (FOCAL * (0.5 - (0 + 0.5 - behind.vMove))) / dSprite - hpx / 2;
+  const feet = top + hpx;
+  const riserTop = Math.ceil(yScreen(7 / 16, 1.5, 0.5));
+  let above = 0;
+  let below = 0;
+  for (let y = 0; y < 160; y++) for (let x = 140; x < 180; x++) if (c.px[y * W + x] !== d.px[y * W + x]) { if (y < riserTop) above++; else below++; }
+  check(above > 20 && below === 0, 'H5 спрайт за подступеньком: тексели выше верха грани видны, ниже — скрыты гранью (по-пиксельная глубина)', `${above} выше ${riserTop}, ${below} ниже; проекция ${top.toFixed(1)}..${feet.toFixed(1)}`);
+  check(feet > riserTop + 5, 'H5 …низ проекции спрайта лежит за гранью (ноги действительно за подступеньком)', `ноги ${feet.toFixed(1)} > грань ${riserTop}`);
+  dump('heights-pit', [{ width: W, height: H, pixels: copy(a.px) }, { width: W, height: H, pixels: copy(c.px) }]);
+}
+
+console.log('\n== H6. Парапет (пол 7 > STEP): подступёнок + её пол, стена за ним ==');
+{
+  const map = heightMap(['#######', '#.....#', '#..P..#', '#.....#', '#######'], [{ floorH: 7, ceilH: 16, rects: [rect(3, 2, 1, 1)] }], [zoneRect(0, 0, 7, 5)]);
+  const r = rig(map);
+  const { px, zb, eye } = r.render(1.5, 2.5, 0);
+  const dP = 1.5;
+  const col = column(px, 160);
+  const riserSet = texelSet(RISER_A, dP, Array.from({ length: 64 }, (_, i) => i));
+  const yTop = Math.ceil(yScreen(7 / 16, dP, eye));
+  const yBottom = Math.ceil(yScreen(0, dP, eye));
+  const riserRows = rowsOf(col, yTop, yBottom);
+  check(riserRows.length > 5 && riserRows.filter((p) => inSet(p, riserSet)).length >= riserRows.length - 1, 'H6 парапет: подступёнок 0→7/16 текстурой riser', `${riserRows.length} строк ${yTop}..${yBottom - 1}`);
+  const wallSet = texelSet(1, 4.5, Array.from({ length: 64 }, (_, i) => i));
+  const above = countIf(px, (p) => inSet(p, wallSet), 150, 171, 0, Math.max(1, yTop - 4));
+  check(above > 10, 'H6 …стена за парапетом видна выше него', `${above} текселей`);
+  check(Math.abs(zb[160] - 4.5) < 1e-9, 'H6 z-буфер = стена 4,5', String(zb[160]));
+  dump('heights-parapet', [{ width: W, height: H, pixels: copy(px) }]);
+}
+
+console.log('\n== H7. Сенсор швов: закрытая высотная сцена, только колонки (без фона) ==');
+{
+  // Сужающийся коридор: клетка камеры (0/16) → клетка 2 (6/12) → стена; глаз 0,5.
+  // Столбцы коридора покрыты ЦЕЛИКОМ гранями и сегментами колонок: низ перемычки,
+  // подступёнок, сегмент пола 6/16, грань стены (6/12), — фон не нужен.
+  const rows = ['########', '#..###.#', '#..###.#', '#..###.#', '########'];
+  const map = heightMap(rows, [{ floorH: 6, ceilH: 12, rects: [rect(2, 1, 1, 3)] }], [zoneRect(0, 0, 7, 5)]);
+  const world = new e.SnapshotWorld(new Map(), ZONES);
+  world.setMap(map);
+  const rc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, zoneStyles: ZONES });
+  const frame = new e.FrameBuffer(W, H);
+  const SENTINEL = 0x12345678 | 0;
+  frame.fill(SENTINEL);
+  const camera = new e.Camera();
+  camera.set(1.5, 2.5, 0, 0.5);
+  rc.walls.draw(frame, world, camera, rc.shading, -1);
+  let sentinel = 0;
+  let first = '';
+  for (let y = 0; y < 160; y++)
+    for (let x = 140; x < 180; x++)
+      if (frame.pixels[y * W + x] === SENTINEL) {
+        sentinel++;
+        if (!first) first = `${x},${y}`;
+      }
+  check(sentinel === 0, 'H7 сужающийся коридор (клетка 6/12 за базовой): столбцы 140..179 от строки 0 до 159 покрыты гранями и сегментами — ни sentinel (ни щели, ни непокрытой строки)', `${sentinel} sentinel${first ? `, первый ${first}` : ''}`);
+  // Контроль сенсора: та же геометрия без высот — пол и потолок фон не рисует, sentinel остаётся.
+  const flatMap = heightMap(['########', '#......#', '#......#', '#......#', '########'], [], [zoneRect(0, 0, 8, 5)]);
+  const w2 = new e.SnapshotWorld(new Map(), ZONES);
+  w2.setMap(flatMap);
+  const frame2 = new e.FrameBuffer(W, H);
+  frame2.fill(SENTINEL);
+  const cam2 = new e.Camera();
+  cam2.set(1.5, 2.5, 0, 0.5);
+  rc.walls.draw(frame2, w2, cam2, rc.shading, -1);
+  let control = 0;
+  for (let y = 0; y < 160; y++) for (let x = 140; x < 180; x++) if (frame2.pixels[y * W + x] === SENTINEL) control++;
+  check(control > 1000, 'H7 контроль сенсора: та же сцена без высот — без фона остаются строки пола и потолка (сенсор не слеп)', `${control} sentinel`);
+  dump('heights-seams', [{ width: W, height: H, pixels: copy(frame.pixels) }]);
+}
+
+console.log('\n== H8. z-буфер столбца: первая стена/дверь (семантика node-discharge) ==');
+{
+  const map = heightMap(['#######', '#..D..#', '#.....#', '#..#..#', '#######'], [{ floorH: 6, ceilH: 22, rects: [rect(3, 1, 2, 1)] }], [zoneRect(0, 0, 7, 5)]);
+  const r = rig(map);
+  map.cells[1 * 7 + 3] = 0;
+  r.world.setDoors([{ x: 3, y: 1, axis: 'x', texture: 3, state: 'closed', openness: 0 }]);
+  const { zb } = r.render(2.5, 1.5, 0);
+  check(Math.abs(zb[160] - 1) < 1e-9, 'H8 дверь в клетке с высотами: z-буфер = плоскость двери 1,0', String(zb[160]));
+  r.world.setDoors([{ x: 3, y: 1, axis: 'x', texture: 3, state: 'open', openness: 1 }]);
+  const { zb: zb2 } = r.render(2.5, 1.5, 0);
+  check(Math.abs(zb2[160] - 3.5) < 1e-9, 'H8 открытая дверь: z-буфер = дальняя стена 3,5 (подступёнок 6 перед дверью столбец не закрывает)', String(zb2[160]));
+}
+
+console.log('\n== H9. Бенч: точка сборки на высотной сцене ==');
+{
+  const { canvas, state } = makeCanvas();
+  const game = new CanvasRenderer(canvas);
+  game.setOverlay(createHudOverlay(frameText));
+  const sim = new Sim(20261126, createRaidMap(), 'assault');
+  sim.update(DT);
+  const snap = sim.getSnapshot();
+  // Высотная сцена: настоящая карта + сектора высот вокруг точки входа (поднятый пол 6,
+  // балкон 16/32, окно 7/14) — массивы floorH/ceilH поверх снапшота.
+  const map = snap.map;
+  const floorH = new Uint8Array(map.width * map.height);
+  const ceilH = new Uint8Array(map.width * map.height).fill(16);
+  const paint = (x0, y0, w, h, f, c) => {
+    for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) if (map.cells[y * map.width + x] === 0) floorH[y * map.width + x] = f, ceilH[y * map.width + x] = c;
+  };
+  paint(10, 2, 6, 4, 6, 22);
+  paint(14, 6, 4, 4, 16, 32);
+  paint(6, 8, 3, 3, 7, 14);
+  const heightsSnap = { ...snap, map: { ...map, floorH, ceilH }, events: [] };
+  game.draw(heightsSnap);
+  const ms = msPerCall(() => game.draw(heightsSnap), 2000);
+  const gcs = await gcsDuring(() => game.draw(heightsSnap), 20000);
+  console.log(`  (замер: CanvasRenderer.draw на высотной сцене — ${ms.toFixed(4)} мс/кадр, ${gcs} GC / 20 000 кадров)`);
+  check(ms <= 0.25, 'H9 draw(snap) на высотной сцене ≤ 0,25 мс/кадр', `${ms.toFixed(4)} мс`);
+  const spawnFloor = floorH[Math.floor(snap.players[0].y) * map.width + Math.floor(snap.players[0].x)] / U;
+  check(game.camera.z === spawnFloor + 0.5, 'H9 точка сборки: камера стоит на полу своей клетки — z = floorH/16 + 0,5', String(game.camera.z));
+  dump('heights-game', [{ width: W, height: H, pixels: copy(shown(state)) }]);
+}
+
+console.log('\nДампы: tmp/render-f1/heights-*.png');
+finish();

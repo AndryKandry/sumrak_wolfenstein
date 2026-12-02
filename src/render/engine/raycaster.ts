@@ -3,7 +3,13 @@
  *
  * Движок не хранит состояние мира: мир, камера и спрайты передаются на каждом
  * кадре, внутри — только переиспользуемые буферы (без аллокаций в цикле).
- * Порядок: пол и потолок → стены (заполняют z-буфер) → спрайты.
+ * Порядок: пол и потолок (и глубина строк базового уровня) → стены (грани и
+ * сегменты высот, по-пиксельная глубина, z-буфер) → спрайты (ADR-0008).
+ * ВЫСОТЫ (ADR-0008, SUMWOLF-247): мир отвечает пол и потолок клетки
+ * (EngineWorld.floorAt / ceilAt), камера — высоту глаз (Camera.z: пол клетки
+ * камеры / 16 + 8 / 16 — задаёт сборщик), спрайты — низ над базовым полом
+ * (EngineSprite.z). Плоская карта (все клетки 0 / 16, z = 0,5) даёт кадр и
+ * z-буфер побитно прежние: колонки не дописывают ничего.
  *
  * Движок пишет только внутри вьюпорта 3D-вида (viewport, ADR-0005) — окна в
  * кадре; остальная площадь кадра — владение оверлея (статусбар).
@@ -150,6 +156,16 @@ export class Raycaster {
   private readonly zoneStyles: readonly ZonePlaneStyle[];
   private readonly walls: WallRenderer;
   private readonly sprites: SpriteRenderer;
+  /**
+   * Глубина по пикселям кадра (ADR-0008 п. 16), Float32Array width × height:
+   * колонки пишут дистанцию граней и небазовых сегментов (walls.draw; строки
+   * базового уровня фон оставляет в +Infinity — planes.ts), спрайты рисуют
+   * тексел ⇔ глубина спрайта < глубина строки И столбец не закрыт стеной
+   * (sprites.draw). Один буфер на все кадры: колонки сбрасывают вид в
+   * +Infinity на каждом кадре. z-буфер по столбцам (zBuffer) — первая стена
+   * или дверь, прежняя семантика для node-discharge, оверлея и спрайтов.
+   */
+  private readonly pixelDepth: Float32Array;
 
   constructor(options: RaycasterOptions) {
     this.width = options.width;
@@ -159,10 +175,14 @@ export class Raycaster {
     const missing = options.missingTexture ?? createNeutralMissingTexture();
     // Таблица зон — та же для любого стиля: задана при создании, раньше applyStyle.
     this.zoneStyles = options.zoneStyles ?? NO_ZONE_STYLES;
+    // Стены раньше стиля: applyStyle отдаёт им базовую пару (цвет сегментов и
+    // граней высоты вне зон), таблица зон — материалы граней по зонам (ADR-0008 п. 17).
+    this.walls = new WallRenderer(this.width, this.focal, this.viewport, missing);
+    this.walls.setZoneStyles(this.zoneStyles);
     // styleValue, shadingValue и planes назначает applyStyle.
     this.applyStyle(options.style ?? NEUTRAL_STYLE);
-    this.walls = new WallRenderer(this.width, this.focal, this.viewport, missing);
     this.sprites = new SpriteRenderer(this.focal, this.viewport, missing);
+    this.pixelDepth = new Float32Array(this.width * this.height).fill(Number.POSITIVE_INFINITY);
     if (options.textures) this.walls.setTextures(options.textures);
     if (options.spriteTextures) this.sprites.setTextures(options.spriteTextures);
     if (options.hitFlash !== undefined) this.sprites.setHitFlash(options.hitFlash);
@@ -198,6 +218,7 @@ export class Raycaster {
     this.styleValue = Object.freeze({ ...style });
     this.shadingValue = shading;
     this.planes = new PlaneRenderer(this.width, this.height, this.focal, this.viewport, this.styleValue, shading, this.zoneStyles);
+    this.walls.setStyle(this.styleValue);
   }
 
   /**
@@ -292,8 +313,10 @@ export class Raycaster {
       throw new Error(`Кадр ${frame.width}×${frame.height}, движок ${this.width}×${this.height}`);
     }
     if (!sameStyle(style, this.styleValue)) this.applyStyle(style);
+    // Фон (и глубина строк базового уровня) → колонки (грани, сегменты, глубина,
+    // z-буфер) → спрайты (тексел ⇔ глубина < глубина строки): порядок прежний.
     this.planes.draw(frame, world, camera);
-    this.walls.draw(frame, world, camera, this.shadingValue, tick);
-    this.sprites.draw(frame, camera, sprites, this.walls.zBuffer, this.shadingValue);
+    this.walls.draw(frame, world, camera, this.shadingValue, tick, this.pixelDepth);
+    this.sprites.draw(frame, camera, sprites, this.walls.zBuffer, this.shadingValue, this.pixelDepth);
   }
 }

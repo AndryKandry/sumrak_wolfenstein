@@ -27,10 +27,12 @@ export { Sim, stepSim } from '../../src/sim/sim';
 export { createSimState, snapshotOf } from '../../src/sim/state';
 export { killEnemy } from '../../src/sim/combat';
 export { createRaidMap } from '../../src/sim/data/raid-map';
+export { HEIGHT_UNITS_PER_CELL as SIM_HEIGHT_UNITS_PER_CELL } from '../../src/sim/types';
 export { P } from '../../src/render/palette';
-export { COMBAT, PERSEUS, PERSEUS_SCHEMES, TIMER, WEAPONS, CLASSES } from '../../src/sim/data/stats';
+export { COMBAT, HEIGHTS, PERSEUS, PERSEUS_SCHEMES, TIMER, WEAPONS, CLASSES } from '../../src/sim/data/stats';
 export { createSpriteTable, createSpriteTextures } from '../../src/assets/sprites';
 // Живой мир (SUMWOLF-116 → SUMWOLF-137): стеновые текстуры и id пульсирующих
 // «Пелена»-стен для WallPulse.bake (living-world.mjs).
 export { createWallTextures, WALL_PELENA_SPARK, WALL_PELENA_SPARK2 } from '../../src/assets/textures';
+export { WALL_STONE, WALL_BARRACKS } from '../../src/assets/texture-ids';
 export { createWeaponViews, MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS } from '../../src/assets/weapon-view';
