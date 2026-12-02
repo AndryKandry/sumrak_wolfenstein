@@ -254,8 +254,11 @@ const ZONE_FLOOR: Readonly<Record<ZoneId, Readonly<{ floor: Rgb; ceiling: Rgb }>
  * §2.5 — стены зоны): подступёнок («бок пола») и низ перемычки («бок
  * потолка») — id СУЩЕСТВУЮЩИХ стен зоны: A «Рубеж» — кладка, B «Рейдеры» —
  * шлакоблок казарм, C «Логово» — обрастание. Новых текстур нет (ADR-0004
- * п. 22); окончательный выбор — art-director по §2.5 (Ф1 вехи SUMWOLF-247:
- * взяты стены зон, грань читается тем же материалом, что комната).
+ * п. 22); окончательный выбор — art-director по §2.5 (ADR-0008 п. 17:
+ * «Id выбирает art-director»). Здесь — предложение engine-dev на Ф1 (вехи
+ * SUMWOLF-247): стены зон, грань читается тем же материалом, что комната;
+ * ПРИЁМКА art-director до Ф3 (контент) обязательна — значения могут быть
+ * заменены без правки движка.
  */
 const ZONE_FACE: Readonly<Record<ZoneId, Readonly<{ riser: number; soffit: number }>>> = Object.freeze({
   A: Object.freeze({ riser: WALL_STONE, soffit: WALL_STONE }),
