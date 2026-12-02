@@ -260,8 +260,14 @@ equal('darkenRgb: k = 1 — токен без изменений, k > 1 не о�
   equal('словарь id: DOOR_TEXTURE — texture-ids.ts и textures.ts совпадают', ids.DOOR_TEXTURE, tex.DOOR_TEXTURE);
   equal('словарь id: WALL_PELENA_SPARK — texture-ids.ts и textures.ts совпадают', ids.WALL_PELENA_SPARK, tex.WALL_PELENA_SPARK);
   equal('словарь id: WALL_PELENA_SPARK2 — texture-ids.ts и textures.ts совпадают', ids.WALL_PELENA_SPARK2, tex.WALL_PELENA_SPARK2);
+  // Краков D/E/F (SUMWOLF-270): те же числа в обоих модулях, канонические id §2.5.1 — 11/12/13/14, дверь базы 15.
+  equal('словарь id: WALL_KRAKOW_BRICK — 11, texture-ids.ts и textures.ts совпадают', `${ids.WALL_KRAKOW_BRICK}/${tex.WALL_KRAKOW_BRICK}`, '11/11');
+  equal('словарь id: WALL_KRAKOW_CONCRETE — 12, texture-ids.ts и textures.ts совпадают', `${ids.WALL_KRAKOW_CONCRETE}/${tex.WALL_KRAKOW_CONCRETE}`, '12/12');
+  equal('словарь id: WALL_KRAKOW_METAL — 13, texture-ids.ts и textures.ts совпадают', `${ids.WALL_KRAKOW_METAL}/${tex.WALL_KRAKOW_METAL}`, '13/13');
+  equal('словарь id: WALL_KRAKOW_TIMBER — 14, texture-ids.ts и textures.ts совпадают', `${ids.WALL_KRAKOW_TIMBER}/${tex.WALL_KRAKOW_TIMBER}`, '14/14');
+  equal('словарь id: DOOR_BASE — 15, texture-ids.ts и textures.ts совпадают', `${ids.DOOR_BASE}/${tex.DOOR_BASE}`, '15/15');
   equal(
-    'словарь id: таблица стен построена по id (длина = макс id + 1, слоты 1..10 заняты)',
+    'словарь id: таблица стен построена по id (длина = макс id + 1, слоты 1..15 заняты)',
     [
       wall.length,
       Boolean(wall[tex.WALL_STONE]),
@@ -274,8 +280,13 @@ equal('darkenRgb: k = 1 — токен без изменений, k > 1 не о�
       Boolean(wall[tex.WALL_TECH]),
       Boolean(wall[tex.WALL_PELENA_GROWTH]),
       Boolean(wall[tex.WALL_PELENA_GROWTH2]),
+      Boolean(wall[tex.WALL_KRAKOW_BRICK]),
+      Boolean(wall[tex.WALL_KRAKOW_CONCRETE]),
+      Boolean(wall[tex.WALL_KRAKOW_METAL]),
+      Boolean(wall[tex.WALL_KRAKOW_TIMBER]),
+      Boolean(wall[tex.DOOR_BASE]),
     ].join('/'),
-    '11/true/true/true/true/true/true/true/true/true/true',
+    '16/true/true/true/true/true/true/true/true/true/true/true/true/true/true/true',
   );
 }
 
