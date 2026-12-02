@@ -1,6 +1,6 @@
 /**
  * Смоук секторов высот в движке (ADR-0008, SUMWOLF-247, фаза Ф1). Запуск:
- * `node tests/render/heights-smoke.mjs` (без браузера; бандл — vite lib из
+ * `npm run test:heights-render` или `node tests/render/heights-smoke.mjs` (без браузера; бандл — vite lib из
  * entry-bench.ts, та же цепочка Sim → CanvasRenderer.draw, что в игре).
  *
  * Что проверяет (п. 11–18 ADR):
@@ -34,6 +34,10 @@
  *  H9. Бенч: draw(snap) на высотной сцене ≤ 0,25 мс/кадр (запуск в смоуке —
  *      справочно; порог — задача SUMWOLF-247 Ф1).
  * Дампы PNG — tmp/render-f1/heights-*.png.
+ *
+ * ПЕРЕДАЧА (ADR-0008 «План внедрения»: смоуки — test-devops): написан engine-dev
+ * в Ф1 вехи (SUMWOLF-247) вместе с движком; приёмка и сопровождение — test-devops
+ * после дожима Ф1. Запуск в CI: `npm run test:heights-render` (в цепочке `test`).
  */
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -43,7 +47,7 @@ import { build } from 'vite';
 import { framesToPng } from './png.mjs';
 import { ROOT, W, H, makeCanvas, shown, copy, check, finish, msPerCall, gcsDuring } from './lib.mjs';
 
-const OUT = resolve('/Users/andreykozyrev/Documents/Ai_projects/Sumrak_wolfenstein/tmp/render-f1');
+const OUT = resolve(ROOT, 'tmp', 'render-f1');
 mkdirSync(OUT, { recursive: true });
 const DT = 1000 / 60;
 
@@ -136,7 +140,8 @@ const rect = (x, y, w, h) => ({ x, y, w, h });
   check(zMate === 16 / 16, 'H0 спрайт: оперативник на клетке с полом 16 — z = 1', String(zMate));
   check(zShot === 6 / 16, 'H0 спрайт: снаряд без z — низ на полу своей клетки (6/16; плоская карта — 0, «как раньше»)', String(zShot));
   const ballAsset = [...table.values()].find((a) => a && a.frames === undefined && a.width === 0.4);
-  check(zShotZ === 0.9 - 0.5 + (ballAsset?.vMove ?? Number.NaN), 'H0 спрайт: снаряд с z = 0,9 (точка) → низ = z − 0,5 + vMove ассета', String(zShotZ));
+  void ballAsset;
+  check(zShotZ === 0.9 - 0.5, 'H0 спрайт: снаряд с z = 0,9 (точка) → низ = z − 0,5 = 0,4 (сдвиг относительный, непрерывен на 0,5; vMove ассета сохраняется)', String(zShotZ));
 }
 
 console.log('\n== H1. Плоская карта: кадр и z-буфер побитно (SHA-256 против констант оракула Ф0) ==');
@@ -239,7 +244,7 @@ console.log('\n== H2. Ступень: подъём 6 ==');
   const floorShades = new Set();
   for (let d = 1.5; d < 3; d += 0.01) floorShades.add(rgb(e.shadePixel(e.toPixel(P.G2), shadingOf(d, 0))));
   const stepRows = rowsOf(col, yStepFar, yRiserTop);
-  const stepFloor = stepRows.filter((p) => floorShades.has(rgb(p)) || floorShades.has(rgb(p))).length;
+  const stepFloor = stepRows.filter((p) => floorShades.has(rgb(p))).length;
   check(stepRows.length > 0 && stepFloor >= stepRows.length - 1, 'H2 пол ступени: сегмент [yScreen(6/16, 2,5), yScreen(6/16, 1,5)) цветом пола зоны построчно', `${stepFloor}/${stepRows.length} строк ${yStepFar}..${yRiserTop - 1}`);
   // Стена за ступенью: от пола ступени (6/16) до потолка клетки входа (22/16), не от 0.
   const wallSet = texelSet(1, dWall, Array.from({ length: 64 }, (_, i) => i));
@@ -255,7 +260,6 @@ console.log('\n== H2. Ступень: подъём 6 ==');
   check(wallTexels >= wallRows.length - 1, 'H2 стена за ступенью: грань от пола ступени (6/16) до потолка 22/16 на 4,5', `${wallTexels}/${wallRows.length} строк ${wallTop}..${wallBottom - 1}`);
   // Ниже стены (под её полом) — снова пол ступени, не стена и не фон: строки [wallBottom, yRiserBottom) вне подступёнка... (это строки между краем ступени и низом стены — пол ступени).
   check(Math.abs(zb[160] - dWall) < 1e-9, 'H2 z-буфер столбца = дистанция стены 4,5 (подступёнок столбец не закрывает)', String(zb[160]));
-  check(true, 'H2 (глубина по пикселям проверяется в H5 через окклюзию спрайта)');
   const frames = [{ width: W, height: H, pixels: copy(px) }];
   dump('heights-step', frames);
   void eye;
@@ -289,7 +293,7 @@ console.log('\n== H3. Окно (7, 14): прозрачно с базового �
   const sillRows = rowsOf(col, sillTop, sillBottom);
   const floorShades = new Set();
   for (let d = 1.5; d < 2.6; d += 0.01) floorShades.add(rgb(e.shadePixel(e.toPixel(P.G2), shadingOf(d, 0))));
-  check(sillRows.length > 0 && sillRows.filter((p) => floorShades.has(rgb(p)) || floorShades.has(rgb(p))).length >= sillRows.length - 1, 'H3 подоконник: сегмент пола 7/16 от края до дальней границы окна — цветом пола зоны', `${sillRows.length} строк ${sillTop}..${sillBottom - 1}`);
+  check(sillRows.length > 0 && sillRows.filter((p) => floorShades.has(rgb(p))).length >= sillRows.length - 1, 'H3 подоконник: сегмент пола 7/16 от края до дальней границы окна — цветом пола зоны', `${sillRows.length} строк ${sillTop}..${sillBottom - 1}`);
   const soffitSet = texelSet(RISER_A, dWin, Array.from({ length: 64 }, (_, i) => i));
   const soffitTop = Math.ceil(yScreen(16 / 16, dWin, eye));
   const soffitBottom = Math.ceil(yScreen(14 / 16, dWin, eye));
@@ -307,11 +311,11 @@ console.log('\n== H4. Балкон (пол 16, потолок 32): камера 
   const r = rig(map);
   const eye = r.place(1.5, 2.5, 0);
   check(eye === 1.5, 'H4 камера на балконе: глаз = 16/16 + 8/16 = 1,5 (сборщик: camera.set z = floorH/16 + 0,5)', String(eye));
-  const sprite = { x: 5.5, y: 2.5, texture: 1, width: 0.75, height: 0.75, vMove: e.onFloor(0.75), z: 0 };
+  const sprite = { x: 9.5, y: 2.5, texture: 1, width: 0.75, height: 0.75, vMove: e.onFloor(0.75), z: 0 };
   const withS = r.render(1.5, 2.5, 0, [sprite]);
   withS.px = copy(withS.px);
   const without = r.render(1.5, 2.5, 0, []);
-  const dS = 4;
+  const dS = 8;
   const hpx = (FOCAL * 0.75) / dS;
   const top = HORIZON + (FOCAL * (1.5 - (0 + 0.5 - sprite.vMove))) / dS - hpx / 2;
   const feet = top + hpx;
@@ -320,16 +324,17 @@ console.log('\n== H4. Балкон (пол 16, потолок 32): камера 
   let minY = 999;
   let maxY = -1;
   for (let y = 0; y < 160; y++) for (let x = 140; x < 180; x++) if (withS.px[y * W + x] !== without.px[y * W + x]) { spritePx++; if (y < minY) minY = y; if (y > maxY) maxY = y; }
-  check(sil[0] !== e.SILHOUETTE_HIDDEN && spritePx > 100, 'H4 спрайт на базовом полу с балкона виден (z = 0: низ на базовом полу, не на уровне глаз балкона)', `${spritePx} текселей, силуэт ${sil[0]}..${sil[2]}, строки ${minY}..${maxY}`);
-  check(minY >= Math.ceil(top) - 1 && minY <= Math.ceil(top) + 2 && maxY >= Math.min(159, Math.ceil(feet)) - 2, 'H4 …строки спрайта — проекция от z = 0 (низ на полу, верх на высоте 0,75)', `проекция ${top.toFixed(1)}..${feet.toFixed(1)}`);
+  // D = 8: проекция целиком внутри вида — верх и низ силуэта сравниваются с точной проекцией.
+  check(sil[0] !== e.SILHOUETTE_HIDDEN && spritePx > 100, 'H4 спрайт на базовом полу с балкона (D = 8) виден: z = 0 — низ на базовом полу, не на уровне глаз балкона', `${spritePx} текселей, строки ${minY}..${maxY}`);
+  check(minY >= Math.ceil(top) - 1 && minY <= Math.ceil(top) + 1 && maxY >= Math.ceil(feet) - 2 && maxY <= Math.ceil(feet), 'H4 …верх и низ спрайта — точная проекция от z = 0 (центр 0,375, высота 0,75) при глазе 1,5', `силуэт ${minY}..${maxY}, проекция ${top.toFixed(1)}..${feet.toFixed(1)}`);
   // Пол зала: ниже кромки балкона — сегменты пола базового уровня цветом зоны.
-  // Столбец 200 (вне спрайта): боковая стена занимает строки ~67..119, ниже — пол зала.
+  // Столбец 200 (вне спрайта): боковая стена занимает строки ~67..119, ниже (до спрайта на D = 8) — пол зала.
   const col = column(withS.px, 200);
   const floorShades = new Set();
   for (let d = 4.5; d < 12; d += 0.01) floorShades.add(rgb(e.shadePixel(e.toPixel(P.G2), shadingOf(d, 0))));
-  const below = rowsOf(col, 120, 160);
+  const below = rowsOf(col, 122, 160);
   check(below.filter((p) => floorShades.has(rgb(p))).length > below.length * 0.5, 'H4 пол зала: ниже дальнего края балкона — сегменты пола базового уровня цветом зоны (для камеры пол не базовый)', `${below.length} строк от 120 в столбце 200, ${below.filter((p) => floorShades.has(rgb(p))).length} цвета пола`);
-  check(Math.abs(withS.zb[160] - 10.5) < 1e-9, 'H4 z-буфер центрального столбца = дальняя стена 10,5', String(withS.zb[160]));
+  check(Math.abs(withS.zb[160] - 10.5) < 1e-9, 'H4 z-буфер центрального столбца = дальняя стена 10,5 (спрайт на 8 — не стена)', String(withS.zb[160]));
   dump('heights-balcony', [{ width: W, height: H, pixels: copy(withS.px) }]);
 }
 
@@ -436,6 +441,80 @@ console.log('\n== H8. z-буфер столбца: первая стена/дв�
   r.world.setDoors([{ x: 3, y: 1, axis: 'x', texture: 3, state: 'open', openness: 1 }]);
   const { zb: zb2 } = r.render(2.5, 1.5, 0);
   check(Math.abs(zb2[160] - 3.5) < 1e-9, 'H8 открытая дверь: z-буфер = дальняя стена 3,5 (подступёнок 6 перед дверью столбец не закрывает)', String(zb2[160]));
+}
+
+console.log('\n== H10. Низкий коридор → высокий зал: над проёмом потолок КОРИДОРА (гейт Ф1, п. 1) ==');
+{
+  // Коридор 0/12 (x 1..2) → зал 0/16 (x 3..5) → стена x=6; камера в коридоре (глаз 0,5).
+  // Кромка потолка коридора (12/16) на x=3 (d=1,5): строки выше неё — потолок коридора
+  // (глаз→потолок 0,25), не зала: дальние сегменты не рисуют поверх низкого потолка.
+  const map = heightMap(['#######', '#.....#', '#.....#', '#.....#', '#######'], [{ floorH: 0, ceilH: 12, rects: [rect(1, 1, 2, 3)] }], [zoneRect(0, 0, 7, 5)]);
+  const r = rig(map);
+  const { px } = r.render(1.5, 2.5, 0);
+  const edge = HORIZON + (FOCAL * (0.5 - 12 / 16)) / 1.5;
+  const corrShades = new Set();
+  // Дистанция строки потолка коридора: 0,25 · FOCAL / сдвиг строки, сдвиг 41..80 → 0,77..1,5.
+  for (let d = 0.7; d < 1.6; d += 0.001) corrShades.add(rgb(e.shadePixel(e.toPixel(P.G1), shadingOf(d, 0))));
+  let bad = 0;
+  let first = '';
+  for (let x = 100; x < 220; x++)
+    for (let y = 0; y < Math.ceil(edge) - 1; y++)
+      if (!corrShades.has(rgb(px[y * W + x]))) {
+        bad++;
+        if (!first) first = `${x},${y}`;
+      }
+  check(bad === 0, 'H10 строки выше кромки потолка коридора (столбцы 100..219, 0..' + (Math.ceil(edge) - 2) + ') — потолок коридора, не зала', `${bad} чужих пикселей${first ? `, первый ${first}` : ''} (кромка ${edge.toFixed(1)})`);
+  dump('heights-low-ceiling', [{ width: W, height: H, pixels: copy(px) }]);
+}
+
+console.log('\n== H11. Поднятый пол → яма → стена на D < 2E: ниже кромки только пол (гейт Ф1, п. 2) ==');
+{
+  // Поднятый пол 6/22 (x 1..3, кромка x=4 → E=2,5), яма 0/16 (x=4), стена x=5 (D=3,5 < 2E=5).
+  // Низ стены за кромкой физически скрыт полом поднятом уровне: строки [кромка, низ стены) —
+  // цвет пола уровня, не тексели стены.
+  const map = heightMap(['#######', '#.....#', '#.....#', '#.....#', '#######'], [{ floorH: 6, ceilH: 22, rects: [rect(1, 1, 3, 3)] }], [zoneRect(0, 0, 7, 5)]);
+  const r = rig(map);
+  const eye = 6 / 16 + 0.5;
+  const { px } = r.render(1.5, 2.5, 0);
+  const rim = HORIZON + (FOCAL * (eye - 6 / 16)) / 2.5;
+  const wallBottom = HORIZON + (FOCAL * (eye - 0)) / 3.5;
+  const wallSet = texelSet(1, 3.5, Array.from({ length: 64 }, (_, i) => i));
+  let wallPx = 0;
+  let floorPx = 0;
+  const floorShades = new Set();
+  for (let d = 2; d < 8; d += 0.01) floorShades.add(rgb(e.shadePixel(e.toPixel(P.G2), shadingOf(d, 0))));
+  for (let x = 120; x < 200; x++)
+    for (let y = Math.ceil(rim); y < Math.min(160, Math.ceil(wallBottom)); y++) {
+      const c = rgb(px[y * W + x]);
+      if (inSet(px[y * W + x], wallSet)) wallPx++;
+      else if (floorShades.has(c)) floorPx++;
+    }
+  check(rim < 160 && wallBottom > rim + 5, 'H11 сцена: кромка и низ стены в виде, низ стены ниже кромки', `кромка ${rim.toFixed(1)}, низ стены ${wallBottom.toFixed(1)}`);
+  check(wallPx === 0 && floorPx > 50, 'H11 строки [кромка, низ стены) в столбцах 120..199 — только пол поднятого уровня, ни текселя стены поверх кромки', `${wallPx} стены, ${floorPx} пола`);
+  dump('heights-pit-wall', [{ width: W, height: H, pixels: copy(px) }]);
+}
+
+console.log('\n== H12. Спрайт в яме ниже кромки (D ≈ 1,3E): глубина базовых строк (гейт Ф1, п. 3) ==');
+{
+  // Поднятый пол 6 (x 1..3, кромка x=4 → E=2,5), яма 0 (x 4..5), стена x=6; спрайт на полу ямы
+  // на D = 3,25 = 1,3E: физически скрыто всё ниже z = глаз − (глаз − пол)·D/E = 0,225 →
+  // строки ≥ кромки (129..160) текселей спрайта не содержат, выше — видны.
+  const map = heightMap(['#######', '#.....#', '#.....#', '#.....#', '#######'], [{ floorH: 6, ceilH: 22, rects: [rect(1, 1, 3, 3)] }], [zoneRect(0, 0, 7, 5)]);
+  const r = rig(map);
+  const eye = 6 / 16 + 0.5;
+  const inPit = { x: 4.75, y: 2.5, texture: 1, width: 0.75, height: 0.75, vMove: e.onFloor(0.75), z: 0 };
+  const a = r.render(1.5, 2.5, 0, [inPit]);
+  a.px = copy(a.px);
+  const b = r.render(1.5, 2.5, 0, []);
+  const rim = HORIZON + (FOCAL * (eye - 6 / 16)) / 2.5;
+  let above = 0;
+  let below = 0;
+  for (let y = 0; y < 160; y++) for (let x = 100; x < 220; x++) if (a.px[y * W + x] !== b.px[y * W + x]) { if (y < Math.ceil(rim)) above++; else below++; }
+  check(above > 20 && below === 0, 'H12 спрайт в яме на D = 1,3E: выше кромки виден, ниже кромки — 0 текселей (строки базового уровня несут глубину rowDist)', `${above} выше ${Math.ceil(rim)}, ${below} ниже (кромка ${rim.toFixed(1)})`);
+  check(r.world.hasHeightSectors() === true, 'H12 адаптер: флаг hasHeightSectors поднят картой с сектором', String(r.world.hasHeightSectors()));
+  const flat = heightMap(['#######', '#.....#', '#.....#', '#.....#', '#######'], [], [zoneRect(0, 0, 7, 5)]);
+  check(rig(flat).world.hasHeightSectors() === false, 'H12 …плоская карта флаг не поднимает (фон глубину не пишет — кадр побитно прежний, H1)');
+  dump('heights-pit-occl', [{ width: W, height: H, pixels: copy(a.px) }]);
 }
 
 console.log('\n== H9. Бенч: точка сборки на высотной сцене ==');

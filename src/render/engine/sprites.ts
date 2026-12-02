@@ -240,6 +240,7 @@ export class SpriteRenderer {
     shading: DistanceShading,
     pixelDepth?: Float32Array,
     depthColumns?: Uint8Array,
+    heights = false,
   ): void {
     const count = sprites.length;
     this.reserve(count);
@@ -275,7 +276,7 @@ export class SpriteRenderer {
 
     for (let k = 0; k < count; k++) {
       const index = order[k]!;
-      this.drawSprite(frame, camera, sprites[index]!, index, zBuffer, shading, pixelDepth ?? null, depthColumns ?? null);
+      this.drawSprite(frame, camera, sprites[index]!, index, zBuffer, shading, pixelDepth ?? null, depthColumns ?? null, heights);
     }
   }
 
@@ -304,6 +305,7 @@ export class SpriteRenderer {
     shading: DistanceShading,
     pixelDepth: Float32Array | null,
     depthColumns: Uint8Array | null,
+    heights: boolean,
   ): void {
     const depth = this.depth[index]!;
     const invDet = this.inverseDet;
@@ -402,9 +404,11 @@ export class SpriteRenderer {
       // стена/дверь); по-пиксельная глубина (грани высоты, небазовые полы)
       // решает по текселу ниже.
       if (depth >= (zBuffer[x] ?? 0)) continue;
-      // По-пиксельная глубина — только в столбцах, где колонки её писали
-      // (грань высоты, небазовый сегмент); иначе столбцового теста выше довольно.
-      const deep = pixelDepth !== null && depthColumns !== null && depthColumns[x] !== 0;
+      // По-пиксельная глубина — на карте с высотами (фон пишет строки базового
+      // уровня: спрайт ниже кромки уровня камеры скрыт полом уровня) и в
+      // столбцах, где колонки писали грань высоты или небазовый сегмент; на
+      // плоской карте в остальных столбцах довольно теста z-буфера выше.
+      const deep = pixelDepth !== null && (heights || (depthColumns !== null && depthColumns[x] !== 0));
       const texX = Math.min(texW - 1, ((x + 0.5 - left) * stepX) | 0);
       let texY = (y0 + 0.5 - top) * stepY;
       let offset = y0 * width + x;

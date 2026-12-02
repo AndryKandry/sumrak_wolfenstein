@@ -76,10 +76,10 @@
  * распада и оперативник Отряда получают z = floorAt(клетки) / 16 — на плоской
  * карте это 0, и спрайт рисуется прежней формулой. Снаряд — ProjectileSnapshot.z
  * (п. 9, переходно необязательное: отсутствие = высота глаз, 0,5 клетки), и
- * это ТОЧКА (высота полёта), не низ: адаптер переводит её в низ так, чтобы
- * центр спрайта оказался на высоте точки, а на плоской карте (z = 0,5) кадр
- * «Шара» остался прежним — его вертикальное положение задаёт ассет (vMove),
- * поэтому при z = 0,5 запись получает z = 0 («как раньше»).
+ * это ТОЧКА (высота полёта), не низ: адаптер сдвигает низ спрайта на
+ * (точка − 0,5) — непрерывно на плоском значении, ассетный сдвиг vMove
+ * сохраняется; на плоской карте (z = 0,5) запись получает z = 0 и кадр «Шара»
+ * прежний (его вертикальное положение задаёт ассет).
  */
 import type { DoorSnapshot, EntitySnapshot, MapSnapshot, PlayerSnapshot, ProjectileSnapshot, ZoneRegion } from '../../sim/types';
 import { NO_EVENT_AGE, type EnemyHitAges, type FieldDecayGhost, type FieldEventAges } from './combat-events';
@@ -222,6 +222,8 @@ export class SnapshotWorld implements EngineWorld {
   private zoneSlot = new Int32Array(0);
   /** Счётчик построений индекса зон — диагностика и тесты. */
   private zoneIndexBuildCount = 0;
+  /** Карта с Секторами высоты (setMap → scanHeightSectors): фон пишет глубину базовых строк. */
+  private heightSectors = false;
   /** Ключ зоны карты (буква ZoneId) → номер записи в таблице сборщика (с единицы); первая по порядку запись выигрывает. */
   private readonly zoneIndex: ReadonlyMap<string, number>;
 
@@ -271,8 +273,31 @@ export class SnapshotWorld implements EngineWorld {
   setMap(map: MapSnapshot): void {
     if (map === this.map) return;
     this.buildZoneIndex(map);
+    this.heightSectors = this.scanHeightSectors(map);
     this.map = map;
     this.clearDoorIndex();
+  }
+
+  /**
+   * Флаг «на карте есть Сектор высоты» (ADR-0008 п. 16): одна проходка по
+   * массивам floorH / ceilH при подстановке карты — хотя бы одна клетка с
+   * (floor, ceil) ≠ (0, 16); массивов нет — плоская карта. Стены компилятор
+   * приводит к (0, 16), для флага они безразличны.
+   */
+  private scanHeightSectors(map: MapSnapshot): boolean {
+    const floors = map.floorH;
+    const ceils = map.ceilH;
+    if (floors === undefined && ceils === undefined) return false;
+    const count = map.width * map.height;
+    for (let i = 0; i < count; i++) {
+      if ((floors?.[i] ?? 0) !== 0 || (ceils?.[i] ?? HEIGHT_UNITS_PER_CELL) !== HEIGHT_UNITS_PER_CELL) return true;
+    }
+    return false;
+  }
+
+  /** Есть ли на карте Сектор высоты (EngineWorld.hasHeightSectors): флаг считается один раз в setMap. */
+  hasHeightSectors(): boolean {
+    return this.heightSectors;
   }
 
   /**
@@ -521,8 +546,8 @@ export class SnapshotWorld implements EngineWorld {
    * Высота полёта — ProjectileSnapshot.z (ADR-0008 п. 9: ТОЧКА, отсутствие =
    * высота глаз 0,5 клетки): на плоской карте запись получает z = 0 и спрайт
    * стоит по ассету (vMove), как до высот; иначе низ спрайта переводится из
-   * точки так, чтобы центр спрайта (z + 0,5 − vMove над базовым полом,
-   * sprites.ts) оказался на высоте точки.
+   * точки: z = точка − 0,5 — сдвиг низа на столько же, насколько точка выше
+   * высоты глаз (непрерывно на 0,5; ассетный сдвиг vMove сохраняется).
    */
   private placeShot(item: ProjectileSnapshot, slot: number): number {
     const asset = this.assetOf(item.spriteKey);
@@ -530,7 +555,10 @@ export class SnapshotWorld implements EngineWorld {
     const next = this.place(item, slot, NO_EVENT_AGE, asset, asset.texture, NO_EVENT_AGE);
     const point = item.z ?? PROJECTILE_EYE_Z;
     // Не плоская высота — запись поправляется после place (редко: снаряд с z).
-    if (point !== PROJECTILE_EYE_Z) (this.spriteList[slot] as SpriteRecord).z = point - PROJECTILE_EYE_Z + asset.vMove;
+    // Непрерывно на 0,5: сдвиг ассета относительный (центр спрайта уходит на
+    // столько же, насколько точка выше высоты глаз), иначе «Шар» прыгал бы на
+    // vMove клеток (≈ 49 px) при переходе от горизонтального полёта к наклонному.
+    if (point !== PROJECTILE_EYE_Z) (this.spriteList[slot] as SpriteRecord).z = point - PROJECTILE_EYE_Z;
     return next;
   }
 

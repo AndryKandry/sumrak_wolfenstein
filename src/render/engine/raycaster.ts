@@ -315,8 +315,13 @@ export class Raycaster {
     if (!sameStyle(style, this.styleValue)) this.applyStyle(style);
     // Фон (и глубина строк базового уровня) → колонки (грани, сегменты, глубина,
     // z-буфер) → спрайты (тексел ⇔ глубина < глубина строки): порядок прежний.
-    this.planes.draw(frame, world, camera);
+    const heights = typeof world.hasHeightSectors === 'function' && world.hasHeightSectors();
+    // Глубина вида на кадр: плоская карта — +Infinity (колонки её не пишут,
+    // спрайты режутся столбцовым z-буфером, как до высот); карта с высотами —
+    // фон заполняет строки базового уровня дистанцией строки (planes.draw).
+    if (!heights) this.pixelDepth.fill(Number.POSITIVE_INFINITY);
+    this.planes.draw(frame, world, camera, this.pixelDepth, heights);
     this.walls.draw(frame, world, camera, this.shadingValue, tick, this.pixelDepth);
-    this.sprites.draw(frame, camera, sprites, this.walls.zBuffer, this.shadingValue, this.pixelDepth, this.walls.depthColumns);
+    this.sprites.draw(frame, camera, sprites, this.walls.zBuffer, this.shadingValue, this.pixelDepth, this.walls.depthColumns, heights);
   }
 }

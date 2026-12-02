@@ -52,8 +52,8 @@
  * строк floor(top)…ceil(bottom) — частичная верхняя строка колонки, как до
  * высот (сенсор швов — смоук heights-smoke).
  * Глубина — по пикселям (п. 16): шестой аргумент draw, Float32Array кадра;
- * на каждом кадре вид сбрасывается в +Infinity (строки базового уровня
- * фон не трогает — planes.ts), грань ВЫСОТЫ (подступёнок, низ перемычки)
+ * на каждом кадре вид заполняет фон (planes.ts: плоская карта — +Infinity,
+ * карта с высотами — дистанция строки базового уровня), грань ВЫСОТЫ (подступёнок, низ перемычки)
  * пишет свою дистанцию в свои строки, сегмент — гиперболой строки; стена и
  * дверь во всю высоту клетки входа по-пиксельную глубину не пишут — столбец
  * закрывает z-буфер, спрайт за стеной скрыт столбцом, перед — рисуется поверх
@@ -175,6 +175,10 @@ export class WallRenderer {
   private shadingValue!: DistanceShading;
   /** Глубина строк сегмента по тому же ключу: k / сдвиг дальнего края пикселя. */
   private readonly segmentDepths: Map<number, Float32Array> = new Map();
+  /** Глубина строк последнего запрошенного сегмента (segmentColor → segmentDepthRows). */
+  private segmentDepthLast: Float32Array = new Float32Array(0);
+  /** Глаз кадра в Единицах высоты (Smi): ключ таблиц строк — без double. */
+  private eyeUnits = 8;
   /** Параметры грани для blitColumn: double — в полях, не в аргументах (SUMWOLF-28). */
   private faceTop = Number.NaN;
   private faceStep = Number.NaN;
@@ -339,16 +343,13 @@ export class WallRenderer {
   ): void {
     // Времени нет — стены статичны: вопрос о кадре не задаётся даже для пульсирующих материалов.
     const pulse = tick >= 0 ? this.pulse : null;
-    const width = this.width;
     const depth = this.depth;
     const cameraX = this.cameraX;
-    // Границы вида в кадре: столбцы и строки ограничены ими, как прежде краями
-    // кадра 0 и width / height (ADR-0005). Горизонт — середина вида; проекция —
-    // от фокуса (focal), оба читает traceColumn из полей.
+    // Границы вида в кадре: столбцы ограничены ими, как прежде краями кадра
+    // (ADR-0005). Горизонт — середина вида; проекция — от фокуса (focal),
+    // оба читает traceColumn из полей.
     const colStart = this.viewport.x;
     const colEnd = colStart + this.viewport.width;
-    const rowStart = this.viewport.y;
-    const rowEnd = rowStart + this.viewport.height;
     // Высоты (ADR-0008 п. 13): базовая пара — клетка камеры. Мир без методов
     // высот (фикстура смоуков до ADR-0008: только cellAt / doorAt) — плоская
     // карта: пол 0, потолок 16, клетка вне зон; на кадр — одна проверка.
@@ -360,16 +361,15 @@ export class WallRenderer {
     const camCeil = hasHeights ? world.ceilAt(camCellX, camCellY) : HEIGHT_UNITS_PER_CELL;
     const pdepth = pixelDepth ?? null;
     this.shadingValue = shading;
+    this.eyeUnits = Math.round(camera.z * HEIGHT_UNITS_PER_CELL);
     // Начало луча — один раз на кадр: запись поля камеры в поле луча ПО
     // СТОЛБЦУ стоила V8 HeapNumber на столбец (замер Ф1, SUMWOLF-28).
     this.ray.x = camera.x;
     this.ray.y = camera.y;
-    // Глубина вида — заново на кадр: строки базового уровня остаются в
-    // +Infinity (фон их не пишет), грани и сегменты перезапишут свои.
-    if (pdepth !== null) {
-      pdepth.fill(Number.POSITIVE_INFINITY, rowStart * width + colStart, (rowEnd - 1) * width + colEnd);
-      this.depthTouched.fill(0, colStart, colEnd);
-    }
+    // Глубина вида ведёт ФОН (planes.draw): плоская карта — сброс в +Infinity
+    // (делает Raycaster.render), карта с высотами — строки базового уровня
+    // дистанцией строки; колонки только перезаписывают грани и сегменты.
+    if (pdepth !== null) this.depthTouched.fill(0, colStart, colEnd);
 
     for (let col = colStart; col < colEnd; col++) {
       // cameraX столбца — в поле: double через границу вызова не идёт (SUMWOLF-28).
@@ -432,6 +432,10 @@ export class WallRenderer {
     let prevFloor = camFloor;
     let prevCeil = camCeil;
     let first = true;
+    // Глубина базовых строк за концом уровня камеры срезана (по одному разу
+    // на столбец — для пола и для потолка).
+    let floorCut = false;
+    let ceilCut = false;
 
     // Шаг пустой базовой клетки — здесь, без вызова: луч, стена, высота и
     // полотно двери; клетка, которая рисует (стена, дверь, грань, небазовая
@@ -460,6 +464,21 @@ export class WallRenderer {
       }
       // Числа сегмента и состояние столбца — в полях: double через границу
       // вызова не идёт (SUMWOLF-28).
+      // Базовые строки глубины за концом уровня камеры — в +Infinity: фон
+      // заполнил их дистанцией строки уровня, но за первой клеткой с другой
+      // высотой этой плоскости нет (яма, зал под балконом), и спрайт на нижнем
+      // полу не должен ею закрываться. Срез — до граней и сегментов этой
+      // клетки: они впишут свою глубину. Только на картах с высотами.
+      if (hasHeights && pdepth !== null && (!floorCut || !ceilCut)) {
+        if (!floorCut && world.floorAt(cellX, cellY) !== camFloor) {
+          floorCut = true;
+          this.cutBaseDepth(true, camFloor, seg.enter, pdepth);
+        }
+        if (!ceilCut && world.ceilAt(cellX, cellY) !== camCeil) {
+          ceilCut = true;
+          this.cutBaseDepth(false, camCeil, seg.enter, pdepth);
+        }
+      }
       this.cellT = seg.enter;
       this.cellExit = seg.exit;
       this.cellDoorT = seg.doorPlane;
@@ -472,6 +491,31 @@ export class WallRenderer {
       first = this.cellFirst;
     }
     this.columnDepth = this.zmin;
+  }
+
+  /**
+   * Срезать глубину базовых строк столбца за концом плоскости уровня камеры:
+   * пол уровня заканчивается на дистанции t (первая клетка с другим полом),
+   * значит строки между горизонтом и yScreen(пол, t) этой плоскости не
+   * принадлежат — +Infinity (потолок — симметрично: строки от yScreen(потолок,
+   * t) до горизонта). Пишет только строки вида текущего столбца.
+   */
+  private cutBaseDepth(floor: boolean, baseUnits: number, t: number, pdepth: Float32Array): void {
+    const horizon = this.horizon | 0;
+    const y =
+      Math.ceil(this.horizon + (this.focal * (this.eyeUnits / HEIGHT_UNITS_PER_CELL - baseUnits / HEIGHT_UNITS_PER_CELL)) / Math.max(t, MIN_WALL_DIST)) | 0;
+    const rowStart = this.viewport.y;
+    const rowEnd = rowStart + this.viewport.height;
+    const width = this.width;
+    const col = this.columnCol;
+    if (floor) {
+      const end = Math.min(rowEnd, y);
+      for (let r = Math.max(rowStart, horizon); r < end; r++) pdepth[r * width + col] = Number.POSITIVE_INFINITY;
+    } else {
+      const start = Math.max(rowStart, y);
+      const end = Math.min(rowEnd, horizon);
+      for (let r = start; r < end; r++) pdepth[r * width + col] = Number.POSITIVE_INFINITY;
+    }
   }
 
   /**
@@ -534,6 +578,13 @@ export class WallRenderer {
     if (texture !== 0 || tPlane !== undefined || floorH !== camFloor || ceilH !== camCeil || (!this.cellFirst && (floorH > this.prevFloor || ceilH < this.prevCeil))) {
       topEdge = horizon + (focal * (eyeZ - this.prevCeil / HEIGHT_UNITS_PER_CELL)) / dist;
       bottomEdge = horizon + (focal * (eyeZ - this.prevFloor / HEIGHT_UNITS_PER_CELL)) / dist;
+      // Края открытого вида монотонны: граница клетки входа — тоже грань,
+      // даже когда клетка «пустая» (ленивая схема не заменяет, а дополняет):
+      // иначе при подъёме потолка clipTop брал край ВЫСОКОГО потолка и дальние
+      // сегменты рисовали поверх низкого потолка камеры над проёмом; симметрично
+      // при спуске пола кромка приподнятого пола терялась (SUMWOLF-247, гейт Ф1).
+      if (topEdge > this.clipTop) this.clipTop = topEdge;
+      if (bottomEdge < this.clipBottom) this.clipBottom = bottomEdge;
     }
 
     if (!this.cellFirst) {
@@ -596,7 +647,7 @@ export class WallRenderer {
         this.blitFace(buf, null, width, this.columnCol, y0, y1 | 0, texX, texels, brightMask, factor);
         this.zmin = tIn;
         return true;
-        
+
       }
 
       // Клетка с гранью или небазовой плоскостью — только тогда считает
@@ -699,8 +750,8 @@ export class WallRenderer {
         if (floorH !== camFloor) {
           const y0 = floorTop > ceilNow ? floorTop : ceilNow;
           if (y0 < floorNow) {
-            const colors = this.segmentColor(pair, floorH, false, shading, eyeZ);
-            const depths = pdepth !== null ? this.segmentDepthRows(pair, floorH, false, eyeZ) : null;
+            const colors = this.segmentColor(pair, floorH, false);
+            const depths = pdepth !== null ? this.segmentDepthRows() : null;
             this.depthTouched[this.columnCol] = 1;
             let offset = y0 * width + this.columnCol;
             if (depths !== null) {
@@ -720,8 +771,8 @@ export class WallRenderer {
         if (ceilH !== camCeil) {
           const y1 = ceilBottom < floorNow ? ceilBottom : floorNow;
           if (ceilNow < y1) {
-            const colors = this.segmentColor(pair, ceilH, true, shading, eyeZ);
-            const depths = pdepth !== null ? this.segmentDepthRows(pair, ceilH, true, eyeZ) : null;
+            const colors = this.segmentColor(pair, ceilH, true);
+            const depths = pdepth !== null ? this.segmentDepthRows() : null;
             this.depthTouched[this.columnCol] = 1;
             let offset = ceilNow * width + this.columnCol;
             if (depths !== null) {
@@ -809,7 +860,7 @@ export class WallRenderer {
           this.blitFace(buf, null, width, this.columnCol, y0, y1 | 0, texX, tex.pixels, tex.bright, factor);
           this.zmin = tPlane;
           return true;
-          
+
         }
       }
     }
@@ -821,21 +872,24 @@ export class WallRenderer {
 
   /**
    * Цвета строк сегмента небазовой плоскости (ADR-0008 п. 14, «цветом её зоны
-   * построчно»): по паре зон, высоте плоскости, высоте глаза и стороне (пол /
-   * потолок); дистанция точки — k / сдвиг строки от горизонта (центр пикселя),
-   * затемнение — общее (factorAt). Считается один раз на ключ.
+   * построчно»): по паре зон, высоте плоскости, глазу (Единицы высоты, Smi) и
+   * стороне (пол / потолок); дистанция точки — k / сдвиг строки от горизонта
+   * (центр пикселя), затемнение — общее (factorAt). Считается один раз на
+   * ключ; глубина строк (дальний край пикселя) — тем же ключом в
+   * segmentDepths и в поле segmentDepthLast (один Map.get на сегмент).
    */
-  private segmentColor(pair: number, heightUnits: number, ceiling: boolean, shading: DistanceShading, eyeZ: number): Int32Array {
-    const eyeUnits = Math.round(eyeZ * HEIGHT_UNITS_PER_CELL);
-    const key = ((pair * 256 + heightUnits) * 512 + eyeUnits) * 2 + (ceiling ? 1 : 0);
+  private segmentColor(pair: number, heightUnits: number, ceiling: boolean): Int32Array {
+    const key = this.segmentKey(pair, heightUnits, ceiling);
     let colors = this.segmentColors.get(key);
-    if (colors === undefined || this.segmentDepths.get(key) === undefined) {
+    if (colors === undefined) {
       const rows = this.viewport.y + this.viewport.height;
-      colors = new Int32Array(rows);
+      const eyeZ = this.eyeUnits / HEIGHT_UNITS_PER_CELL;
       const k = this.focal * Math.abs((ceiling ? heightUnits / HEIGHT_UNITS_PER_CELL - eyeZ : eyeZ - heightUnits / HEIGHT_UNITS_PER_CELL));
+      colors = new Int32Array(rows);
       const color = (ceiling ? this.zones.ceiling[pair] : this.zones.floor[pair]) ?? 0;
       const sample = this.sample;
       const invCenter = this.invCenter;
+      const shading = this.shadingValue;
       for (let y = this.viewport.y; y < rows; y++) {
         sample.dist = k * (invCenter[y] ?? Number.POSITIVE_INFINITY);
         colors[y] = shadeInt32(color, shading.factorAt(sample));
@@ -845,19 +899,21 @@ export class WallRenderer {
       for (let y = this.viewport.y; y < rows; y++) depths[y] = k * (invFar[y] ?? Number.POSITIVE_INFINITY);
       this.segmentColors.set(key, colors);
       this.segmentDepths.set(key, depths);
+      this.segmentDepthLast = depths;
+    } else {
+      this.segmentDepthLast = this.segmentDepths.get(key) ?? this.segmentDepthLast;
     }
     return colors;
   }
 
-  /** Ключ таблицы строк сегмента: пара зон, высота плоскости, глаз (Единицы высоты), пол/потолок. */
-  private segmentKey(pair: number, heightUnits: number, ceiling: boolean, eyeZ: number): number {
-    return ((pair * 256 + heightUnits) * 512 + Math.round(eyeZ * HEIGHT_UNITS_PER_CELL)) * 2 + (ceiling ? 1 : 0);
+  /** Ключ таблицы строк сегмента: пара зон, высота плоскости, глаз (Единицы высоты), пол/потолок — Smi. */
+  private segmentKey(pair: number, heightUnits: number, ceiling: boolean): number {
+    return ((pair * 256 + heightUnits) * 512 + this.eyeUnits) * 2 + (ceiling ? 1 : 0);
   }
 
-  /** Глубина строк сегмента того же ключа (заполняется вместе с цветами — segmentColor). */
-  private segmentDepthRows(pair: number, heightUnits: number, ceiling: boolean, eyeZ: number): Float32Array {
-    this.segmentColor(pair, heightUnits, ceiling, this.shadingValue, eyeZ);
-    return this.segmentDepths.get(this.segmentKey(pair, heightUnits, ceiling, eyeZ)) ?? this.segmentDepths.get(this.segmentKey(pair, heightUnits, ceiling, eyeZ))!;
+  /** Глубина строк последнего segmentColor (тот же ключ). */
+  private segmentDepthRows(): Float32Array {
+    return this.segmentDepthLast;
   }
 
   /**
