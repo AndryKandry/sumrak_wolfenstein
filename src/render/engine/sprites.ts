@@ -32,6 +32,15 @@
  * вспышка попадания > тексели текстуры. Маска светящихся текселов на кадры
  * эффектов не действует — как у вспышки попадания.
  *
+ * ВЫСОТЫ (ADR-0008 п. 16, SUMWOLF-247): низ спрайта — EngineSprite.z (пол
+ * клетки сущности / 16, адаптер); обрезка — ДВЕ: столбец о z-буфер (первая
+ * стена/дверь, как прежде) и, по текселу, о ПИКСЕЛЬНУЮ глубину кадра, которую
+ * пишут колонки (walls.ts: грани высоты и небазовые полы; строки базового
+ * уровня — +Infinity). Отсюда правильная окклюзия «спрайт за подступёнком»
+ * (низ скрыт гранью, верх виден), «спрайт в яме ниже кромки», «спрайт в окне».
+ * На плоской карте по-пиксельная обрезка не скрывает ничего сверх столбцовой:
+ * кадр побитно прежний.
+ *
  * Без аллокаций в цикле (SUMWOLF-28). Правило: через границу вызова не проходит
  * ни одно число вне Smi — V8 боксит такое в HeapNumber, если вызов не инлайнен
  * (Maglev не инлайнит большие функции). Поэтому drawSprite получает номер
@@ -99,6 +108,21 @@ export interface EngineSprite {
    * Выставляет адаптер снапшота по PlayerSnapshot.id; у Ведущего спрайта нет.
    */
   readonly seat?: number;
+  /**
+   * НИЗ спрайта над базовым полом, клетки (ADR-0008 п. 16): 0 — спрайт стоит
+   * на базовом полу, как раньше (vMove отсчитывается от него). Адаптер ставит
+   * z = floorAt(cell) / 16 для сущности и оперативника (тело стоит на полу
+   * своей клетки); для снаряда — по ProjectileSnapshot.z, а это ТОЧКА (высота
+   * снаряда), не низ: переход «точка → низ» — дело адаптера, и на плоской
+   * карте он обязан дать прежний кадр. Не задан или 0 — прежний кадр: плоская
+   * карта рисуется бит в бит как до высот.
+   *
+   * Контракт объявлен в Ф0 (SUMWOLF-247); читает SpriteRenderer и адаптер
+   * снапшота с Ф1 (engine-dev). Вместе с по-пиксельной глубиной (п. 16) даёт
+   * правильную окклюзацию «спрайт за подступёнком», «спрайт в яме ниже кромки»,
+   * «спрайт в окне»; до Ф1 глубина — по столбцу, как прежде.
+   */
+  readonly z?: number;
 }
 
 /** Число значений силуэта на спрайт: верх, лево, право видимых текселов. */
@@ -214,6 +238,9 @@ export class SpriteRenderer {
     sprites: readonly EngineSprite[],
     zBuffer: Float32Array,
     shading: DistanceShading,
+    pixelDepth?: Float32Array,
+    depthColumns?: Uint8Array,
+    heights = false,
   ): void {
     const count = sprites.length;
     this.reserve(count);
@@ -249,7 +276,7 @@ export class SpriteRenderer {
 
     for (let k = 0; k < count; k++) {
       const index = order[k]!;
-      this.drawSprite(frame, camera, sprites[index]!, index, zBuffer, shading);
+      this.drawSprite(frame, camera, sprites[index]!, index, zBuffer, shading, pixelDepth ?? null, depthColumns ?? null, heights);
     }
   }
 
@@ -264,6 +291,10 @@ export class SpriteRenderer {
   /**
    * Один спрайт. Кроме объектов приходит только номер в списке: глубина
    * берётся из depth по нему, определитель камеры — из поля (см. шапку).
+   * pixelDepth — по-пиксельная глубина кадра (ADR-0008 п. 16): задана — тексел
+   * рисуется ⇔ глубина спрайта < глубина его строки (правильная окклюзия
+   * «за подступёнком», «в яме выше кромки», «в окне»); null — прежняя обрезка
+   * о z-буфер по столбцу.
    */
   private drawSprite(
     frame: FrameBuffer,
@@ -272,6 +303,9 @@ export class SpriteRenderer {
     index: number,
     zBuffer: Float32Array,
     shading: DistanceShading,
+    pixelDepth: Float32Array | null,
+    depthColumns: Uint8Array | null,
+    heights: boolean,
   ): void {
     const depth = this.depth[index]!;
     const invDet = this.inverseDet;
@@ -332,7 +366,15 @@ export class SpriteRenderer {
     // Центр по горизонтали: lateral / depth = cameraX столбца.
     const left = ((lateral / depth + 1) * width) / 2 - 0.5 - wpx / 2;
     // Уровень глаз — середина ВИДА; сдвиг vMove — в тех же клетках, что и высота.
-    const top = this.horizon + (sprite.vMove * this.focal) / depth - hpx / 2;
+    // Низ спрайта над базовым полом (ADR-0008 п. 16, EngineSprite.z): центр
+    // спрайта на z + 0,5 − vMove над базовым полом (пол клетки + сдвиг ассета
+    // над полом, для стоящего вида vMove = onFloor — низ ровно на z); не задан
+    // — 0 (базовый пол). Плоская карта: lift = 0, формула прежняя бит в бит.
+    // Подъём над полом спрайта до глаза: на плоской карте (глаз 0,5, низ 0)
+    // ровно 0, и формула — прежняя бит в бит (vMove + 0 = vMove); камера на
+    // raised-полу или спрайт ниже базового — центр уходит вниз/вверх на lift.
+    const lift = camera.z - (sprite.z ?? 0) - 0.5;
+    const top = this.horizon + ((sprite.vMove + lift) * this.focal) / depth - hpx / 2;
 
     // Обрезка краями вида — наравне с краями кадра.
     const x0 = Math.max(this.viewport.x, Math.ceil(left));
@@ -358,7 +400,15 @@ export class SpriteRenderer {
     let silLeft = 0;
     let silRight = SILHOUETTE_HIDDEN;
     for (let x = x0; x < x1; x++) {
-      if (depth >= (zBuffer[x] ?? 0)) continue; // столбец закрыт стеной ближе
+      // Столбец закрыт стеной или дверью ближе — как прежде (z-буфер — первая
+      // стена/дверь); по-пиксельная глубина (грани высоты, небазовые полы)
+      // решает по текселу ниже.
+      if (depth >= (zBuffer[x] ?? 0)) continue;
+      // По-пиксельная глубина — на карте с высотами (фон пишет строки базового
+      // уровня: спрайт ниже кромки уровня камеры скрыт полом уровня) и в
+      // столбцах, где колонки писали грань высоты или небазовый сегмент; на
+      // плоской карте в остальных столбцах довольно теста z-буфера выше.
+      const deep = pixelDepth !== null && (heights || (depthColumns !== null && depthColumns[x] !== 0));
       const texX = Math.min(texW - 1, ((x + 0.5 - left) * stepX) | 0);
       let texY = (y0 + 0.5 - top) * stepY;
       let offset = y0 * width + x;
@@ -368,7 +418,7 @@ export class SpriteRenderer {
           // Тексел — как int32 (| 0): остаётся Smi, на границе вызова не боксится;
           // 0 — прозрачный и в этом виде.
           const texel = (texels[Math.min(texH - 1, texY | 0) * texW + texX] ?? 0) | 0;
-          if (texel !== 0) {
+          if (texel !== 0 && (!deep || depth < (pixelDepth![offset] ?? 0))) {
             buf[offset] = shadeInt32(texel, factor);
             if (firstY < 0) firstY = y;
           }
@@ -381,7 +431,7 @@ export class SpriteRenderer {
           const texel = (texels[texelIndex] ?? 0) | 0;
           // Прозрачность — первой и сильнее флага; светящийся тексел — своим
           // токеном, без затемнения по глубине; прочие — как прежде.
-          if (texel !== 0) {
+          if (texel !== 0 && (!deep || depth < (pixelDepth![offset] ?? 0))) {
             buf[offset] = bright[texelIndex] !== 0 ? texel : shadeInt32(texel, factor);
             if (firstY < 0) firstY = y;
           }

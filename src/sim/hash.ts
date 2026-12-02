@@ -9,7 +9,10 @@
  * ЧТО ХЕШИРУЕТСЯ — канонические поля Snapshot (types.ts; snapshotOf, state.ts):
  * тот же объект, что получает кадр, в том же порядке — Отряд по номерам,
  * сущности и снаряды по возрастанию id, двери в порядке данных, карта (ширина,
- * высота, клетки). Корень: seed, tick, outcome, stage, Ведущий, Таймер, секреты.
+ * высота, клетки, слои высот floorH / ceilH — байтами, как общие данные; за
+ * отсутствие — те же плоские байты 0 / 16, правило стабильности ниже;
+ * ADR-0008 п. 10). Корень: seed, tick, outcome, stage,
+ * Ведущий, Таймер, секреты.
  * Числа — БИТЫ f64 (DataView, little-endian): равные значения с разными битами
  * (−0 и 0) различимы, NaN приводится к одному шаблону. Строки — кодовые единицы
  * UTF-16 с длиной, логические — байт, необязательные поля — тег «есть/нет» и
@@ -20,9 +23,11 @@
  * состояния; расходение событий — шум транспорта, не расхождение Рейда; устаревшее
  * PlayerSnapshot.passIds (types.ts: всегда пусто). Внутренние поля sim (замыкания
  * ИИ, поля пути, состояние ГПСЧ) в снапшот не входят и здесь не хешируются —
- * снапшот и есть контракт между машинами.
+ * снапшот и есть контракт между машинами. Зоны карты (MapSnapshot.zones) —
+ * данные окружения, игровой логики зон нет: в хеш не входят и с ADR-0008 не
+ * входят (высоты — другое дело: их читает sim — ступень, просвет, луч).
  *
- * ДВА ПРАВИЛА ТРАНСПОРТА (SUMWOLF-160):
+ * ДВА ПРАВИЛА ТРАНСПОРТА (SUMWOLF-160) и правило раскладки высот (SUMWOLF-247):
  *  - СНАПШОТНЫЙ ХЕШ — ЗАПАЗДЫВАЮЩИЙ ДЕТЕКТОР: внутренние поля sim в него не
  *    входят, поэтому расхождение, живущее пока только в них, видно не сразу,
  *    а когда дойдёт до снапшота. Равный хеш означает «снапшоты этого тика
@@ -33,6 +38,21 @@
  *    (любой бит чисел) — значит поднять тег домена `sumwolf/state/N` тем же
  *    коммитом: клиенты разных сборок дают разные хеши одного Рейда. Транспорт
  *    сверяет тег с версией протокола при входе в комнату (PROTOCOL_VERSION).
+ *    ЖУРНАЛ ТЕГА: state/1 — ADR-0007 п. 7 (SUMWOLF-159); state/2 — ADR-0008
+ *    (SUMWOLF-247): в обход добавлены floorH / ceilH карты (после cells) и
+ *    z снаряда; PROTOCOL_VERSION поднят 2 → 3 тем же коммитом.
+ *  - СТАБИЛЬНЫЙ ХЕШ ПО ФАЗАМ (ADR-0008 п. 10): необязательные поля высот
+ *    хешируются так, чтобы отсутствие и «плоское значение» давали один поток
+ *    байт. floorH / ceilH за отсутствие — width × height байт 0 / 16
+ *    (константный байт в цикле, без аллокации массива); projectile.z за
+ *    отсутствие — eyeHeightUnits / HEIGHT_UNITS_PER_CELL = 0,5 клетки (тег
+ *    «есть» + биты f64, как у выданного значения; тега «нет» в потоке нет).
+ *    Тогда хеш одной плоской карты с тем же вводом одинаков в Ф0 (поля
+ *    отсутствуют), Ф2 (sim выдаёт z) и Ф3 (компилятор выдаёт массивы) —
+ *    бампов тега и версии по фазам нет. Реализовано в Ф2 (hashHeights /
+ *    hashProjectile ниже) тем же релизом, что и запись Ф0: до этого релиза
+ *    золотых хешей нет (смоуки сравнивают прогон к прогону), поэтому смена
+ *    записи под тегом state/2 легальна — ADR-0008 п. 10, «Передача» п. 6.
  *
  * АЛГОРИТМ: FNV-1a 32 по байтам (младший байт слова первым), в конце fmix32
  * (MurmurHash3) — у чистого FNV слабый лавинный эффект в младших битах, а
@@ -46,7 +66,17 @@
  * `snapshotHash(snap, seed)`.
  */
 import { snapshotOf, type SimState } from './state';
-import type { DoorSnapshot, EntitySnapshot, PlayerSnapshot, ProjectileSnapshot, Snapshot, WeaponSnapshot } from './types';
+import { HEIGHTS } from './data/stats';
+import {
+  HEIGHT_UNITS_PER_CELL,
+  type DoorSnapshot,
+  type EntitySnapshot,
+  type MapSnapshot,
+  type PlayerSnapshot,
+  type ProjectileSnapshot,
+  type Snapshot,
+  type WeaponSnapshot,
+} from './types';
 
 /** FNV-1a 32: смещение и простое. */
 const FNV_OFFSET = 0x811c9dc5;
@@ -105,6 +135,38 @@ function numOrNull(x: number | null): void {
 function optNum(x: number | undefined): void {
   byte(x === undefined ? 0 : 1);
   if (x !== undefined) num(x);
+}
+
+/**
+ * Высота снаряда на плоской карте, клетки: [К] ВЫ-2 eyeHeightUnits / 16 —
+ * высота глаз стрелка, горизонтальный «Шар». То же число подставляется за
+ * отсутствие projectile.z (правило стабильности, шапка; ADR-0008 п. 10).
+ */
+const FLAT_PROJECTILE_Z = HEIGHTS.eyeHeightUnits / HEIGHT_UNITS_PER_CELL;
+
+/**
+ * Слой высот карты (ADR-0008 п. 10): тег «есть» + по байту на клетку (значение
+ * и есть u8 — биты f64 не нужны); за отсутствие слоя — те же width × height
+ * байт плоского значения (`flat`: 0 для floorH, 16 для ceilH) константой в
+ * цикле, без аллокации массива. Тега «нет» в потоке нет — правило
+ * стабильности: снапшот без слоёв и тот же с плоскими массивами дают один
+ * поток байт и один хеш. Длина не пишется: как у cells, она задана width ×
+ * height. Присутствующий слой обходится по индексу до его length, не for…of:
+ * хеш не бросает и на посторонней форме (после JSON-круга типизированный
+ * массив — объект без length: 0 байт). Такой объект — уже не снапшот контракта
+ * (карта по сети не ходит, ADR-0002), хеш его закономерно отличается от
+ * настоящего.
+ */
+function hashHeights(name: string, map: Readonly<Pick<MapSnapshot, 'width' | 'height'>>, flat: number, heights: Uint8Array | undefined): void {
+  tag(name);
+  byte(1);
+  if (heights === undefined) {
+    const count = map.width * map.height;
+    for (let i = 0; i < count; i++) byte(flat);
+    return;
+  }
+  const count = heights.length;
+  for (let i = 0; i < count; i++) byte(heights[i] ?? 0);
 }
 
 function hashWeapon(w: WeaponSnapshot): void {
@@ -184,6 +246,12 @@ function hashProjectile(p: ProjectileSnapshot): void {
   num(p.id);
   num(p.x);
   num(p.y);
+  // Высота снаряда — состояние, не производная (ADR-0008 п. 9). Правило
+  // стабильности (шапка, п. 10): всегда тег «есть» + биты f64; за отсутствие
+  // (переходный `?` поля, types.ts) — высота глаз на плоской карте, та же,
+  // что sim выдаёт на плоской карте с Ф2. Тега «нет» в потоке нет.
+  byte(1);
+  num(p.z ?? FLAT_PROJECTILE_Z);
   str(p.spriteKey);
 }
 
@@ -205,7 +273,7 @@ function mix(): number {
  */
 export function snapshotHash(snap: Snapshot, seed: number): string {
   h = FNV_OFFSET;
-  tag('sumwolf/state/1');
+  tag('sumwolf/state/2');
   word(seed >>> 0);
   tag('tick');
   num(snap.tick);
@@ -213,6 +281,8 @@ export function snapshotHash(snap: Snapshot, seed: number): string {
   num(snap.map.width);
   num(snap.map.height);
   for (const c of snap.map.cells) num(c);
+  hashHeights('floorH', snap.map, 0, snap.map.floorH);
+  hashHeights('ceilH', snap.map, HEIGHT_UNITS_PER_CELL, snap.map.ceilH);
   tag('doors');
   for (const d of snap.doors) hashDoor(d);
   tag('entities');

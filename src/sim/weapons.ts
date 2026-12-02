@@ -85,6 +85,7 @@ import {
   type WeaponState,
 } from './arsenal';
 import { startAnim } from './anim';
+import { bodiesOverlapZ } from './collision';
 import { damageEnemy, firstTargetAlongRay, isEnemyTarget, makeNoise, type HitOptions } from './combat';
 import { ADRENALINE, COMBAT, type WeaponBalance, type WeaponId } from './data/stats';
 import { atan2, cos, sin } from './math';
@@ -92,6 +93,7 @@ import type { PlayerState } from './player';
 import { lineClear } from './rays';
 import { coolPerseus, nextScheme, stepPerseus } from './perseus';
 import type { SimState } from './state';
+import { floorUnder } from './world';
 
 /** Градус в радиан. */
 const DEG_TO_RAD = Math.PI / 180;
@@ -239,7 +241,11 @@ function tryFire(s: SimState, p: PlayerState, a: ArsenalState, w: WeaponState): 
   if (w.ammo === 0) startReload(a, w, tick);
 }
 
-/** Выстрел дальнего ствола: по снаряду — свой бросок разброса и своя первая цель по лучу. */
+/**
+ * Выстрел дальнего ствола: по снаряду — свой бросок разброса и своя первая цель по лучу.
+ * Луч — от глаза оперативника к глазу цели с вертикальной автонаводкой [К] ВЫ-4
+ * (ADR-0008 п. 7–8; rays.ts): балкон поражает пол с дистанции, у парапета — нет.
+ */
 function fireHitscan(s: SimState, p: PlayerState, weaponId: WeaponId, w: WeaponBalance): void {
   // Дальность — [К] rangeCells; «до стены» (null) бывает только у ближнего боя.
   const range = w.rangeCells ?? Math.sqrt(s.map.width * s.map.width + s.map.height * s.map.height);
@@ -254,11 +260,17 @@ function fireHitscan(s: SimState, p: PlayerState, weaponId: WeaponId, w: WeaponB
   }
 }
 
-/** Удар ближнего боя: все враги в секторе meleeArcDeg до meleeRangeCells, стена закрывает. */
+/**
+ * Удар ближнего боя: все враги в секторе meleeArcDeg до meleeRangeCells, стена закрывает.
+ * Враг на другом полу — не достаётся: интервалы высоты тел не пересекаются
+ * (collision.ts, bodiesOverlapZ; ADR-0008 п. 6) — клинок с балкона не бьёт
+ * вниз сквозь пол. Враг на ступени — достаётся, как и прежде.
+ */
 function swingMelee(s: SimState, p: PlayerState, w: WeaponBalance): void {
   const range = w.meleeRangeCells;
   if (range === null) return;
   const half = ((w.meleeArcDeg ?? 0) * DEG_TO_RAD) / 2;
+  const floor = floorUnder(s.map, p.x, p.y);
   for (const e of s.entities) {
     if (!isEnemyTarget(e)) continue;
     const vx = e.x - p.x;
@@ -267,6 +279,7 @@ function swingMelee(s: SimState, p: PlayerState, w: WeaponBalance): void {
     const diff = atan2(vy, vx) - p.angle;
     const turned = atan2(sin(diff), cos(diff));
     if (Math.abs(turned) > half) continue;
+    if (!bodiesOverlapZ(floor, floorUnder(s.map, e.x, e.y))) continue;
     if (!lineClear(s.map, s.doors, p.x, p.y, e.x, e.y)) continue;
     damageEnemy(s, p, e, w.damage, hitOf(w));
   }

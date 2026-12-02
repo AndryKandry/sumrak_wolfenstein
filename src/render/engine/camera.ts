@@ -39,6 +39,18 @@ export class Camera {
   y = 0;
   /** Угол взгляда, радианы (тот же, что в PlayerSnapshot). */
   angle = 0;
+  /**
+   * Высота ГЛАЗ над базовым полом, клетки (ADR-0008 п. 13): пол клетки
+   * камеры (floorAt / HEIGHT_UNITS_PER_CELL) + eyeHeightUnits / 16. 0,5 —
+   * глаз на середине стены: плоская карта даёт сегодняшний кадр бит в бит
+   * (глаз = WALL_HEIGHT × focal / 2, ADR-0005 п. 4). Вертикального взгляда
+   * нет (ADR-0005: горизонт — середина вида): z меняет ВЫСОТУ камеры, не наклон.
+   *
+   * Контракт объявлен в Ф0 (SUMWOLF-247); читают столбцы, пол/потолок и спрайты
+   * с Ф1 (engine-dev) — до этого поле задаётся, но никто его не читает, и все
+   * прежние вызовы set(x, y, angle) дают z = 0,5.
+   */
+  z = 0.5;
   /** Направление взгляда (единичный вектор). */
   dirX = 1;
   dirY = 0;
@@ -46,10 +58,12 @@ export class Camera {
   planeX = 0;
   planeY = CAMERA_PLANE;
 
-  set(x: number, y: number, angle: number): void {
+  /** Задать камеру; `z` — высота глаз, клетки (по умолчанию — середина стены, как раньше). */
+  set(x: number, y: number, angle: number, z: number = 0.5): void {
     this.x = x;
     this.y = y;
     this.angle = angle;
+    this.z = z;
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
     this.dirX = cos;

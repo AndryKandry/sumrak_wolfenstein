@@ -2,6 +2,12 @@
  * Смоук протокола v2 (SUMWOLF-160, ADR-0007 п. 7–8): protocol.ts, ws-protocol.ts
  * и дрейф relay ↔ net. Запуск: npm run test:protocol
  *
+ * ВЕРСИЯ 3 (SUMWOLF-247, ADR-0008 п. 10): PROTOCOL_VERSION поднят 2 → 3 из-за
+ * смены тега хеша состояния (sumwolf/state/2: слои высот карты и z снаряда).
+ * Wire-формат управляющих и потоковых НЕ менялся — все проверки формы ниже
+ * действуют как есть; обновлён только пин версии (P0). Имя файла и раздел
+ * «v2» оставлены: это смоук СХЕМЫ, рождённой в версии 2.
+ *
  * Схема сборки — tests/net/lib.mjs (бандл net) и tests/net/relay-lib.mjs (бандл
  * relay тем же конфигом, что build:relay); оба в tmp/ (gitignore).
  *
@@ -64,7 +70,7 @@ const START = { t: 'start', v: V, seed: 7, raidId: 'raid-main', squad: ['assault
 // ============================================================================
 console.log('\n== P. Протокол v2: константы и декодер управляющих ==');
 {
-  equal('P0 PROTOCOL_VERSION = 2 (схема управляющих изменилась)', PROTOCOL_VERSION, 2);
+  equal('P0 PROTOCOL_VERSION = 3 (v3 — SUMWOLF-247/ADR-0008: тег хеша state/2; было 2 — SUMWOLF-160)', PROTOCOL_VERSION, 3);
   equal('P0 …ROOM_CODE_LENGTH = 6, алфавит — 32 знака без 0/O/1/I', `${ROOM_CODE_LENGTH}/${ROOM_CODE_ALPHABET.length}/${/[OI01]/.test(ROOM_CODE_ALPHABET)}`, '6/32/false');
   equal('P0 …TOKEN_LENGTH = 16, HASH_EVERY_TICKS = 120, CONTROL_KEYS_MAX = 6', `${TOKEN_LENGTH}/${HASH_EVERY_TICKS}/${CONTROL_KEYS_MAX}`, '16/120/6');
   allOf('P0 …isRoomCode: ровно 6 знаков алфавита', [

@@ -11,18 +11,44 @@
  * решает вызывающий код (для взгляда врага союзники прозрачны, для попаданий
  * цель выбирается из списка).
  *
+ * ЛУЧИ С ВЫСОТОЙ (ADR-0008 п. 7). Луч идёт от (x0, y0, z0) к (x1, y1, z1) —
+ * z в клетках (float). Тот же 2D DDA; на каждом входе в клетку z интерполируется
+ * линейно по пройденной дистанции (z = z0 + наклон · t, t — дистанция вдоль
+ * луча). Клетка прозрачна ⇔ min(z входа, z выхода) > пола И max(...) < потолка
+ * — СТРОГО: касание пола или потолка — блок. Отсюда: окно — луч сквозь проём,
+ * балкон — видит вниз (в высоком зале), подступёнок выше глаз — закрывает.
+ * Правило то же, что рисует столбец движка (ADR-0008 п. 14), поэтому «видит» и
+ * «нарисовано» не расходятся.
+ *
+ * ВЫСОТА ПО УМОЛЧАНИЮ — глаз тела в точке (world.ts, eyeAt: пол клетки + [К]
+ * ВЫ-2). Луч без z-параметров — «от глаза к глазу»: взгляд, крик, шум, ближний
+ * бой и цепочка «Дуги» узнают высоты, не меняя вызовов. На плоской карте глаз
+ * везде 0,5 клетки, интервал любой пустой клетки (0, 1) его содержит — все
+ * результаты лучей прежние бит в бит.
+ *
+ * ВЕРТИКАЛЬНАЯ АВТОНАВОДКА (ADR-0008 п. 8, [К] ВЫ-4 aimSlopeMax) — в
+ * rayHitsCircle: хитскан попадает в цель, если 2D-круг задет, |z цели − z0| ≤
+ * aimSlopeMax · дистанция и отрезок до цели прозрачен по правилу выше.
+ *
  * Первое препятствие луча — клетка (rayHitCell): тому, кому препятствия нужно
  * различать. Для врага стена, закрытая дверь и Силовое поле Инженера обрывают
  * луч одинаково (CellBlocks — SimState.blockers, fields.ts), но поле ещё и
  * поглощает атаку (ai.ts). rayDistance — только дистанция до препятствия.
+ * Снаряд «Шара» ищет ими грань, о которую взрывается (perseus.ts): клетка
+ * непрозрачна для снаряда, если его z ≤ пола или ≥ потолка (ADR-0008 п. 9) —
+ * то же строгое правило, точкой z на входе.
  *
- * Детерминизм (ADR-0002): только арифметика IEEE-754 и Math.floor; никакой
- * случайности. Луч по диагонали точно через угол решётки (sideX === sideY)
- * читается строго: если хотя бы одна из двух боковых клеток закрыта, луч
- * считается упавшим — «видно сквозь щель в углу» не бывает.
+ * Детерминизм (ADR-0002, ADR-0008 п. 19): только арифметика IEEE-754 и
+ * Math.floor; никакой случайности. Сравнение высот — в целых единицах (z × 16
+ * точно: степень двойки), интерполяция z и aimSlopeMax · дистанция — умножения.
+ * Луч по диагонали точно через угол решётки (sideX === sideY) читается строго:
+ * если хотя бы одна из двух боковых клеток закрыта, луч считается упавшим —
+ * «видно сквозь щель в углу» не бывает; z в угле — точка, z обеих боковых
+ * клеток проверяется в ней.
  */
-import type { MapSnapshot } from './types';
-import { isBlockedCell, type CellBlocks } from './world';
+import { HEIGHTS } from './data/stats';
+import { HEIGHT_UNITS_PER_CELL, type MapSnapshot } from './types';
+import { ceilHAt, eyeAt, floorHAt, isBlockedCell, type CellBlocks } from './world';
 
 /** Лимит шагов DDA: карта замкнута стенами, луч дальше не уходит. */
 const MAX_DDA_STEPS = 512;
@@ -42,8 +68,63 @@ function initSide(p: number, cell: number, inv: number, negative: boolean): numb
 }
 
 /**
- * Прозрачен ли отрезок (x0, y0) → (x1, y1): нигде не пересекает непрозрачную
- * клетку. Стартовая клетка не проверяется — луч начинается внутри неё.
+ * Непрозрачна ли клетка (cx, cy) для отрезка луча, проходящего её от высоты
+ * zLo до zHi (клетки; порядок любой): стена или закрытая дверь — всегда;
+ * иначе — СТРОГОЕ правило п. 7: прозрачна, только если нижняя точка выше пола
+ * и верхняя ниже потолка. Касание — блок. Высоты клетки — целые единицы, z
+ * переводится в единицы умножением на 16 (точно), сравнение — целое с float.
+ */
+function cellOpaque(map: MapSnapshot, doors: CellBlocks | null, cx: number, cy: number, zLo: number, zHi: number): boolean {
+  if (isBlockedCell(map, cx, cy, doors)) return true;
+  const lo = zLo < zHi ? zLo : zHi;
+  const hi = zLo < zHi ? zHi : zLo;
+  return !(lo * HEIGHT_UNITS_PER_CELL > floorHAt(map, cx, cy) && hi * HEIGHT_UNITS_PER_CELL < ceilHAt(map, cx, cy));
+}
+
+/**
+ * Непрозрачна ли клетка (cx, cy) для ОТРЕЗКА высот zLo..zHi (клетки) — то же
+ * правило, что у луча в DDA (стена/дверь всегда; пол и потолок — строго).
+ * Читает perseus.ts: стартовая клетка снаряда, которую луч не проверяет.
+ */
+export function cellOpaqueSpan(map: MapSnapshot, doors: CellBlocks | null, cx: number, cy: number, zLo: number, zHi: number): boolean {
+  return cellOpaque(map, doors, cx, cy, zLo, zHi);
+}
+
+/**
+ * Непрозрачна ли клетка (cx, cy) В ТОЧКЕ z (клетки) — граница правила п. 7:
+ * z ≤ пол или z ≥ потолка (ADR-0008 п. 9 — условие взрыва снаряда о грань).
+ * Стена, дверь и поле — непрозрачны на любой высоте. Читает perseus.ts:
+ * эпицентр взрыва, оказавшийся в непрозрачной для снаряда клетке, отступает.
+ */
+export function cellOpaqueAt(map: MapSnapshot, doors: CellBlocks | null, cx: number, cy: number, z: number): boolean {
+  return cellOpaque(map, doors, cx, cy, z, z);
+}
+
+/**
+ * Дистанция вдоль единичного направления (dx, dy) от точки (x, y) до границы
+ * её клетки — насколько луч идёт по стартовой клетке, которую DDA не
+ * проверяет. Читает perseus.ts: снаряд проверяет свою клетку на этом отрезке.
+ */
+export function cellExit(x: number, y: number, dx: number, dy: number): number {
+  const mapX = Math.floor(x);
+  const mapY = Math.floor(y);
+  return Math.min(initSide(x, mapX, Math.abs(1 / dx), dx < 0), initSide(y, mapY, Math.abs(1 / dy), dy < 0));
+}
+
+/**
+ * Достаёт ли вертикальная автонаводка (ADR-0008 п. 8, [К] ВЫ-4): перепад высот
+ * `dz` (клетки) не больше aimSlopeMax · дистанция вдоль луча. Одинаково у всех
+ * стрелков; новых трансцендентных функций нет — константа и умножение.
+ */
+export function withinAimSlope(dz: number, along: number): boolean {
+  return Math.abs(dz) <= HEIGHTS.aimSlopeMax * along;
+}
+
+/**
+ * Прозрачен ли отрезок (x0, y0, z0) → (x1, y1, z1): нигде не пересекает
+ * непрозрачную клетку. Стартовая клетка не проверяется — луч начинается внутри
+ * неё. Высоты концов — по умолчанию глаза тел в этих точках (world.ts, eyeAt):
+ * луч «от глаза к глазу».
  */
 export function lineClear(
   map: MapSnapshot,
@@ -52,12 +133,16 @@ export function lineClear(
   y0: number,
   x1: number,
   y1: number,
+  z0: number = eyeAt(map, x0, y0),
+  z1: number = eyeAt(map, x1, y1),
 ): boolean {
   const dx = x1 - x0;
   const dy = y1 - y0;
   const len = Math.sqrt(dx * dx + dy * dy);
   if (!Number.isFinite(len)) return false;
   if (len === 0) return true;
+  // Наклон луча: клеток высоты на клетку пути — z интерполируется по дистанции.
+  const slope = (z1 - z0) / len;
   // Дистанции — в КЛЕТКАХ: шаг границы = 1 / |единичная проекция луча|.
   // Смещение на весь отрезок здесь единицей длины не является.
   const invX = len / Math.abs(dx);
@@ -68,23 +153,32 @@ export function lineClear(
   const stepY = dy < 0 ? -1 : 1;
   let sideX = initSide(x0, mapX, invX, dx < 0);
   let sideY = initSide(y0, mapY, invY, dy < 0);
+  // Дистанция входа в текущую клетку — z на входе считается от неё.
+  let enter = 0;
   for (let steps = 0; steps < MAX_DDA_STEPS; steps++) {
-    if (steps > 0 && isBlockedCell(map, mapX, mapY, doors)) return false;
-    // Ближайшая из следующих границ: дальше неё отрезок не уходит.
+    // Ближайшая из следующих границ: дальше неё отрезок не уходит. Клетка
+    // проверяется на ПРОЙДЕННОМ по ней участке: выход обрезан концом отрезка —
+    // экстраполированный за цель z не должен закрывать клетку, где цель стоит.
     const exit = sideX < sideY ? sideX : sideY;
+    if (steps > 0 && cellOpaque(map, doors, mapX, mapY, z0 + slope * enter, z0 + slope * Math.min(exit, len))) return false;
     if (exit >= len) return true;
     if (sideX < sideY - CORNER_EPS) {
       mapX += stepX;
+      enter = sideX;
       sideX += invX;
     } else if (sideY < sideX - CORNER_EPS) {
       mapY += stepY;
+      enter = sideY;
       sideY += invY;
     } else {
       // Точно в угол: обе смежные по стороне клетки закрыты для луча — строго.
-      if (isBlockedCell(map, mapX + stepX, mapY, doors)) return false;
-      if (isBlockedCell(map, mapX, mapY + stepY, doors)) return false;
+      // z в угле — точка: обе проверяются в ней.
+      const zCorner = z0 + slope * sideX;
+      if (cellOpaque(map, doors, mapX + stepX, mapY, zCorner, zCorner)) return false;
+      if (cellOpaque(map, doors, mapX, mapY + stepY, zCorner, zCorner)) return false;
       mapX += stepX;
       mapY += stepY;
+      enter = sideX;
       sideX += invX;
       sideY += invY;
     }
@@ -101,9 +195,13 @@ export interface RayHitCell {
 }
 
 /**
- * Первая непрозрачная клетка вдоль луча из (x, y) в направлении (dx, dy) —
+ * Первая непрозрачная клетка вдоль луча из (x, y, z0) в направлении (dx, dy) —
  * единичный вектор; не дальше `maxDist`. null — в пределах дальности луч
  * препятствия не встретил.
+ *
+ * Высота луча — z = z0 + zSlope · t (клетки; t — дистанция вдоль луча): у
+ * взгляда и пули наклон ведёт к глазу цели, у снаряда — к точке цели при
+ * запуске. По умолчанию луч горизонтален на высоте глаза в точке старта.
  *
  * Клетка нужна тому, кто различает препятствия: для врага стена и Силовое
  * поле Инженера одинаково обрывают луч, но поле ещё и поглощает атаку
@@ -118,6 +216,8 @@ export function rayHitCell(
   dx: number,
   dy: number,
   maxDist: number,
+  z0: number = eyeAt(map, x, y),
+  zSlope: number = 0,
 ): RayHitCell | null {
   const invX = Math.abs(1 / dx);
   const invY = Math.abs(1 / dy);
@@ -129,7 +229,12 @@ export function rayHitCell(
   let sideY = initSide(y, mapY, invY, dy < 0);
   let enter = 0;
   for (let steps = 0; steps < MAX_DDA_STEPS; steps++) {
-    if (steps > 0 && isBlockedCell(map, mapX, mapY, doors)) return { dist: enter, cx: mapX, cy: mapY };
+    // Клетка проверяется на пройденном по ней участке до maxDist (выход
+    // обрезан дальностью луча): z за пределами дальности луча не касается.
+    const exit = sideX < sideY ? sideX : sideY;
+    if (steps > 0 && cellOpaque(map, doors, mapX, mapY, z0 + zSlope * enter, z0 + zSlope * Math.min(exit, maxDist))) {
+      return { dist: enter, cx: mapX, cy: mapY };
+    }
     if (sideX < sideY - CORNER_EPS) {
       mapX += stepX;
       enter = sideX;
@@ -140,9 +245,10 @@ export function rayHitCell(
       sideY += invY;
     } else {
       // Угол решётки: боковая клетка закрыта — луч падает в угол. Иначе обе
-      // боковые клетки прозрачны, и луч идёт в диагональную.
-      if (isBlockedCell(map, mapX + stepX, mapY, doors)) return { dist: sideX, cx: mapX + stepX, cy: mapY };
-      if (isBlockedCell(map, mapX, mapY + stepY, doors)) return { dist: sideY, cx: mapX, cy: mapY + stepY };
+      // боковые клетки прозрачны, и луч идёт в диагональную. z в угле — точка.
+      const zCorner = z0 + zSlope * sideX;
+      if (cellOpaque(map, doors, mapX + stepX, mapY, zCorner, zCorner)) return { dist: sideX, cx: mapX + stepX, cy: mapY };
+      if (cellOpaque(map, doors, mapX, mapY + stepY, zCorner, zCorner)) return { dist: sideY, cx: mapX, cy: mapY + stepY };
       mapX += stepX;
       mapY += stepY;
       enter = sideX;
@@ -155,9 +261,10 @@ export function rayHitCell(
 }
 
 /**
- * Дистанция до входа в первую непрозрачную клетку вдоль луча из (x, y) в
+ * Дистанция до входа в первую непрозрачную клетку вдоль луча из (x, y, z0) в
  * направлении (dx, dy) — единичный вектор; не дальше `maxDist`. Нет препятствия
- * — maxDist.
+ * — maxDist. Наклон высоты — zSlope (клетки высоты на клетку пути), по
+ * умолчанию луч горизонтален.
  */
 export function rayDistance(
   map: MapSnapshot,
@@ -167,8 +274,10 @@ export function rayDistance(
   dx: number,
   dy: number,
   maxDist: number,
+  z0: number = eyeAt(map, x, y),
+  zSlope: number = 0,
 ): number {
-  return rayHitCell(map, doors, x, y, dx, dy, maxDist)?.dist ?? maxDist;
+  return rayHitCell(map, doors, x, y, dx, dy, maxDist, z0, zSlope)?.dist ?? maxDist;
 }
 
 /**
@@ -207,6 +316,14 @@ export function circleAlongRay(
  * первой стены и в пределах дальности. Возвращает дистанцию до центра цели по
  * лучу или -1, если попадания нет.
  *
+ * С ВЫСОТОЙ (ADR-0008 п. 7–8): луч выходит из глаза стрелка z0 и ведётся к
+ * глазу цели zt (по умолчанию — глаза тел в этих точках, world.ts). Попадание
+ * есть, только если 2D-круг задет, наклон до глаза цели не больше [К] ВЫ-4
+ * (withinAimSlope) и отрезок до цели прозрачен по правилу луча: первая
+ * непрозрачная клетка ищется тем же наклоном, ближняя точка круга цели должна
+ * быть ближе её. На плоской карте z0 = zt = 0,5 — условия высоты всегда
+ * истинны, результат прежний.
+ *
  * Направление луча — единичный вектор (разброс уже применён вызывающим кодом).
  */
 export function rayHitsCircle(
@@ -220,10 +337,15 @@ export function rayHitsCircle(
   tx: number,
   ty: number,
   hitRadius: number,
+  z0: number = eyeAt(map, x, y),
+  zt: number = eyeAt(map, tx, ty),
 ): number {
   const along = circleAlongRay(x, y, dx, dy, range, tx, ty, hitRadius);
   if (along < 0) return -1;
-  const wall = rayDistance(map, doors, x, y, dx, dy, range);
+  // Вертикальная автонаводка: глаз цели в досягаемости уклона от глаза стрелка.
+  if (!withinAimSlope(zt - z0, along)) return -1;
+  // Стена — по лучу с наклоном к цели: z = z0 + ((zt − z0) / along) · t.
+  const wall = rayDistance(map, doors, x, y, dx, dy, range, z0, (zt - z0) / along);
   // Ближняя точка круга цели должна быть ближе стены.
   const vx = tx - x;
   const vy = ty - y;
