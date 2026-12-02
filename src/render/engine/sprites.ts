@@ -239,6 +239,7 @@ export class SpriteRenderer {
     zBuffer: Float32Array,
     shading: DistanceShading,
     pixelDepth?: Float32Array,
+    depthColumns?: Uint8Array,
   ): void {
     const count = sprites.length;
     this.reserve(count);
@@ -274,7 +275,7 @@ export class SpriteRenderer {
 
     for (let k = 0; k < count; k++) {
       const index = order[k]!;
-      this.drawSprite(frame, camera, sprites[index]!, index, zBuffer, shading, pixelDepth ?? null);
+      this.drawSprite(frame, camera, sprites[index]!, index, zBuffer, shading, pixelDepth ?? null, depthColumns ?? null);
     }
   }
 
@@ -302,6 +303,7 @@ export class SpriteRenderer {
     zBuffer: Float32Array,
     shading: DistanceShading,
     pixelDepth: Float32Array | null,
+    depthColumns: Uint8Array | null,
   ): void {
     const depth = this.depth[index]!;
     const invDet = this.inverseDet;
@@ -400,6 +402,9 @@ export class SpriteRenderer {
       // стена/дверь); по-пиксельная глубина (грани высоты, небазовые полы)
       // решает по текселу ниже.
       if (depth >= (zBuffer[x] ?? 0)) continue;
+      // По-пиксельная глубина — только в столбцах, где колонки её писали
+      // (грань высоты, небазовый сегмент); иначе столбцового теста выше довольно.
+      const deep = pixelDepth !== null && depthColumns !== null && depthColumns[x] !== 0;
       const texX = Math.min(texW - 1, ((x + 0.5 - left) * stepX) | 0);
       let texY = (y0 + 0.5 - top) * stepY;
       let offset = y0 * width + x;
@@ -409,7 +414,7 @@ export class SpriteRenderer {
           // Тексел — как int32 (| 0): остаётся Smi, на границе вызова не боксится;
           // 0 — прозрачный и в этом виде.
           const texel = (texels[Math.min(texH - 1, texY | 0) * texW + texX] ?? 0) | 0;
-          if (texel !== 0 && (pixelDepth === null || depth < (pixelDepth[offset] ?? 0))) {
+          if (texel !== 0 && (!deep || depth < (pixelDepth![offset] ?? 0))) {
             buf[offset] = shadeInt32(texel, factor);
             if (firstY < 0) firstY = y;
           }
@@ -422,7 +427,7 @@ export class SpriteRenderer {
           const texel = (texels[texelIndex] ?? 0) | 0;
           // Прозрачность — первой и сильнее флага; светящийся тексел — своим
           // токеном, без затемнения по глубине; прочие — как прежде.
-          if (texel !== 0 && (pixelDepth === null || depth < (pixelDepth[offset] ?? 0))) {
+          if (texel !== 0 && (!deep || depth < (pixelDepth![offset] ?? 0))) {
             buf[offset] = bright[texelIndex] !== 0 ? texel : shadeInt32(texel, factor);
             if (firstY < 0) firstY = y;
           }

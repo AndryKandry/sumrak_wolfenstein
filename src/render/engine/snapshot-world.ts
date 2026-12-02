@@ -502,13 +502,13 @@ export class SnapshotWorld implements EngineWorld {
     if (override !== undefined && item.spriteKey === override.key) {
       if (item.id !== override.entityId) return slot; // декор скрыт
       const asset = this.assetOf(override.key);
-      return asset === null ? slot : this.place(item, slot, NO_EVENT_AGE, asset, override.texture, NO_EVENT_AGE, this.floorZ(item.x, item.y));
+      return asset === null ? slot : this.place(item, slot, NO_EVENT_AGE, asset, override.texture, NO_EVENT_AGE);
     }
     const asset = this.frameOf(item);
     if (asset === null) return slot;
     const flashAge = hits !== undefined ? hits.ageOf(item.id, item.dead) : NO_EVENT_AGE;
     const fieldFlashAge = fields !== undefined ? fields.fieldHitAgeOf(item.id) : NO_EVENT_AGE;
-    return this.place(item, slot, flashAge, asset, asset.texture, fieldFlashAge, this.floorZ(item.x, item.y));
+    return this.place(item, slot, flashAge, asset, asset.texture, fieldFlashAge);
   }
 
   /** Низ спрайта тела — пол его клетки, клетки (ADR-0008 п. 6, п. 16): floorAt(cell) / 16; плоская карта — 0. */
@@ -527,9 +527,11 @@ export class SnapshotWorld implements EngineWorld {
   private placeShot(item: ProjectileSnapshot, slot: number): number {
     const asset = this.assetOf(item.spriteKey);
     if (asset === null) return slot;
+    const next = this.place(item, slot, NO_EVENT_AGE, asset, asset.texture, NO_EVENT_AGE);
     const point = item.z ?? PROJECTILE_EYE_Z;
-    const z = point === PROJECTILE_EYE_Z ? 0 : point - PROJECTILE_EYE_Z + asset.vMove;
-    return this.place(item, slot, NO_EVENT_AGE, asset, asset.texture, NO_EVENT_AGE, z);
+    // Не плоская высота — запись поправляется после place (редко: снаряд с z).
+    if (point !== PROJECTILE_EYE_Z) (this.spriteList[slot] as SpriteRecord).z = point - PROJECTILE_EYE_Z + asset.vMove;
+    return next;
   }
 
   /**
@@ -686,8 +688,8 @@ export class SnapshotWorld implements EngineWorld {
    * попадания `flashAge` и видом `asset`; `texture` — id текстуры вместо
    * базового кадра вида (кадр подмены); `fieldFlashAge` — возраст вспышки
    * удара по Силовому полю (событие fieldHit, SUMWOLF-81; NO_EVENT_AGE —
-   * вспышки нет); `z` — низ спрайта над базовым полом, клетки (0 — как
-   * раньше). Обычный спрайт, не призрак распада: fieldDecayAge не задан.
+   * вспышки нет). Низ спрайта — пол клетки тела (z, ADR-0008 п. 16),
+   * считается здесь. Обычный спрайт, не призрак распада: fieldDecayAge не задан.
    * Не оперативник: место записи — NO_SEAT. Возвращает позицию следующего.
    *
    * Оперативник Отряда записывается СВОИМ кодом (placeOperative), а не через
@@ -704,7 +706,6 @@ export class SnapshotWorld implements EngineWorld {
     asset: SpriteAsset,
     texture: number = asset.texture,
     fieldFlashAge: number = NO_EVENT_AGE,
-    z: number = 0,
   ): number {
     const record = this.recordAt(slot);
     record.x = item.x;
@@ -717,7 +718,9 @@ export class SnapshotWorld implements EngineWorld {
     record.fieldFlashAge = fieldFlashAge;
     record.fieldDecayAge = undefined;
     record.seat = NO_SEAT;
-    record.z = z;
+    // Низ спрайта — пол клетки тела: считается здесь, а не приходит аргументом
+    // (double через границу вызова — HeapNumber на запись; плоская карта — Smi 0).
+    record.z = this.floorZ(item.x, item.y);
     this.spriteList[slot] = record;
     return slot + 1;
   }

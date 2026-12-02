@@ -53,8 +53,11 @@
  * высот (сенсор швов — смоук heights-smoke).
  * Глубина — по пикселям (п. 16): шестой аргумент draw, Float32Array кадра;
  * на каждом кадре вид сбрасывается в +Infinity (строки базового уровня
- * фон не трогает — planes.ts), грань пишет свою дистанцию в свои строки,
- * сегмент — гиперболой строки (k / сдвиг от горизонта, k — высота
+ * фон не трогает — planes.ts), грань ВЫСОТЫ (подступёнок, низ перемычки)
+ * пишет свою дистанцию в свои строки, сегмент — гиперболой строки; стена и
+ * дверь во всю высоту клетки входа по-пиксельную глубину не пишут — столбец
+ * закрывает z-буфер, спрайт за стеной скрыт столбцом, перед — рисуется поверх
+ * (как до высот; половина записей глубины дешевле) (k / сдвиг от горизонта, k — высота
  * поверхности над глазом в px; дальний край пикселя — частичная строка ног
  * спрайта остаётся нарисованной, как до высот). z-буфер столбца (zBuffer) —
  * прежняя семантика: первая СТЕНА или ДВЕРЬ (грань во всю высоту клетки
@@ -160,6 +163,18 @@ export class WallRenderer {
   private zonePairs = 1;
   /** Запись дистанции для затемнения сегмента — не аргумент (SUMWOLF-28). */
   private readonly sample: DistanceSample = { dist: Number.NaN };
+  /**
+   * Цвета строк небазовых сегментов по ключу (пара зон, высота, глаз, пол/потолок):
+   * дистанция точки сегмента зависит только от строки и высоты над глазом
+   * (ADR-0008 п. 16), не от столбца — цвет строки один на все столбцы кадра.
+   * Таблица считается при первом появлении ключа и живёт до смены стиля или
+   * таблицы зон; ключ — Smi, Map.get без аллокаций.
+   */
+  private readonly segmentColors: Map<number, Int32Array> = new Map();
+  /** Затемнение сегментов — то же, что у граней кадра (задаёт draw). */
+  private shadingValue: DistanceShading = new DistanceShading(1, 18, 16, 1);
+  /** Глубина строк сегмента по тому же ключу: k / сдвиг дальнего края пикселя. */
+  private readonly segmentDepths: Map<number, Float32Array> = new Map();
   /** Параметры грани для blitColumn: double — в полях, не в аргументах (SUMWOLF-28). */
   private faceTop = Number.NaN;
   private faceStep = Number.NaN;
@@ -179,6 +194,13 @@ export class WallRenderer {
   private prevFloor = 0;
   private prevCeil = 0;
   private cellFirst = true;
+  /**
+   * Столбцы, в которых колонки писали по-пиксельную глубину (грань высоты,
+   * небазовый сегмент): спрайты проверяют глубину по текселу только в таких
+   * столбцах, в остальных — столбцовый z-буфер, как до высот (плоская карта —
+   * ни одного лишнего чтения на тексел). Сбрасывается на кадр вместе с глубиной.
+   */
+  private readonly depthTouched: Uint8Array;
   /** Числа текущего сегмента: вход, выход, плоскость двери (undefined — нет). */
   private cellT = Number.NaN;
   private cellExit = Number.NaN;
@@ -209,6 +231,7 @@ export class WallRenderer {
       this.invCenter[y] = center > 0 ? 1 / center : Number.POSITIVE_INFINITY;
       this.invFar[y] = far > 0 ? 1 / far : Number.POSITIVE_INFINITY;
     }
+    this.depthTouched = new Uint8Array(width);
     this.zones = {
       floor: new Int32Array(1),
       ceiling: new Int32Array(1),
@@ -225,6 +248,8 @@ export class WallRenderer {
   setStyle(style: RenderStyle): void {
     this.zones.floor[0] = toPixel(style.floor);
     this.zones.ceiling[0] = toPixel(style.ceiling);
+    this.segmentColors.clear();
+    this.segmentDepths.clear();
   }
 
   /**
@@ -247,6 +272,8 @@ export class WallRenderer {
       this.zones.soffit[i + 1] = Number.isInteger(zone.soffit) ? (zone.soffit as number) : NO_FACE_TEXTURE;
     }
     this.zonePairs = pairs;
+    this.segmentColors.clear();
+    this.segmentDepths.clear();
   }
 
   /** Текстуры стен и дверей по id; вместо отсутствующей — заглушка. */
@@ -289,6 +316,11 @@ export class WallRenderer {
     return this.depth;
   }
 
+  /** Столбцы последнего кадра, где колонки писали по-пиксельную глубину (1 — да). */
+  get depthColumns(): Uint8Array {
+    return this.depthTouched;
+  }
+
   /**
    * @param tick номер тика снапшота — время показа пульсации обрастания; не
    *        задан (NO_FRAME_TICK) — стены статичны: кадр покоя, как без пульсации
@@ -323,13 +355,20 @@ export class WallRenderer {
     const camCellX = Math.floor(camera.x) | 0;
     const camCellY = Math.floor(camera.y) | 0;
     const hasHeights = typeof world.floorAt === 'function' && typeof world.ceilAt === 'function';
+    const hasZones = typeof world.zoneAt === 'function';
     const camFloor = hasHeights ? world.floorAt(camCellX, camCellY) : 0;
     const camCeil = hasHeights ? world.ceilAt(camCellX, camCellY) : HEIGHT_UNITS_PER_CELL;
     const pdepth = pixelDepth ?? null;
+    this.shadingValue = shading;
+    // Начало луча — один раз на кадр: запись поля камеры в поле луча ПО
+    // СТОЛБЦУ стоила V8 HeapNumber на столбец (замер Ф1, SUMWOLF-28).
+    this.ray.x = camera.x;
+    this.ray.y = camera.y;
     // Глубина вида — заново на кадр: строки базового уровня остаются в
     // +Infinity (фон их не пишет), грани и сегменты перезапишут свои.
     if (pdepth !== null) {
       pdepth.fill(Number.POSITIVE_INFINITY, rowStart * width + colStart, (rowEnd - 1) * width + colEnd);
+      this.depthTouched.fill(0, colStart, colEnd);
     }
 
     for (let col = colStart; col < colEnd; col++) {
@@ -338,7 +377,7 @@ export class WallRenderer {
       // боксирование на каждом столбце (SUMWOLF-28); столбец всегда внутри вида.
       this.columnX = cameraX[col]!;
       this.columnCol = col;
-      this.traceColumn(world, frame, camera, shading, pulse, tick, pdepth, camFloor, camCeil);
+      this.traceColumn(world, frame, camera, shading, pulse, tick, pdepth, camFloor, camCeil, hasHeights, hasZones);
       depth[col] = this.columnDepth;
     }
   }
@@ -364,14 +403,15 @@ export class WallRenderer {
     pdepth: Float32Array | null,
     camFloor: number,
     camCeil: number,
+    hasHeights: boolean,
+    hasZones: boolean,
   ): void {
     const ray = this.ray;
     const walk = this.walk;
     const rowStart = this.viewport.y;
     const rowEnd = rowStart + this.viewport.height;
-    // Луч столбца — в записи: dir + plane · cameraX.
-    ray.x = camera.x;
-    ray.y = camera.y;
+    // Направление луча столбца — в записи: dir + plane · cameraX (начало —
+    // из кадра, draw).
     ray.dx = camera.dirX + camera.planeX * this.columnX;
     ray.dy = camera.dirY + camera.planeY * this.columnX;
     walk.start(world, ray);
@@ -389,18 +429,47 @@ export class WallRenderer {
     this.clipBottom = Infinity;
     this.ceilClip = rowStart;
     this.floorClip = rowEnd;
-    this.prevFloor = camFloor;
-    this.prevCeil = camCeil;
-    this.cellFirst = true;
+    let prevFloor = camFloor;
+    let prevCeil = camCeil;
+    let first = true;
 
+    // Шаг пустой базовой клетки — здесь, без вызова: луч, стена, высота и
+    // полотно двери; клетка, которая рисует (стена, дверь, грань, небазовая
+    // плоскость), уходит в cell с состоянием столбца в полях. Плоская карта
+    // не зовёт cell ни разу — тот же путь, что до высот (SUMWOLF-28).
     for (;;) {
       const seg = walk.next();
       if (seg === null) break;
-      // Числа сегмента — в полях: double через границу вызова не идёт (SUMWOLF-28).
+      const cellX = seg.cellX;
+      const cellY = seg.cellY;
+      const texture = first ? 0 : world.cellAt(cellX, cellY);
+      let draws = texture !== 0 || seg.doorPlane !== undefined;
+      if (!draws && hasHeights) {
+        const floorH = world.floorAt(cellX, cellY);
+        const ceilH = world.ceilAt(cellX, cellY);
+        draws = floorH !== camFloor || ceilH !== camCeil || (!first && (floorH > prevFloor || ceilH < prevCeil));
+        if (!draws) {
+          prevFloor = floorH;
+          prevCeil = ceilH;
+          first = false;
+          continue;
+        }
+      } else if (!draws) {
+        first = false;
+        continue;
+      }
+      // Числа сегмента и состояние столбца — в полях: double через границу
+      // вызова не идёт (SUMWOLF-28).
       this.cellT = seg.enter;
       this.cellExit = seg.exit;
       this.cellDoorT = seg.doorPlane;
-      if (this.cell(seg.cellX, seg.cellY, seg.side, world, frame, camera, shading, pulse, tick, pdepth, camFloor, camCeil)) break;
+      this.prevFloor = prevFloor;
+      this.prevCeil = prevCeil;
+      this.cellFirst = first;
+      if (this.cell(cellX, cellY, seg.side, world, frame, camera, shading, pulse, tick, pdepth, camFloor, camCeil, hasHeights, hasZones)) break;
+      prevFloor = this.prevFloor;
+      prevCeil = this.prevCeil;
+      first = this.cellFirst;
     }
     this.columnDepth = this.zmin;
   }
@@ -429,30 +498,22 @@ export class WallRenderer {
     pdepth: Float32Array | null,
     camFloor: number,
     camCeil: number,
+    hasHeights: boolean,
+    hasZones: boolean,
   ): boolean {
+    // Только то, что нужно пустой базовой клетке (плоская карта — тот же путь,
+    // что до высот); таблицы сегментов читаются в самих сегментах.
     const buf = frame.pixels;
     const width = this.width;
     const hit = this.hit;
     const ray = this.ray;
-    const sample = this.sample;
     const horizon = this.horizon;
     const focal = this.focal;
-    const lastTexel = TEX_SIZE - 1;
     const rowStart = this.viewport.y;
     const rowEnd = rowStart + this.viewport.height;
     const eyeZ = camera.z;
-    const invCenter = this.invCenter;
-    const invFar = this.invFar;
-    const zones = this.zones;
-    const zoneFloor = zones.floor;
-    const zoneCeiling = zones.ceiling;
-    const zoneRiser = zones.riser;
-    const zoneSoffit = zones.soffit;
-    const zonePairs = this.zonePairs;
     const textures = this.textures;
     const missing = this.missing;
-    const hasHeights = typeof world.floorAt === 'function' && typeof world.ceilAt === 'function';
-    const hasZones = typeof world.zoneAt === 'function';
     const tIn = this.cellT;
     const tPlane = this.cellDoorT;
     const dist = Math.max(tIn, MIN_WALL_DIST);
@@ -502,9 +563,11 @@ export class WallRenderer {
         const brightMask = pulseFrame !== undefined ? (pulseFrame.fullbright ?? null) : tex.bright;
         // Тексел вдоль грани — в пределах текстуры с обеих сторон: along ∈ [0, 1],
         // но чтение вне массива недопустимо ни при каких данных (см. texY ниже).
-        const texX = Math.min(lastTexel, Math.max(0, (hit.along * TEX_SIZE) | 0));
-        // Затемнение колонки: дистанция и боковая тень (грань N/S темнее).
-        const factor = shading.wallFactorAt(hit, side);
+        const texX = Math.min(TEX_SIZE - 1, Math.max(0, (hit.along * TEX_SIZE) | 0));
+        // Затемнение колонки: дистанция и боковая тень (грань N/S темнее). «| 0» —
+        // фактор идёт аргументом в blitFace: как Number он боксился бы в HeapNumber
+        // на каждой грани (замер Ф1, SUMWOLF-28); Smi — без аллокации.
+        const factor = shading.wallFactorAt(hit, side) | 0;
         // Открытый вид на дистанции входа: верх — не выше края потолка
         // предыдущей клетки и более ранних граней, низ — не ниже края пола.
         const openTop = this.clipTop > top ? this.clipTop : top;
@@ -527,7 +590,10 @@ export class WallRenderer {
         this.faceTop = top;
         this.faceStep = TEX_SIZE / lineHeight;
         this.faceDist = tIn;
-        this.blitFace(buf, pdepth, width, this.columnCol, y0, y1 | 0, texX, texels, brightMask, factor);
+        // Грань во всю высоту клетки входа: столбец закрывает z-буфер (первая
+        // стена), по-пиксельная глубина ей не нужна — спрайт перед стеной и так
+        // рисуется поверх, за стеной — скрыт столбцом (как до высот).
+        this.blitFace(buf, null, width, this.columnCol, y0, y1 | 0, texX, texels, brightMask, factor);
         this.zmin = tIn;
         return true;
         
@@ -542,7 +608,7 @@ export class WallRenderer {
       let floorNow = rowEnd;
       if (draws) {
         const pairRaw = hasZones ? world.zoneAt(cellX, cellY) : 0;
-        pair = pairRaw > 0 && pairRaw < zonePairs ? pairRaw | 0 : 0;
+        pair = pairRaw > 0 && pairRaw < this.zonePairs ? pairRaw | 0 : 0;
         const openTop = this.clipTop > topEdge ? this.clipTop : topEdge;
         const openBottom = this.clipBottom < bottomEdge ? this.clipBottom : bottomEdge;
         ceilNow = Math.ceil(openTop) | 0;
@@ -567,16 +633,17 @@ export class WallRenderer {
           hit.dist = tIn;
           hit.side = side;
           hit.along = (side === 0 ? ray.dx < 0 : ray.dy > 0) ? 1 - u : u;
-          const factor = shading.wallFactorAt(hit, side);
-          const riserId = zoneRiser[pair] ?? NO_FACE_TEXTURE;
+          const factor = shading.wallFactorAt(hit, side) | 0;
+          const riserId = this.zones.riser[pair] ?? NO_FACE_TEXTURE;
           this.faceDist = tIn;
+          this.depthTouched[this.columnCol] = 1;
           if (riserId !== NO_FACE_TEXTURE) {
             const tex = textures[riserId] ?? missing;
             this.faceTop = yF;
             this.faceStep = TEX_SIZE / facePx;
-            this.blitFace(buf, pdepth, width, this.columnCol, y0, floorNow, Math.min(lastTexel, Math.max(0, (hit.along * TEX_SIZE) | 0)), tex.pixels, tex.bright, factor);
+            this.blitFace(buf, pdepth, width, this.columnCol, y0, floorNow, Math.min(TEX_SIZE - 1, Math.max(0, (hit.along * TEX_SIZE) | 0)), tex.pixels, tex.bright, factor);
           } else {
-            this.solidFace(buf, pdepth, width, this.columnCol, y0, floorNow, zoneFloor[pair] ?? 0, factor);
+            this.solidFace(buf, pdepth, width, this.columnCol, y0, floorNow, this.zones.floor[pair] ?? 0, factor);
           }
         }
         // Открытый вид ниже верха подступёнка закрыт.
@@ -599,16 +666,17 @@ export class WallRenderer {
           hit.dist = tIn;
           hit.side = side;
           hit.along = (side === 0 ? ray.dx < 0 : ray.dy > 0) ? 1 - u : u;
-          const factor = shading.wallFactorAt(hit, side);
-          const soffitId = zoneSoffit[pair] ?? NO_FACE_TEXTURE;
+          const factor = shading.wallFactorAt(hit, side) | 0;
+          const soffitId = this.zones.soffit[pair] ?? NO_FACE_TEXTURE;
           this.faceDist = tIn;
+          this.depthTouched[this.columnCol] = 1;
           if (soffitId !== NO_FACE_TEXTURE) {
             const tex = textures[soffitId] ?? missing;
             this.faceTop = yC;
             this.faceStep = TEX_SIZE / facePx;
-            this.blitFace(buf, pdepth, width, this.columnCol, ceilNow, y1, Math.min(lastTexel, Math.max(0, (hit.along * TEX_SIZE) | 0)), tex.pixels, tex.bright, factor);
+            this.blitFace(buf, pdepth, width, this.columnCol, ceilNow, y1, Math.min(TEX_SIZE - 1, Math.max(0, (hit.along * TEX_SIZE) | 0)), tex.pixels, tex.bright, factor);
           } else {
-            this.solidFace(buf, pdepth, width, this.columnCol, ceilNow, y1, zoneCeiling[pair] ?? 0, factor);
+            this.solidFace(buf, pdepth, width, this.columnCol, ceilNow, y1, this.zones.ceiling[pair] ?? 0, factor);
           }
         }
         // Открытый вид выше низа перемычки закрыт.
@@ -631,30 +699,42 @@ export class WallRenderer {
         if (floorH !== camFloor) {
           const y0 = floorTop > ceilNow ? floorTop : ceilNow;
           if (y0 < floorNow) {
-            // Дистанция точки сегмента — по модулю высоты над глазом: пол выше
-            // глаза и потолок ниже глаза видны с другой стороны горизонта.
-            const k = focal * Math.abs(eyeZ - floorH / HEIGHT_UNITS_PER_CELL);
-            const color = zoneFloor[pair] ?? 0;
+            const colors = this.segmentColor(pair, floorH, false, shading, eyeZ);
+            const depths = pdepth !== null ? this.segmentDepthRows(pair, floorH, false, eyeZ) : null;
+            this.depthTouched[this.columnCol] = 1;
             let offset = y0 * width + this.columnCol;
-            for (let y = y0; y < floorNow; y++) {
-              sample.dist = k * (invCenter[y] ?? Number.POSITIVE_INFINITY);
-              buf[offset] = shadeInt32(color, shading.factorAt(sample));
-              if (pdepth !== null) pdepth[offset] = k * (invFar[y] ?? Number.POSITIVE_INFINITY);
-              offset += width;
+            if (depths !== null) {
+              for (let y = y0; y < floorNow; y++) {
+                buf[offset] = colors[y] ?? 0;
+                pdepth![offset] = depths[y] ?? 0;
+                offset += width;
+              }
+            } else {
+              for (let y = y0; y < floorNow; y++) {
+                buf[offset] = colors[y] ?? 0;
+                offset += width;
+              }
             }
           }
         }
         if (ceilH !== camCeil) {
           const y1 = ceilBottom < floorNow ? ceilBottom : floorNow;
           if (ceilNow < y1) {
-            const k = focal * Math.abs(ceilH / HEIGHT_UNITS_PER_CELL - eyeZ);
-            const color = zoneCeiling[pair] ?? 0;
+            const colors = this.segmentColor(pair, ceilH, true, shading, eyeZ);
+            const depths = pdepth !== null ? this.segmentDepthRows(pair, ceilH, true, eyeZ) : null;
+            this.depthTouched[this.columnCol] = 1;
             let offset = ceilNow * width + this.columnCol;
-            for (let y = ceilNow; y < y1; y++) {
-              sample.dist = k * (invCenter[y] ?? Number.POSITIVE_INFINITY);
-              buf[offset] = shadeInt32(color, shading.factorAt(sample));
-              if (pdepth !== null) pdepth[offset] = k * (invFar[y] ?? Number.POSITIVE_INFINITY);
-              offset += width;
+            if (depths !== null) {
+              for (let y = ceilNow; y < y1; y++) {
+                buf[offset] = colors[y] ?? 0;
+                pdepth![offset] = depths[y] ?? 0;
+                offset += width;
+              }
+            } else {
+              for (let y = ceilNow; y < y1; y++) {
+                buf[offset] = colors[y] ?? 0;
+                offset += width;
+              }
             }
           }
         }
@@ -709,8 +789,8 @@ export class WallRenderer {
           // Текстура по id; негодный id (нецелое, строка) и отсутствующий слот —
           // заглушка-ошибка: ячейка остаётся стеной, но рисуется «сбоем», не игрой.
           const tex = Number.isInteger(door.texture) ? (textures[door.texture] ?? missing) : missing;
-          const texX = Math.min(lastTexel, Math.max(0, (hit.along * TEX_SIZE) | 0));
-          const factor = shading.wallFactorAt(hit, hit.side);
+          const texX = Math.min(TEX_SIZE - 1, Math.max(0, (hit.along * TEX_SIZE) | 0));
+          const factor = shading.wallFactorAt(hit, hit.side) | 0;
           const openTop = this.clipTop > topEdge ? this.clipTop : topEdge;
           const openBottom = this.clipBottom < bottomEdge ? this.clipBottom : bottomEdge;
           let ceilNow = Math.ceil(openTop) | 0;
@@ -726,7 +806,7 @@ export class WallRenderer {
           this.faceTop = top;
           this.faceStep = TEX_SIZE / lineHeight;
           this.faceDist = tPlane;
-          this.blitFace(buf, pdepth, width, this.columnCol, y0, y1 | 0, texX, tex.pixels, tex.bright, factor);
+          this.blitFace(buf, null, width, this.columnCol, y0, y1 | 0, texX, tex.pixels, tex.bright, factor);
           this.zmin = tPlane;
           return true;
           
@@ -737,6 +817,47 @@ export class WallRenderer {
     this.prevCeil = ceilH;
     this.cellFirst = false;
     return false;
+  }
+
+  /**
+   * Цвета строк сегмента небазовой плоскости (ADR-0008 п. 14, «цветом её зоны
+   * построчно»): по паре зон, высоте плоскости, высоте глаза и стороне (пол /
+   * потолок); дистанция точки — k / сдвиг строки от горизонта (центр пикселя),
+   * затемнение — общее (factorAt). Считается один раз на ключ.
+   */
+  private segmentColor(pair: number, heightUnits: number, ceiling: boolean, shading: DistanceShading, eyeZ: number): Int32Array {
+    const eyeUnits = Math.round(eyeZ * HEIGHT_UNITS_PER_CELL);
+    const key = ((pair * 256 + heightUnits) * 512 + eyeUnits) * 2 + (ceiling ? 1 : 0);
+    let colors = this.segmentColors.get(key);
+    if (colors === undefined || this.segmentDepths.get(key) === undefined) {
+      const rows = this.viewport.y + this.viewport.height;
+      colors = new Int32Array(rows);
+      const k = this.focal * Math.abs((ceiling ? heightUnits / HEIGHT_UNITS_PER_CELL - eyeZ : eyeZ - heightUnits / HEIGHT_UNITS_PER_CELL));
+      const color = (ceiling ? this.zones.ceiling[pair] : this.zones.floor[pair]) ?? 0;
+      const sample = this.sample;
+      const invCenter = this.invCenter;
+      for (let y = this.viewport.y; y < rows; y++) {
+        sample.dist = k * (invCenter[y] ?? Number.POSITIVE_INFINITY);
+        colors[y] = shadeInt32(color, shading.factorAt(sample));
+      }
+      const depths = new Float32Array(rows);
+      const invFar = this.invFar;
+      for (let y = this.viewport.y; y < rows; y++) depths[y] = k * (invFar[y] ?? Number.POSITIVE_INFINITY);
+      this.segmentColors.set(key, colors);
+      this.segmentDepths.set(key, depths);
+    }
+    return colors;
+  }
+
+  /** Ключ таблицы строк сегмента: пара зон, высота плоскости, глаз (Единицы высоты), пол/потолок. */
+  private segmentKey(pair: number, heightUnits: number, ceiling: boolean, eyeZ: number): number {
+    return ((pair * 256 + heightUnits) * 512 + Math.round(eyeZ * HEIGHT_UNITS_PER_CELL)) * 2 + (ceiling ? 1 : 0);
+  }
+
+  /** Глубина строк сегмента того же ключа (заполняется вместе с цветами — segmentColor). */
+  private segmentDepthRows(pair: number, heightUnits: number, ceiling: boolean, eyeZ: number): Float32Array {
+    this.segmentColor(pair, heightUnits, ceiling, this.shadingValue, eyeZ);
+    return this.segmentDepths.get(this.segmentKey(pair, heightUnits, ceiling, eyeZ)) ?? this.segmentDepths.get(this.segmentKey(pair, heightUnits, ceiling, eyeZ))!;
   }
 
   /**
@@ -759,18 +880,13 @@ export class WallRenderer {
   ): void {
     const top = this.faceTop;
     const step = this.faceStep;
+    const dist = this.faceDist;
+    const depth = pdepth;
     const lastTexel = TEX_SIZE - 1;
-    if (pdepth !== null) {
-      const dist = this.faceDist;
-      let offset = y0 * width + col;
-      for (let y = y0; y < y1; y++) {
-        pdepth[offset] = dist;
-        offset += width;
-      }
-    }
     if (bright === null) {
       // Текстура без светящихся текселов: прежний цикл — выборка и затемнение,
-      // без проверки флага (ADR-0004 п. 10: «маски нет» решено на текстуру).
+      // без проверки флага (ADR-0004 п. 10: «маски нет» решено на текстуру);
+      // глубина строки — та же запись в том же проходе.
       let texPos = (y0 - top) * step;
       let offset = y0 * width + col;
       for (let y = y0; y < y1; y++) {
@@ -784,6 +900,7 @@ export class WallRenderer {
         // Тексел — как int32 (| 0): так он остаётся Smi и на границе вызова
         // не боксится; затемнённый int32 пишется в Uint32 теми же битами.
         buf[offset] = shadeInt32((texels[texY * TEX_SIZE + texX] ?? 0) | 0, factor);
+        if (depth !== null) depth[offset] = dist;
         texPos += step;
         offset += width;
       }
@@ -798,6 +915,7 @@ export class WallRenderer {
         // Прозрачный тексел (пиксель 0) флага не получает: рисуется как прежде —
         // затемнённым чёрным, а не «дырой» в кадре.
         buf[offset] = texel !== 0 && bright[index] !== 0 ? texel : shadeInt32(texel, factor);
+        if (depth !== null) depth[offset] = dist;
         texPos += step;
         offset += width;
       }

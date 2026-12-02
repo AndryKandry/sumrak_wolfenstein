@@ -317,6 +317,6 @@ export class Raycaster {
     // z-буфер) → спрайты (тексел ⇔ глубина < глубина строки): порядок прежний.
     this.planes.draw(frame, world, camera);
     this.walls.draw(frame, world, camera, this.shadingValue, tick, this.pixelDepth);
-    this.sprites.draw(frame, camera, sprites, this.walls.zBuffer, this.shadingValue, this.pixelDepth);
+    this.sprites.draw(frame, camera, sprites, this.walls.zBuffer, this.shadingValue, this.pixelDepth, this.walls.depthColumns);
   }
 }
