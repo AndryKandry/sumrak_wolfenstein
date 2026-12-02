@@ -811,10 +811,14 @@ const BRICK_H = 8;
 const BRICK_JOINT = 2;
 /**
  * Порог поля копоти: выше — кирпич темнеет к ash1 (поле берётся в центре
- * кирпича, темнеют целые кирпичи). Масштаб 16 — широкие заросшие пятна, 8 —
- * отдельные кирпичи; берётся больший из двух, чтобы копоти было около трети.
+ * кирпича, темнеют целые кирпичи). Одно поле масштаба 8: столбец кирпичей
+ * получает свою пару узлов, так что копоть ложится на ОТДЕЛЬНЫЕ кирпичи
+ * (§2.5.1) — около четверти кладки; соседние ряды делят узел, поэтому изредка
+ * темнеет пара кирпичей сверху вниз. Максимум двух полей (16/8) при любом
+ * пороге давал либо большинство (0,52 → 27/32), либо едва видную копоть
+ * (0,74 → 10/32 при интенсивности 0,40) — SUMWOLF-270.
  */
-const BRICK_SOOT_EDGE = 0.52;
+const BRICK_SOOT_EDGE = 0.64;
 /** Выцветшие пятна: порог поля, выше — зерно ash6. */
 const BRICK_FADE_EDGE = 0.66;
 /**
@@ -837,8 +841,8 @@ const BRICK_CHIPS: readonly (readonly [number, number, number, number])[] = [
  * полкирпича, шов 2 тексела ash1. Тон кирпича — шум между ash3 и ash5, с
  * перевесом тёмного ash3: стена обгоревшая, а не новая кладка. Верхняя и левая
  * кромка на ступень светлее (ash5, у светлых — ash6), низ и право — ash3.
- * Копоть — два масштаба поля (16/8) в центре кирпича: темнеют целые кирпичи,
- * а не пятна поперёк кладки; копоть гасит и кромку. Выцветшие пятна — поле 16
+ * Копоть — поле масштаба 8 в центре кирпича: темнеют целые кирпичи, а не
+ * пятна поперёк кладки; копоть гасит и кромку. Выцветшие пятна — поле 16
  * с зерном ash6. Сколы обнажают ash6, единичные крупные кромки — ash7.
  * Правильной сетки трещин и светящихся швов нет.
  */
@@ -854,7 +858,7 @@ function krakowBrick(x: number, y: number): number {
   let color = grain(P.ASH3, P.ASH5, x, y, 809, tone * 0.6, 0.25);
   const center = (index << 4) + (BRICK_W >> 1);
   const middle = (course << 3) + (BRICK_H >> 1);
-  const soot = Math.max(smoothNoise(center, middle, 811, 16, TEX_SIZE), smoothNoise(center, middle, 821, 8, TEX_SIZE));
+  const soot = smoothNoise(center, middle, 821, 8, TEX_SIZE);
   const charred = soot > BRICK_SOOT_EDGE ? ((soot - BRICK_SOOT_EDGE) / (1 - BRICK_SOOT_EDGE)) * 1.4 : 0;
   if (ly === 0 || lx === 0) color = tone < 0.5 ? P.ASH5 : P.ASH6; // свет сверху-слева
   if (ly === BRICK_H - BRICK_JOINT - 1 || lx === BRICK_W - BRICK_JOINT - 1) color = P.ASH3; // тень снизу-справа
@@ -1084,6 +1088,17 @@ const BASE_DOOR_RIVETS: readonly number[] = [10, 22, 56];
 const BASE_DOOR_RIVET_TORN = 0.3;
 /** Порог пятна окисла на двери. */
 const BASE_DOOR_OXIDE_EDGE = 0.68;
+/**
+ * Порог поля копоти сверху двери (масштаб 16, как потёки бетона 12): выше —
+ * копоть ash2 течёт с верхней кромки вниз. Поле соли 1171 по верхнему ряду
+ * лежит в 0,28–0,67: порог 0,55 оставлял 1 тексел ash2 на весь лист
+ * (SUMWOLF-270, LOW) — 0,40 даёт два языка: маленький слева и широкий справа.
+ */
+const BASE_DOOR_SOOT_EDGE = 0.4;
+/** Размах потёка, текселей: высота = (поле − порог) × reach. */
+const BASE_DOOR_SOOT_REACH = 88;
+/** Доля ash2 в зерне копоти у верхней кромки (к концу потёка спадает к нулю). */
+const BASE_DOOR_SOOT_DENSITY = 0.7;
 
 /**
  * Усиленная дверь базы Искр (id 15) — замки ярусов R1. Та же сталь, что
@@ -1095,7 +1110,7 @@ const BASE_DOOR_OXIDE_EDGE = 0.68;
  * яруса замка — HUD (§2.8), не полотно. Износ — окисел rust1/rust2 и копоть
  * ash2 сверху. Свет сверху-слева, тень снизу-справа.
  */
-const paintDoorBase: TexturePainter = (x, y) => {
+const paintDoorLeaf: TexturePainter = (x, y) => {
   if (x < BASE_DOOR_FRAME || x > TEX_SIZE - 1 - BASE_DOOR_FRAME || y < BASE_DOOR_FRAME || y > TEX_SIZE - 1 - BASE_DOOR_FRAME) {
     return x === 0 || x === TEX_SIZE - 1 || y === 0 || y === TEX_SIZE - 1 ? P.G0 : grain(P.G1, P.G2, x, y, 1103, 0.3); // рама
   }
@@ -1136,9 +1151,20 @@ const paintDoorBase: TexturePainter = (x, y) => {
   if (oxide > BASE_DOOR_OXIDE_EDGE) {
     color = grain(color, grain(P.RUST1, P.RUST2, x, y, 1163, 0.4), x, y, 1169, (oxide - BASE_DOOR_OXIDE_EDGE) / (1 - BASE_DOOR_OXIDE_EDGE));
   }
-  const drip = (smoothNoise(x, 0, 1171, 16, TEX_SIZE) - 0.55) * 2 * 22;
-  if (drip > 0 && y < drip) color = grain(color, P.ASH2, x, y, 1177, (1 - y / drip) * 0.7); // копоть сверху
   return color;
+};
+
+/**
+ * Копоть сверху — поверх всего полотна внутри рамы, рёбер и заклёпок тоже:
+ * дым с верхней кромки оседает на стали целиком, а не только на гладких
+ * панелях между рёбрами (иначе копоть читалась как грязь в углах панелей).
+ */
+const paintDoorBase: TexturePainter = (x, y) => {
+  const color = paintDoorLeaf(x, y);
+  const inside = x >= BASE_DOOR_FRAME && x <= TEX_SIZE - 1 - BASE_DOOR_FRAME && y >= BASE_DOOR_FRAME && y <= TEX_SIZE - 1 - BASE_DOOR_FRAME;
+  if (color === null || !inside) return color; // лист непрозрачный, но тип живописца допускает null — копоть его не трогает
+  const drip = (smoothNoise(x, 0, 1171, 16, TEX_SIZE) - BASE_DOOR_SOOT_EDGE) * BASE_DOOR_SOOT_REACH;
+  return drip > 0 && y < drip ? grain(color, P.ASH2, x, y, 1177, (1 - y / drip) * BASE_DOOR_SOOT_DENSITY) : color;
 };
 
 // ───────────────────────────────── проверка таблицы ─────────────────────────────────
