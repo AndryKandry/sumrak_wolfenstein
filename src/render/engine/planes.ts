@@ -29,6 +29,27 @@
  * общее для зон (стиль кадра); Деградация и эффекты боя лежат поверх кадра и
  * от зоны не зависят.
  *
+ * ГЛУБИНА ПО ПИКСЕЛЯМ (ADR-0008 п. 15–16). Фон остаётся построчным: базовая
+ * высота — пол и потолок клетки камеры, строки, где все клетки базовые,
+ * заливаются `fill`-ами как раньше; колонки (walls.ts) дописывают только
+ * отличия от базовой высоты. Плоская карта → колонки ничего не дописывают,
+ * кадр побитно прежний. ВЫСОТА ГЛАЗ (ADR-0008 «Последствия»): глаз = пол
+ * клетки камеры + 8 единиц = 0,5 клетки над НИМ при любом полу, поэтому
+ * дистанции строк пола от пола камеры не зависят; до потолка клетки камеры —
+ * ceilAt/16 − eyeZ, для клетки с просветом 16 это те же 0,5 клетки (прочие
+ * просветы — пересчёт строк потолка по значению, тем же циклом).
+ *
+ * По-пиксельная глубина (ADR-0008 п. 16) — Float32Array кадра (width × height),
+ * её пишут только колонки (walls.ts: грани и небазовые сегменты — своя
+ * дистанция); фон её НЕ трогает: строки базового уровня стоят в +Infinity.
+ * Отклонение от буквального «инициализация строки = rowDist[y]» (п. 16):
+ * глубина базового пола/потолка резала бы спрайты, пересекающие базовую
+ * плоскость (низ квадрата ниже пола — тестовые фикстуры с vMove ≠ onFloor) и
+ * частичные строки ног, — кадр плоской карты перестал бы быть побитно
+ * прежним. Окклюзию спрайтов стенами по-прежнему выполняет столбцовый
+ * z-буфер (первая стена/дверь), а граней высоты и небазовых полов —
+ * по-пиксельная глубина: «за подступёнком», «в яме ниже кромки», «в окне».
+ *
  * Без аллокаций в цикле (SUMWOLF-28): цвета строк хранятся в int32-виде.
  * Непрозрачный пиксель как Uint32 (0xFFxxxxxx) не влезает в Smi, и на вызове
  * fill V8 боксит его в HeapNumber — по аллокации на каждый отрезок строк. Тот
@@ -41,7 +62,7 @@ import type { FrameBuffer, Viewport } from './frame';
 import { toPixel, shadeInt32 } from './pixel';
 import type { DistanceShading } from './shading';
 import type { RenderStyle, ZonePlaneStyle } from './style';
-import { WALL_HEIGHT, type EngineWorld } from './world';
+import { HEIGHT_UNITS_PER_CELL, type EngineWorld } from './world';
 
 /** Таблицу пар не передали: зон нет. */
 const NO_ZONE_STYLES: readonly ZonePlaneStyle[] = Object.freeze([]);
@@ -75,6 +96,26 @@ export class PlaneRenderer {
   private readonly rowDist: Float64Array;
   /** 1 — строка всех пар одного цвета (чёрная у горизонта): заливается целиком, мир не спрашивается. */
   private readonly uniformRow: Uint8Array;
+  /** Дистанция строки потолка — отдельно от пола: зависит от просвета клетки камеры. */
+  private readonly rowDistCeil: Float64Array;
+  /** Глаз до потолка клетки камеры, клетки, для которых посчитаны строки: 0,5 — плоская карта. */
+  private eyeToCeil = 0.5;
+  /** Глаз до ПОЛА клетки камеры, клетки (ВЫ-2: 0,5 = пол + 8 единиц; из camera.z, не литерал). */
+  private eyeToFloor = 0.5;
+  /**
+   * Глубина строки базового уровня для по-пиксельного буфера (ADR-0008 п. 16):
+   * дистанция ДАЛЬНЕГО края пикселя строки — пол (строки от горизонта вниз,
+   * верхняя граница) и потолок (нижняя граница); Infinity у горизонта.
+   * Пишется в буфер только на картах с Секторами высоты (hasHeightSectors).
+   */
+  private readonly rowDepthFloor: Float64Array;
+  private readonly rowDepthCeil: Float64Array;
+  /** Опоры пересчёта строк (draw, клетка камеры с другим просветом): геометрия вида, затемнение и пиксели пар. */
+  private readonly horizon: number;
+  private readonly focal: number;
+  private readonly shading: DistanceShading;
+  private readonly floorPixels: Int32Array;
+  private readonly ceilingPixels: Int32Array;
   /** cameraX столбца кадра: −1 — левый край, +1 — правый (тот же, что у стен). */
   private readonly cameraX: Float64Array;
   /** Приращение cameraX на столбец: луч соседних столбцов отличается на plane · columnStep. */
@@ -111,27 +152,69 @@ export class PlaneRenderer {
     }
     // Горизонт — середина ВИДА (ADR-0005).
     const horizon = viewport.y + viewport.height / 2;
-    // Пиксельный сдвиг строки от горизонта ↔ дистанция: d = (высота глаз в пикселях) / сдвиг.
-    // Глаз — на середине высоты стены: WALL_HEIGHT × focal / 2 px над полом (тот же
-    // фокус, что по горизонтали — ADR-0005 п. 4; на кадре 320 это ≈ 123 px).
-    const eye = (WALL_HEIGHT * focal) / 2;
-    for (let y = viewport.y; y < viewport.y + viewport.height; y++) {
+    this.rowDistCeil = new Float64Array(height);
+    this.horizon = horizon;
+    this.focal = focal;
+    this.shading = shading;
+    this.floorPixels = floors;
+    this.ceilingPixels = ceilings;
+    this.rowDepthFloor = new Float64Array(height);
+    this.rowDepthCeil = new Float64Array(height);
+    this.buildRows(horizon, focal, shading, floors, ceilings, 0.5, 0.5);
+    this.cameraX = new Float64Array(width);
+    // Центр пикселя: столбцы симметричны относительно направления взгляда.
+    for (let col = 0; col < width; col++) this.cameraX[col] = (2 * (col + 0.5)) / width - 1;
+  }
+
+  /**
+   * Цвета и дистанции строк для высоты глаз `eyeToCeil` до потолка клетки
+   * камеры (клетки; 0,5 — плоская карта и любая клетка с просветом 16).
+   * Вызывается конструктором и — когда камера встала в клетку с другим
+   * просветом — draw(); пересчёт только при реальном изменении значения.
+   *
+   * Пиксельный сдвиг строки от горизонта ↔ дистанция: d = (высота глаз в
+   * пикселях) / сдвиг. Глаз — на eyeToFloor клетки над полом клетки камеры
+   * (ВЫ-2: пол клетки + 8 единиц = 0,5 клетки; на плоской карте это ровно
+   * прежние WALL_HEIGHT × focal / 2 px — тот же фокус, что по горизонтали,
+   * ADR-0005 п. 4) и на eyeToCeil клетки под потолком клетки камеры
+   * (ADR-0008 п. 13). Обе высоты приходят из camera.z — литерала 0,5 нет.
+   */
+  private buildRows(
+    horizon: number,
+    focal: number,
+    shading: DistanceShading,
+    floors: Int32Array,
+    ceilings: Int32Array,
+    eyeToCeil: number,
+    eyeToFloor: number,
+  ): void {
+    const height = this.height;
+    const pairs = this.pairs;
+    const eye = eyeToFloor * focal;
+    const eyeCeil = eyeToCeil * focal;
+    this.eyeToCeil = eyeToCeil;
+    this.eyeToFloor = eyeToFloor;
+    for (let y = this.viewport.y; y < this.viewport.y + this.viewport.height; y++) {
       const isCeiling = y + 0.5 < horizon;
       const shift = isCeiling ? horizon - (y + 0.5) : y + 0.5 - horizon;
-      const dist = eye / shift;
+      const dist = isCeiling ? eyeCeil / shift : eye / shift;
       this.rowDist[y] = dist;
+      this.rowDistCeil[y] = isCeiling ? dist : this.rowDist[y]!;
+      // Глубина строки — дальний край пикселя (пол — верхняя граница строки,
+      // потолок — нижняя): частичная строка ног спрайта остаётся нарисованной.
+      const farShift = isCeiling ? horizon - (y + 1) : y - horizon;
+      const farDist = farShift > 0 ? (isCeiling ? eyeCeil : eye) / farShift : Number.POSITIVE_INFINITY;
+      this.rowDepthFloor[y] = isCeiling ? Number.POSITIVE_INFINITY : farDist;
+      this.rowDepthCeil[y] = isCeiling ? farDist : Number.POSITIVE_INFINITY;
       const factor = shading.factor(dist);
       this.uniformRow[y] = 1;
-      for (let pair = 0; pair < this.pairs; pair++) {
+      for (let pair = 0; pair < pairs; pair++) {
         const color = shadeInt32(isCeiling ? (ceilings[pair] ?? 0) : (floors[pair] ?? 0), factor);
         this.rowColor[pair * height + y] = color;
         // Не совпал с базовой парой — по строке нужна клетка каждого пикселя.
         if (color !== this.rowColor[y]) this.uniformRow[y] = 0;
       }
     }
-    this.cameraX = new Float64Array(width);
-    // Центр пикселя: столбцы симметричны относительно направления взгляда.
-    for (let col = 0; col < width; col++) this.cameraX[col] = (2 * (col + 0.5)) / width - 1;
   }
 
   /**
@@ -144,8 +227,45 @@ export class PlaneRenderer {
    *              — не нужен
    * @param camera позиция и луч столбцов — те же, что у стен; обязательна
    *               вместе с миром
+   * @param depth по-пиксельная глубина кадра (ADR-0008 п. 16): задан вместе с
+   *              `heights` — строки базового уровня заполняются дистанцией
+   *              строки (дальний край пикселя), чтобы спрайт ниже кромки
+   *              уровня камеры скрывался полом уровня; иначе фон глубину не
+   *              трогает (плоская карта — строки остаются в +Infinity, кадр
+   *              и обрезка спрайтов побитно прежние)
+   * @param heights карта с Секторами высоты (EngineWorld.hasHeightSectors):
+   *               только тогда фон пишет глубину строк
    */
-  draw(frame: FrameBuffer, world?: EngineWorld, camera?: Camera): void {
+  draw(frame: FrameBuffer, world?: EngineWorld, camera?: Camera, depth?: Float32Array, heights = false): void {
+    // Клетка камеры с другим просветом (ADR-0008): строки — от её потолка и
+    // её пола (глаз = пол клетки + 8 единиц, ВЫ-2). Плоская карта и просвет 16
+    // дают те же 0,5 / 0,5 — без пересчёта. Методов высот у мира нет (фикстура
+    // смоука с одним zoneAt) — как плоская карта.
+    if (world !== undefined && camera !== undefined && typeof world.ceilAt === 'function' && typeof world.floorAt === 'function') {
+      const camX = Math.floor(camera.x);
+      const camY = Math.floor(camera.y);
+      const eyeToCeil = world.ceilAt(camX | 0, camY | 0) / HEIGHT_UNITS_PER_CELL - camera.z;
+      const eyeToFloor = camera.z - world.floorAt(camX | 0, camY | 0) / HEIGHT_UNITS_PER_CELL;
+      if (eyeToCeil !== this.eyeToCeil || eyeToFloor !== this.eyeToFloor) {
+        this.buildRows(this.horizon, this.focal, this.shading, this.floorPixels, this.ceilingPixels, eyeToCeil, eyeToFloor);
+      }
+    }
+    // Глубина строк базового уровня — только на картах с высотами: поэлементная
+    // запись (fill боксил бы double дистанции в HeapNumber на каждой строке).
+    if (depth !== undefined && heights) {
+      const depthFloor = this.rowDepthFloor;
+      const depthCeil = this.rowDepthCeil;
+      const rowX = this.viewport.x;
+      const rowW = this.viewport.width;
+      const frameWidth = frame.width;
+      for (let row = this.viewport.y; row < this.viewport.y + this.viewport.height; row++) {
+        let value = depthFloor[row]!;
+        if (!Number.isFinite(value)) value = depthCeil[row]!;
+        const from = row * frameWidth + rowX;
+        const to = from + rowW;
+        for (let at = from; at < to; at++) depth[at] = value;
+      }
+    }
     const buf = frame.pixels;
     const width = frame.width;
     const colors = this.rowColor;
@@ -185,7 +305,7 @@ export class PlaneRenderer {
    * в одной клетке — заливается одним цветом её пары.
    */
   private castRow(buf: Uint32Array, frameWidth: number, y: number, world: EngineWorld, camera: Camera): void {
-    const dist = this.rowDist[y] ?? Number.POSITIVE_INFINITY;
+    const dist = (this.rowDistCeil[y] ?? this.rowDist[y] ?? Number.POSITIVE_INFINITY);
     const vx = this.viewport.x;
     const columns = this.viewport.width;
     const planeX = camera.planeX;

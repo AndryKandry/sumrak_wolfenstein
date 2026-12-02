@@ -94,7 +94,11 @@ export function createRayHit(): RayHit {
 export interface RaySegment {
   /** Дистанция ВХОДА в клетку; стартовая клетка луча — 0 (луч начинается в камере). */
   readonly enter: number;
-  /** Дистанция ВЫХОДА из клетки — ближайшая из следующих границ сетки по x или y. */
+  /**
+   * Дистанция ВЫХОДА из клетки — ближайшая из следующих границ сетки по x или
+   * y; бит в бит равна `enter` следующего сегмента (последнего — так, как её
+   * считал traceRay). На ней колонки считают край сегмента и верх следующей грани.
+   */
   readonly exit: number;
   /** Клетка сегмента. */
   readonly cellX: number;
@@ -114,34 +118,171 @@ export interface RaySegment {
 }
 
 /**
- * Пошаговый обход луча по клеткам (ADR-0008 п. 12) — контракт Ф1 вехи высот
- * (SUMWOLF-247). Столбец с высотами не может остановиться на первом
- * попадании: ему нужны ВСЕ клетки до закрытия столбца (подступёнок, пол
- * клетки выше базового, окно, стена от пола до потолка клетки входа).
- * `traceRay` остаётся обёрткой над этим обходом — «первое непрозрачное»:
- * третьей реализации DDA не появляется (фаззинг D11 против эталона держится).
+ * Пошаговый обход луча по клеткам (ADR-0008 п. 12). Столбец с высотами не
+ * может остановиться на первом попадании: ему нужны ВСЕ клетки до закрытия
+ * столбца (подступёнок, пол клетки выше базового, окно, стена от пола до
+ * потолка клетки входа). `traceRay` — обёртка над этим обходом («первое
+ * непрозрачное»), третьей реализации DDA нет (фаззинг D11 против эталона
+ * держится).
  *
  * ПОРЯДОК И ГАРАНТИИ — те же, что у traceRay (шапка файла): от камеры по
  * возрастанию дистанции, стартовая клетка первая, лимит шагов MAX_DDA_STEPS.
+ * Первый вызов next() после start() — стартовая клетка (enter = 0, side = 0):
+ * стену в ней луч не проверяет, как и прежний traceRay.
  *
  * БЕЗ АЛЛОКАЦИЙ (SUMWOLF-28): next() возвращает ОДНУ И ТУ ЖЕ переиспользуемую
  * запись сегмента на обход — держать её между вызовами next() нельзя, значения
  * читаются до следующего шага. Записи — double с рождения (прецедент createRay:
  * целые поля при первой записи дроби меняют карту объекта).
- *
- * В Ф0 объявлен только контракт: реализации нет, `traceRay` прежний. Реализация
- * (и запись обхода — по образцу createRay / createRayHit) и перевод `traceRay`
- * на обход — Ф1 (engine-dev); движок и смоуки до этого обхода не зовут.
  */
 export interface RayWalk {
   /**
+   * Задать мир и луч, начать обход заново — тот же объект, без аллокаций.
+   * Луч не задан (начало — NaN): первый же next() вернёт null.
+   */
+  start(world: EngineWorld, ray: Ray): void;
+  /**
    * Шаг к следующей клетке: сегмент текущей клетки (первый вызов — стартовая
    * клетка луча). `null` — обход закончен: лимит шагов MAX_DDA_STEPS или луч
-   * не задан (начало — NaN, как у traceRay). Первый же null — конец: дальше
-   * вызовов не делается.
+   * не задан. Первый же null — конец: дальше вызовов не делается.
    */
   next(): RaySegment | null;
 }
+
+/** Состояние DDA в полях (не в аргументах): через границу next() не проходит ни одно число. */
+class RayWalker implements RayWalk {
+  private world!: EngineWorld;
+  private mapX = 0;
+  private mapY = 0;
+  private stepX = 0;
+  private stepY = 0;
+  private sideX = Number.NaN;
+  private sideY = Number.NaN;
+  private deltaX = Number.NaN;
+  private deltaY = Number.NaN;
+  /** Дистанция входа в текущую клетку. */
+  private tEnter = Number.NaN;
+  private side: 0 | 1 = 0;
+  private steps = 0;
+  /** Обход закончен (лимит шагов или луч не задан). */
+  private done = true;
+  /** Переиспользуемая запись сегмента. */
+  private readonly segment: RaySegmentRecord = { enter: 0, exit: 0, cellX: 0, cellY: 0, side: 0, doorPlane: undefined };
+
+  start(world: EngineWorld, ray: Ray): void {
+    const px = ray.x;
+    const py = ray.y;
+    const dx = ray.dx;
+    const dy = ray.dy;
+    this.world = world;
+    // Начало — не число (луч не задан: createRay() без аргументов) — ни одна
+    // ячейка ему не отвечает: обход закончен сразу (NaN | 0 дал бы 0).
+    const cellX0 = Math.floor(px);
+    const cellY0 = Math.floor(py);
+    if (cellX0 !== cellX0 || cellY0 !== cellY0) {
+      this.done = true;
+      return;
+    }
+    this.mapX = cellX0 | 0;
+    this.mapY = cellY0 | 0;
+    // 1/0 = Infinity: луч, параллельный оси, никогда не пересечёт её границы.
+    this.deltaX = Math.abs(1 / dx);
+    this.deltaY = Math.abs(1 / dy);
+    if (dx < 0) {
+      this.stepX = -1;
+      this.sideX = (px - this.mapX) * this.deltaX;
+    } else {
+      this.stepX = 1;
+      this.sideX = (this.mapX + 1 - px) * this.deltaX;
+    }
+    if (dy < 0) {
+      this.stepY = -1;
+      this.sideY = (py - this.mapY) * this.deltaY;
+    } else {
+      this.stepY = 1;
+      this.sideY = (this.mapY + 1 - py) * this.deltaY;
+    }
+    this.tEnter = 0;
+    this.side = 0;
+    this.steps = 0;
+    this.done = false;
+  }
+
+  next(): RaySegment | null {
+    if (this.done) return null;
+    const seg = this.segment;
+    const tEnter = this.tEnter;
+    const sideX = this.sideX;
+    const sideY = this.sideY;
+    seg.enter = tEnter;
+    // Выход из ячейки — ближайшая из следующих границ (для плоскости двери).
+    const tExit = sideX < sideY ? sideX : sideY;
+    seg.cellX = this.mapX;
+    seg.cellY = this.mapY;
+    seg.side = this.side;
+    // Плоскость двери — только если лежит строго внутри сегмента (то же
+    // условие, что было в traceRay: до границы СВОЕЙ оси плоскость всегда
+    // ближе половины шага, поэтому проверка по минимуму равносильна проверке
+    // по чужой оси; NaN сравнением отсекается сам). Открытость читает потребитель.
+    const door = this.world.doorAt(seg.cellX, seg.cellY);
+    if (door !== null) {
+      const alongX = door.axis === 'x';
+      const tPlane = alongX ? sideX - this.deltaX * 0.5 : sideY - this.deltaY * 0.5;
+      seg.doorPlane = tPlane > tEnter && tPlane < tExit ? tPlane : undefined;
+    } else {
+      seg.doorPlane = undefined;
+    }
+    // Шаг к ближайшей границе сетки — сразу: ВЫХОД из этой клетки равен ВХОДУ
+    // в следующую бит в бит (одно и то же double) — на нём колонки считают
+    // край сегмента и верх следующей грани (walls.ts), и два «почти равных»
+    // числа давали бы щель или потерянную частичную строку.
+    if (this.steps >= MAX_DDA_STEPS) {
+      seg.exit = tExit;
+      this.done = true;
+      return seg;
+    }
+    this.steps++;
+    if (sideX < sideY) {
+      this.mapX += this.stepX;
+      this.sideX = sideX + this.deltaX;
+      this.side = 0;
+      // Вход в новую клетку — та же запись дистанции, что в прежнем traceRay
+      // («шаг назад» от следующей границы, а не запомненная граница): операции
+      // те же и в том же порядке, double совпадает бит в бит — на нём считаются
+      // верх колонки и граница текселя, иное округление сдвинуло бы тексель на
+      // границе (регресс плоской карты — побитный, ADR-0008 п. 15).
+      this.tEnter = this.sideX - this.deltaX;
+    } else {
+      this.mapY += this.stepY;
+      this.sideY = sideY + this.deltaY;
+      this.side = 1;
+      this.tEnter = this.sideY - this.deltaY;
+    }
+    seg.exit = this.tEnter;
+    return seg;
+  }
+}
+
+/** Изменяемая запись сегмента; наружу отдаётся как RaySegment (только чтение). */
+interface RaySegmentRecord {
+  enter: number;
+  exit: number;
+  cellX: number;
+  cellY: number;
+  side: 0 | 1;
+  doorPlane: number | undefined;
+}
+
+/**
+ * Свежий обход; переиспользуется рендером без аллокаций (один на столбец
+ * цикла — один объект, переиспользуемый по столбцам).
+ */
+export function createRayWalk(): RayWalk {
+  return new RayWalker();
+}
+
+/** Модульный обход для обёртки traceRay: поток один, вызов не вкладывается сам в себя. */
+const SCRATCH_WALK: RayWalk = createRayWalk();
 
 /**
  * Бросить луч из (px, py) в направлении (dx, dy) (единичный или нет — не важно:
@@ -174,77 +315,34 @@ const SCRATCH_RAY: Ray = createRay();
 /**
  * Бросить луч из записи `ray`; результат — в `out`. Возвращает out.hit.
  *
- * Обход идёт по ячейкам, начиная со стартовой. В каждой: сначала стена (луч
- * входит в ячейку через её грань — это ближе любой плоскости внутри), затем
- * плоскость двери. Стартовая ячейка — первая итерация: стены в ней нет (луч
- * начинается внутри), плоскость двери — есть.
+ * Обёртка над RayWalk (ADR-0008 п. 12): первое непрозрачное — стена ячейки
+ * (любая непустая, кроме стартовой: луч в ней начинается) или плоскость двери,
+ * пересечённая внутри своей ячейки через закрытую часть (u ≥ openness).
+ * Порядок в клетке прежний: сначала стена (вход через грань ближе любой
+ * плоскости внутри), затем дверь; стартовая клетка — без стены.
  */
 export function traceRay(world: EngineWorld, ray: Ray, out: RayHit): boolean {
-  const px = ray.x;
-  const py = ray.y;
-  const dx = ray.dx;
-  const dy = ray.dy;
-
-  // Стартовая ячейка. Начало — не число (луч не задан: createRay() без
-  // аргументов) — ни одна ячейка ему не отвечает: попадания нет сразу, а не
-  // после лимита шагов (NaN | 0 дал бы 0, поэтому проверка до приведения).
-  const cellX0 = Math.floor(px);
-  const cellY0 = Math.floor(py);
-  if (cellX0 !== cellX0 || cellY0 !== cellY0) {
-    out.hit = false;
-    out.steps = MAX_DDA_STEPS;
-    return false;
-  }
-  // Координаты ячеек — целые и держатся как int32: на границе вызова cellAt /
-  // doorAt это гарантированный Smi.
-  let mapX = cellX0 | 0;
-  let mapY = cellY0 | 0;
-
-  // Дистанция вдоль луча от одной границы сетки до следующей по каждой оси.
-  // 1/0 = Infinity: луч, параллельный оси, никогда не пересечёт её границы.
-  const deltaX = Math.abs(1 / dx);
-  const deltaY = Math.abs(1 / dy);
-
-  let stepX: number;
-  let stepY: number;
-  // Дистанция вдоль луча до первой границы по каждой оси.
-  let sideX: number;
-  let sideY: number;
-  if (dx < 0) {
-    stepX = -1;
-    sideX = (px - mapX) * deltaX;
-  } else {
-    stepX = 1;
-    sideX = (mapX + 1 - px) * deltaX;
-  }
-  if (dy < 0) {
-    stepY = -1;
-    sideY = (py - mapY) * deltaY;
-  } else {
-    stepY = 1;
-    sideY = (mapY + 1 - py) * deltaY;
-  }
-
-  // Текущая ячейка: луч входит в неё на дистанции tEnter (стартовая — в точке
-  // камеры, tEnter = 0). Выход из ячейки до двери не нужен: он считается на месте,
-  // из sideX / sideY (см. ниже, «выход из ячейки»).
-  let tEnter = 0;
-  // Сторона грани, через которую луч вошёл в текущую ячейку.
-  let side: 0 | 1 = 0;
-
+  const walk = SCRATCH_WALK;
+  walk.start(world, ray);
+  let first = true;
   for (let steps = 0; ; steps++) {
-    if (steps > 0) {
-      // Стена: луч вошёл в ячейку через её грань — это ближе любой плоскости внутри.
-      const texture = world.cellAt(mapX, mapY);
+    const seg = walk.next();
+    if (seg === null) break;
+    const mapX = seg.cellX;
+    const mapY = seg.cellY;
+    const tEnter = seg.enter;
+    const side = seg.side;
+    if (!first) {
       // Стена — любая непустая ячейка. Id текстуры может быть и негодным
       // (нецелое, отрицательное, строка): стена от этого не исчезает, а в кадр
       // она попадает заглушкой-ошибкой — таблица текстур ищется по целому id.
+      const texture = world.cellAt(mapX, mapY);
       if (texture !== 0) {
         // Координата вдоль грани — точка, где луч вошёл в ячейку.
-        const w = side === 0 ? py + tEnter * dy : px + tEnter * dx;
+        const w = side === 0 ? ray.y + tEnter * ray.dy : ray.x + tEnter * ray.dx;
         const u = w - Math.floor(w);
         // С обратной стороны стена видна зеркально.
-        const flip = side === 0 ? dx < 0 : dy > 0;
+        const flip = side === 0 ? ray.dx < 0 : ray.dy > 0;
         out.hit = true;
         out.dist = tEnter;
         out.side = side;
@@ -257,28 +355,18 @@ export function traceRay(world: EngineWorld, ray: Ray, out: RayHit): boolean {
         return true;
       }
     }
-    const door = world.doorAt(mapX, mapY);
-    if (door !== null) {
-      // Плоскость двери в середине ячейки: в половине шага до следующей границы её оси.
-      const alongX = door.axis === 'x';
-      const tPlane = alongX ? sideX - deltaX * 0.5 : sideY - deltaY * 0.5;
-      // Выход из ячейки — ближайшая из следующих границ. Считается здесь, а не
-      // носится через итерации: double-перемычка цикла, чьё единственное
-      // употребление — сравнение после вызова doorAt, остаётся у V8 в тегированном
-      // виде, и каждая итерация боксила бы её в HeapNumber (SUMWOLF-28).
-      const tExit = sideX < sideY ? sideX : sideY;
-      // Пересечение засчитывается, только если плоскость лежит внутри отрезка луча
-      // в этой ячейке: позже входа и раньше выхода. Выход — ближайшая граница:
-      // до границы СВОЕЙ оси плоскость всегда ближе (половина шага), поэтому
-      // проверка по минимуму равносильна проверке по чужой оси.
-      // NaN (луч параллелен плоскости) сравнением отсекается сам собой.
-      if (tPlane > tEnter && tPlane < tExit) {
-        const w = alongX ? py + tPlane * dy : px + tPlane * dx;
+    first = false;
+    const tPlane = seg.doorPlane;
+    if (tPlane !== undefined) {
+      const door = world.doorAt(mapX, mapY);
+      if (door !== null) {
+        const alongX = door.axis === 'x';
+        const w = alongX ? ray.y + tPlane * ray.dy : ray.x + tPlane * ray.dx;
         const u = w - Math.floor(w); // 0..1 вдоль оси ячейки; полотно занимает [openness, 1]
         if (u >= door.openness) {
           // С обратной стороны полотно видно зеркально. Текстура приклеена к материалу:
           // точка полотна (u − openness) держит свой тексель при любом прогрессе открытия.
-          const flip = alongX ? dx < 0 : dy > 0;
+          const flip = alongX ? ray.dx < 0 : ray.dy > 0;
           out.hit = true;
           out.dist = tPlane;
           out.side = alongX ? 0 : 1;
@@ -292,20 +380,6 @@ export function traceRay(world: EngineWorld, ray: Ray, out: RayHit): boolean {
         }
       }
     }
-    if (steps >= MAX_DDA_STEPS) break;
-    // Шаг к ближайшей границе сетки.
-    if (sideX < sideY) {
-      mapX += stepX;
-      sideX += deltaX;
-      side = 0;
-    } else {
-      mapY += stepY;
-      sideY += deltaY;
-      side = 1;
-    }
-    // Здесь sideX/sideY — дистанция до СЛЕДУЮЩЕЙ границы; вход в ячейку, где
-    // луч теперь, — на шаг раньше (tEnter), выход — ближайшая из них (tExit).
-    tEnter = side === 0 ? sideX - deltaX : sideY - deltaY;
   }
 
   out.hit = false;

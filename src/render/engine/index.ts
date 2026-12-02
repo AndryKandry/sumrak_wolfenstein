@@ -80,7 +80,7 @@ export { shadePixel, shadeInt32, darkenRgb, ditherRgb, bayer4, toPixel, pixelToR
 export { DistanceShading } from './shading';
 export type { DistanceSample } from './shading';
 export type { Pixel, Rgb } from './pixel';
-export { castRay, createRay, createRayHit, traceRay } from './raycast';
+export { castRay, createRay, createRayHit, createRayWalk, traceRay } from './raycast';
 export type { Ray, RayHit, RaySegment, RayWalk } from './raycast';
 export { onFloor, SpriteRenderer, SILHOUETTE_HIDDEN, SILHOUETTE_STRIDE } from './sprites';
 export type { EngineSprite } from './sprites';
