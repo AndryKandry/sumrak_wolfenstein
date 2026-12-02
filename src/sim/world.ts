@@ -14,6 +14,12 @@
  * листового словаря src/assets/texture-ids.ts: это единственный модуль
  * src/assets, который sim вправе импортировать (остальные зависят от движка
  * и палитры).
+ *
+ * СЛОИ КАРТЫ помимо cells: высоты (floorH / ceilH, Сектор высоты — ADR-0008)
+ * и огонь (fire, Аура огня — SUMWOLF-267). Высоты и огонь — свойства КЛЕТКИ,
+ * поэтому для тела они решаются здесь одним запросом isPassableCell (Ступень,
+ * просвет, клетка огня), а для луча — только стены и двери (isBlockedCell):
+ * непроходимое ≠ непрозрачное.
  */
 import { WALL_STONE } from '../assets/texture-ids';
 import { HEIGHTS } from './data/stats';
@@ -155,15 +161,34 @@ export function eyeAt(map: MapSnapshot, x: number, y: number): number {
 }
 
 /**
+ * Клетка огня (MapSnapshot.fire, Аура огня SUMWOLF-267; [К] FIRE): 1 — очаг.
+ * Без слоя и вне карты — нет. Для ТЕЛА такая клетка — стена (isPassableCell:
+ * коллизии, граф пути, спавны), для ЛУЧА — прозрачна: лучи читают только
+ * isBlockedCell, огонь в него не входит («непроходимое ≠ непрозрачное»).
+ */
+export function isFireCell(map: MapSnapshot, cx: number, cy: number): boolean {
+  const fire = map.fire;
+  if (fire === undefined || cx < 0 || cy < 0 || cx >= map.width || cy >= map.height) return false;
+  return fire[cy * map.width + cx] === 1;
+}
+
+/**
  * Проходима ли клетка (cx, cy) для тела, стоящего на полу `floorBody` (Единицы
  * высоты) — правило Ступени (ADR-0008 п. 6, [К] ВЫ-1, ВЫ-3): не стена и не
  * закрытая дверь; |пол клетки − пол тела| ≤ stepHeightUnits; просвет клетки
  * (потолок − пол) ≥ minClearanceUnits. СИММЕТРИЧНО: спуск больше Ступени —
  * тоже стена, падений нет. Отсюда же — «парапет» и «окно» непроходимы, как
  * стены (перепад или просвет), и граф пути (path.ts) остаётся ненаправленным.
+ *
+ * КЛЕТКА ОГНЯ (SUMWOLF-267) непроходима для всех тел тем же правилом — «огонь
+ * жжёт всех» (спека §7Б.4): без системы периодического урона честнее стена для
+ * тела. Читают её отсюда коллизии (collision.ts), граф пути (path.ts) и
+ * проверки спавнов; лучи (rays.ts) — нет. Рейд без слоя огня — прежние
+ * результаты бит в бит.
  */
 export function isPassableCell(map: MapSnapshot, cx: number, cy: number, floorBody: number, doors: CellBlocks | null): boolean {
   if (isBlockedCell(map, cx, cy, doors)) return false;
+  if (isFireCell(map, cx, cy)) return false;
   const floor = floorHAt(map, cx, cy);
   const diff = floor - floorBody;
   if (diff > HEIGHTS.stepHeightUnits || diff < -HEIGHTS.stepHeightUnits) return false;

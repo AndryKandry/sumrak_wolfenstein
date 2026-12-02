@@ -16,6 +16,7 @@ import type { Body } from './collision';
 import { BODY_RADIUS, isFree } from './collision';
 import { floorUnder, type CellBlocks } from './world';
 import { createAiState, type AiState } from './ai';
+import { FIRE, isSparkKind } from './fire';
 import { animPhaseAt as animPhaseAtInternal, type AnimState } from './anim';
 import { ENGINEER_DEVICE, ENEMIES, ENEMY_BODY_RADIUS, PICKUPS, PUPPET_WAVES, WEAPONS, type EnemyBalance, type PuppetWave } from './data/stats';
 
@@ -53,6 +54,18 @@ export interface EnemySpawn {
    * (проверка в spawnEntities — SUMWOLF-10).
    */
   readonly insurance?: boolean;
+  /**
+   * Искра (SUMWOLF-267; спека баланса §7Б.4, канон ст. 1833/1618): рейдер
+   * племени Искр — рядом с огнём быстрее, сильнее и быстрее реагирует (правило
+   * — fire.ts, [К] FIRE). Флаг ставят данные Рейда: в пузыре нет обычных
+   * рейдеров — все Искры (R1); на карте без огня флаг ничего не меняет (Ауры
+   * нет — показатели прежние).
+   *
+   * Имеет смысл только для kind 'raider' и 'soldier' (FIRE.affects): куклы —
+   * Искры лишь внешне (профиль `puppet`, спека §7Б.6), Кукловод — вне правила.
+   * Флаг на другом виде или на предмете — ошибка данных Рейда (spawnEntities).
+   */
+  readonly spark?: true;
 }
 
 /**
@@ -189,6 +202,13 @@ export interface EntityState extends Body, AnimState {
   /** «Страхующая» кукла (GLOSSARY): в Щит рабов не входит, но держит Кукловода. */
   readonly insurance: boolean;
   /**
+   * Искра (EnemySpawn.spark, SUMWOLF-267): правило Ауры огня (fire.ts) читает
+   * флаг вместе с видом и клеткой тела на каждом тике. false — обычный рейдер;
+   * у предмета, поля и Точки эвакуации всегда false. В снапшот не идёт: для
+   * кадра Искра — тот же вид, что её kind (ключ спрайта — имя вида).
+   */
+  readonly spark: boolean;
+  /**
    * Полезная нагрузка предмета (ItemSpawn.itemId); null — нет (сцена, враг).
    * Меняется на месте вместе с видом — только при обмене в занятом слоте
    * (Э-10c, player.ts dropSwappedWeapon).
@@ -257,6 +277,8 @@ type SnapshotDraft = { -readonly [K in keyof EntitySnapshot]: EntitySnapshot[K] 
  *  - вид врага — ключ ENEMIES: неизвестный `kind` (данные пришли JSON-ом) не
  *    превращается в тело без баланса — бессмертное, твёрдое и с ИИ;
  *  - не кукла: ни `wave`, ни `insurance`;
+ *  - Искра (`spark`): только рейдер и солдат ([К] FIRE.affects, SUMWOLF-267);
+ *    у куклы, Кукловода и предмета флага быть не может;
  *  - предмет: itemId 'pass' ⇔ passTier (целое ≥ 1); itemId — из PICKUPS или
  *    WEAPONS;
  *  - у врага не бывает itemId/passTier (карта может прийти JSON-ом — типы
@@ -279,7 +301,11 @@ export function spawnEntities(
     let insurance = false;
     let itemId: string | null = null;
     let passTier: number | null = null;
+    let spark = false;
     if (spawn.kind === 'item') {
+      if (raw['spark'] !== undefined) {
+        throw new Error(`Спавн предмета #${id} (${spawn.x}, ${spawn.y}) несёт spark — это поле врага (Искра, SUMWOLF-267)`);
+      }
       if (!isItemKey(spawn.spriteKey)) {
         throw new Error(
           `Спавн предмета #${id} без ключа вида (${spawn.x}, ${spawn.y}): spriteKey должен быть «item:имя»`,
@@ -326,6 +352,15 @@ export function spawnEntities(
         );
       }
       if (spawn.wave !== undefined) wave = spawn.wave as PuppetWaveId;
+      // Искра (SUMWOLF-267): флаг имеет смысл только у видов, к которым применимо
+      // правило огня ([К] FIRE.affects). Кукла — Искра лишь внешне: флаг на ней
+      // молча не действовал бы, поэтому — ошибка данных, а не тихое «как есть».
+      spark = spawn.spark === true;
+      if (spark && !isSparkKind(spawn.kind)) {
+        throw new Error(
+          `Спавн врага #${id} «${spawn.kind}» (${spawn.x}, ${spawn.y}) несёт spark — Искры только ${FIRE.affects.join(', ')} (FIRE.affects)`,
+        );
+      }
     }
     const enemy = spawn.kind !== 'item';
     // Радиус тела вида: враг — ENEMY_BODY_RADIUS ([К] В-16: в проём шириной в
@@ -365,6 +400,7 @@ export function spawnEntities(
       alerted: false,
       wave,
       insurance,
+      spark,
       itemId,
       // Предмет из данных Рейда: обойма находки полная (Э-10), подбора не закрывали.
       itemAmmo: null,
@@ -419,6 +455,7 @@ export function createEvacPoint(id: number, x: number, y: number, spriteKey: str
     alerted: false,
     wave: null,
     insurance: false,
+    spark: false,
     itemId: null,
     itemAmmo: null,
     pickupLocked: false,
@@ -472,6 +509,7 @@ export function createFieldEntity(id: number, cx: number, cy: number, tick: numb
     alerted: false,
     wave: null,
     insurance: false,
+    spark: false,
     itemId: null,
     itemAmmo: null,
     pickupLocked: false,

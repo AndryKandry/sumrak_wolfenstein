@@ -11,7 +11,8 @@
  * сущности и снаряды по возрастанию id, двери в порядке данных, карта (ширина,
  * высота, клетки, слои высот floorH / ceilH — байтами, как общие данные; за
  * отсутствие — те же плоские байты 0 / 16, правило стабильности ниже;
- * ADR-0008 п. 10). Корень: seed, tick, outcome, stage,
+ * ADR-0008 п. 10; слои огня fire / fireAura — байтами, только когда огонь
+ * есть, SUMWOLF-267). Корень: seed, tick, outcome, stage,
  * Ведущий, Таймер, секреты.
  * Числа — БИТЫ f64 (DataView, little-endian): равные значения с разными битами
  * (−0 и 0) различимы, NaN приводится к одному шаблону. Строки — кодовые единицы
@@ -40,7 +41,12 @@
  *    сверяет тег с версией протокола при входе в комнату (PROTOCOL_VERSION).
  *    ЖУРНАЛ ТЕГА: state/1 — ADR-0007 п. 7 (SUMWOLF-159); state/2 — ADR-0008
  *    (SUMWOLF-247): в обход добавлены floorH / ceilH карты (после cells) и
- *    z снаряда; PROTOCOL_VERSION поднят 2 → 3 тем же коммитом.
+ *    z снаряда; PROTOCOL_VERSION поднят 2 → 3 тем же коммитом. Слои огня
+ *    (SUMWOLF-267) вошли ПОД ТЕМ ЖЕ ТЕГОМ state/2: для Рейда без огня поток
+ *    байт не изменился (hashFireLayer — тег «нет» = ноль байт), а Рейд с огнём
+ *    сборка без слоя не собирает вовсе — сводить хеши такого Рейда не с чем.
+ *    Появится Рейд с огнём, который обязаны считать обе сборки, — тег и
+ *    PROTOCOL_VERSION поднимаются одним коммитом (architect, ADR-0007 п. 7).
  *  - СТАБИЛЬНЫЙ ХЕШ ПО ФАЗАМ (ADR-0008 п. 10): необязательные поля высот
  *    хешируются так, чтобы отсутствие и «плоское значение» давали один поток
  *    байт. floorH / ceilH за отсутствие — width × height байт 0 / 16
@@ -169,6 +175,27 @@ function hashHeights(name: string, map: Readonly<Pick<MapSnapshot, 'width' | 'he
   for (let i = 0; i < count; i++) byte(heights[i] ?? 0);
 }
 
+/**
+ * Слой огня карты (SUMWOLF-267; MapSnapshot.fire и производный fireAura): тег
+ * «есть» + по байту на клетку, как слой высот. Тег «нет» — НОЛЬ БАЙТ: отсутствие
+ * слоя и слой без единой клетки огня в поток ничего не пишут. «Огня нет» —
+ * значение контракта, а не переходная фаза (types.ts: `fire?` — постоянный),
+ * поэтому поток Рейда без огня — прежний, до появления слоя, бит в бит: хеш
+ * плоской регресс не меняется и тег домена остаётся state/2 (в отличие от
+ * высот, где отсутствие подставляет плоские байты — ADR-0008 п. 10: там слой
+ * с Ф3 выдаётся всегда, здесь — только когда огонь есть). Слои идут сразу за
+ * высотами, до дверей; читаются по индексу до length, как hashHeights.
+ */
+function hashFireLayer(name: string, layer: Uint8Array | undefined): void {
+  if (layer === undefined) return;
+  let any = 0;
+  for (let i = 0; i < layer.length; i++) any |= layer[i] ?? 0;
+  if (any === 0) return;
+  tag(name);
+  byte(1);
+  for (let i = 0; i < layer.length; i++) byte(layer[i] ?? 0);
+}
+
 function hashWeapon(w: WeaponSnapshot): void {
   str(w.weaponId);
   num(w.slot);
@@ -283,6 +310,9 @@ export function snapshotHash(snap: Snapshot, seed: number): string {
   for (const c of snap.map.cells) num(c);
   hashHeights('floorH', snap.map, 0, snap.map.floorH);
   hashHeights('ceilH', snap.map, HEIGHT_UNITS_PER_CELL, snap.map.ceilH);
+  // Слои огня (SUMWOLF-267): условно — Рейд без огня в поток ничего не добавляет.
+  hashFireLayer('fire', snap.map.fire);
+  hashFireLayer('fireAura', snap.map.fireAura);
   tag('doors');
   for (const d of snap.doors) hashDoor(d);
   tag('entities');

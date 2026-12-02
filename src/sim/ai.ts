@@ -52,6 +52,15 @@
  * каждом тике по клетке врага: вошёл в Ауру — телеграф тянется, вышел —
  * сокращается. Кадр атаки следует за длинным замахом.
  *
+ * АУРА ОГНЯ (fire.ts, [К] FIRE; SUMWOLF-267). Искра — рейдер или солдат с
+ * флагом спавна `spark` — в клетке Ауры (не дальше 2 кл от клетки огня, слой
+ * fireAura) быстрее (скорость × 125 %), сильнее в ближнем бою (урон × 130 %,
+ * floor) и быстрее реагирует (reactionTicks × 50 %, round). Дальний урон не
+ * растёт; куклы и Кукловод — вне правила; обычный рейдер у огня — обычный.
+ * Множитель читается на каждом тике по клетке тела, как Аура Храмовника
+ * («остыл — мгновенно обычный рейдер», ст. 1618). Обе Ауры перемножаются:
+ * шаг — Аура Храмовника, затем Аура огня.
+ *
  * ПОВОДОК КУКЛОВОДА (PUPPETEER.leashRadiusCells): цель шага — известная
  * позиция, ограниченная кругом поводка вокруг поста (точка спавна), и в
  * погоне, и в поиске. Когда удар достаёт, Кукловод стоит и бьёт.
@@ -129,9 +138,10 @@ import { circleAlongRay, lineClear, rayHitCell, rayHitsCircle, withinAimSlope } 
 import { startAnim } from './anim';
 import { acos, atan2, cos, sin } from './math';
 import { TICK_SEC } from './tick';
-import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, PLAYER, PUPPETEER, SOLDIER, type AttackBalance } from './data/stats';
+import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, PLAYER, PUPPETEER, SOLDIER, type AttackBalance, type EnemyBalance } from './data/stats';
 import { STEP_NONE, stepDx, stepDy } from './path';
 import type { EntityState } from './entities';
+import { FIRE, fireAttackDamage, sparkInFireAura } from './fire';
 
 /** Градус в радиан. */
 const DEG_TO_RAD = Math.PI / 180;
@@ -759,12 +769,15 @@ function tryStep(e: EntityState, ctx: AiContext, dirX: number, dirY: number, x0:
 
 /**
  * Шаг тела за тик, клеток: скорость вида × множитель Ауры Храмовника в клетке
- * тела. Без Ауры арифметика прежняя, бит в бит: (speed × 100) / 100 не обязано
- * равняться speed.
+ * тела × [К] FIRE.speedPct для Искры в Ауре огня. Без обеих Аур арифметика
+ * прежняя, бит в бит: (speed × 100) / 100 не обязано равняться speed, поэтому
+ * множитель огня применяется к уже посчитанному шагу и только Искрой в Ауре.
  */
 function stepLength(e: EntityState, ctx: AiContext): number {
   const pct = ctx.enemySpeedPct(e.x, e.y);
-  return pct === 100 ? e.speed * TICK_SEC : ((e.speed * pct) / 100) * TICK_SEC;
+  const base = pct === 100 ? e.speed * TICK_SEC : ((e.speed * pct) / 100) * TICK_SEC;
+  if (!sparkInFireAura(e, ctx.map)) return base;
+  return (base * FIRE.speedPct) / 100;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1530,7 +1543,9 @@ function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, target: Ai
   }
   // Психический удар Кукловода Броню пропускает (ст. 1467), Щит Сил и Ауру — нет.
   const psychic = e.kind === 'puppeteer';
-  ctx.hitPlayer(target, atk.damage, psychic && PUPPETEER.psychicIgnoresArmor, e.x, e.y, psychic);
+  // Аура огня дальний урон не растёт: [К] FIRE.rangedDamagePct = 100 — функция
+  // возвращает то же число до всяких проверок (fire.ts); правилу одна точка входа.
+  ctx.hitPlayer(target, fireAttackDamage(e, ctx.map, 'ranged', atk.damage), psychic && PUPPETEER.psychicIgnoresArmor, e.x, e.y, psychic);
 }
 
 /** Конец атаки: восстановление, солдату — смещение вбок после очереди. */
@@ -1597,7 +1612,10 @@ function stepAttack(e: EntityState, ai: AiState, ctx: AiContext): boolean {
     // полу — тоже мимо: интервалы высоты не пересекаются (inMeleeReach — радиус
     // удара и высота одним условием).
     if (inMeleeReach(e, ctx, target)) {
-      ctx.hitPlayer(target, attack.atk.damage, false, e.x, e.y, false);
+      // Урон удара — по клетке тела в тик удара: Искра в Ауре огня бьёт × [К]
+      // FIRE.meleeDamagePct, floor (fire.ts); враг в замахе стоит, так что
+      // клетка та же, что в начале замаха.
+      ctx.hitPlayer(target, fireAttackDamage(e, ctx.map, 'melee', attack.atk.damage), false, e.x, e.y, false);
     }
     beginRecovery(e, ai, ctx, dx, dy);
     return false;
@@ -1618,13 +1636,22 @@ function stepAttack(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   return false;
 }
 
+/**
+ * Реакция на этом тике, тики: [К] ENEMIES[kind].reactionTicks, для Искры в Ауре
+ * огня — × [К] FIRE.reactionPct, округление до целого тика, как у замаха Ауры
+ * Храмовника (windupTicksOf): 30 → 15, 36 → 18. Вне Ауры — ровно [К].
+ */
+function reactionTicksOf(e: EntityState, ctx: AiContext, balance: EnemyBalance): number {
+  return sparkInFireAura(e, ctx.map) ? Math.round((balance.reactionTicks * FIRE.reactionPct) / 100) : balance.reactionTicks;
+}
+
 /** Начать замах, если пришло время реакции и цель в досягаемости. */
 function tryStartAttack(e: EntityState, ai: AiState, ctx: AiContext): void {
   if (ai.attack !== null || !ai.seesPlayer) return;
   const balance = e.enemy;
   const target = targetOf(ai, ctx);
   if (balance === null || target === null) return;
-  if (ctx.tick - ai.alertTick < balance.reactionTicks) return;
+  if (ctx.tick - ai.alertTick < reactionTicksOf(e, ctx, balance)) return;
   const dx = target.x - e.x;
   const dy = target.y - e.y;
   const melee = balance.melee;

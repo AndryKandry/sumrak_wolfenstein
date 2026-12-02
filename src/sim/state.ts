@@ -65,6 +65,7 @@ import { createRaidMap, type RaidMapData, type RaidPlayerSpawn } from './data/ra
 import { AURA, SQUAD, TIMER } from './data/stats';
 import { RaidDoors } from './doors';
 import { EnemyBlocks, absorbFieldAt, fieldBetween } from './fields';
+import { withFireAura } from './fire';
 import { createEvacPoint, isSolidBody, spawnEntities, toEntitySnapshot, type EntityState, type PuppetWaveId } from './entities';
 import { EventLog } from './events';
 import { PathFields, type Occupancy } from './path';
@@ -251,7 +252,9 @@ export interface SimState extends AiContext {
  * Валидации Рейда целиком (SUMWOLF-48), кроме записей спавна (spawnEntities):
  *  - Кукловод не больше одного; ни одного — Рейд без цели, допустим для
  *    фикстур смоуков (boss = null, этап 'evacuate' недостижим);
- *  - Точка эвакуации есть, и её позиция проходима (placeEvacPoint).
+ *  - Точка эвакуации есть, и её позиция проходима (placeEvacPoint);
+ *  - слой Ауры огня — производный: строится здесь из fire (fire.ts
+ *    withFireAura); fireAura в данных без fire — ошибка (SUMWOLF-267).
  *
  * СОСТАВ ОТРЯДА входит здесь и один раз (ADR-0007 п. 3): `classId` — класс
  * оперативника места 0, `squad` — классы оперативников мест 1..N−1 по
@@ -283,7 +286,10 @@ export function createSimState(
       `Сложность Рейда «${String(difficulty)}» неизвестна: допустимы ${DIFFICULTY_ORDER.join(', ')} (types.ts, SUMWOLF-260)`,
     );
   }
-  const map = raid.map;
+  // Производный слой Ауры огня (SUMWOLF-267): sim строит его из fire при сборке
+  // Рейда. Без огня — та же карта (ссылка стабильна, плоская регресс); с огнём —
+  // новый объект с fireAura, прочие слои — те же ссылки (fire.ts withFireAura).
+  const map = withFireAura(raid.map);
   const doors = new RaidDoors(raid.doors, map);
   const blockers = new EnemyBlocks(map, doors);
   const rng = makeRng(seed);
