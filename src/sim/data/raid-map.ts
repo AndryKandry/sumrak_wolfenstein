@@ -94,6 +94,17 @@
  * «углубления» — горловину y=16..28 можно перевести в B/C: сетка карты от
  * этого не меняется.
  *
+ * Сектора высот (ADR-0008 п. 3–4, Ф3, SUMWOLF-247): авторская форма —
+ * HeightSector {floorH, ceilH, rects} в heightSectors (ПЛОСКИЙ Рейд — пустой
+ * список), разворачивает её в слои MapSnapshot.floorH / ceilH компилятор
+ * compileHeightSectors — чистая функция при сборке карты, тот же приём, что
+ * decodeTemplate: клетка вне секторов — (0, 16), стена — всегда (0, 16),
+ * спор двух секторов за клетку — ошибка данных с координатами. Валидация
+ * validateRaidData возвращает готовый слой: стены (0, 16), клетка двери по
+ * полу и потолку равна всем открытым соседям (ступеней под дверью нет),
+ * спавны / Точки входа / Точка эвакуации — в клетках с просветом ≥
+ * minClearanceUnits ([К] ВЫ-3), достижимость BFS с правилом Ступени ([К] ВЫ-1).
+ *
  * ДАННЫЕ, БЕЗ ЛОГИКИ (правила src/sim/data): только структуры и ссылки.
  * Проверки геометрии (замки, косяки, свободные спавны) — валидация данных
  * при сборке карты, без побочных эффектов. Состояние дверей (state/openness)
@@ -119,12 +130,32 @@ import {
   WALL_STONE,
   WALL_TECH,
 } from '../../assets/texture-ids';
-import { SQUAD_MAX, type DoorAxis, type MapSnapshot, type ZoneRegion } from '../types';
+import {
+  HEIGHT_UNITS_PER_CELL,
+  SQUAD_MAX,
+  type DoorAxis,
+  type HeightSector,
+  type MapSnapshot,
+  type ZoneRegion,
+} from '../types';
 import type { EntitySpawn } from '../entities';
 
 /** Размер сетки Рейда, клеток. */
 export const RAID_MAP_W = 32;
 export const RAID_MAP_H = 32;
+
+/** Наибольшая высота клетки, Единицы высоты (Uint8; решение владельца — достаточно). */
+const MAX_HEIGHT_UNITS = 255;
+
+/**
+ * Дубли [К] HEIGHTS (stats.ts, ВЫ-1/ВЫ-3) для правила Ступени в валидации:
+ * данные не импортируют stats.ts — владелец чисел game-designer (прецедент
+ * OPERATIVE_BODY_RADIUS ниже); расхождение дубля с [К] ловит heights-smoke
+ * поведением (секция компилятора): полоса пола 6 проходима для BFS, 7 — нет,
+ * полоса с просветом 12 — нет.
+ */
+const STEP_UNITS = 6;
+const CLEARANCE_MIN = 16;
 
 /** Статичная часть двери в данных Рейда: состояние и openness даёт sim. */
 export interface RaidDoorDef {
@@ -173,6 +204,17 @@ export interface EvacPos {
 /** Карта Рейда целиком: сетка + зоны пола + двери + спавны + пропуска + секреты. */
 export interface RaidMapData {
   readonly map: MapSnapshot;
+  /**
+   * Сектора высот (GLOSSARY «Сектор высоты», ADR-0008 п. 3): АВТОРСКАЯ форма
+   * высот, из которой компилятор собирает слои MapSnapshot.floorH / ceilH
+   * (compileHeightSectors). Плоский Рейд — пустой список.
+   *
+   * ПЕРЕХОДНЫЙ `?` — прецедент `floorH?` / `ceilH?` (types.ts): авторская карта
+   * выдаёт поле всегда, фиксатора STUB_RAID (world.ts, зона sim-dev) пока не
+   * выдаёт — architect снимает `?` у всех трёх полей по факту выдачи обоих
+   * производителей карты (Ф3 → отдельная задача, SUMWOLF-247 «Передача» п. 5).
+   */
+  readonly heightSectors?: readonly HeightSector[];
   readonly doors: readonly RaidDoorDef[];
   readonly spawns: readonly EntitySpawn[];
   /**
@@ -607,16 +649,115 @@ function cellAt(cells: readonly number[], width: number, height: number, x: numb
   return cells[y * width + x] ?? 1;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Компилятор Секторов высот (ADR-0008 п. 3–4, Ф3; GLOSSARY «Сектор высоты»,
+// «Единица высоты»). Авторская форма — HeightSector (types.ts) — остаётся в
+// данных Рейда; в MapSnapshot уходят РАЗВЁРНУТЫЕ массивы floorH / ceilH:
+// высоты читает и sim (коллизии, лучи, путь), и render (столбцы), разворачивать
+// в двух слоях — две реализации одной развёртки (ADR-0008 п. 2). ЧИСТАЯ
+// функция, тот же приём, что decodeTemplate: ошибка данных не подменяется.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Развёрнутый слой высот карты — пара MapSnapshot.floorH / ceilH (ADR-0008 п. 2). */
+export interface RaidHeights {
+  /** Высота ПОЛА клетки (y * width + x), Единицы высоты (целые 1/16 клетки). */
+  readonly floorH: Uint8Array;
+  /** Высота ПОТОЛОКА той же клетки, Единицы высоты. */
+  readonly ceilH: Uint8Array;
+}
+
 /**
- * Валидация данных карты: список DOORS обязан совпадать со знаками дверей в
- * шаблоне, косяки двери — стены, створы — пустые проходы, спавны — на пустых
- * клетках, Точки входа отряда (SUMWOLF-149) — ровно SQUAD_MAX на свободных
- * не-дверных клетках без повторов и зазором между телами, Точка эвакуации —
- * на пустой не-дверной клетке, регионы зон (SUMWOLF-116) — в карте и без
- * пересечений разных зон. Тихо «починить» данные нельзя: ошибка планировки
- * Рейда роняет сборку карты, а не ломает прохождение.
+ * Развернуть Сектора высот в слои floorH / ceilH размером width × height.
+ *
+ * ПРАВИЛА (ADR-0008 п. 2–4):
+ *  - клетка вне всех прямоугольников — базовое (0, 16): пол 0, потолок в клетку;
+ *  - клетка СТЕНЫ — всегда (0, 16), какие бы высоты автор сектора ни написал:
+ *    хеш карты не зависит от авторского мусора в стенах, кадр стены прежний;
+ *  - клетка в двух секторах с РАЗНЫМИ высотами — ошибка данных: бросок
+ *    с координатами клетки; одинаковые высоты двух записей — законны (прецедент
+ *    перекрытия прямоугольников одной зоны, ZoneRegion);
+ *  - `sectors === undefined` (поле не пришло, переходный `?`) — плоский Рейд.
+ *
+ * Диапазон 0 ≤ floorH < ceilH ≤ 255 (Uint8) и границы прямоугольников — тоже
+ * здесь: нецелая или перевёрнутая пара в Uint8Array попадала бы обёрткой байта.
  */
-function validateRaidData(
+export function compileHeightSectors(
+  sectors: readonly HeightSector[] | undefined,
+  cells: readonly number[],
+  width: number,
+  height: number,
+): RaidHeights {
+  const total = width * height;
+  const floorH = new Uint8Array(total);
+  const ceilH = new Uint8Array(total).fill(HEIGHT_UNITS_PER_CELL);
+  const claimed = new Uint8Array(total);
+  const list = sectors ?? [];
+  for (let s = 0; s < list.length; s++) {
+    const sector = list[s];
+    if (sector === undefined) throw new Error(`Сектор высот №${s + 1}: запись отсутствует`);
+    const { floorH: f, ceilH: c } = sector;
+    if (
+      !Number.isInteger(f) || !Number.isInteger(c) ||
+      f < 0 || c > MAX_HEIGHT_UNITS || f >= c
+    ) {
+      throw new Error(
+        `Сектор высот №${s + 1}: высоты (${f}, ${c}) вне правила 0 ≤ floorH < ceilH ≤ ${MAX_HEIGHT_UNITS} (Единицы высоты — целые, ADR-0008 п. 4)`,
+      );
+    }
+    if (sector.rects.length === 0) {
+      throw new Error(`Сектор высот №${s + 1} (${f}, ${c}): список прямоугольников пуст`);
+    }
+    for (const rect of sector.rects) {
+      if (rect.w < 1 || rect.h < 1) {
+        throw new Error(`Сектор высот №${s + 1}: прямоугольник (${rect.x},${rect.y}) размера ${rect.w}×${rect.h} пуст`);
+      }
+      if (rect.x < 0 || rect.y < 0 || rect.x + rect.w > width || rect.y + rect.h > height) {
+        throw new Error(
+          `Сектор высот №${s + 1}: прямоугольник (${rect.x},${rect.y}, ${rect.w}×${rect.h}) выходит за карту ${width}×${height}`,
+        );
+      }
+      for (let yy = rect.y; yy < rect.y + rect.h; yy++) {
+        for (let xx = rect.x; xx < rect.x + rect.w; xx++) {
+          const idx = yy * width + xx;
+          if ((cells[idx] ?? 1) !== 0) continue; // стена — всегда (0, 16)
+          if (claimed[idx] === 1) {
+            if ((floorH[idx] ?? 0) !== f || (ceilH[idx] ?? 0) !== c) {
+              throw new Error(
+                `Сектора высот (${floorH[idx]}, ${ceilH[idx]}) и (${f}, ${c}) спорят за клетку (${xx},${yy}): на клетке один пол и один потолок (ADR-0008 п. 3)`,
+              );
+            }
+            continue; // тот же сектор (или равный) накрыл клетку повторно
+          }
+          claimed[idx] = 1;
+          floorH[idx] = f;
+          ceilH[idx] = c;
+        }
+      }
+    }
+  }
+  return { floorH, ceilH };
+}
+
+/**
+ * Валидация данных карты и сборка слоя высот (ADR-0008 п. 4, Ф3). Возвращает
+ * РАЗВЁРНУТЫЕ floorH / ceilH для карты: валидация и компиляция — один проход
+ * развёртки, авторские Сектора высот проверяются здесь же (compileHeightSectors:
+ * диапазон, границы прямоугольников, спор за клетку — ошибки данных
+ * с координатами).
+ *
+ * Проверки: список DOORS обязан совпадать со знаками дверей в шаблоне, косяки
+ * двери — стены, створы — пустые проходы, спавны — на пустых клетках, Точки
+ * входа отряда (SUMWOLF-149) — ровно SQUAD_MAX на свободных не-дверных клетках
+ * без повторов и зазором между телами, Точка эвакуации — на пустой не-дверной
+ * клетке, регионы зон (SUMWOLF-116) — в карте и без пересечений разных зон;
+ * слой высот — стены (0, 16), клетка двери по полу и потолку равна всем открытым
+ * соседям (ступеней под дверью нет), просвет клеток спавнов, Точек входа,
+ * Точки эвакуации — не меньше роста тела (minClearanceUnits, [К] ВЫ-3) и
+ * достижимость обходом в ширину от Точки входа с правилом Ступени ([К] ВЫ-1).
+ * Тихо «починить» данные нельзя: ошибка планировки Рейда роняет сборку карты,
+ * а не ломает прохождение.
+ */
+export function validateRaidData(
   rows: readonly string[],
   cells: readonly number[],
   doors: readonly RaidDoorDef[],
@@ -624,7 +765,28 @@ function validateRaidData(
   evac: EvacPos,
   playerSpawns: readonly RaidPlayerSpawn[],
   zones: readonly ZoneRegion[],
-): void {
+  sectors: readonly HeightSector[] | undefined,
+): RaidHeights {
+  // Сектора высот: развёртка и её ошибки данных — первое же действие валидации.
+  const heights = compileHeightSectors(sectors, cells, RAID_MAP_W, RAID_MAP_H);
+  const floorAt = (x: number, y: number): number => heights.floorH[y * RAID_MAP_W + x] ?? 0;
+  const ceilAt = (x: number, y: number): number => heights.ceilH[y * RAID_MAP_W + x] ?? HEIGHT_UNITS_PER_CELL;
+  const isWall = (x: number, y: number): boolean => cellAt(cells, RAID_MAP_W, RAID_MAP_H, x, y) !== 0;
+  /** Клетка, в которую тело входит ЦЕЛИКОМ: проход и просвет не меньше [К] ВЫ-3. */
+  const standable = (x: number, y: number): boolean =>
+    !isWall(x, y) && ceilAt(x, y) - floorAt(x, y) >= CLEARANCE_MIN;
+  /** Просвет клетки, Единицы высоты — для текста ошибок. */
+  const clearanceOf = (x: number, y: number): number => ceilAt(x, y) - floorAt(x, y);
+  // Стены слоя высот — всегда (0, 16) независимо от секторов (ADR-0008 п. 2):
+  // инвариант выходного слоя, а не только поведение компилятора.
+  for (let idx = 0; idx < cells.length; idx++) {
+    if ((cells[idx] ?? 1) === 0) continue;
+    const x = idx % RAID_MAP_W;
+    const y = (idx - x) / RAID_MAP_W;
+    if (floorAt(x, y) !== 0 || ceilAt(x, y) !== HEIGHT_UNITS_PER_CELL) {
+      throw new Error(`Стена (${x},${y}) в слое высот не (0, 16): (${floorAt(x, y)}, ${ceilAt(x, y)})`);
+    }
+  }
   const doorCells = new Set<string>();
   const signCells = new Set<string>();
   let y = 0;
@@ -655,6 +817,26 @@ function validateRaidData(
     if (door.lockTier !== 0 && PASS_TIERS[door.lockTier] === undefined) {
       throw new Error(`Дверь (${key}): замок яруса ${door.lockTier} без пропуска в словаре PASS_TIERS`);
     }
+    // Дверь плоская по валидации (Ф2/Ф3, ADR-0008 п. 4): пол и потолок клетки
+    // двери равны ВСЕМ открытым соседям — ступеней под дверью нет, створ
+    // открывается в клетку того же пола. Проём ниже роста тела — тоже ошибка:
+    // дверь обязана быть проходимой (это ребро маршрута Рейда).
+    if (standable(door.x, door.y)) {
+      const df = floorAt(door.x, door.y);
+      const dc = ceilAt(door.x, door.y);
+      for (const [nx, ny] of [[door.x + 1, door.y], [door.x - 1, door.y], [door.x, door.y + 1], [door.x, door.y - 1]]) {
+        if (nx === undefined || ny === undefined || isWall(nx, ny)) continue;
+        if (floorAt(nx, ny) !== df || ceilAt(nx, ny) !== dc) {
+          throw new Error(
+            `Дверь (${key}): клетка (${df}, ${dc}) не равна открытому соседу (${nx},${ny}) — (${floorAt(nx, ny)}, ${ceilAt(nx, ny)}); ступеней под дверью нет`,
+          );
+        }
+      }
+    } else {
+      throw new Error(
+        `Дверь (${key}): просвет клетки ${clearanceOf(door.x, door.y)} < ${CLEARANCE_MIN} — телу не пройти в проём`,
+      );
+    }
     doorCells.add(key);
   }
   for (const key of signCells) {
@@ -669,6 +851,11 @@ function validateRaidData(
     const cy = Math.floor(spawn.y);
     if (cellAt(cells, RAID_MAP_W, RAID_MAP_H, cx, cy) !== 0) {
       throw new Error(`Спавн «${spawn.kind}» в стене (${spawn.x}, ${spawn.y})`);
+    }
+    if (!standable(cx, cy)) {
+      throw new Error(
+        `Спавн «${spawn.kind}» (${spawn.x}, ${spawn.y}): просвет клетки (${cx},${cy}) ${clearanceOf(cx, cy)} < ${CLEARANCE_MIN} — телу не встать`,
+      );
     }
     entityCells.add(`${cx},${cy}`);
   }
@@ -691,6 +878,11 @@ function validateRaidData(
     const key = `${cx},${cy}`;
     if (cellAt(cells, RAID_MAP_W, RAID_MAP_H, cx, cy) !== 0) {
       throw new Error(`Точка входа отряда (${spawn.x}, ${spawn.y}) в стене: ячейка должна быть пустой`);
+    }
+    if (!standable(cx, cy)) {
+      throw new Error(
+        `Точка входа отряда (${spawn.x}, ${spawn.y}): просвет клетки (${cx},${cy}) ${clearanceOf(cx, cy)} < ${CLEARANCE_MIN} — телу не встать`,
+      );
     }
     if (doorCells.has(key)) {
       throw new Error(`Точка входа отряда (${spawn.x}, ${spawn.y}) в ячейке двери (${cx},${cy})`);
@@ -725,6 +917,11 @@ function validateRaidData(
   if (doorCells.has(`${ex},${ey}`)) {
     throw new Error(`Точка эвакуации evacPos (${evac.x}, ${evac.y}) в ячейке двери (${ex},${ey})`);
   }
+  if (!standable(ex, ey)) {
+    throw new Error(
+      `Точка эвакуации evacPos (${evac.x}, ${evac.y}): просвет клетки (${ex},${ey}) ${clearanceOf(ex, ey)} < ${CLEARANCE_MIN} — телу не встать`,
+    );
+  }
   // Зоны пола (SUMWOLF-116): правила разметки — контракт ZoneRegion (types.ts).
   // Регион без клеток и пустой/выходящий за карту прямоугольник — ошибка данных.
   // Пересечение регионов РАЗНЫХ зон — ошибка разметки: клетка двух зон не
@@ -757,18 +954,89 @@ function validateRaidData(
     }
     checked.push(region);
   }
+  // Достижимость (ADR-0008 п. 4): обход в ширину от Точки входа [0] — все спавны
+  // врагов и предметов, Точки входа отряда и Точка эвакуации достижимы.
+  //
+  // Ребро — правило Ступени (ADR-0008 п. 6), как isPassableCell в world.ts и
+  // build() в path.ts: сосед проходим, если он не стена, просвет не меньше
+  // роста тела и |пол соседа − пол тела| ≤ STEP_UNITS. Двери в графе ОТКРЫТЫ:
+  // они открываются USE-ом, ключи-пропуска лежат на карте (их достижимость по
+  // ярусам держит balance-smoke, Э-5), поэтому геометрическая достижимость
+  // считается без замков. Почему не world.ts: данные не импортируют логику sim
+  // (world.ts тянет stats.ts и модульные фикстуры; прецедент OPERATIVE_BODY_RADIUS)
+  // — правило повторено локально, равенство ему держит heights-smoke.
+  const targets = new Map<number, string>();
+  for (const spawn of spawns) {
+    const cx = Math.floor(spawn.x);
+    const cy = Math.floor(spawn.y);
+    const label = spawn.kind === 'item' ? `Спавн предмета «${spawn.spriteKey}»` : `Спавн «${spawn.kind}»`;
+    targets.set(cy * RAID_MAP_W + cx, `${label} (${spawn.x}, ${spawn.y})`);
+  }
+  playerSpawns.forEach((spawn, i) => {
+    targets.set(Math.floor(spawn.y) * RAID_MAP_W + Math.floor(spawn.x), `Точка входа отряда ${i} (${spawn.x}, ${spawn.y})`);
+  });
+  targets.set(ey * RAID_MAP_W + ex, `Точка эвакуации evacPos (${evac.x}, ${evac.y})`);
+  const start = Math.floor(playerSpawns[0]?.y ?? 0) * RAID_MAP_W + Math.floor(playerSpawns[0]?.x ?? 0);
+  const seen = new Uint8Array(RAID_MAP_W * RAID_MAP_H);
+  const queue = new Int32Array(RAID_MAP_W * RAID_MAP_H);
+  let head = 0;
+  let tail = 0;
+  seen[start] = 1;
+  queue[tail++] = start;
+  while (head < tail) {
+    const cell = queue[head++];
+    if (cell === undefined) break;
+    const cx = cell % RAID_MAP_W;
+    const cy = (cell - cx) / RAID_MAP_W;
+    const floor = floorAt(cx, cy);
+    for (const [nx, ny] of [[cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]]) {
+      if (nx === undefined || ny === undefined) continue;
+      if (nx < 0 || ny < 0 || nx >= RAID_MAP_W || ny >= RAID_MAP_H) continue;
+      const next = ny * RAID_MAP_W + nx;
+      if (seen[next] === 1 || !standable(nx, ny)) continue;
+      const nFloor = floorAt(nx, ny);
+      if (nFloor - floor > STEP_UNITS || floor - nFloor > STEP_UNITS) continue;
+      seen[next] = 1;
+      queue[tail++] = next;
+    }
+  }
+  for (const [cell, label] of targets) {
+    if (seen[cell] !== 1) {
+      throw new Error(`${label}: клетка (${cell % RAID_MAP_W},${(cell - (cell % RAID_MAP_W)) / RAID_MAP_W}) недостижима от Точки входа (BFS со Ступенью, ADR-0008 п. 4)`);
+    }
+  }
+  return heights;
 }
 
 /**
- * Собрать карту Рейда среза: сетка, зоны пола, двери, спавны, пропуска,
- * секреты, Точки входа отряда (playerSpawns) и Точка эвакуации (evacPos).
+ * Сектора высот Рейда (ADR-0008 п. 3, Ф3): Рейд «Узел МИСП 7-Б» — ПЛОСКИЙ
+ * (ADR-0008 п. 20), список пуст → компилятор даёт все клетки (0, 16): кадр,
+ * z-буфер, коллизии, лучи и хеш состояния — прежние значения (п. 10: хеш за
+ * отсутствие слоёв совпадает с плоскими массивами, поэтому плоская регресс
+ * держится без перезаписи эталонов). Высотные Сектора появляются в Ф4/десяти
+ * картах Рейдов (SUMWOLF-247: R1…R10).
+ */
+const HEIGHT_SECTORS: readonly HeightSector[] = [];
+
+/**
+ * Собрать карту Рейда среза: сетка, зоны пола, слой высот (компилятор
+ * Секторов высот), двери, спавны, пропуска, секреты, Точки входа отряда
+ * (playerSpawns) и Точка эвакуации (evacPos).
  * Чистая функция без состояния — sim вызывает один раз при старте Рейда.
  */
 export function createRaidMap(): RaidMapData {
   const cells = decodeTemplate(ROWS, RAID_MAP_W, RAID_MAP_H);
-  validateRaidData(ROWS, cells, DOORS, SPAWNS, EVAC_POS, PLAYER_SPAWNS, ZONE_REGIONS);
+  const heights = validateRaidData(ROWS, cells, DOORS, SPAWNS, EVAC_POS, PLAYER_SPAWNS, ZONE_REGIONS, HEIGHT_SECTORS);
   return {
-    map: { width: RAID_MAP_W, height: RAID_MAP_H, cells, zones: ZONE_REGIONS },
+    map: {
+      width: RAID_MAP_W,
+      height: RAID_MAP_H,
+      cells,
+      zones: ZONE_REGIONS,
+      floorH: heights.floorH,
+      ceilH: heights.ceilH,
+    },
+    heightSectors: HEIGHT_SECTORS,
     doors: DOORS,
     spawns: SPAWNS,
     playerSpawns: PLAYER_SPAWNS,

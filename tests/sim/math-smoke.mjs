@@ -620,7 +620,10 @@ const runSim = (seed, classId, cmds = script, ticks = TICKS, raid = QUIET_RAID) 
     const flatFloor = new Uint8Array(n);
     const flatCeil = new Uint8Array(n).fill(16);
     const withFlat = { ...structuredClone(snap), map: { ...snap.map, floorH: flatFloor, ceilH: flatCeil } };
-    R.ok('высоты: снапшот без floorH/ceilH ≡ тот же с плоскими массивами 0 / 16 — один хеш (стабильность по фазам)', snapshotHash(withFlat, seed) === base && snap.map.floorH === undefined, `${base} / ${snapshotHash(withFlat, seed)}`);
+    // Ф3 (SUMWOLF-247): компилятор выдаёт слои и на плоской карте — снапшот Рейда
+    // несёт плоские массивы, поэтому «отсутствие» здесь собирается снятием полей.
+    const absent = { ...structuredClone(snap), map: { ...snap.map, floorH: undefined, ceilH: undefined } };
+    R.ok('высоты: отсутствие слоёв ≡ плоские массивы 0 / 16 ≡ компилированный плоский слой Рейда — один хеш (стабильность по фазам, Ф3)', snapshotHash(withFlat, seed) === base && snapshotHash(absent, seed) === base, `${base} / ${snapshotHash(withFlat, seed)} / ${snapshotHash(absent, seed)}`);
     const noZ = { ...structuredClone(snap), projectiles: [...snap.projectiles, { id: 999, x: 1.5, y: 1.5, spriteKey: 'projectile:ball' }] };
     const halfZ = { ...structuredClone(snap), projectiles: [...snap.projectiles, { id: 999, x: 1.5, y: 1.5, z: 0.5, spriteKey: 'projectile:ball' }] };
     R.ok('снаряд: отсутствие z ≡ z = 0,5 — один хеш (стабильность); оба отличны от исхода', snapshotHash(noZ, seed) === snapshotHash(halfZ, seed) && snapshotHash(noZ, seed) !== base, `${snapshotHash(noZ, seed)} / ${snapshotHash(halfZ, seed)}`);

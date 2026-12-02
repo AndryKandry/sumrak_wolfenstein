@@ -1,12 +1,13 @@
 /**
- * Смоук Секторов высот в sim — Ф2 ADR-0008 (SUMWOLF-247). Запуск:
+ * Смоук Секторов высот в sim — Ф2+Ф3 ADR-0008 (SUMWOLF-247). Запуск:
  *   node tests/sim/heights-smoke.mjs
  *
  * Vite собирает src/sim в ESM-бандл (tmp/sim-f2/heights-smoke), проверки — в node.
- * Мир — фикстура, собранная руками (MapSnapshot с floorH / ceilH; heightSectors
- * объявит content в Ф3 — компилятора ещё нет). Плоские смоуки (детерминизм 264,
- * ИИ 578, отряд 88, баланс 60) от этой сцены не зависят и не правятся: их
- * побитный регресс — отдельное требование Ф2 (сверено в отчёте).
+ * Мир — фикстура, собранная руками (MapSnapshot с floorH / ceilH); секция K —
+ * компилятор авторской формы HeightSector из данных (createRaidMap,
+ * data/raid-map.ts, Ф3). Плоские смоуки (детерминизм 264, ИИ 578, отряд 88,
+ * баланс 60) от этой сцены не зависят и не правятся: их побитный регресс —
+ * отдельное требование Ф2/Ф3 (сверено в отчёте).
  *
  * Блоки:
  *  A. Геометрия ступени ([К] ВЫ-1, ВЫ-3): 6 — все тела проходят без потери
@@ -32,6 +33,12 @@
  *  J. E2E высот: рейдер из зала поднимается по лестнице к оперативнику на
  *     балконе (пол 16 за ≤ 400 тиков, ступени по порядку); активная кукла у
  *     подножия не дрожит (≤ 5 смен знака dx за 600 тиков), поднимается и бьёт.
+ *  K. Компилятор Секторов высот (Ф3, data/raid-map.ts): развёртка heightSectors
+ *     → floorH / ceilH (клетка вне секторов (0, 16), стена всегда (0, 16),
+ *     спор секторов за клетку — ошибка с координатами, диапазон 0..255),
+ *     валидация карт (дверь равна соседям, просвет спавнов ≥ 16, BFS со
+ *     Ступенью от Точки входа) и плоская регресс raid-1: карта с
+ *     компилированными слоями и карта без слоёв — одинаковые хеши и снапшоты.
  */
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -56,6 +63,8 @@ const ENTRIES = {
   ai: 'src/sim/ai.ts',
   entities: 'src/sim/entities.ts',
   stats: 'src/sim/data/stats.ts',
+  raidMap: 'src/sim/data/raid-map.ts',
+  types: 'src/sim/types.ts',
 };
 
 async function bundle(out, minify, entries) {
@@ -75,7 +84,7 @@ async function bundle(out, minify, entries) {
   return mod;
 }
 
-const R = makeReporter('СМОУК СЕКТОРОВ ВЫСОТ SUMWOLF-247 (Ф2 ADR-0008)');
+const R = makeReporter('СМОУК СЕКТОРОВ ВЫСОТ SUMWOLF-247 (Ф2+Ф3 ADR-0008)');
 const m = await bundle(OUT, false, ENTRIES);
 const {
   stepSim,
@@ -92,6 +101,7 @@ const { snapshotHash, stateHashOf } = m.hash;
 const { alertByPain } = m.ai;
 const { HEIGHTS, PLAYER, PERSEUS_SCHEMES } = m.stats;
 const { STUB_RAID } = m.world;
+const { HEIGHT_UNITS_PER_CELL } = m.types;
 
 // ---------- фикстура карты с высотами ----------
 /**
@@ -743,6 +753,260 @@ R.section('J. E2E высот (ai.ts + path.ts + collision.ts): враг подн
     if (tickOnBalcony < 0 && floorUnder(MAP, puppet.x, puppet.y) === 16) tickOnBalcony = s.tick;
   }
   R.ok('активная кукла у подножия балкона за 600 тиков: ≤ 5 смен знака dx — не дрожит; по лестнице поднялась и бьёт оперативника на балконе', flips <= 5 && tickOnBalcony > 0 && p.hp < 100, `смен знака ${flips}, на балконе с тика ${tickOnBalcony}, финал (${puppet.x.toFixed(3)}, ${puppet.y.toFixed(3)}), HP оперативника ${p.hp}`);
+}
+
+// ---------- K. Компилятор Секторов высот (Ф3) ----------
+R.section('K. Компилятор Секторов высот и валидация карт (Ф3 ADR-0008 п. 3–4; data/raid-map.ts)');
+{
+  const { createRaidMap, compileHeightSectors, validateRaidData } = m.raidMap;
+  const throws = (label, fn, needle) => {
+    try {
+      fn();
+      R.ok(label, false, 'ошибки данных не было');
+    } catch (e) {
+      R.ok(label, needle === undefined || String(e && e.message).includes(needle), String(e && e.message));
+    }
+  };
+  const rect = (x, y, w, h) => ({ x, y, w, h });
+
+  // Плоский Рейд raid-1 (ADR-0008 п. 20): heightSectors = [] → все клетки (0, 16).
+  const raidFlat = createRaidMap();
+  R.ok(
+    'createRaidMap: heightSectors = [] (плоский Рейд) и слои floorH / ceilH длиной width × height',
+    Array.isArray(raidFlat.heightSectors) && raidFlat.heightSectors.length === 0 &&
+      raidFlat.map.floorH instanceof Uint8Array && raidFlat.map.ceilH instanceof Uint8Array &&
+      raidFlat.map.floorH.length === raidFlat.map.width * raidFlat.map.height &&
+      raidFlat.map.ceilH.length === raidFlat.map.width * raidFlat.map.height,
+    `${raidFlat.map.width}×${raidFlat.map.height}, секторов ${raidFlat.heightSectors.length}`,
+  );
+  R.ok(
+    'raid-1 плоская: компилятор дал ровно (0, 16) в каждой клетке — кадр, z-буфер и хеш прежние (ADR-0008 п. 10, п. 20)',
+    raidFlat.map.floorH.every((v) => v === 0) && raidFlat.map.ceilH.every((v) => v === HEIGHT_UNITS_PER_CELL),
+  );
+
+  // ── Развёртка: оба пути компилятора, сектора, стена, конфликты, диапазон.
+  const cellsOf = (rows) => rows.flatMap((row) => [...row].map((sign) => (sign === '#' ? 1 : 0)));
+  const smallCells = cellsOf(['########', '#..#...#', '#..#...#', '#......#', '##.....#', '########']);
+  const noSectors = compileHeightSectors(undefined, smallCells, 8, 6);
+  const emptySectors = compileHeightSectors([], smallCells, 8, 6);
+  R.ok(
+    'оба пути компилятора: heightSectors === undefined (переходный `?`) и [] — одна плоская развёртка',
+    noSectors.floorH.every((v) => v === 0) && emptySectors.floorH.every((v) => v === 0) &&
+      noSectors.ceilH.every((v) => v === HEIGHT_UNITS_PER_CELL) && emptySectors.ceilH.every((v) => v === HEIGHT_UNITS_PER_CELL),
+  );
+  const staged = compileHeightSectors(
+    [
+      { floorH: 6, ceilH: 32, rects: [rect(1, 1, 3, 2)] }, // ступень 6, накрывает и стены (3,1), (3,2)
+      { floorH: 16, ceilH: 32, rects: [rect(5, 1, 2, 3)] }, // полка высотой в клетку
+    ],
+    smallCells,
+    8,
+    6,
+  );
+  R.ok(
+    'развёртка: клетки секторов получили (6, 32) и (16, 32)',
+    staged.floorH[1 * 8 + 1] === 6 && staged.ceilH[1 * 8 + 1] === 32 && staged.floorH[2 * 8 + 5] === 16 && staged.ceilH[2 * 8 + 6] === 32,
+  );
+  R.ok('клетка вне секторов — базовое (0, 16)', staged.floorH[3 * 8 + 4] === 0 && staged.ceilH[3 * 8 + 4] === HEIGHT_UNITS_PER_CELL);
+  R.ok(
+    'стена внутри сектора — всегда (0, 16): авторский мусор в стенах не влияет на хеш и кадр (ADR-0008 п. 2)',
+    staged.floorH[1 * 8 + 3] === 0 && staged.ceilH[1 * 8 + 3] === HEIGHT_UNITS_PER_CELL && staged.floorH[2 * 8 + 3] === 0 && staged.ceilH[2 * 8 + 3] === HEIGHT_UNITS_PER_CELL,
+  );
+  throws(
+    'конфликт: два сектора с разными высотами спорят за клетку (2,1) — ошибка данных с координатами',
+    () => compileHeightSectors([{ floorH: 6, ceilH: 32, rects: [rect(1, 1, 2, 1)] }, { floorH: 12, ceilH: 32, rects: [rect(2, 1, 1, 1)] }], smallCells, 8, 6),
+    '(2,1)',
+  );
+  let identicalOk = false;
+  try {
+    compileHeightSectors([{ floorH: 6, ceilH: 32, rects: [rect(1, 1, 2, 1)] }, { floorH: 6, ceilH: 32, rects: [rect(2, 1, 1, 1)] }], smallCells, 8, 6);
+    identicalOk = true;
+  } catch {
+    identicalOk = false;
+  }
+  R.ok('одинаковые высоты двух записей на одной клетке — законны (прецедент перекрытия ZoneRegion)', identicalOk);
+  throws('перевёрнутая пара (ceilH ≤ floorH) — ошибка данных', () => compileHeightSectors([{ floorH: 16, ceilH: 16, rects: [rect(1, 1, 1, 1)] }], smallCells, 8, 6), '0 ≤ floorH < ceilH');
+  throws('ceilH 256 (вне Uint8) — ошибка данных', () => compileHeightSectors([{ floorH: 0, ceilH: 256, rects: [rect(1, 1, 1, 1)] }], smallCells, 8, 6), '≤ 255');
+  throws('floorH −1 — ошибка данных', () => compileHeightSectors([{ floorH: -1, ceilH: 16, rects: [rect(1, 1, 1, 1)] }], smallCells, 8, 6), '0 ≤ floorH');
+  throws('дробная высота — ошибка данных: Единицы высоты целые', () => compileHeightSectors([{ floorH: 0.5, ceilH: 16, rects: [rect(1, 1, 1, 1)] }], smallCells, 8, 6), 'целые');
+  throws('прямоугольник вне карты — ошибка данных с координатами', () => compileHeightSectors([{ floorH: 0, ceilH: 32, rects: [rect(7, 5, 2, 2)] }], smallCells, 8, 6), 'выходит за карту');
+  throws('пустой список прямоугольников — ошибка данных', () => compileHeightSectors([{ floorH: 0, ceilH: 32, rects: [] }], smallCells, 8, 6), 'пуст');
+
+  // ── Валидация validateRaidData на синтетике. Размер привязан к Рейду
+  // (RAID_MAP_W × RAID_MAP_H): геометрия читается из cells, знаки дверей — из
+  // rows. Дубли [К] (STEP_UNITS 6, CLEARANCE_MIN 16) пришиты поведением ниже:
+  // полоса пола 6 проходима, 7 — нет, потолок с просветом 12 — нет (иначе
+  // проверки «недостижимо»/«ошибки нет» разъехались бы с [К] ВЫ-1/ВЫ-3).
+  const GRID = raidFlat.map.width;
+  const perimeter = () => {
+    const cells = new Array(GRID * GRID).fill(0);
+    for (let i = 0; i < GRID; i++) {
+      cells[i] = 1;
+      cells[(GRID - 1) * GRID + i] = 1;
+      cells[i * GRID] = 1;
+      cells[i * GRID + GRID - 1] = 1;
+    }
+    return cells;
+  };
+  const rowsOf = (doors) =>
+    Array.from({ length: GRID }, (_, y) =>
+      Array.from({ length: GRID }, (_, x) => (doors.some((d) => d.x === x && d.y === y) ? 'd' : '.')).join(''),
+    );
+  const squad = (x0, y0) => [
+    { x: x0, y: y0, angle: 0 },
+    { x: x0 + 1, y: y0, angle: 0 },
+    { x: x0, y: y0 + 1, angle: 0 },
+    { x: x0 + 1, y: y0 + 1, angle: 0 },
+    { x: x0 + 2, y: y0, angle: 0 },
+  ];
+  const zonesA = [{ zone: 'A', rects: [rect(1, 1, GRID - 2, GRID - 2)] }];
+  const run = (cells, { doors = [], spawns = [], evac = { x: 2.5, y: 2.5 }, playerSpawns = squad(1.5, 1.5), zones = zonesA, sectors = [] } = {}, rows) =>
+    validateRaidData(rows ?? rowsOf(doors), cells, doors, spawns, evac, playerSpawns, zones, sectors);
+
+  const flatLayer = run(perimeter());
+  R.ok(
+    'валидация плоской синтетики проходит и возвращает слой высот (стены, двери, просветы, BFS)',
+    flatLayer.floorH.length === GRID * GRID && flatLayer.ceilH.every((v) => v === HEIGHT_UNITS_PER_CELL),
+  );
+  const step6Layer = run(perimeter(), {
+    sectors: [{ floorH: 6, ceilH: 32, rects: [rect(3, 1, 2, GRID - 2)] }],
+    spawns: [{ kind: 'raider', x: 4.5, y: 1.5 }, { kind: 'soldier', x: 6.5, y: 1.5 }],
+  });
+  R.ok(
+    'ступень 6 ([К] ВЫ-1): BFS ведёт через полосу пола 6 — спавны по обе стороны достижимы, слой выдан',
+    step6Layer.floorH[1 * GRID + 3] === 6 && step6Layer.ceilH[1 * GRID + 3] === 32,
+  );
+  throws(
+    'ступень 7 — стена: спавн за полосой пола 7 недостижим (BFS со Ступенью), ошибка с координатами',
+    () => run(perimeter(), { sectors: [{ floorH: 7, ceilH: 32, rects: [rect(6, 1, 2, GRID - 2)] }], spawns: [{ kind: 'raider', x: 9.5, y: 1.5 }] }),
+    '(9.5, 1.5)',
+  );
+  throws(
+    'низкий потолок (просвет 12 < 16) — барьер: предмет за полосой недостижим',
+    () => run(perimeter(), { sectors: [{ floorH: 0, ceilH: 12, rects: [rect(10, 1, 2, GRID - 2)] }], spawns: [{ kind: 'item', x: 13.5, y: 1.5, spriteKey: 'item:medkit' }] }),
+    'недостижима',
+  );
+  throws(
+    'предмет в клетке с просветом 12 — ошибка данных с координатами (просвет проверяется у клеток, куда тело входит целиком)',
+    () => run(perimeter(), { sectors: [{ floorH: 0, ceilH: 12, rects: [rect(10, 1, 2, 1)] }], spawns: [{ kind: 'item', x: 10.5, y: 1.5, spriteKey: 'item:ammo' }] }),
+    '12 < 16',
+  );
+  throws(
+    'Точка эвакуации за барьером пола 7 — недостижима',
+    () => run(perimeter(), { sectors: [{ floorH: 7, ceilH: 32, rects: [rect(6, 1, 2, GRID - 2)] }], evac: { x: 9.5, y: 2.5 } }),
+    'Точка эвакуации',
+  );
+  throws(
+    'Точка входа отряда за барьером — недостижима (отряд не запирается)',
+    () =>
+      run(perimeter(), {
+        sectors: [{ floorH: 7, ceilH: 32, rects: [rect(6, 1, 2, GRID - 2)] }],
+        playerSpawns: [...squad(1.5, 1.5).slice(0, 4), { x: 9.5, y: 1.5, angle: 0 }],
+      }),
+    'Точка входа отряда 4',
+  );
+  throws(
+    'конфликт секторов через validateRaidData — та же ошибка данных с координатами',
+    () => run(perimeter(), { sectors: [{ floorH: 0, ceilH: 32, rects: [rect(2, 2, 2, 2)] }, { floorH: 6, ceilH: 32, rects: [rect(3, 3, 1, 1)] }] }),
+    '(3,3)',
+  );
+  let windowOk = false;
+  try {
+    run(perimeter(), { sectors: [{ floorH: 7, ceilH: 14, rects: [rect(14, 8, 1, 1)] }] });
+    windowOk = true;
+  } catch {
+    windowOk = false;
+  }
+  R.ok('окно (7, 14) — законные данные: просвет и перепад — условия ПРОХОДИМОСТИ, а не допустимости (ADR-0008 п. 4, п. 18)', windowOk);
+  let balconyOk = false;
+  try {
+    run(perimeter(), { sectors: [{ floorH: 16, ceilH: 32, rects: [rect(20, 20, 4, 4)] }] });
+    balconyOk = true;
+  } catch {
+    balconyOk = false;
+  }
+  R.ok('балкон (пол 16, потолок 32) без спавнов — законные данные: подъём 16 > STEP делает его стеной', balconyOk);
+  throws(
+    'предмет на балконе без лестницы — недостижим (подъём 16 > STEP)',
+    () => run(perimeter(), { sectors: [{ floorH: 16, ceilH: 32, rects: [rect(20, 20, 4, 4)] }], spawns: [{ kind: 'item', x: 21.5, y: 21.5, spriteKey: 'item:medkit' }] }),
+    'Спавн предмета',
+  );
+
+  // ── Двери: плоские по валидации Ф3 — пол и потолок клетки двери равны всем
+  // открытым соседям; проём не ниже роста тела.
+  const door = { x: 18, y: 11, axis: 'x', texture: 1, lockTier: 0 };
+  const doorMap = () => {
+    const cells = perimeter();
+    cells[10 * GRID + 18] = 1; // косяки двери (axis 'x': стены по (x, y ± 1))
+    cells[12 * GRID + 18] = 1;
+    return cells;
+  };
+  const splitMap = () => {
+    const cells = perimeter();
+    for (let y = 1; y < GRID - 1; y++) cells[y * GRID + 18] = 1;
+    cells[11 * GRID + 18] = 0; // проём — единственная связь половин
+    return cells;
+  };
+  const flatDoor = run(doorMap(), { doors: [door] });
+  R.ok('дверь на плоской карте: клетка (0, 16) равна обоим открытым соседям — валидация проходит', flatDoor.floorH.length === GRID * GRID);
+  const platform = run(doorMap(), {
+    doors: [door],
+    sectors: [{ floorH: 6, ceilH: 32, rects: [rect(17, 11, 5, 1)] }],
+    spawns: [{ kind: 'raider', x: 20.5, y: 11.5 }],
+  });
+  R.ok(
+    'дверь на ступенчатой платформе: клетка двери и оба створа с одинаковыми (6, 32) — законна, спавн за ней достижим',
+    platform.floorH[11 * GRID + 18] === 6,
+  );
+  throws(
+    'дверь не равна открытому соседу (пол двери 6, створ 0) — ошибка с координатами соседа',
+    () => run(doorMap(), { doors: [door], sectors: [{ floorH: 6, ceilH: 32, rects: [rect(18, 11, 4, 1)] }] }),
+    '(17,11)',
+  );
+  throws(
+    'дверь в клетке с просветом 12 — проём ниже роста тела',
+    () => run(doorMap(), { doors: [door], sectors: [{ floorH: 0, ceilH: 12, rects: [rect(18, 11, 1, 1)] }] }),
+    'не пройти',
+  );
+  const through = run(splitMap(), {
+    doors: [door],
+    spawns: [{ kind: 'raider', x: 21.5, y: 11.5 }, { kind: 'item', x: 25.5, y: 15.5, spriteKey: 'item:ammo' }],
+  });
+  R.ok(
+    'двери в графе данных ОТКРЫТЫ (USE, ключи-пропуска на карте — Э-5): спавны за запертой дверью достижимы',
+    through.floorH.length === GRID * GRID,
+  );
+
+  // ── Плоская регресс raid-1 (приёмка Ф3): карта с компилированными слоями и
+  // карта без слоёв — одна симуляция, одинаковые хеши и снапшоты.
+  const raidNoLayers = { ...raidFlat, map: { width: raidFlat.map.width, height: raidFlat.map.height, cells: raidFlat.map.cells, zones: raidFlat.map.zones } };
+  const runRaid = (raidData) => {
+    const sim = new m.sim.Sim(20261125, raidData, 'assault');
+    const hashes = [];
+    let snap = null;
+    for (let t = 0; t < 600; t++) {
+      sim.apply({ kind: 'move', dir: t % 120 < 60 ? 1 : 3 });
+      if (t % 150 === 0) sim.apply({ kind: 'angleDelta', delta: Math.PI / 12 });
+      sim.update(TICK_MS);
+      if ((t + 1) % 60 === 0) hashes.push(sim.stateHash());
+      if (t === 599) snap = sim.getSnapshot();
+    }
+    return { hashes, snap };
+  };
+  const withLayers = runRaid(raidFlat);
+  const noLayers = runRaid(raidNoLayers);
+  const same = withLayers.hashes.filter((h, i) => h === noLayers.hashes[i]).length;
+  R.ok(
+    'raid-1 плоская регресс: Sim на карте с компилированными слоями и без слоёв — одинаковые хеши на 10 контрольных тиках (600 тиков)',
+    same === 10 && withLayers.hashes.length === 10,
+    `${same}/10`,
+  );
+  const strip = (snap) => ({ ...snap, map: { width: snap.map.width, height: snap.map.height, cells: snap.map.cells, zones: snap.map.zones } });
+  R.ok(
+    'снапшоты raid-1 побайтно равны вне новых слоёв карты: flat-массивы (0, 16) ≡ отсутствие слоёв (ADR-0008 п. 10)',
+    JSON.stringify(strip(withLayers.snap)) === JSON.stringify(strip(noLayers.snap)) &&
+      withLayers.snap.map.floorH instanceof Uint8Array,
+  );
 }
 
 const ok = R.finish();
