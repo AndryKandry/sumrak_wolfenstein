@@ -30,6 +30,19 @@
  * Инженера — единственные сущности, появляющиеся в бою: их id продолжает ряд
  * (nextEntityId).
  *
+ * СЛОЖНОСТЬ РЕЙДА (SUMWOLF-260; types.ts, DifficultyId): входит здесь и один
+ * раз — пятый аргумент createSimState, по умолчанию 'depth' (все множители
+ * 100 %: Рейд побайтно прежний). Хранится ключом (SimState.difficulty); числа
+ * пресета по нему читают системы — DIFFICULTY[s.difficulty], как CLASSES по
+ * classId. Применение пресета (урон врагов, запас Кукловода, длительность
+ * Таймера и пороги Деградации per-raid) — в системах, не в сборке: до таблицы
+ * DIFFICULTY в data/stats.ts (game-designer) состояние несёт только ключ.
+ * Сборка rng не читает и порядок сущностей не меняется ни при какой сложности:
+ * случайность одна и та же, сложность меняет показатели, а не порядок
+ * бросков (канон ст. 1788 — «оператор меняет показатели переменных»).
+ * Неизвестный ключ роняет старт исключением — как неизвестный classId
+ * (createPlayer), а не подменяется дефолтом.
+ *
  * ДВА СПИСКА ПРЕГРАД. Оперативник и его оружие читают doors (двери) и живых
  * врагов (enemies); враги — blockers (те же двери + Силовые поля Инженера,
  * fields.ts). Поле непроходимо и непрозрачно врагам и прозрачно своим (контракт
@@ -67,7 +80,11 @@ import { makeRng, type Rng } from './rng';
 import { TICK_HZ } from './tick';
 import { eyeAt, floorUnder } from './world';
 import {
+  DIFFICULTY_DEFAULT,
+  DIFFICULTY_ORDER,
+  isDifficultyId,
   SQUAD_MAX,
+  type DifficultyId,
   type EntitySnapshot,
   type MapSnapshot,
   type PlayerId,
@@ -83,6 +100,16 @@ import {
 export interface SimState extends AiContext {
   /** Сид Рейда: он же задаёт сдвиги фаз, патруль и разброс врагов. */
   readonly seed: number;
+  /**
+   * Сложность Рейда (SUMWOLF-260) — ключ пресета, на котором собран Рейд:
+   * 'edge' «Окраина» · 'depth' «Глубина» (дефолт, баланс 1:1) · 'deep'
+   * «Глубокая Пелена» · 'eclipse' «Затмение» (types.ts, DifficultyId). Входит
+   * один раз, при создании, и не меняется — как сид. Читают системы —
+   * DIFFICULTY[s.difficulty] (data/stats.ts): урон врагов, запас Кукловода,
+   * длительность Таймера и пороги Деградации; в снапшот уходит ключом
+   * (Snapshot.difficulty). rng от него не зависит.
+   */
+  readonly difficulty: DifficultyId;
   /** Номер тика: 0 до первого шага. */
   tick: number;
   readonly map: MapSnapshot;
@@ -233,13 +260,29 @@ export interface SimState extends AiContext {
  * разрешены (SQUAD.allowDuplicateClasses). '' — Рейд без класса (фикстуры
  * смоуков). Неизвестный id роняет старт (createPlayer), а не подменяется;
  * каждому месту нужна его Точка входа — RaidMapData.playerSpawns[место].
+ *
+ * СЛОЖНОСТЬ РЕЙДА (SUMWOLF-260) входит здесь же и один раз: `difficulty` —
+ * ключ пресета (DifficultyId: 'edge' | 'depth' | 'deep' | 'eclipse'), по
+ * умолчанию DIFFICULTY_DEFAULT = 'depth' — все множители 100 %, Рейд
+ * побайтно прежний (фикстуры смоуков и сетевой путь протокола v3 пятого
+ * аргумента не передают). Хранится ключом; числа пресета системы читают по
+ * нему из data/stats.ts. Значение приходит без типов (JSON, чужая сборка,
+ * сохранённый выбор): незнакомый ключ роняет старт исключением ДО сборки
+ * мира — как неизвестный classId, — а не подменяется дефолтом: на границе sim
+ * данные свои, «мусор → depth» — правило сохранения в ui, не здесь.
  */
 export function createSimState(
   seed: number,
   raid: RaidMapData = createRaidMap(),
   classId: string = '',
   squad: readonly string[] = [],
+  difficulty: DifficultyId = DIFFICULTY_DEFAULT,
 ): SimState {
+  if (!isDifficultyId(difficulty)) {
+    throw new Error(
+      `Сложность Рейда «${String(difficulty)}» неизвестна: допустимы ${DIFFICULTY_ORDER.join(', ')} (types.ts, SUMWOLF-260)`,
+    );
+  }
   const map = raid.map;
   const doors = new RaidDoors(raid.doors, map);
   const blockers = new EnemyBlocks(map, doors);
@@ -257,6 +300,7 @@ export function createSimState(
 
   const state: SimState = {
     seed,
+    difficulty,
     tick: 0,
     map,
     doors,
@@ -471,6 +515,10 @@ export function remainMsAt(tick: number): number {
  * Этап Рейда и ключ спрайта Точки эвакуации — ОДНА производная от гибели
  * Кукловода (bossDead; ADR-0004 п. 14): в одном снапшоте stage = 'evacuate'
  * ⇔ у Точки ключ открытый. Расходиться они не могут — второго писателя нет.
+ *
+ * Сложность Рейда (SUMWOLF-260) уходит ключом состояния (Snapshot.difficulty)
+ * и в хеш не входит (hash.ts; причина — у DifficultyId в types.ts): хеш Рейда
+ * на «Глубине» — тот же, что до появления сложности.
  */
 export function snapshotOf(s: SimState): Snapshot {
   const tick = s.tick;
@@ -496,6 +544,7 @@ export function snapshotOf(s: SimState): Snapshot {
     events: s.events.inWindow(tick),
     secretsFound: 0, // секреты — SUMWOLF-9
     secretsTotal: 0,
+    difficulty: s.difficulty, // Сложность Рейда (SUMWOLF-260): ключ, в хеш не входит
     stage: bossDead ? 'evacuate' : 'hunt', // Этап Рейда (контракт 9e96107)
     timerRemainMs: remainMsAt(tick),
     timerTotalMs: TIMER.totalMs,
