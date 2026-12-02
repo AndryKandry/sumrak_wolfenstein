@@ -49,10 +49,11 @@
  * северный блок, автопарк, двор, топливный склад), F «Огненный разлом» (ангар
  * с кран-балкой, двор с насыпью, штаб-логово). Буквы D/E/F введены в ZoneId
  * SUMWOLF-269 (до него карта выходила с временными A/B/C). Тексты стен —
- * временные id из texture-ids (WALL_STONE/BARRACKS/METAL/TECH), до
- * WALL_KRAKOW_* 11–14 от visuals (вместе с ними снимаются подмены riser/
- * soffit в таблице сборщика, canvas-renderer.ts ZONE_FACE); riser/soffit
- * назначает сборщик по строке зоны (§2.5.1) — данных id не добавляет.
+ * канонические id словаря §2.5.1 (WALL_KRAKOW_* 11–14, SUMWOLF-270; до них
+ * легенда несла временные WALL_STONE/BARRACKS/METAL/TECH); riser/soffit
+ * назначает сборщик по строке зоны (11/12, 12/13, 13/13) — данных id не
+ * добавляет. Двери базы — DOOR_BASE (без знаков МИСП, §2.5.1); ворота форта
+ * МИСП — DOOR_TEXTURE.
  *
  * Аура огня ([К] §7Б.4 `FIRE`, SUMWOLF-267): очаги задают KRAKOW_FIRE_RECTS —
  * 8 очагов, 19 клеток: (4;10), (14;8), (14;14), (20..21;16..17), (26;8),
@@ -85,7 +86,7 @@
  * BFS со Ступенью, зоны без пересечений) — validateRaidData при сборке карты;
  * ошибки планировки роняют загрузку модуля, не подменяются (ADR-0004).
  */
-import { DOOR_TEXTURE, WALL_BARRACKS, WALL_METAL, WALL_STONE, WALL_TECH } from '../../assets/texture-ids';
+import { DOOR_BASE, DOOR_TEXTURE, WALL_KRAKOW_BRICK, WALL_KRAKOW_METAL, WALL_KRAKOW_TIMBER } from '../../assets/texture-ids';
 import {
   type CellRect,
   type HeightSector,
@@ -111,15 +112,18 @@ const OPEN_SKY = 48;
 
 /**
  * Легенда шаблона R1: знак → id ячейки (texture-ids, 0 — пусто). Материалы —
- * временные id [game] до WALL_KRAKOW_* (см. шапку «Зоны»): '#' — обгоревшая
- * кладка улиц/дворов/форта, 'b' — дома посёлка, 'M' — металл базы (ангар,
- * стеллажи, простенки), 't' — техника (остовы БТР, топливные цистерны).
+ * словарь сожжённого города (DESIGN §2.5.1, SUMWOLF-270): '#' — обгоревший
+ * кирпич улиц/дворов/форта (11, D), 'b' — дома посёлка, обугленный брус (14,
+ * редко — D), 'M' — металл базы: ангар, стеллажи, простенки (13, E/F), 't' —
+ * техника (остовы БТР, топливные цистерны) — тот же оплавленный металл 13:
+ * отдельного листа остова канон не задаёт (§11 п. 8), знак сохранён для него.
+ * Цифры '1'/'2' — клетки дверей с замком яруса (сами двери — KRAKOW_DOORS).
  */
 const KRAKOW_LEGEND: Readonly<Record<string, number>> = {
-  '#': WALL_STONE,
-  b: WALL_BARRACKS,
-  M: WALL_METAL,
-  t: WALL_TECH,
+  '#': WALL_KRAKOW_BRICK,
+  b: WALL_KRAKOW_TIMBER,
+  M: WALL_KRAKOW_METAL,
+  t: WALL_KRAKOW_METAL,
   '.': 0,
   d: 0,
   '1': 0,
@@ -181,26 +185,29 @@ const KRAKOW_ROWS: readonly string[] = [
  * Каждый выход на дорогу дозора несёт замок своего крыла (иначе обход замков:
  * двор — без яруса 1, штаб — без яруса 2, прогон game-designer). Двери без
  * замков: ворота форта (9,34) и входы крыльев базы — проходы крыльев.
+ * Полотно: 12 дверей базы Искр — DOOR_BASE (усиленная дверь без знаков МИСП,
+ * §2.5.1, SUMWOLF-270); ворота форта — дверь МИСП DOOR_TEXTURE: форт-пост —
+ * настоящее оборудование МИСП, знак на нём легален.
  */
 const KRAKOW_DOORS: readonly RaidDoorDef[] = [
   // Ряд двора y=11 → северный блок базы: вышка / складской ряд / автопарк.
-  { x: 20, y: 11, axis: 'y', texture: DOOR_TEXTURE, lockTier: 0 },
-  { x: 25, y: 11, axis: 'y', texture: DOOR_TEXTURE, lockTier: 0 },
-  { x: 34, y: 11, axis: 'y', texture: DOOR_TEXTURE, lockTier: 0 },
+  { x: 20, y: 11, axis: 'y', texture: DOOR_BASE, lockTier: 0 },
+  { x: 25, y: 11, axis: 'y', texture: DOOR_BASE, lockTier: 0 },
+  { x: 34, y: 11, axis: 'y', texture: DOOR_BASE, lockTier: 0 },
   // Западная стена базы x=18: ворота базы — замки яруса 1 (2 шт, §7Б.2).
-  { x: 18, y: 12, axis: 'x', texture: DOOR_TEXTURE, lockTier: 1 },
-  { x: 18, y: 29, axis: 'x', texture: DOOR_TEXTURE, lockTier: 1 },
+  { x: 18, y: 12, axis: 'x', texture: DOOR_BASE, lockTier: 1 },
+  { x: 18, y: 29, axis: 'x', texture: DOOR_BASE, lockTier: 1 },
   // Ангар: из двора и обратно во двор с насыпью.
-  { x: 23, y: 15, axis: 'x', texture: DOOR_TEXTURE, lockTier: 0 },
-  { x: 30, y: 15, axis: 'x', texture: DOOR_TEXTURE, lockTier: 0 },
+  { x: 23, y: 15, axis: 'x', texture: DOOR_BASE, lockTier: 0 },
+  { x: 30, y: 15, axis: 'x', texture: DOOR_BASE, lockTier: 0 },
   // Двор → топливный склад; двор → штаб (логово) — замок яруса 2.
-  { x: 25, y: 23, axis: 'y', texture: DOOR_TEXTURE, lockTier: 0 },
-  { x: 34, y: 23, axis: 'y', texture: DOOR_TEXTURE, lockTier: 2 },
+  { x: 25, y: 23, axis: 'y', texture: DOOR_BASE, lockTier: 0 },
+  { x: 34, y: 23, axis: 'y', texture: DOOR_BASE, lockTier: 2 },
   // Топливный склад → канцелярия (секрет 2).
-  { x: 26, y: 30, axis: 'x', texture: DOOR_TEXTURE, lockTier: 0 },
+  { x: 26, y: 30, axis: 'x', texture: DOOR_BASE, lockTier: 0 },
   // Выходы на дорогу дозора — замки своего крыла (склад — ярус 1, штаб — 2).
-  { x: 25, y: 33, axis: 'y', texture: DOOR_TEXTURE, lockTier: 1 },
-  { x: 34, y: 33, axis: 'y', texture: DOOR_TEXTURE, lockTier: 2 },
+  { x: 25, y: 33, axis: 'y', texture: DOOR_BASE, lockTier: 1 },
+  { x: 34, y: 33, axis: 'y', texture: DOOR_BASE, lockTier: 2 },
   // Ворота форта на дорогу дозора.
   { x: 9, y: 34, axis: 'x', texture: DOOR_TEXTURE, lockTier: 0 },
 ];

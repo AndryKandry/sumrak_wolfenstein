@@ -197,7 +197,7 @@ import {
   type ZonePlaneStyle,
 } from './engine';
 import { createSpriteTextures, createWallTextures } from '../assets/textures';
-import { WALL_BARRACKS, WALL_METAL, WALL_PELENA_GROWTH, WALL_PELENA_SPARK, WALL_PELENA_SPARK2, WALL_STONE } from '../assets/texture-ids';
+import { WALL_BARRACKS, WALL_KRAKOW_BRICK, WALL_KRAKOW_CONCRETE, WALL_KRAKOW_METAL, WALL_PELENA_GROWTH, WALL_PELENA_SPARK, WALL_PELENA_SPARK2, WALL_STONE } from '../assets/texture-ids';
 import { createOperativeTable, createSpriteTable } from '../assets/sprites';
 import { createFontM8, createHudIcons } from '../assets/font';
 import { MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS, createWeaponViews, type WeaponViewAtlas } from '../assets/weapon-view';
@@ -277,22 +277,19 @@ const ZONE_FLOOR: Readonly<Record<ZoneId, Readonly<{ floor: Rgb; ceiling: Rgb }>
  *
  * Краков D/E/F — по словарю §2.5.1: D кирпич / бетон, E бетон / сталь,
  * F сталь / сталь (канонические id 11 `WALL_KRAKOW_BRICK`, 12
- * `WALL_KRAKOW_CONCRETE`, 13 `WALL_KRAKOW_METAL`). Эти текстуры пока не
- * существуют (visuals; id без генератора роняет таблицу стен —
- * createWallTextures), поэтому до их появления строка несёт ВРЕМЕННЫЕ
- * подмены того же материала, что и временная легенда R1 (krakow-map.ts:
- * кирпич → шлакоблок казарм, бетон → кладка МИСП, сталь → WALL_METAL).
- * Храповик — tests/render/zones-smoke.mjs (K4): как только в texture-ids
- * появятся WALL_KRAKOW_*, смоук требует канонические id — подмены обязаны
- * быть сняты тем же изменением, что и легенда карты.
+ * `WALL_KRAKOW_CONCRETE`, 13 `WALL_KRAKOW_METAL` — генераторы visuals,
+ * SUMWOLF-270). Временные подмены материала легенды R1 (кирпич → шлакоблок
+ * казарм, бетон → кладка МИСП, сталь → WALL_METAL) сняты тем же изменением,
+ * что и легенда карты (krakow-map.ts); храповик — tests/render/zones-smoke.mjs
+ * (K4) — требует канонические id.
  */
 const ZONE_FACE: Readonly<Record<ZoneId, Readonly<{ riser: number; soffit: number }>>> = Object.freeze({
   A: Object.freeze({ riser: WALL_STONE, soffit: WALL_STONE }),
   B: Object.freeze({ riser: WALL_BARRACKS, soffit: WALL_BARRACKS }),
   C: Object.freeze({ riser: WALL_PELENA_GROWTH, soffit: WALL_PELENA_GROWTH }),
-  D: Object.freeze({ riser: WALL_BARRACKS, soffit: WALL_STONE }),
-  E: Object.freeze({ riser: WALL_STONE, soffit: WALL_METAL }),
-  F: Object.freeze({ riser: WALL_METAL, soffit: WALL_METAL }),
+  D: Object.freeze({ riser: WALL_KRAKOW_BRICK, soffit: WALL_KRAKOW_CONCRETE }),
+  E: Object.freeze({ riser: WALL_KRAKOW_CONCRETE, soffit: WALL_KRAKOW_METAL }),
+  F: Object.freeze({ riser: WALL_KRAKOW_METAL, soffit: WALL_KRAKOW_METAL }),
 });
 
 const ZONE_PLANE_STYLES: readonly ZonePlaneStyle[] = Object.freeze(

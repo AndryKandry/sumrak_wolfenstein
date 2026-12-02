@@ -9,7 +9,12 @@
  *    техническая зона (сталь, ржавчина, полоса «внимание»); складу хватает
  *    панелей WALL_METAL;
  *  - C «Логово» — обрастание Пелены на той же кладке: масса (GROWTH) и следы
- *    разряда (SPARK).
+ *    разряда (SPARK);
+ *  - сожжённый город Краков, зоны D «Пепелище» / E «База Искр» / F «Огненный
+ *    разлом» (§2.5.1, SUMWOLF-270) — свой словарь ash1–ash6 + g0–g6 + rust1–rust3:
+ *    обгоревший кирпич, закопчённый бетон, оплавленный металл, обугленный брус
+ *    и усиленная дверь базы. Глубину внутри города показывает доля обгоревшей
+ *    кладки и стали, не цвет.
  * Лампы и прочий декор — после среза; движку достаточно интерфейса Texture
  * (ADR-0003).
  *
@@ -42,12 +47,17 @@ import { TRANSPARENT_PIXEL, pixelToRgb } from '../render/engine/pixel';
 import { createTexture, TEX_SIZE, type Texture, type TexturePainter } from '../render/engine/texture';
 import { P } from '../render/palette';
 import { coreField, discharge, growthField, overgrowthField } from './pelena';
-import { grain, noise, smoothNoise, speck } from './raster';
+import { grain, noise, seeded, smoothNoise, speck } from './raster';
 import { createFontM8 } from './font';
 import {
+  DOOR_BASE,
   DOOR_TEXTURE,
   WALL_BARRACKS,
   WALL_BARRACKS_ROOM,
+  WALL_KRAKOW_BRICK,
+  WALL_KRAKOW_CONCRETE,
+  WALL_KRAKOW_METAL,
+  WALL_KRAKOW_TIMBER,
   WALL_METAL,
   WALL_PELENA_GROWTH,
   WALL_PELENA_GROWTH2,
@@ -71,9 +81,14 @@ export { createSpriteTextures, SPRITE_ENEMY, SPRITE_ITEM, SPRITE_MARKER } from '
  * их одним числом на оба модуля.
  */
 export {
+  DOOR_BASE,
   DOOR_TEXTURE,
   WALL_BARRACKS,
   WALL_BARRACKS_ROOM,
+  WALL_KRAKOW_BRICK,
+  WALL_KRAKOW_CONCRETE,
+  WALL_KRAKOW_METAL,
+  WALL_KRAKOW_TIMBER,
   WALL_METAL,
   WALL_PELENA_GROWTH,
   WALL_PELENA_GROWTH2,
@@ -731,25 +746,441 @@ function paintPelenaGrowth(seed: number): Texture {
   });
 }
 
+// ─────────────────── Сожжённый город: зоны D/E/F (DESIGN §2.5.1, SUMWOLF-270) ───────────────────
+//
+// Словарь D/E/F не продолжает цепочку A → B → C: общий для трёх зон набор
+// g0–g6, ash1–ash6, rust1–rust3. ash7 — только редкая кромка (не больше 10 %
+// материала), ash8 — угли декора, в стенах запрещён. Ни янтаря (лампы —
+// спрайты), ни знаков МИСП (база Искр их не получает). Правило держит checkWall.
+//
+// Общие приёмы листов: 64×64, непрозрачны, период по горизонтали 64 — шва между
+// клетками нет; свет сверху-слева, тень снизу-справа; дистанционное затемнение
+// в текстуру не запекается. Тёмные ступени ash не несут информацию одним
+// контрастом: материал различим рисунком — кладка, швы, волокна.
+
+/**
+ * Маска ломаных трещин (64×64): 1 — ядро, 2 — край второго текселя. `count`
+ * ходов из случайных точек по румбам из `dirs`, поворот на ±45° и одно
+ * ветвление на ход; ширина 1–2 текселя. По горизонтали период 64: вышедший за
+ * край ход продолжается с другой стороны; по вертикали обрывается (стена одна
+ * клетка в высоту). Seed фиксирован — маска одна при каждом запуске (ADR-0003);
+ * считается при загрузке модуля, не при сборке таблицы.
+ */
+function crackMask(seed: number, count: number, reach: number, dirs: readonly number[]): Uint8Array {
+  const rnd = seeded(seed);
+  const mask = new Uint8Array(TEX_SIZE * TEX_SIZE);
+  const DX = [1, 1, 0, -1, -1, -1, 0, 1];
+  const DY = [0, 1, 1, 1, 0, -1, -1, -1];
+  const pick = (): number => dirs[Math.floor(rnd() * dirs.length)]!;
+  const put = (index: number, value: number): void => {
+    if (mask[index] === 0) mask[index] = value;
+  };
+  const walk = (x0: number, y0: number, steps: number, wide: boolean): void => {
+    let x = x0;
+    let y = y0;
+    let dir = pick();
+    for (let i = 0; i < steps; i++) {
+      x += DX[dir]!;
+      y += DY[dir]!;
+      if (y < 0 || y >= TEX_SIZE) return;
+      const wx = x & (TEX_SIZE - 1);
+      put(y * TEX_SIZE + wx, 1);
+      if (wide) {
+        // Второй тексель — поперёк хода: справа у вертикального, снизу у горизонтального.
+        const ex = (wx + (DY[dir] !== 0 ? 1 : 0)) & (TEX_SIZE - 1);
+        const ey = y + (DY[dir] === 0 ? 1 : 0);
+        if (ey < TEX_SIZE) put(ey * TEX_SIZE + ex, 2);
+      }
+      if (rnd() < 0.3) dir = pick();
+      if (i === steps >> 1 && rnd() < 0.6) walk(x, y, steps >> 1, wide);
+    }
+  };
+  for (let n = 0; n < count; n++) {
+    walk(Math.floor(rnd() * TEX_SIZE), Math.floor(rnd() * TEX_SIZE), reach + Math.floor(rnd() * reach), rnd() < 0.6);
+  }
+  return mask;
+}
+
+/** Все восемь румбов — трещины бетона. */
+const ALL_DIRS: readonly number[] = [0, 1, 2, 3, 4, 5, 6, 7];
+
+/** Сторона кирпича и ряда кладки «Пепелища», тексели. */
+const BRICK_W = 16;
+const BRICK_H = 8;
+/** Шов кладки, тексели. */
+const BRICK_JOINT = 2;
+/**
+ * Порог поля копоти: выше — кирпич темнеет к ash1 (поле берётся в центре
+ * кирпича, темнеют целые кирпичи). Масштаб 16 — широкие заросшие пятна, 8 —
+ * отдельные кирпичи; берётся больший из двух, чтобы копоти было около трети.
+ */
+const BRICK_SOOT_EDGE = 0.52;
+/** Выцветшие пятна: порог поля, выше — зерно ash6. */
+const BRICK_FADE_EDGE = 0.66;
+/**
+ * Сколы 2–5 текселей — [x, y, радиус, кромка ash7]: обнажают ash6; у трёх из
+ * восьми верхне-левый тексель — редкая крупная кромка ash7 (§2.1).
+ */
+const BRICK_CHIPS: readonly (readonly [number, number, number, number])[] = [
+  [13, 11, 2.2, 1],
+  [47, 3, 1.4, 0],
+  [28, 27, 2.6, 0],
+  [58, 20, 1.3, 1],
+  [6, 45, 2, 0],
+  [38, 53, 1.6, 0],
+  [52, 41, 2.4, 1],
+  [21, 60, 1.2, 0],
+];
+
+/**
+ * Обгоревший кирпич «Пепелища» (id 11): кирпичи 16×8 в перевязке через
+ * полкирпича, шов 2 тексела ash1. Тон кирпича — шум между ash3 и ash5, с
+ * перевесом тёмного ash3: стена обгоревшая, а не новая кладка. Верхняя и левая
+ * кромка на ступень светлее (ash5, у светлых — ash6), низ и право — ash3.
+ * Копоть — два масштаба поля (16/8) в центре кирпича: темнеют целые кирпичи,
+ * а не пятна поперёк кладки; копоть гасит и кромку. Выцветшие пятна — поле 16
+ * с зерном ash6. Сколы обнажают ash6, единичные крупные кромки — ash7.
+ * Правильной сетки трещин и светящихся швов нет.
+ */
+function krakowBrick(x: number, y: number): number {
+  const course = y >> 3;
+  const shifted = x + (course & 1) * (BRICK_W >> 1);
+  const lx = shifted & (BRICK_W - 1);
+  const ly = y & (BRICK_H - 1);
+  if (ly >= BRICK_H - BRICK_JOINT || lx >= BRICK_W - BRICK_JOINT) return P.ASH1;
+  // Индекс кирпича — по модулю четырёх: кирпич через край листа один (период 64).
+  const index = (shifted >> 4) & 3;
+  const tone = noise(index, course, 801) ** 2; // перевес тёмного: обгоревшая кладка, не новая
+  let color = grain(P.ASH3, P.ASH5, x, y, 809, tone * 0.6, 0.25);
+  const center = (index << 4) + (BRICK_W >> 1);
+  const middle = (course << 3) + (BRICK_H >> 1);
+  const soot = Math.max(smoothNoise(center, middle, 811, 16, TEX_SIZE), smoothNoise(center, middle, 821, 8, TEX_SIZE));
+  const charred = soot > BRICK_SOOT_EDGE ? ((soot - BRICK_SOOT_EDGE) / (1 - BRICK_SOOT_EDGE)) * 1.4 : 0;
+  if (ly === 0 || lx === 0) color = tone < 0.5 ? P.ASH5 : P.ASH6; // свет сверху-слева
+  if (ly === BRICK_H - BRICK_JOINT - 1 || lx === BRICK_W - BRICK_JOINT - 1) color = P.ASH3; // тень снизу-справа
+  if (speck(x, y, 839, 0.02)) color = P.ASH1; // выкрашенные ямки
+  const fade = smoothNoise(x, y, 827, 16, TEX_SIZE);
+  if (fade > BRICK_FADE_EDGE) color = grain(color, P.ASH6, x, y, 829, ((fade - BRICK_FADE_EDGE) / (1 - BRICK_FADE_EDGE)) * 0.5);
+  if (charred > 0) color = grain(color, P.ASH1, x, y, 823, charred);
+  for (const [chipX, chipY, radius, rim] of BRICK_CHIPS) {
+    const distance = Math.hypot(x - chipX, y - chipY);
+    if (distance >= radius) continue;
+    color = rim === 1 && distance > radius - 1 && x <= chipX && y <= chipY ? P.ASH7 : P.ASH6;
+  }
+  return color;
+}
+
+/** Порог поля потёка: выше — копоть течёт с верхней кромки вниз (масштаб 16 — широкие, 8 — узкие длинные). */
+const CONCRETE_DRIP_EDGE = 0.46;
+const CONCRETE_DRIP_EDGE_NARROW = 0.66;
+/** Длина потёка при поле 1, тексели. */
+const CONCRETE_DRIP_REACH = 44;
+const CONCRETE_DRIP_REACH_NARROW = 60;
+/** Деформация края скола, тексели: скол не круг, а выщерблина. */
+const CONCRETE_CHIP_WARP = 4;
+/** Сколы бетона — [x, y, радиус]: внутри заполнитель g3/g4, кольцо — ash1. */
+const CONCRETE_CHIPS: readonly (readonly [number, number, number])[] = [
+  [20, 22, 5],
+  [50, 50, 4],
+  [9, 57, 3],
+];
+/** Трещины бетона: три ломаные по восьми румбам — не по блокам. */
+const CONCRETE_CRACKS = crackMask(12901, 3, 22, ALL_DIRS);
+
+/**
+ * Закопчённый бетон (id 12): блоки 32×16 в перевязке, шов 2 текселя; база ash4
+ * с долей ash2 (блоки тёмные, «закопчённые») и зерном ash2 (поры) и ash6
+ * (зола). Свет сверху-слева — ash6, тень — ash2. Потёки копоти от верхней
+ * кромки — два масштаба smoothNoise: поле 16 даёт широкие потёки, поле 8 —
+ * узкие и длинные; поле 8 по длине рвёт поток. Трещины — маска crackMask (ядро
+ * ash1, край ash2). Сколы — выщерблины с заполнителем g3/g4 в кольце ash1, не
+ * чистый светлый бетон.
+ */
+function krakowConcrete(x: number, y: number): number {
+  const course = y >> 4;
+  const shifted = x + (course & 1) * 16;
+  const lx = shifted & 31;
+  const ly = y & 15;
+  if (ly >= 14 || lx >= 30) return grain(P.ASH1, P.ASH2, x, y, 851, 0.3); // шов
+  const tone = noise((shifted >> 5) & 1, course, 853); // тон блока — блок через край листа один
+  // Доля ash2 мала и не проходит через половину: дизер 50/50 на растянутой грани читался бы шахматкой.
+  let color = grain(P.ASH4, P.ASH2, x, y, 857, 0.1 + tone * 0.2, 0.2);
+  if (speck(x, y, 859, 0.07)) color = P.ASH6; // зерно золы
+  if (ly === 0 || lx === 0) color = P.ASH6;
+  if (ly === 13 || lx === 29) color = P.ASH2;
+  const along = smoothNoise(0, y, 877, 8, TEX_SIZE);
+  const wide = (smoothNoise(x, 0, 869, 16, TEX_SIZE) - CONCRETE_DRIP_EDGE) * 2 * CONCRETE_DRIP_REACH;
+  const narrow = (smoothNoise(x, 0, 887, 8, TEX_SIZE) - CONCRETE_DRIP_EDGE_NARROW) * 3 * CONCRETE_DRIP_REACH_NARROW;
+  const drip = Math.max(wide, narrow);
+  if (drip > 0 && y < drip) color = grain(color, P.ASH1, x, y, 881, (1 - y / drip) * (0.4 + along * 0.6));
+  const crack = CONCRETE_CRACKS[y * TEX_SIZE + x]!;
+  if (crack === 1) return P.ASH1;
+  if (crack === 2) color = P.ASH2;
+  const wx = x + (smoothNoise(x, y, 889, 8, TEX_SIZE) - 0.5) * CONCRETE_CHIP_WARP;
+  const wy = y + (smoothNoise(x, y, 893, 8, TEX_SIZE) - 0.5) * CONCRETE_CHIP_WARP;
+  for (const [chipX, chipY, radius] of CONCRETE_CHIPS) {
+    const distance = Math.hypot(wx - chipX, wy - chipY);
+    if (distance >= radius) continue;
+    color = distance < radius - 1 ? grain(P.G3, P.G4, x, y, 883, 0.35 + noise(x >> 1, y >> 1, 895) * 0.4, 0.4) : P.ASH1;
+  }
+  return color;
+}
+
+/** Порог пятна окисла и потёка копоти на металле. */
+const METAL_OXIDE_EDGE = 0.64;
+const METAL_DRIP_EDGE = 0.6;
+const METAL_DRIP_REACH = 28;
+/** Порог поля сварного валика: выше — по шву идёт неровная цепочка ash6. */
+const METAL_WELD_EDGE = 0.58;
+/** Заклёпки 2×2 по четырём углам панели 32×32, тексели от её края. */
+const METAL_RIVETS: readonly (readonly [number, number])[] = [
+  [6, 6],
+  [25, 6],
+  [6, 25],
+  [25, 25],
+];
+/** Доля сорванных заклёпок. */
+const METAL_RIVET_TORN = 0.35;
+
+/**
+ * Оплавленный металл (id 13): панели 32×32 с неровным швом 2–3 текселя — линия
+ * стыка ступенчато (по 8 текселей) отклоняется на 0–2 текселя, край части
+ * панелей «проседает» вниз. База g2/ash4 с полосами вальцовки по горизонтали;
+ * светлая грань панели g3 у шва сверху-слева, тень g1 снизу-справа. Сварной
+ * валик — редкая неровная цепочка ash6 по шву, не белый specular. Пятна окисла
+ * rust1/rust2, потёки копоти ash2, заклёпки 2×2, часть сорвана (ржавое гнездо).
+ * Ни хрома, ни зеркальных бликов: шкала — g1–g4.
+ */
+function krakowMetal(x: number, y: number): number {
+  const px = x & 31;
+  const py = y & 31;
+  const row = y >> 3;
+  const column = x >> 3;
+  // Сдвиг и ширина шва: ступенчато, независимо для вертикального и горизонтального стыка.
+  const shiftV = Math.floor(noise(row, 0, 901) * 3);
+  const widthV = 2 + Math.floor(noise(row, 1, 907) * 2);
+  const shiftH = Math.floor(noise(0, column, 911) * 3);
+  const widthH = 2 + Math.floor(noise(1, column, 919) * 2);
+  const atV = (px - shiftV) & 31;
+  const atH = (py - shiftH) & 31;
+  if (atV < widthV || atH < widthH) {
+    // Шов: тёмная щель; местами по нему — сварной валик ash6.
+    if (noise(x >> 1, y >> 1, 929) < 0.12 && smoothNoise(x, y, 931, 16, TEX_SIZE) > METAL_WELD_EDGE) return P.ASH6;
+    return grain(P.G1, P.G2, x, y, 937, 0.2);
+  }
+  const tone = noise(x >> 5, y >> 5, 941); // тон панели: тёмная (g2 с тёплыми крапинами) или окисленная (ash4 с серыми)
+  const rolled = noise(0, y, 947); // полосы вальцовки
+  const base = tone < 0.5 ? 0.1 + tone * 0.3 : 0.7 + (tone - 0.5) * 0.3;
+  let color = grain(P.G2, P.ASH4, x, y, 953, base + (rolled - 0.5) * 0.16, 0.2);
+  if (atV === widthV || atH === widthH) color = P.G3; // свет сверху-слева
+  if (atV === 31 || atH === 31) color = P.G1; // тень снизу-справа
+  for (const [rx, ry] of METAL_RIVETS) {
+    const dx = px - rx;
+    const dy = py - ry;
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) continue;
+    if (noise((x >> 5) * 4 + rx, (y >> 5) * 4 + ry, 957) < METAL_RIVET_TORN) {
+      return dx > 0 && dy > 0 ? P.G1 : grain(P.RUST1, P.RUST2, x, y, 961, 0.3); // сорвано: ржавое гнездо
+    }
+    return dx > 0 || dy > 0 ? P.G1 : P.G4; // блик слева-сверху, тень справа-снизу
+  }
+  const oxide = smoothNoise(x, y, 967, 16, TEX_SIZE);
+  if (oxide > METAL_OXIDE_EDGE) {
+    // Край пятна — rust1, ядро — rust2: без «кольца» дизера вокруг пятна.
+    const spread = (oxide - METAL_OXIDE_EDGE) / (1 - METAL_OXIDE_EDGE);
+    color = grain(color, P.RUST1, x, y, 977, spread * 1.2);
+    if (spread > 0.55) color = grain(color, P.RUST2, x, y, 971, (spread - 0.55) / 0.45);
+  }
+  const drip = (smoothNoise(x, 0, 983, 16, TEX_SIZE) - METAL_DRIP_EDGE) * 2 * METAL_DRIP_REACH;
+  if (drip > 0 && y < drip) color = grain(color, P.ASH2, x, y, 991, (1 - y / drip) * 0.7);
+  return color;
+}
+
+/** Вертикальные румбы — трещины бруса идут вдоль волокон. */
+const VERTICAL_DIRS: readonly number[] = [1, 2, 3, 5, 6, 7];
+/**
+ * Левая кромка каждой доски, тексели: доски 16 / 8 / 16 / 8 / 16 — сумма 64,
+ * период листа; кромка 0 — она же правая кромка последней доски.
+ */
+const PLANK_X: readonly number[] = [0, 16, 24, 40, 48];
+/** Ряд торца каждой доски: поперечный стык, концы доски темнее. */
+const PLANK_END: readonly number[] = [21, 45, 9, 53, 33];
+/** Гвозди 2×2 g3 — по одному на доску у торца: [x, y]. */
+const PLANK_NAILS: readonly (readonly [number, number])[] = [
+  [8, 24],
+  [20, 42],
+  [32, 12],
+  [44, 50],
+  [56, 36],
+];
+/** Доски, проваленные в ash1 (обуглены насквозь), — по номеру: две из пяти. */
+const PLANK_CHARRED: ReadonlySet<number> = new Set([0, 3]);
+/** Трещины бруса: четыре ломаные вдоль волокон. */
+const TIMBER_CRACKS = crackMask(13711, 4, 16, VERTICAL_DIRS);
+
+/** Сдвиг стыка доски `index` на ступени `step` (8 рядов), 0–1 тексель. */
+const plankShift = (index: number, step: number): number => Math.floor(noise(index, step, 1003) * 2);
+
+/**
+ * Обугленный брус (id 14): вертикальные доски 16/8 с неровными стыками g0
+ * (кромка стыка ступенчато уходит на тексель). Длинные волокна ash4/ash6 — по
+ * столбцу, рвутся по длине и трещинами ash1 (маска вдоль волокон). Свет сверху-
+ * слева — левая кромка доски ash6, тень — правая ash2. Торцы — стык g0 и тёмные
+ * концы; редкие гвозди 2×2 g3. Отдельные доски провалены в ash1 — прозрачных
+ * текселов нет; углей и оранжевых трещин нет.
+ */
+function krakowTimber(x: number, y: number): number {
+  const step = y >> 3;
+  const shift0 = plankShift(0, step);
+  // Стык: два текселя g0 на каждой кромке (кромка 0 — она же правая кромка последней доски).
+  for (let k = 0; k < PLANK_X.length; k++) {
+    const edge = PLANK_X[k]! + plankShift(k, step);
+    if (x === edge || x === edge + 1) return P.G0;
+  }
+  // Номер доски: последняя кромка левее x; x левее кромки 0 — хвост последней доски.
+  let plank = x < shift0 ? PLANK_X.length - 1 : 0;
+  for (let k = 1; k < PLANK_X.length; k++) {
+    if (x >= PLANK_X[k]! + plankShift(k, step)) plank = k;
+  }
+  const charred = PLANK_CHARRED.has(plank);
+  const fiber = noise(x, 0, 1013); // доля волокна — по столбцу
+  const segment = noise(x, y >> 4, 1021) > 0.35; // волокна рвутся по длине
+  // Целая доска — ash4 с тёмной долей ash2 и волокнами ash6; проваленная — ash1 с зерном ash2.
+  let color = charred
+    ? grain(P.ASH1, P.ASH2, x, y, 1033, fiber * 0.5, 0.2)
+    : grain(grain(P.ASH4, P.ASH2, x, y, 1041, 0.35), P.ASH6, x, y, 1031, segment ? fiber * 0.55 : fiber * 0.1, 0.2);
+  if (speck(x, y, 1039, 0.04)) color = P.ASH2; // пора
+  const left = PLANK_X[plank]! + plankShift(plank, step);
+  const next = plank === PLANK_X.length - 1 ? shift0 : PLANK_X[plank + 1]! + plankShift(plank + 1, step);
+  if (x === left + 2) color = charred ? P.ASH2 : P.ASH6; // свет сверху-слева
+  if (((x + 1) & 63) === next) color = P.ASH2; // тень снизу-справа
+  const crack = TIMBER_CRACKS[y * TEX_SIZE + x]!;
+  if (crack === 1) return P.ASH1;
+  if (crack === 2) color = P.ASH2;
+  const end = PLANK_END[plank]!;
+  if (y === end) return P.G0; // торец
+  if (Math.abs(y - end) <= 2) color = grain(color, P.ASH1, x, y, 1049, 1 - Math.abs(y - end) / 3); // тёмные концы
+  for (const [nx, ny] of PLANK_NAILS) {
+    if (x >= nx && x < nx + 2 && y >= ny && y < ny + 2) return P.G3;
+  }
+  return color;
+}
+
+/** Рама двери базы, тексели; внешнее кольцо — g0. */
+const BASE_DOOR_FRAME = 3;
+/** Горизонтальные рёбра полотна: первый ряд 6, шаг 12, высота 4 (верх — свет, низ — тень). */
+const BASE_DOOR_RIB_TOP = 6;
+const BASE_DOOR_RIB_STEP = 12;
+const BASE_DOOR_RIB_HEIGHT = 4;
+/** Замковый механизм: корпус справа по центру, щель 2×8, ригель 2 текселя до рамы. */
+const BASE_LOCK: WallRect = Object.freeze({ x: 36, y: 30, width: 14, height: 14 });
+const BASE_LOCK_SLOT: WallRect = Object.freeze({ x: 42, y: 34, width: 2, height: 8 });
+const BASE_LOCK_BOLT_TOP = 36;
+/** Петли слева: накладки 6×3 между рёбрами, ряд верхней грани. */
+const BASE_HINGE_ROWS: readonly number[] = [12, 36, 48];
+const BASE_HINGE_WIDTH = 6;
+/** Заклёпки 2×2 на рёбрах, столбцы левого текселя. */
+const BASE_DOOR_RIVETS: readonly number[] = [10, 22, 56];
+/** Доля сорванных заклёпок. */
+const BASE_DOOR_RIVET_TORN = 0.3;
+/** Порог пятна окисла на двери. */
+const BASE_DOOR_OXIDE_EDGE = 0.68;
+
+/**
+ * Усиленная дверь базы Искр (id 15) — замки ярусов R1. Та же сталь, что
+ * оплавленный металл (g2/ash4, вальцовка), но полотно читается горизонтальными
+ * рёбрами — против вертикальных панелей двери МИСП и квадратных панелей стены
+ * 13: дверь отличается от стены ритмом, не цветом. Рама g0/g1, петли слева,
+ * замковый механизм справа — корпус g3/g4 с щелью g0 и ригелем до рамы.
+ * Ни знаков МИСП, ни янтарной ленты, ни эмблемы Искр (§2.5.1, §11 п. 8): цвет
+ * яруса замка — HUD (§2.8), не полотно. Износ — окисел rust1/rust2 и копоть
+ * ash2 сверху. Свет сверху-слева, тень снизу-справа.
+ */
+const paintDoorBase: TexturePainter = (x, y) => {
+  if (x < BASE_DOOR_FRAME || x > TEX_SIZE - 1 - BASE_DOOR_FRAME || y < BASE_DOOR_FRAME || y > TEX_SIZE - 1 - BASE_DOOR_FRAME) {
+    return x === 0 || x === TEX_SIZE - 1 || y === 0 || y === TEX_SIZE - 1 ? P.G0 : grain(P.G1, P.G2, x, y, 1103, 0.3); // рама
+  }
+  const hx = x - BASE_DOOR_FRAME;
+  for (const row of BASE_HINGE_ROWS) {
+    if (hx >= 0 && hx < BASE_HINGE_WIDTH && y >= row && y < row + 3) {
+      return y === row ? P.G4 : y === row + 1 ? P.G3 : P.G1; // петля: свет сверху, тень снизу
+    }
+  }
+  if (inRect(BASE_LOCK, x, y)) {
+    const lx = x - BASE_LOCK.x;
+    const ly = y - BASE_LOCK.y;
+    if (inRect(BASE_LOCK_SLOT, x, y)) return lx === BASE_LOCK_SLOT.x - BASE_LOCK.x ? P.G0 : P.G1; // щель: глубина и тень
+    if (ly === 0 || lx === 0) return P.G4;
+    if (ly === BASE_LOCK.height - 1 || lx === BASE_LOCK.width - 1) return P.G1;
+    return grain(P.G3, P.G4, x, y, 1109, 0.25);
+  }
+  if (y >= BASE_LOCK_BOLT_TOP && y < BASE_LOCK_BOLT_TOP + 2 && x >= BASE_LOCK.x + BASE_LOCK.width && x < TEX_SIZE - BASE_DOOR_FRAME) {
+    return y === BASE_LOCK_BOLT_TOP ? P.G4 : P.G3; // ригель: блик сверху
+  }
+  // Рёбра: ряды 6..9, 18..21, 30..33, 42..45, 54..57 — последнее ребро кончается до рамы (61).
+  const rib = y - BASE_DOOR_RIB_TOP;
+  if (rib >= 0 && rib % BASE_DOOR_RIB_STEP < BASE_DOOR_RIB_HEIGHT) {
+    const row = rib % BASE_DOOR_RIB_STEP;
+    for (const rx of BASE_DOOR_RIVETS) {
+      const dx = x - rx;
+      if ((row === 1 || row === 2) && (dx === 0 || dx === 1)) {
+        if (noise(rx, y - row, 1117) < BASE_DOOR_RIVET_TORN) return grain(P.RUST1, P.RUST2, x, y, 1123, 0.3); // сорвано
+        return dx === 1 || row === 2 ? P.G1 : P.G4;
+      }
+    }
+    return row === 0 ? P.G4 : row === BASE_DOOR_RIB_HEIGHT - 1 ? P.G1 : P.G3; // ребро: свет сверху, тень снизу
+  }
+  const rolled = noise(0, y, 1129); // вальцовка по горизонтали
+  let color = grain(P.G2, P.ASH4, x, y, 1151, 0.22 + (rolled - 0.5) * 0.16, 0.2);
+  if (speck(x, y, 1153, 0.012)) color = P.G4; // задиры
+  const oxide = smoothNoise(x, y, 1157, 16, TEX_SIZE);
+  if (oxide > BASE_DOOR_OXIDE_EDGE) {
+    color = grain(color, grain(P.RUST1, P.RUST2, x, y, 1163, 0.4), x, y, 1169, (oxide - BASE_DOOR_OXIDE_EDGE) / (1 - BASE_DOOR_OXIDE_EDGE));
+  }
+  const drip = (smoothNoise(x, 0, 1171, 16, TEX_SIZE) - 0.55) * 2 * 22;
+  if (drip > 0 && y < drip) color = grain(color, P.ASH2, x, y, 1177, (1 - y / drip) * 0.7); // копоть сверху
+  return color;
+};
+
 // ───────────────────────────────── проверка таблицы ─────────────────────────────────
 
 /** Зона стены (DESIGN §2.5): какой словарь окружения она обязана держать. */
-type WallZone = 'A' | 'B' | 'C';
+type WallZone = RaidZone | CityZone;
+/** Зоны базового Рейда — накопительная шкала «порядок → люди → логово». */
+type RaidZone = 'A' | 'B' | 'C';
+/** Зоны сожжённого города (§2.5.1) — один общий словарь, не цепочка. */
+type CityZone = 'D' | 'E' | 'F';
 
 /**
  * Семейства токенов по зонам (таблица §2.5): зона добавляет свои к словарю
  * предыдущей. Кость `g7` и белый `g8` — не окружение (текст, цифры, наросты
  * Кукловода): шкала окружения — `g0`–`g6`.
  */
-const ZONE_FAMILIES: Readonly<Record<WallZone, readonly number[]>> = Object.freeze({
+const ZONE_FAMILIES: Readonly<Record<RaidZone, readonly number[]>> = Object.freeze({
   A: [P.G0, P.G1, P.G2, P.G3, P.G4, P.G5, P.G6, P.MISP1, P.MISP2, P.AMBER, P.AMBER_HI, P.SIGNAL],
   B: [P.RUST1, P.RUST2, P.RUST3, P.EARTH1, P.EARTH2, P.EARTH3, P.SKIN1, P.SKIN2, P.SKIN3, P.OLIVE1, P.OLIVE2],
   C: [P.PELENA1, P.PELENA2, P.PELENA3],
 });
-const ZONE_ORDER: readonly WallZone[] = ['A', 'B', 'C'];
+const ZONE_ORDER: readonly RaidZone[] = ['A', 'B', 'C'];
 
-/** Словарь окружения зоны: своё семейство плюс все предыдущие зон. */
+/**
+ * Общий словарь окружения сожжённого города (§2.5.1): `g0`–`g6`, `ash1`–`ash6`,
+ * `rust1`–`rust3`. Токены A/B/C (янтарь, знаки МИСП, земля, багровое) в него
+ * не входят — цепочку зоны D/E/F не продолжают. Единственное пополнение —
+ * `ash7` как редкая кромка (§2.1): не больше `CITY_RARE_SHARE` одного материала.
+ * `ash8` — угли декора, в стенах запрещён.
+ */
+const CITY_ZONES: ReadonlySet<CityZone> = new Set<CityZone>(['D', 'E', 'F']);
+const CITY_TOKENS: ReadonlySet<number> = new Set<number>([
+  P.G0, P.G1, P.G2, P.G3, P.G4, P.G5, P.G6,
+  P.ASH1, P.ASH2, P.ASH3, P.ASH4, P.ASH5, P.ASH6,
+  P.RUST1, P.RUST2, P.RUST3,
+]);
+const CITY_RARE_TOKEN = P.ASH7;
+const CITY_RARE_SHARE = 0.1;
+
+/** Словарь окружения зоны: своё семейство плюс все предыдущие зон; город — общий набор. */
 function zoneTokens(zone: WallZone): ReadonlySet<number> {
+  if (CITY_ZONES.has(zone as CityZone)) return CITY_TOKENS;
   const tokens = new Set<number>();
   for (const step of ZONE_ORDER) {
     for (const token of ZONE_FAMILIES[step]) tokens.add(token);
@@ -767,7 +1198,7 @@ function zoneTokens(zone: WallZone): ReadonlySet<number> {
  */
 const ENEMY_SIGNATURE: ReadonlySet<number> = new Set([P.EARTH3, P.SKIN1, P.SKIN2, P.SKIN3, P.OLIVE1, P.OLIVE2, P.SIGNAL]);
 
-/** Палитра «П-32» и имена её токенов — для проверки и сообщений (значения уникальны). */
+/** Палитра «П-44» и имена её токенов — для проверки и сообщений (значения уникальны). */
 const PALETTE: ReadonlySet<number> = new Set(Object.values(P));
 const TOKEN_NAMES: ReadonlyMap<number, string> = new Map(Object.entries(P).map(([name, token]) => [token, name]));
 
@@ -776,8 +1207,11 @@ const TOKEN_NAMES: ReadonlyMap<number, string> = new Map(Object.entries(P).map((
  * что канон запрещает стенам, на уровне данных, а не взгляда:
  *  - холст — TEX_SIZE × TEX_SIZE, без прозрачных текселов: стена непрозрачна;
  *  - светящихся текселов нет (§2.7: свет — лампы, глаза, плазма и маяки);
- *  - каждый тексел — токен словаря своей зоны (§2.5) и не подпись врага (§2.6):
- *    ни `rust` в зоне A, ни `pelena4` нигде, ни `earth3` на штукатурке казарм.
+ *  - каждый тексел — токен словаря своей зоны (§2.5, §2.5.1) и не подпись врага
+ *    (§2.6): ни `rust` в зоне A, ни `pelena4` нигде, ни `earth3` на штукатурке
+ *    казарм, ни янтаря и знаков МИСП в городе;
+ *  - в городе `ash7` — редкая кромка: не больше 10 % материала (§2.1), `ash8`
+ *    не проходит по словарю.
  * Ошибка художника или нового материала падает здесь, при сборке таблицы.
  */
 function checkWall(name: string, zone: WallZone, texture: Texture): Texture {
@@ -788,15 +1222,21 @@ function checkWall(name: string, zone: WallZone, texture: Texture): Texture {
   if (texture.fullbright !== undefined) {
     throw new Error(`${what}: светящийся тексел — на стенах света нет (§2.7)`);
   }
+  const city = CITY_ZONES.has(zone as CityZone);
   const allowed = zoneTokens(zone);
   /** Токен вне словаря → почему; один раз на токен, чтобы сообщение читалось. */
   const offenders = new Map<number, string>();
+  let rare = 0; // тексели ash7 — редкая кромка города
   for (let i = 0; i < texture.pixels.length; i++) {
     const pixel = texture.pixels[i]!;
     if (pixel === TRANSPARENT_PIXEL) {
       throw new Error(`${what}: прозрачный тексел №${i} — стена непрозрачна`);
     }
     const token = pixelToRgb(pixel);
+    if (city && token === CITY_RARE_TOKEN) {
+      rare++;
+      continue;
+    }
     if (offenders.has(token)) continue;
     // Словарь зоны разрешает подпись врага (earth3 — земля зоны B), стена — нет.
     if (allowed.has(token) && !ENEMY_SIGNATURE.has(token)) continue;
@@ -806,7 +1246,12 @@ function checkWall(name: string, zone: WallZone, texture: Texture): Texture {
         ? 'подпись врага'
         : PALETTE.has(token)
           ? 'не словарь зоны'
-          : 'вне палитры «П-32»',
+          : 'вне палитры «П-44»',
+    );
+  }
+  if (city && rare > texture.pixels.length * CITY_RARE_SHARE) {
+    throw new Error(
+      `${what}: ash7 — редкая кромка, не больше ${CITY_RARE_SHARE * 100} % материала (§2.1, §2.5.1), здесь ${((rare / texture.pixels.length) * 100).toFixed(1)} %`,
     );
   }
   if (offenders.size > 0) {
@@ -836,6 +1281,11 @@ const WALL_MATERIALS: Readonly<Record<number, WallMaterial>> = Object.freeze({
   [WALL_TECH]: { zone: 'B', paint: () => createTexture(TEX_SIZE, TEX_SIZE, paintTech) },
   [WALL_PELENA_GROWTH]: { zone: 'C', paint: () => paintPelenaGrowth(PELENA_GROWTH_SEED) },
   [WALL_PELENA_GROWTH2]: { zone: 'C', paint: () => paintPelenaGrowth(PELENA_GROWTH2_SEED) },
+  [WALL_KRAKOW_BRICK]: { zone: 'D', paint: () => createTexture(TEX_SIZE, TEX_SIZE, krakowBrick) },
+  [WALL_KRAKOW_CONCRETE]: { zone: 'E', paint: () => createTexture(TEX_SIZE, TEX_SIZE, krakowConcrete) },
+  [WALL_KRAKOW_METAL]: { zone: 'F', paint: () => createTexture(TEX_SIZE, TEX_SIZE, krakowMetal) },
+  [WALL_KRAKOW_TIMBER]: { zone: 'D', paint: () => createTexture(TEX_SIZE, TEX_SIZE, krakowTimber) },
+  [DOOR_BASE]: { zone: 'E', paint: () => createTexture(TEX_SIZE, TEX_SIZE, paintDoorBase) },
 });
 
 /**

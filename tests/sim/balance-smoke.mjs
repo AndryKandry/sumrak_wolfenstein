@@ -403,7 +403,8 @@ const r1WallSigns = new Set(
 );
 if (r1WallSigns.size === 0 || !r1WallSigns.has('#')) throw new Error('balance-smoke: легенда R1 не распознана');
 const r1Passable = (x, y) => x >= 0 && y >= 0 && x < 40 && y < 40 && !r1WallSigns.has(R1_ROWS[y][x]);
-const R1_DOORS = [...r1Src.matchAll(/\{ x: (\d+), y: (\d+), axis: '(x|y)', texture: DOOR_TEXTURE, lockTier: (\d+) \}/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), lockTier: Number(m[4]) }));
+// Полотно двери — DOOR_TEXTURE (дверь МИСП: ворота форта) или DOOR_BASE (дверь базы Искр, SUMWOLF-270).
+const R1_DOORS = [...r1Src.matchAll(/\{ x: (\d+), y: (\d+), axis: '(x|y)', texture: (DOOR_TEXTURE|DOOR_BASE), lockTier: (\d+) \}/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), texture: m[4], lockTier: Number(m[5]) }));
 const r1Spawns = [...r1Src.matchAll(/kind: '(raider|soldier|puppet|puppeteer|item)', x: ([0-9.]+), y: ([0-9.]+)/g)].map((m) => ({ kind: m[1], cell: `${m[2]},${m[3]}`, x: Number(m[2]), y: Number(m[3]) }));
 const r1Enemies = r1Spawns.filter((s) => s.kind !== 'item');
 const r1ByKind = {};
@@ -441,6 +442,11 @@ ok('R1-3', r1WaveTags['ante-room'] === 3 && r1WaveTags['wave-1'] === 3 && r1Wave
   `волны кукол §7Б.6 (3 + 3 + 3 + 2, первая «Галерея» на входе штаба) по тегам PUPPET_WAVES: ${JSON.stringify(r1WaveTags)} = ${r1WaveSum}; «страхующих» ${r1Insurance} (канцелярия, канон ст. 1703)`);
 ok('R1-4', R1_DOORS.length === 13 && r1Locks1 === '18,12 18,29 25,33' && r1Locks2 === '34,23 34,33' && PICKUPS.pass.tiers === 2,
   `дверей ${R1_DOORS.length} (5 запертых): ярус 1 — ${r1Locks1} (ворота базы и выход склада), ярус 2 — ${r1Locks2} (вход и выход штаба) — [К] §7Б.2; ярусов ${PICKUPS.pass.tiers}`);
+// DESIGN §2.5.1: база Искр не получает знаков МИСП — 12 дверей базы DOOR_BASE, ворота форта МИСП (9,34) — DOOR_TEXTURE.
+const r1BaseDoors = R1_DOORS.filter((d) => d.texture === 'DOOR_BASE').length;
+const r1FortGate = R1_DOORS.find((d) => d.x === 9 && d.y === 34);
+ok('R1-4b', R1_DOORS.length === 13 && r1BaseDoors === 12 && r1FortGate?.texture === 'DOOR_TEXTURE',
+  `полотна дверей (SUMWOLF-270): DOOR_BASE — ${r1BaseDoors} (база Искр, без знаков МИСП), DOOR_TEXTURE — ворота форта МИСП (9,34): ${r1FortGate?.texture}`);
 ok('R1-5', r1ItemCount('medkit') === 9 && r1ItemCount('ammoCrate') === 28 && r1ItemCount('pass') === 2 &&
   ['shkval', 'marseleza', 'persival', 'rukh', 'suleiman'].every((w) => r1ItemCount(w) === 1),
   `груз [К] §7Б.3: аптечек ${r1ItemCount('medkit')}, ящиков ${r1ItemCount('ammoCrate')} (13 по крыльям + 1 в секрете 1 = 14, плюс 14 маршрутных дропов), стволов 5 по одному («Шквал» дом 1, «Марсельеза» дом 5, «Персиваль» вход складского ряда, «Птица Рух» канцелярия, «Сулейман» кран-балка), пропусков 2`);
