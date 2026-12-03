@@ -310,6 +310,8 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   const briefing: BriefingScreen = buildBriefingScreen({
     cards,
     selected: () => Math.max(cards.findIndex((card) => card.id === hostClass), 0),
+    // Дискриминатор старта (SUMWOLF-272): имя Рейда, выбранного на raidSelect.
+    raidName: () => raids.find((meta) => meta.id === selectedRaid)?.name ?? selectedRaid,
     back: () => go('classSelect'),
     raid: () => {
       // Состав отряда — раньше класса: точка сборки строит Sim по обоим.

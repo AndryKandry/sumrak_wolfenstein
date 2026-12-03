@@ -1,10 +1,11 @@
 /**
- * Брифинг Рейда (DESIGN §4.6): строки «Класс», «Цель», «Маршрут Рейда»,
- * «Таймер необратимости», «Точка эвакуации» (подпись mono 14 капс g5 —
- * значение sans 16 g7), таблица управления клавишами (keycap + действие —
- * controls.ts), кнопки. «Вход в пузырь» активен, когда точка сборки
- * подтвердила старт (setRaidAvailable); «К выбору» — возврат к выбору класса,
- * Esc — то же самое.
+ * Брифинг Рейда (DESIGN §4.6): строки «Рейд» (дискриминатор старта, SUMWOLF-272:
+ * имя выбранного Рейда справочным тегом — паттерн плашки «МИСП» §4.3),
+ * «Класс», «Цель», «Маршрут Рейда», «Таймер необратимости», «Точка эвакуации»
+ * (подпись mono 14 капс g5 — значение sans 16 g7), таблица управления
+ * клавишами (keycap + действие — controls.ts), кнопки. «Вход в пузырь» активен,
+ * когда точка сборки подтвердила старт (setRaidAvailable); «К выбору» —
+ * возврат к выбору класса, Esc — то же самое.
  *
  * Маршрут — компактная схема трёх узлов линией (SUMWOLF-115, ревью UI-08):
  * Точка входа → Кукловод → Точка эвакуации. Это не карта Рейда: секреты и
@@ -43,6 +44,12 @@ export interface BriefingDeps {
   readonly cards: readonly ClassCard[];
   /** Индекс выбранного класса (синхронен с рейлом выбора). */
   selected(): number;
+  /**
+   * Имя выбранного Рейда (ADR-0009 п. Е, SUMWOLF-272): дискриминатор старта —
+   * игрок видит, какой Рейд входит. Геттер: выбор может смениться между
+   * посещениями брифинга (назад → другой Рейд → снова брифинг).
+   */
+  raidName(): string;
   /** Обратно к выбору класса. */
   back(): void;
   /** «Вход в пузырь»: игрок подтвердил — интеграция стартует Рейд. */
@@ -108,6 +115,11 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
     return value;
   }
 
+  // Дискриминатор Рейда (SUMWOLF-272): первая строка отчёта — какой Рейд
+  // входит; имя — из выбора экрана raidSelect. Значение — справочный тег
+  // (паттерн плашки «МИСП» §4.3, sw-chip: mono 14 капс в рамке), не новый
+  // визуал. Заполняется в onShow: выбор может смениться между посещениями.
+  const raidValue = rowValue('Рейд');
   const classValue = rowValue('Класс');
   const goalValue = rowValue('Цель');
   goalValue.append(
@@ -187,6 +199,7 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
 
   function onShow(): void {
     const card = deps.cards[deps.selected()] as ClassCard;
+    raidValue.replaceChildren(el('span', 'sw-chip', deps.raidName()));
     classValue.replaceChildren(el('span', 'sw-row-main', card.fullName));
     // Центр не бывает пуст: фокус на доступном действии.
     (enterButton.disabled ? chooseButton : enterButton).focus({ preventScroll: true });
