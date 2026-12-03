@@ -107,7 +107,7 @@ import { CanvasRenderer, frameText } from './render/canvas-renderer';
 import { VIEW_3D } from './render/renderer';
 import { Sim } from './sim/sim';
 import type { RaidMapData } from './sim/data/raid-map';
-import { RAID1_ID, RAID_MAPS } from './sim/data/raids';
+import { RAID1_ID, RAID_MAPS, preloadRaids } from './sim/data/raids';
 import { CLASSES, type ClassId } from './sim/data/stats';
 import { SQUAD_MAX, leadOf, type PlayerId, type RaidOutcome, type Snapshot } from './sim/types';
 import { createHudOverlay, type HudOverlay } from './ui/hud/overlay';
@@ -274,6 +274,12 @@ interface NetSession {
   seats: number;
   /** Комната закончилась (reject/kick/roomLost): кадр освобождает сессию. */
   terminal: boolean;
+  /**
+   * Гость собирает Sim по `start`/`rebuild` (ADR-0009 п. В.5): сборка асинхронна,
+   * повторный кадр в окне await второй Sim не строит. Хост не пользуется — у
+   * него свой флаг на «Начать Рейд».
+   */
+  building: boolean;
 }
 
 /**
@@ -295,27 +301,31 @@ type Raid = LocalRaid | NetRaid;
 
 /**
  * Карта Рейда по id — единственное место, где id превращается в данные
- * (локальный путь и сеть). Id недоверенный (сеть): сверяется с реестром ДО
- * фабрики, ошибка — исключение с именем Рейда, его ловит вызывающий.
+ * (локальный путь и сеть; ADR-0009 п. В.1). Id недоверенный (сеть): сверяется
+ * с реестром ДО вызова фабрики, ошибка — исключение с именем Рейда, его ловит
+ * вызывающий. Фабрики карт ленивые (ADR-0009 п. А): данные приходят промисом;
+ * модули прогреты на show('menu') (preloadRaids, п. Г) — await разрешается
+ * микрозадачами, сетевого запроса чанка после `start` нет.
  */
-function raidMapOf(raidId: string): RaidMapData {
+async function raidMapOf(raidId: string): Promise<RaidMapData> {
   // Object.hasOwn: обычный объект отдаёт и прототип (security-аудит 160, LOW-7:
   // 'constructor'/'toString' проходили реестр как «Рейд»).
   if (!Object.hasOwn(RAID_MAPS, raidId)) throw new Error(`Рейд «${String(raidId)}» этой сборке неизвестен`);
-  const makeMap = RAID_MAPS[raidId] ?? ((): never => {
+  const load = RAID_MAPS[raidId] ?? ((): Promise<never> => {
     throw new Error(`Рейд «${String(raidId)}» этой сборке неизвестен`);
   });
-  return makeMap();
+  return load();
 }
 
 /**
  * Собрать Sim Рейда по данным сети (security-аудит 158, требование 6): вход
- * недоверенный — Рейд, состав и классы сверяются с данными сборки ДО
- * конструктора Sim, ошибка — исключение с именем поля, его ловит вызывающий
- * (room.leave + плашка), а не обрыв кадра. Тот же сборщик — у хоста: состав
- * комнаты набран из pick гостей, но проверяется одинаково.
+ * недоверенный — Рейд, состав и классы сверяются с данными сборки ДО await
+ * (fail-fast, ADR-0009 п. В.2: недоверенный вход отвергается без загрузки
+ * чанка), ошибка — исключение с именем поля, его ловит вызывающий (room.leave
+ * + плашка), а не обрыв кадра. Тот же сборщик — у хоста: состав комнаты набран
+ * из pick гостей, но проверяется одинаково.
  */
-function buildRaidSim(seed: number, raidId: string, squad: readonly string[]): Sim {
+async function buildRaidSim(seed: number, raidId: string, squad: readonly string[]): Promise<Sim> {
   if (!Object.hasOwn(RAID_MAPS, raidId)) throw new Error(`Рейд «${String(raidId)}» этой сборке неизвестен`);
   if (!Array.isArray(squad) || squad.length < 1 || squad.length > SQUAD_MAX) {
     throw new Error(`Состав Отряда — ${String(squad?.length)} мест, допустимо 1..${SQUAD_MAX}`);
@@ -325,7 +335,7 @@ function buildRaidSim(seed: number, raidId: string, squad: readonly string[]): S
     return id as ClassId;
   });
   const [lead, ...mates] = classes;
-  return new Sim(seed, raidMapOf(raidId), lead ?? '', mates);
+  return new Sim(seed, await raidMapOf(raidId), lead ?? '', mates);
 }
 
 /** Текст исключения для плашки: Error.message, иное — как есть. */
@@ -458,6 +468,32 @@ function normalizeRoomCode(raw: string): string {
   return raw.trim().toUpperCase().replace(/[\s-]/g, '');
 }
 
+/**
+ * Прогрев модулей карт (ADR-0009 п. Г): preloadRaids на простой страницы после
+ * первого show('menu') — до прогрева игра работает как сегодня, меню не ждёт
+ * данных. Прогрев — ОБЯЗАТЕЛЬНОЕ условие сетевых маршрутов (инвариант
+ * lockstep, ADR-0009 п. В.5): прогретые модули делают await сборки Sim
+ * микрозадачей, и между кадром `start`/`desync` и подпиской драйвера гостя не
+ * обрабатывается ни один WebSocket-кадр (микрозадачи опустошаются до
+ * следующего макрозадача — message event); холодный кэш означал бы сетевой
+ * fetch чанка после `start` и потерю тиков до подписки. Планирование —
+ * idle-колбэк; среда без него (мини-DOM смоуков) — таймер простоя. Отказ
+ * прогрева — не ошибка страницы: реальный старт Рейда повторит загрузку
+ * (preloadRaids отказ глотает сам).
+ */
+function scheduleRaidWarmup(): void {
+  const idle = (window as Window & { requestIdleCallback?: (callback: () => void) => number }).requestIdleCallback;
+  if (typeof idle === 'function') {
+    idle(() => {
+      void preloadRaids();
+    });
+    return;
+  }
+  setTimeout(() => {
+    void preloadRaids();
+  }, 0);
+}
+
 function main(): void {
   const canvas = document.querySelector<HTMLCanvasElement>('#game');
   if (!canvas) throw new Error('Не найден canvas#game');
@@ -538,6 +574,13 @@ function main(): void {
   };
   /** Текущий Рейд; null — Рейда нет (Sim ещё не создан). */
   let raid: Raid | null = null;
+  /**
+   * Локальный старт в полёте (ADR-0009 п. В.3): сборка Sim асинхронна — await
+   * ленивой фабрики карты. Второй клик и Esc-переходы в ожидании второй Sim
+   * не собирают; флаг снимается, когда старт дошёл до конца (Рейд поднят или
+   * данные отвергнуты).
+   */
+  let raidStartInFlight = false;
   const padSink: CommandSink = {
     apply(cmd) {
       // Номер места ставит seatSinkOf безусловно (gamepad.ts): команда пада без
@@ -705,24 +748,43 @@ function main(): void {
     if (gesture) mouse.requestLock(); // жест игрока есть («Вход в пузырь») — курсор кадру
   };
 
-  /** Начать Рейд с классом — единственная точка, где возникает Sim (локальный путь). */
-  const startRaid = (classId: ClassId): void => {
-    // Отряд стартует плотно: подтверждённые места 1..N−1 по возрастанию номера
-    // становятся оперативниками 1..N−1. Таблица адресации ввода падов — из
-    // того же порядка (padSink выше).
-    const mates = packedSquad();
-    // Класс и состав Отряда входят в sim один раз — здесь (ADR-0006 п. 4,
-    // ADR-0007 п. 3). Ошибка данных Рейда не глотается: до show('game') дело
-    // не доходит, UI остаётся на брифинге.
-    const sim = new Sim(
-      RAID_SEED,
-      raidMapOf(SELECTED_RAID_ID), // карта «Одиночной игры» — из реестра данных, как и в сети
-      classId,
-      mates.map((entry) => entry.classId),
-    );
-    const transport = new LoopbackSink(sim);
-    raid = { kind: 'local', sim, classId, transport };
-    beginRaid(transport, mates.map((entry) => entry.seat), gamepads.lostSeats(), true);
+  /**
+   * Начать Рейд с классом — единственная точка, где возникает Sim (локальный
+   * путь). Асинхронная точка старта (ADR-0009 п. В.3): карта приходит промисом
+   * ленивой фабрики; beginRaid — после сборки Sim. Второй вызов в ожидании
+   * (raidStartInFlight) второй Sim не собирает; игрок, ушедший с экрана старта
+   * (Esc из брифинга/исхода), в 'game' не попадает — начинать Рейд без его
+   * жеста нельзя.
+   */
+  const startRaid = async (classId: ClassId): Promise<void> => {
+    if (raidStartInFlight) return; // старт в полёте: повторный вход не собирает второй Sim
+    const fromState = screens.state; // брифинг («Вход в пузырь») или экран исхода («Повторить Рейд»)
+    raidStartInFlight = true;
+    try {
+      // Отряд стартует плотно: подтверждённые места 1..N−1 по возрастанию номера
+      // становятся оперативниками 1..N−1. Таблица адресации ввода падов — из
+      // того же порядка (padSink выше).
+      const mates = packedSquad();
+      // Класс и состав Отряда входят в sim один раз — здесь (ADR-0006 п. 4,
+      // ADR-0007 п. 3). Ошибка данных Рейда не глотается: до show('game') дело
+      // не доходит, UI остаётся на брифинге.
+      const sim = new Sim(
+        RAID_SEED,
+        await raidMapOf(SELECTED_RAID_ID), // карта «Одиночной игры» — из реестра данных, как и в сети
+        classId,
+        mates.map((entry) => entry.classId),
+      );
+      if (screens.state !== fromState) return; // игрок ушёл, пока карта собиралась — Рейд без жеста не поднимаем
+      const transport = new LoopbackSink(sim);
+      raid = { kind: 'local', sim, classId, transport };
+      beginRaid(transport, mates.map((entry) => entry.seat), gamepads.lostSeats(), true);
+    } catch (error) {
+      // Строку состояния брифинга даст Ф2 (сеттер на ScreensHandle, ADR-0009 п. Е.3) —
+      // пока фиксация в консоли: молчаливого проглатывания нет (правило ADR-0006 п. 4).
+      console.error('Рейд не собран', error);
+    } finally {
+      raidStartInFlight = false;
+    }
   };
   screens.onStartRaid(startRaid);
 
@@ -760,7 +822,7 @@ function main(): void {
       } else screens.show('menu');
       return;
     }
-    if (action === 'retry' && raid !== null) startRaid(raid.classId);
+    if (action === 'retry' && raid !== null) void startRaid(raid.classId); // асинхронная точка старта (ADR-0009 п. В.3)
     else screens.show('menu');
   });
   screens.setOutcomeActionsReady(true);
@@ -773,6 +835,11 @@ function main(): void {
   let net: NetSession | null = null;
   /** Класс, который гость выбрал в лобби (уходит хосту с welcome). */
   let guestClassId = DEFAULT_CLASS_ID;
+  /**
+   * «Начать Рейд» хоста в полёте (ADR-0009 п. В.4): сборка Sim асинхронна —
+   * повторный клик в ожидании второго `start` не отправляет.
+   */
+  let hostStartInFlight = false;
 
   /**
    * Закрыть сессию: драйвер (→ транспорт: концентратор хоста / комната гостя
@@ -934,21 +1001,34 @@ function main(): void {
     session.terminal = true;
   };
 
-  /** Гость получил первый `start`: Sim по реестру, драйвер своего места, вход в 'game'. */
-  const startGuestRaid = (session: NetSession, start: StartMsg, inputDelayTicks: number): void => {
+  /**
+   * Гость получил первый `start`: Sim по реестру, драйвер своего места, вход в
+   * 'game'. Асинхронная точка старта (ADR-0009 п. В.5): сборка асинхронна, но
+   * инвариант lockstep держит прогрев модулей карт (п. Г) — await разрешается
+   * микрозадачами до следующего макрозадача, поэтому между кадром `start` и
+   * подпиской драйвера не обрабатывается ни один WebSocket-кадр и тики не
+   * теряются. Синхронные проверки недоверенного входа — ДО await
+   * (buildRaidSim, fail-fast).
+   */
+  const startGuestRaid = async (session: NetSession, start: StartMsg, inputDelayTicks: number): Promise<void> => {
     const room = session.room;
     // Уже начат (драйвер есть) или в сети другой Рейд — повторный start комната гасит сама;
     // прежний ЛОКАЛЬНЫЙ Рейд (брошен через меню) не помеха — его сменяет сетевой, как «Повторить».
-    if (!(room instanceof WsRoomGuest) || session.driver !== null || (raid !== null && raid.kind === 'net')) return;
+    // Сборка в полёте (building) — тоже повторный вход: второй Sim не собирается.
+    if (!(room instanceof WsRoomGuest) || session.driver !== null || session.building || (raid !== null && raid.kind === 'net')) return;
     const seat = room.seat;
     if (seat === null) return;
+    session.building = true;
     let sim: Sim;
     try {
-      sim = buildRaidSim(start.seed, start.raidId, start.squad);
+      sim = await buildRaidSim(start.seed, start.raidId, start.squad);
     } catch (error) {
-      failGuestRaid(session, error);
+      session.building = false;
+      if (net === session) failGuestRaid(session, error); // сессию закрыли в окне await — её состояние не трогаем
       return;
     }
+    session.building = false;
+    if (net !== session) return; // комнату закрыли, пока карта собиралась — Sim не подключаем
     // Драйвер места: D — max(старт хоста, свой RTT) — подобрала комната (guestInputDelay).
     const driver = new LockstepDriver({ transport: room, sim, seats: [seat], inputDelayTicks });
     session.driver = driver;
@@ -960,16 +1040,35 @@ function main(): void {
     beginRaid(input, netMateSeats(start.squad.length, seat), [], false);
   };
 
-  /** Гость: хеш разошлся (desync) — пересборка по журналу: новый Sim, тот же драйвер. */
-  const rebuildGuestRaid = (session: NetSession, start: StartMsg): void => {
-    if (raid === null || raid.kind !== 'net' || raid.session !== session) return;
+  /**
+   * Гость: хеш разошёлся (desync) — пересборка по журналу: новый Sim, тот же
+   * драйвер. Асинхронная точка (ADR-0009 п. В.5): reset уходит в микрозадачу
+   * await'а фабрики карты; сборка в полёте (building) повторную пересборку не
+   * начинает.
+   *
+   * ИЗВЕСТНОЕ ОГРАНИЧЕНИЕ (найдено wiring-смоуком N2, SUMWOLF-272): залп хоста
+   * «desync + replay + пакеты» уходит одним синхронным send, и транспорт,
+   * складывающий несколько кадров одной сети в одну макрозадачу (node-ws),
+   * доставляет пакеты реплея ДО reset — их применит старый Sim, а reset их
+   * сбросит (applied −1, гость ждёт тика 0). В браузере message event —
+   * отдельная макрозадача: микрозадачи дренируются между кадрами, путь
+   * работает. Прогрев тут не спасает — окно микрозадачи короче залпа. Решение
+   * (буфер реплея в комнате до reset или sync-доступ к прогретой фабрике) —
+   * за architect: это контракт src/net, не точки сборки.
+   */
+  const rebuildGuestRaid = async (session: NetSession, start: StartMsg): Promise<void> => {
+    if (raid === null || raid.kind !== 'net' || raid.session !== session || session.building) return;
+    session.building = true;
     let sim: Sim;
     try {
-      sim = buildRaidSim(start.seed, start.raidId, start.squad);
+      sim = await buildRaidSim(start.seed, start.raidId, start.squad);
     } catch (error) {
-      failGuestRaid(session, error);
+      session.building = false;
+      if (net === session) failGuestRaid(session, error);
       return;
     }
+    session.building = false;
+    if (raid === null || raid.kind !== 'net' || raid.session !== session) return; // Рейд кончился в окне await — подменять нечего
     raid.driver.reset(sim); // applied −1: пакеты реплея с 0 применятся как первые
     raid = { ...raid, sim }; // кадр, хеши и звук читают новый Sim
     desyncRebuilding = true; // плашка «Расхождение — Рейд пересобран» — по догона (inRaid)
@@ -1043,7 +1142,7 @@ function main(): void {
       // pick гостя — только класс из данных сборки (security-аудит 160, LOW-8).
       isKnownClass: (id) => Object.hasOwn(CLASSES, id),
     });
-    const session: NetSession = { role: 'host', link, room, hub, driver, seats, terminal: false };
+    const session: NetSession = { role: 'host', link, room, hub, driver, seats, terminal: false, building: false };
     net = session;
     // Состояние места по решению концентратора: всем гостям (плашки у них) и в
     // свой пул (ряд Отряда, «Игрок N отключился»).
@@ -1107,7 +1206,7 @@ function main(): void {
       token: stored?.code === code ? stored.token : undefined,
       stateHash: () => raid?.sim.stateHash() ?? '',
     });
-    const session: NetSession = { role: 'guest', link, room, hub: null, driver: null, seats: 0, terminal: false };
+    const session: NetSession = { role: 'guest', link, room, hub: null, driver: null, seats: 0, terminal: false, building: false };
     net = session;
     guestClassId = classId;
     room.onToken((token) => writeStoredRoom(GUEST_STORE_KEY, { code, token }));
@@ -1123,8 +1222,14 @@ function main(): void {
     room.join();
   };
 
-  /** «Начать Рейд» хоста: состав комнаты → Sim места 0 → `start` всем → hub.start. */
-  const startHostRaid = (): void => {
+  /**
+   * «Начать Рейд» хоста: состав комнаты → Sim места 0 → `start` всем →
+   * hub.start. Асинхронная точка старта (ADR-0009 п. В.4): «Начать Рейд» на
+   * время сборки блокируется (setStartEnabled — паттерн лобби), повторный клик
+   * в ожидании не уходит в комнату; комнату, закрывшуюся в окне await, `start`
+   * не получает.
+   */
+  const startHostRaid = async (): Promise<void> => {
     const session = net;
     // Сетевой Рейд этой страницы уже идёт — второго `start` комната не примет; прежний
     // ЛОКАЛЬНЫЙ Рейд (брошен через меню) не помеха — его сменяет сетевой, как «Повторить».
@@ -1132,6 +1237,7 @@ function main(): void {
     const room = session.room;
     const driver = session.driver;
     if (!(room instanceof WsRoomHost) || driver === null || room.room === null || room.inRaid) return;
+    if (hostStartInFlight) return; // старт в полёте: повторный клик второго `start` не отправляет (ADR-0009 п. В.4)
     // Состав — классы всех мест по номеру: место 0 — выбор хоста, остальные —
     // pick гостей (без pick — класс по умолчанию комнаты). Свободное место
     // Рейд не начинает: Отряд фиксирован при создании (ADR-0007 п. 3), фантома
@@ -1145,13 +1251,20 @@ function main(): void {
       }
       squad.push(classId);
     }
+    hostStartInFlight = true;
+    screens.netLobby.setStartEnabled(false); // «Начать Рейд» блокируется на время сборки (ADR-0009 п. В.4)
     let sim: Sim;
     try {
-      sim = buildRaidSim(RAID_SEED, SELECTED_RAID_ID, squad);
+      sim = await buildRaidSim(RAID_SEED, SELECTED_RAID_ID, squad);
     } catch (error) {
+      hostStartInFlight = false;
+      if (net !== session) return; // сессию закрыли в окне await — её состояние не трогаем
       screens.netLobby.setStatus(`Рейд не собран: ${messageOf(error)}`);
+      syncHostLobby(session); // доступность «Начать Рейд» — снова по состоянию комнаты
       return;
     }
+    hostStartInFlight = false;
+    if (net !== session || session.terminal || room.inRaid) return; // комнату закрыли/потеряли, пока карта собиралась
     raid = { kind: 'net', role: 'host', sim, session, driver, input: driver, seat: 0 };
     driver.reset(sim); // Sim места 0 подключается к драйверу, подписка жива с комнатой
     room.startRaid({ seed: RAID_SEED, raidId: SELECTED_RAID_ID, squad }); // start всем, hub.start — расписание с этого момента
@@ -1235,6 +1348,7 @@ function main(): void {
 
   screens.setRaidAvailable(true); // старт Рейда готов
   screens.show('menu');
+  scheduleRaidWarmup(); // модули карт — в кэш на простой страницы: инвариант lockstep сетевых маршрутов (ADR-0009 п. Г)
 
   let last = performance.now();
   const frame = (now: number): void => {

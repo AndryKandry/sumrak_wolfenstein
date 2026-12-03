@@ -1154,8 +1154,10 @@ R.section('K. Компилятор Секторов высот и валидац
     `клеток огня ${r1FireOnes}, очагов ${r1.fireSectors?.length}`,
   );
   R.ok(
-    'реестр RAID_MAPS (SUMWOLF-160, data-сторона): два Рейда — raid-1 и «krakow-bubble», фабрика R1 совпадает с createKrakowRaidMap',
-    Object.keys(RAID_MAPS).length === 2 && RAID_MAPS['krakow-bubble'] === m.krakowMap.createKrakowRaidMap && RAID_MAPS['sumwolf-raid-1'] === m.raidMap.createRaidMap,
+    'реестр RAID_MAPS (SUMWOLF-160, data-сторона; ADR-0009 п. А — фабрики ленивые): два Рейда — raid-1 и «krakow-bubble», ленивая фабрика R1 собирает данные createKrakowRaidMap, raid-1 — createRaidMap',
+    Object.keys(RAID_MAPS).length === 2 &&
+      JSON.stringify(await RAID_MAPS['krakow-bubble']()) === JSON.stringify(m.krakowMap.createKrakowRaidMap()) &&
+      JSON.stringify(await RAID_MAPS['sumwolf-raid-1']()) === JSON.stringify(m.raidMap.createRaidMap()),
     Object.keys(RAID_MAPS).join(', '),
   );
 }
