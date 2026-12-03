@@ -34,11 +34,11 @@ function quietScript(t) {
 const TICKS = 1800;
 
 export async function runDeterminism(R, m, T) {
-  const { Sim, createSimState, snap, stepSim, activePuppetCount } = T;
+  const { Sim, createSimState, createRaidMap, snap, stepSim, activePuppetCount } = T;
 
   /** Прогон ядра: cmds(t, s) — команды тика t; onTick — проверка после шага. */
   const run = (seed, cmds, onTick) => {
-    const s = createSimState(seed);
+    const s = createSimState(seed, createRaidMap()); // raid-1 — бывший дефолт sim, теперь явный (ADR-0009 п. Б)
     const log = [JSON.stringify(snap(s))];
     if (onTick) onTick(0, s, log[0]);
     for (let t = 1; t <= TICKS; t++) {
@@ -85,7 +85,7 @@ export async function runDeterminism(R, m, T) {
   // ── стартовое состояние ──
   {
     const raid = m.raidmap.createRaidMap();
-    const s0 = snap(createSimState(REID));
+    const s0 = snap(createSimState(REID, createRaidMap()));
     R.ok('мир — из createRaidMap(): 32×32, сетка та же, что в данных', s0.map.width === 32 && s0.map.height === 32 && JSON.stringify([...s0.map.cells]) === JSON.stringify([...raid.map.cells]));
     R.ok('дверей 6, все закрыты; замки: ярус 1 — склад, ярус 2 — логово', s0.doors.length === 6 && s0.doors.every((d) => d.state === 'closed' && d.openness === 0) && s0.doors.filter((d) => d.lockTier === 1).length === 1 && s0.doors.filter((d) => d.lockTier === 2).length === 1);
     R.ok('оперативник в Точке входа данных Рейда (место 0)', s0.players[0].x === raid.playerSpawns[0].x && s0.players[0].y === raid.playerSpawns[0].y && s0.players[0].angle === raid.playerSpawns[0].angle, `(${s0.players[0].x}, ${s0.players[0].y})`);
@@ -98,7 +98,7 @@ export async function runDeterminism(R, m, T) {
     R.ok('куклы в ожидании (dormant), никто не насторожен, события пусты, исхода нет', enemies.filter((e) => e.kind === 'puppet').every((e) => e.puppetState === 'dormant') && enemies.every((e) => e.alerted === false) && s0.events.length === 0 && s0.outcome === undefined);
     const bossSnap = enemies.find((e) => e.kind === 'puppeteer');
     R.ok('Кукловод: hp/maxHp = 1200/1200', bossSnap.hp === 1200 && bossSnap.maxHp === 1200);
-    const sim = new Sim(REID);
+    const sim = new Sim(REID, createRaidMap());
     const x = sim.getSnapshot();
     const y = sim.getSnapshot();
     R.ok('каждый getSnapshot() — новые объекты (entities, doors, запись Отряда, events); карта — одна ссылка', x.entities !== y.entities && x.doors !== y.doors && leadOf(x) !== leadOf(y) && x.events !== y.events && x.map === y.map);
@@ -167,7 +167,7 @@ export async function runDeterminism(R, m, T) {
     // 250 мс); команды подаются на старте каждого 4-го кадра по ФАКТИЧЕСКОМУ
     // тику; эталон шагает по одному тику с теми же командами на тех же тиках.
     const frameMs = [16, 250, 5, 33, 49, 100, 8, 17, 61, 120, 40, 77];
-    const chunked = new Sim(REID);
+    const chunked = new Sim(REID, createRaidMap());
     const applied = new Map();
     const marks = [];
     let guard = 0;
@@ -183,7 +183,7 @@ export async function runDeterminism(R, m, T) {
       chunked.update(frameMs[frame % frameMs.length]);
       marks.push([chunked.getSnapshot().tick, JSON.stringify(chunked.getSnapshot())]);
     }
-    const ref = createSimState(REID);
+    const ref = createSimState(REID, createRaidMap());
     const refLog = [JSON.stringify(snap(ref))];
     // Эталон — с запасом: последний кадр мог перешагнуть границу TICKS.
     for (let t = 0; t < TICKS + 20; t++) {
@@ -197,10 +197,10 @@ export async function runDeterminism(R, m, T) {
       else if (firstDiff < 0) firstDiff = at;
     }
     R.ok(`неровный dt: ${marks.length} update() разной длины → на каждом тике то же состояние, что у пошагового эталона`, firstDiff < 0 && equal === marks.length && marks.length < TICKS, `${equal}/${marks.length} кадров, первое расхождение: ${firstDiff}`);
-    const zero = new Sim(REID);
+    const zero = new Sim(REID, createRaidMap());
     const t0 = zero.getSnapshot().tick;
     for (let i = 0; i < 100; i++) zero.update(0);
-    const half = new Sim(REID);
+    const half = new Sim(REID, createRaidMap());
     for (let i = 0; i < 60; i++) half.update(TICK_MS / 2);
     R.ok('update(0) не двигает sim; 60 × TICK_MS/2 → 30 тиков', zero.getSnapshot().tick === t0 && half.getSnapshot().tick === 30);
   }
@@ -210,7 +210,7 @@ export async function runDeterminism(R, m, T) {
     const min = await bundle('tmp/ai-smoke/out-min', true);
     const logs = [];
     for (const mod of [m, min]) {
-      const s = mod.state.createSimState(REID);
+      const s = mod.state.createSimState(REID, mod.raidmap.createRaidMap());
       const log = [JSON.stringify(mod.state.snapshotOf(s))];
       for (let t = 1; t <= TICKS; t++) {
         mod.sim.stepSim(s, scriptA(t - 1, s));

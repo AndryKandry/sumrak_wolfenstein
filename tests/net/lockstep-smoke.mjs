@@ -759,7 +759,7 @@ console.log('\n== D. Драйвер тик-пакетов (фейк-sim) ==');
 {
   // Настоящий Sim за драйвером: update(1000 / TICK_HZ) — ровно один тик на пакет.
   const t = fakeTransport();
-  const sim = new Sim(20261126);
+  const sim = new Sim(20261126, createRaidMap()); // raid-1 — бывший дефолт sim, теперь явный (ADR-0009 п. Б)
   const driver = new LockstepDriver({ transport: t, sim });
   driver.apply({ kind: 'move', dir: 1 });
   driver.start();
@@ -769,7 +769,7 @@ console.log('\n== D. Драйвер тик-пакетов (фейк-sim) ==');
     ticks.push(sim.getSnapshot().tick);
   }
   equal('D13 настоящий Sim: 10 пакетов → тики 1..10 по одному', ticks.join(','), '1,2,3,4,5,6,7,8,9,10');
-  const reference = new Sim(20261126);
+  const reference = new Sim(20261126, createRaidMap());
   for (let n = 0; n < 10; n++) {
     for (const c of t.sent[n].commands) reference.apply(c);
     reference.update(1000 / 60);

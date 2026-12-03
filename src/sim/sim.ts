@@ -57,7 +57,7 @@
  */
 import type { PlayerCommand } from './commands';
 import type { CommandSink } from '../net/sink';
-import { createRaidMap, type RaidMapData } from './data/raid-map';
+import type { RaidMapData } from './data/raid-map';
 import { TIMER } from './data/stats';
 import { isSolidBody } from './entities';
 import { stateHashOf } from './hash';
@@ -267,14 +267,16 @@ export class Sim implements CommandSink {
   private readonly pending: PlayerCommand[] = [];
 
   /**
-   * Рейд из данных карты (createRaidMap — авторская карта среза). Вторым
-   * аргументом передаётся иной Рейд той же формы — фикстура смоуков
-   * (world.ts, STUB_RAID). Третий — класс оперативника места 0 (ADR-0006):
-   * входит один раз, при создании Рейда; '' — Рейд без класса. Четвёртый —
-   * состав Отряда: классы оперативников мест 1..N−1 по возрастанию места
-   * (ADR-0007 п. 3); пуст (по умолчанию) — Отряд из одного, сингл.
+   * Рейд из данных карты — ОБЯЗАТЕЛЬНЫЙ второй аргумент (ADR-0009 п. Б: Sim
+   * не знает конкретных карт, единственный их источник — реестр data/raids.ts;
+   * точка сборки передаёт карту из него, фикстуры смоуков — createRaidMap()
+   * или STUB_RAID из world.ts — той же формы). Третий — класс оперативника
+   * места 0 (ADR-0006): входит один раз, при создании Рейда; '' — Рейд без
+   * класса. Четвёртый — состав Отряда: классы оперативников мест 1..N−1 по
+   * возрастанию места (ADR-0007 п. 3); пуст (по умолчанию) — Отряд из одного,
+   * сингл.
    */
-  constructor(seed: number, raid: RaidMapData = createRaidMap(), classId: string = '', squad: readonly string[] = []) {
+  constructor(seed: number, raid: RaidMapData, classId: string = '', squad: readonly string[] = []) {
     this.seed = seed;
     this.s = createSimState(seed, raid, classId, squad);
   }

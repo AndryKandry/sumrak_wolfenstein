@@ -78,6 +78,7 @@ async function bundle() {
           world: 'src/sim/world.ts',
           assets: 'src/assets/sprites.ts',
           stats: 'src/sim/data/stats.ts',
+          raidmap: 'src/sim/data/raid-map.ts',
         },
         formats: ['es'],
         fileName: (_format, entryName) => `${entryName}.mjs`,
@@ -109,6 +110,7 @@ async function bundle() {
     world: await load('world'),
     assets: await load('assets'),
     stats: await load('stats'),
+    raidmap: await load('raidmap'),
   };
 }
 
@@ -142,7 +144,7 @@ const phaseNear = (label, actual, expected) => {
   report(err <= 1e-9, label, `ожидалось ${expected} (mod 1), получено ${actual}`);
 };
 
-const { sim, simMin, entities, collision, rng, world, assets, stats } = await bundle();
+const { sim, simMin, entities, collision, rng, world, assets, stats, raidmap } = await bundle();
 const { Sim, TICK_MS } = sim;
 const {
   spawnEntities,
@@ -572,7 +574,7 @@ console.log('\n== 2. Снапшот на тике 0: форма и старто�
   near('Таймер: total = 12 игровых минут (SPEC)', s0.timerTotalMs, 12 * 60 * 1000, 0);
   near('Таймер: остаток на тике 0 = total', s0.timerRemainMs, s0.timerTotalMs, 0);
   isTrue('Таймер: целые мс — total и остаток', Number.isInteger(s0.timerTotalMs) && Number.isInteger(s0.timerRemainMs));
-  const s1t = new Sim(REID);
+  const s1t = new Sim(REID, raidmap.createRaidMap()); // raid-1 — бывший дефолт sim, теперь явный (ADR-0009 п. Б)
   stepTicks(s1t, 1);
   near('Таймер: на тике 1 остаток = Math.round(43199 × 1000 / 60) = 719983', s1t.getSnapshot().timerRemainMs, 719983, 0);
   stepTicks(s1t, 2);

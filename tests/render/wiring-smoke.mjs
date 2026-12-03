@@ -62,6 +62,7 @@ async function bundle() {
           engine: 'src/render/engine/index.ts',
           renderer: 'src/render/canvas-renderer.ts',
           sim: 'src/sim/sim.ts',
+          raidmap: 'src/sim/data/raid-map.ts',
           assets: 'src/assets/textures.ts',
           sprites: 'src/assets/sprites.ts',
           font: 'src/assets/font.ts',
@@ -84,6 +85,7 @@ async function bundle() {
     engine: await load('engine'),
     renderer: await load('renderer'),
     sim: await load('sim'),
+    raidmap: await load('raidmap'),
     assets: await load('assets'),
     sprites: await load('sprites'),
     font: await load('font'),
@@ -125,9 +127,10 @@ const throws = (fn) => {
   }
 };
 
-const { engine, renderer: rendererMod, sim: simMod, assets, sprites, font, palette, view, operatives, overlay: overlayMod, hudWeapons, hudView, squadRow, squadPointers } = await bundle();
+const { engine, renderer: rendererMod, sim: simMod, raidmap, assets, sprites, font, palette, view, operatives, overlay: overlayMod, hudWeapons, hudView, squadRow, squadPointers } = await bundle();
 const { CanvasRenderer, frameText } = rendererMod;
 const { Sim } = simMod;
+const { createRaidMap } = raidmap; // raid-1 — бывший дефолт sim снят (ADR-0009 п. Б), фикстуры передают карту явно
 const { P } = palette;
 const { VIEW_3D } = view;
 const { createHudOverlay } = overlayMod;
@@ -234,7 +237,7 @@ const px = (col, row) => shown(state)[row * W + col];
   equal('W1 …затемнение движка: darkNear/darkFar/darkLevels', `${rc.shading.darkNear}/${rc.shading.darkFar}/${rc.shading.darkLevels}`, '1/18/16');
 }
 
-const sim = new Sim(20261125);
+const sim = new Sim(20261125, createRaidMap());
 const real = sim.getSnapshot(); // тик 0: сущности в точках спавна
 /** Ведущий настоящего снапшота — оперативник кадра, players[leadPlayerId] (сингл: место 0). */
 const realLead = real.players[real.leadPlayerId];
@@ -1481,7 +1484,7 @@ async function noGC(label, run, n) {
 
   // Отряд на Общем экране (SUMWOLF-153): союзники в том же списке спрайтов —
   // длина списка меняется один раз за кадр, записи пула те же.
-  const squadSim = new Sim(20261125, undefined, 'warrior', ['medic', 'scout', 'engineer', 'operator']);
+  const squadSim = new Sim(20261125, createRaidMap(), 'warrior', ['medic', 'scout', 'engineer', 'operator']);
   const squadReal = squadSim.getSnapshot();
   const squadPlayers = squadReal.players;
   await noGC(
@@ -1624,7 +1627,7 @@ const hudPlaque = [];
     const fill = Math.min(w, Math.round(progress * w));
     return fill > 0 ? rectSet(set, TRACK[0], TRACK[2], fill, 2, P.AMBER) : set;
   };
-  const base = (classId) => new Sim(20261125, undefined, classId).getSnapshot();
+  const base = (classId) => new Sim(20261125, createRaidMap(), classId).getSnapshot();
   const baseW = base('warrior');
   const baseA = base('assault');
   const baseO = base('operator');
@@ -1822,7 +1825,7 @@ console.log('\n== Q. Общий экран (SUMWOLF-153, ADR-0007 п. 4): кам
 const SEAT_COLORS = [P.MISP2, P.AMBER, P.PLASMA2, P.G8, P.RUST3]; // DESIGN §2.10, таблица мест
 const squadFrames = [];
 {
-  const squadSim = new Sim(20261125, undefined, 'warrior', ['medic', 'scout', 'engineer', 'operator']);
+  const squadSim = new Sim(20261125, createRaidMap(), 'warrior', ['medic', 'scout', 'engineer', 'operator']);
   const five0 = squadSim.getSnapshot();
   equal('Q0 Отряд из пяти (Sim с составом): players[i].id === i, Ведущий — место 0, снапшот несёт leadPlayerId', `${five0.players.map((p) => p.id).join(',')}/${five0.leadPlayerId}`, '0,1,2,3,4/0');
   equal('Q0 токены мест — SEAT_ACCENTS в порядке таблицы §2.10 (misp2, amber, plasma2, g8, rust3)', operatives.SEAT_ACCENTS.map(rgbHex).join(','), SEAT_COLORS.map(rgbHex).join(','));
@@ -2064,7 +2067,7 @@ console.log('\n== R. SUMWOLF-220: HUD-ряд Отряда (§4.12.1), плашк
 // 2 px, лицо x+2..x+61, y+2..y+25, бейдж x+54..x+61, y+2..y+11.
 const ROW220_Y = 132; // 200 − 40 (статусбар) − 28 (ряд)
 const ROW220_H = 28;
-const squad220 = new Sim(20261125, undefined, 'warrior', ['operator', 'scout', 'assault', 'medic']);
+const squad220 = new Sim(20261125, createRaidMap(), 'warrior', ['operator', 'scout', 'assault', 'medic']);
 const five220 = squad220.getSnapshot();
 const Mate220 = (seat, over) => ({ ...five220.players[seat], ...over });
 const scene220 = (players, leadPlayerId, extra = {}) => ({

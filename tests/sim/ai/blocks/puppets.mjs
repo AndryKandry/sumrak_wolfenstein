@@ -6,13 +6,13 @@
 import { REID } from '../tools.mjs';
 
 export async function runPuppets(R, m, T) {
-  const { createSimState, snap, stepSim, step, byId, ofKind, boss, kill, hit } = T;
+  const { createSimState, createRaidMap, snap, stepSim, step, byId, ofKind, boss, kill, hit } = T;
   const { PUPPETEER } = T;
   const RISE = PUPPETEER.puppetRiseTicks;
   R.section('3. Куклы: телеграф подъёма и волны');
 
   const fresh = (x, y) => {
-    const s = createSimState(REID);
+    const s = createSimState(REID, createRaidMap()); // raid-1 — бывший дефолт sim, теперь явный (ADR-0009 п. Б)
     T.clearRankAndFile(s);
     T.teleport(s, x, y);
     return s;
@@ -102,7 +102,7 @@ export async function runPuppets(R, m, T) {
   // ── 3. Детерминизм логова под уроном ──
   {
     const play = (seed) => {
-      const q = createSimState(seed);
+      const q = createSimState(seed, createRaidMap());
       T.clearRankAndFile(q);
       T.teleport(q, 20.5, 22.5);
       const log = [];
@@ -127,7 +127,7 @@ export async function runPuppets(R, m, T) {
 
   // ── 4. После гибели хозяина (канон ст. 1702) ──
   {
-    const q = createSimState(REID);
+    const q = createSimState(REID, createRaidMap());
     T.clearRankAndFile(q);
     // (18,5; 23,5): отсюда видна только wave-1 (3 активных), а по ряду 23 —
     // лежащая кукла wave-3 (19,5; 23,5) в 1 кл.
@@ -153,7 +153,7 @@ export async function runPuppets(R, m, T) {
 
   // ── 5. Кукла в ожидании, в которую попали, поднимается ──
   {
-    const q = createSimState(REID);
+    const q = createSimState(REID, createRaidMap());
     const p = puppets(q).find((e) => e.wave === 'wave-3');
     const hp0 = p.hp;
     hit(q, p, 5);

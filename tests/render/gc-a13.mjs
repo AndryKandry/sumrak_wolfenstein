@@ -33,9 +33,11 @@ const engine = await load('engine');
 const rendererMod = await load('renderer');
 const view = await load('hudView');
 const simMod = await load('sim');
+const raidmapMod = await load('raidmap'); // raid-1 — бывший дефолт sim снят (ADR-0009 п. Б)
 const ptr = await load('squadPointers');
 const { CanvasRenderer, frameText } = rendererMod;
 const { Sim } = simMod;
+const { createRaidMap } = raidmapMod;
 
 const game = new CanvasRenderer({
   width: 320,
@@ -46,7 +48,7 @@ const game = new CanvasRenderer({
   }),
 });
 const frame = game.frame;
-const sim = new Sim(20261125, undefined, 'warrior', ['operator', 'scout', 'assault', 'medic']);
+const sim = new Sim(20261125, createRaidMap(), 'warrior', ['operator', 'scout', 'assault', 'medic']);
 const base = sim.getSnapshot();
 const room = { width: 8, height: 8, cells: [], zones: [] };
 for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) room.cells.push(x === 0 || y === 0 || x === 7 || y === 7 ? 1 : 0);

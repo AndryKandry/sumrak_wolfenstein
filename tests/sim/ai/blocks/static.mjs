@@ -23,7 +23,7 @@ function walk(dir) {
 }
 
 export async function runStatic(R, m, T) {
-  const { Sim, createSimState, snap, stepSim, step, SIM_TICK_MS } = T;
+  const { Sim, createSimState, createRaidMap, snap, stepSim, step, SIM_TICK_MS } = T;
   const { spawnEntities, isSolidBody, ENEMY_WALK_SPEED } = m.entities;
   const { makeRng } = m.rng;
   const { STUB_MAP, MAP_W, MAP_H, PLAYER_SPAWN, STUB_SPAWNS, STUB_RAID } = m.world;
@@ -87,7 +87,7 @@ export async function runStatic(R, m, T) {
     bad('два тела в одной точке', [{ kind: 'raider', ...open }, { kind: 'soldier', ...open }], 'в занятом месте');
 
     // Закрытая дверь — занято; открытая — свободно.
-    const s = createSimState(REID);
+    const s = createSimState(REID, createRaidMap()); // raid-1 — бывший дефолт sim, теперь явный (ADR-0009 п. Б)
     R.throws('спавн в ячейке закрытой двери', () => run([{ kind: 'raider', x: 9.5, y: 5.5 }], s.doors, s.map), 'в занятом месте');
     s.doors.open(s.doors.at(9, 5), s.tick);
     step(s, 60);

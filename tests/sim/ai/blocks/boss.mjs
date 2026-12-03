@@ -6,7 +6,7 @@
 import { REID } from '../tools.mjs';
 
 export async function runBoss(R, m, T) {
-  const { createSimState, snap, stepSim, step, boss, kill, hit, ofKind } = T;
+  const { createSimState, createRaidMap, snap, stepSim, step, boss, kill, hit, ofKind } = T;
   const { PUPPETEER, ENEMIES, COMBAT } = T;
   const { makeNoise } = m.combat;
   R.section('4. Кукловод: Щит рабов, альт-килл, психический удар');
@@ -26,7 +26,7 @@ export async function runBoss(R, m, T) {
   };
 
   // ── 1. Щит рабов и формула урона (спека §3.3) ──
-  const s = createSimState(REID);
+  const s = createSimState(REID, createRaidMap()); // raid-1 — бывший дефолт sim, теперь явный (ADR-0009 п. Б)
   const b = boss(s);
   const lair = ofKind(s, 'puppet').filter((e) => !e.insurance);
   const insurance = ofKind(s, 'puppet').filter((e) => e.insurance);
@@ -73,7 +73,7 @@ export async function runBoss(R, m, T) {
 
   // ── 2b. Обратный порядок: сначала «страхующие», последней — кукла логова ──
   {
-    const q = createSimState(REID);
+    const q = createSimState(REID, createRaidMap());
     for (const p of insuranceOf(q)) T.kill(q, p);
     const rest = lairOf(q);
     for (let i = 0; i < rest.length - 1; i++) T.kill(q, rest[i]);
@@ -84,7 +84,7 @@ export async function runBoss(R, m, T) {
 
   // ── 3. Гибель от урона; после неё — ноль приказов волнам (В-5) ──
   {
-    const q = createSimState(REID);
+    const q = createSimState(REID, createRaidMap());
     const k = q.players[0].kills;
     hit(q, boss(q), 5000, { piercesSlaveShield: true });
     R.ok('урон, превышающий HP, убивает Кукловода тем же вызовом; «Убито» +1', boss(q).dead && q.bossDead && q.players[0].kills === k + 1);
@@ -100,7 +100,7 @@ export async function runBoss(R, m, T) {
 
   // ── 4. Психический удар: одиночная дуэль в Тамбуре ──
   {
-    const q = createSimState(REID);
+    const q = createSimState(REID, createRaidMap());
     T.clearRankAndFile(q);
     T.teleport(q, 20.5, 1.5);
     T.teleport(q, 20.5, 1.5);
@@ -154,7 +154,7 @@ export async function runBoss(R, m, T) {
     );
 
     // Дальность: 20 кл > зрения 18 — не видит; шум приводит в движение.
-    const f = createSimState(REID);
+    const f = createSimState(REID, createRaidMap());
     T.clearRankAndFile(f);
     const fb = boss(f);
     fb.x = 5.5;
@@ -190,7 +190,7 @@ export async function runBoss(R, m, T) {
 
   // ── 5. Глаза кукол: «страхующие» в техзоне настораживают хозяина ──
   {
-    const q = createSimState(REID);
+    const q = createSimState(REID, createRaidMap());
     T.clearRankAndFile(q);
     const bo = boss(q);
     const bx = bo.x;
