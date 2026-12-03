@@ -144,8 +144,8 @@ export function runPuppetWavesProbe(R, m) {
       last.dead && s.bossDead && s.boss.dead && (waveOfLast === null || s.wavesOrdered.has(waveOfLast)),
       `волна ${waveOfLast}: приказана ${waveOfLast === null ? '—' : s.wavesOrdered.has(waveOfLast)}; bossDead ${s.bossDead}`);
     stepSim(s, []);
-    R.ok('событие puppeteerKilled (cause allPuppetsDead) и Этап evacuate',
-      snapshotOf(s).events.some((e) => e.kind === 'puppeteerKilled' && e.cause === 'allPuppetsDead') && snapshotOf(s).stage === 'evacuate');
+    R.ok('событие bossKilled (cause allPuppetsDead) и Этап evacuate',
+      snapshotOf(s).events.some((e) => e.kind === 'bossKilled' && e.cause === 'allPuppetsDead') && snapshotOf(s).stage === 'evacuate');
   }
 
   R.section('SUMWOLF-64/В-2: мест нет — приказ пришёл, куклы волны ждут свободного места');

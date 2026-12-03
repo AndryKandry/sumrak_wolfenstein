@@ -61,15 +61,34 @@
  *
  * ТОЛЧОК СОЮЗНИКА (SUMWOLF-47, nudgePuppet): идущий к цели союзник, подпёрший
  * лежащую куклу, поднимает её одну — без приказа волны и вне потолка активных.
+ *
+ * ─── ПРОПОВЕДНИК (SUMWOLF-302; [К]-спека «босс R1 „Пламенный проповедник"») ───
+ *
+ * Босс R1 — второй босс-вид (`preacher`), НЕ замена Кукловода: raid-1 «Узел
+ * МИСП 7-Б» остаётся с Кукловодом и куклами бит в бит (R1-ПР-9). Каркас общий
+ * (поводок ai.ts, пост, замах-телеграф, щит при уроне боссу, тревога от боли),
+ * зеркала — [К] PREACHER (data/stats.ts):
+ *  - Огненная струя — дальняя атака 18, LOS (§2.1): ветки ai.ts, чисел здесь
+ *    нет; урон Броню учитывает (ignoresArmor: false, ai.ts).
+ *  - Аура жара (§2.2) — зеркало Щита рабов: heatAuraPct считает живых Искр-
+ *    охранниц по тегу волны (радиуса нет: «страхующие»-канцелярия не считают),
+ *    потолок 50 % минус 10 % за каждый очаг без подпитки (§2.3 «дождь на
+ *    базу»). Читает combat.ts при уроне боссу; «Персей» пробивает.
+ *  - Чуяние боли своих (§3.3) — урон любой Искре будит Проповедника и даёт
+ *    позицию бьющего (alertOnAnySparkHit); приказов и «глаз» у Искр нет.
+ *  - Волны dormant на R1 не действуют: охрана — обычные активные враги, теги
+ *    волн остаются маркерами групп; мгновенной гибели от «дождя» в v1 НЕТ
+ *    (решение владельца, v2 — с тушением очагов).
  */
 import type { EntityState } from './entities';
 import { alertByPain, createAiState, nearestVisibleTarget, type AiTarget } from './ai';
 import type { PlayerState } from './player';
 import type { PlayerId } from './types';
 import { startDormant, startRise } from './anim';
-import { PUPPETEER, PUPPET_WAVES } from './data/stats';
-import { killEnemy, type PuppeteerDeathCause } from './combat';
-import type { PuppetWaveId } from './entities';
+import { isSparkKind } from './fire';
+import { FIRE, PREACHER, PUPPETEER, PUPPET_WAVES } from './data/stats';
+import { killEnemy, type BossDeathCause } from './combat';
+import { isBossKind, type PuppetWaveId } from './entities';
 import type { SimState } from './state';
 
 /** Живая кукла — любого состояния, волны или «страхующая». */
@@ -102,6 +121,117 @@ export function slaveShieldPct(s: SimState): number {
   let alive = 0;
   for (const e of s.entities) if (isLairPuppet(e)) alive++;
   return Math.min(PUPPETEER.shieldMaxPct, PUPPETEER.shieldPerPuppetPct * alive);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Аура жара и «дождь на базу» — зеркало Щита рабов на Искр (SUMWOLF-302)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Искра по флагу спавна: рейдер или солдат со `spark` (FIRE.affects). Для
+ * живых пользуйтесь isLiveSpark; хук гибели зовёт эту — цель уже dead. */
+function isSparkBody(e: EntityState): boolean {
+  return e.spark && isSparkKind(e.kind);
+}
+
+/** Живая Искра — рейдер или солдат с флагом спавна `spark` (FIRE.affects). */
+function isLiveSpark(e: EntityState): boolean {
+  return isSparkBody(e) && !e.dead && !e.removed;
+}
+
+/**
+ * Искра-охранница логова: живая Искра с тегом волны. В Ауру жара входят ТОЛЬКО
+ * они — «страхующие»-канцелярия (Искры без тега, секрет «Птица Рух») не
+ * считают, как куклы-«страхующие» не входят в Щит рабов. Радиуса у Ауры нет
+ * ([К]-спека §2.2): счёт по тегу волны, иначе охрана дальнего крыла кормила бы
+ * босса (ближайшая не-охранная Искра — в 9 кл от поста).
+ */
+function isSparkGuard(e: EntityState): boolean {
+  return isLiveSpark(e) && e.wave !== null;
+}
+
+/**
+ * Очаги без подпитки («дождь на базу», [К]-спека §2.3; ст. 1621 «дождь
+ * Великих Сил» потушил огонь, ст. 1772 — потенциал падает): число групп клеток
+ * огня (очаг — связная область слоя `fire`, заливка по 4 соседям), в Ауре
+ * которых нет ни одной живой Искры. ЧИСТАЯ функция от entities + слоя огня:
+ * состояния Рейда не добавляет и ничего не мутирует (R1-ПР-10), восстанов-
+ * ления нет — Искры не возрождаются, ослабление монотонно (как Щит рабов).
+ *
+ * Радиус принадлежности — [К] FIRE.auraRadiusCells по клеткам (dx² + dy² ≤ r²):
+ * ТЕ же правило и число, из которых sim строит слой fireAura (fire.ts
+ * buildFireAura) — один источник правды с множителями Искр, никакой новой
+ * геометрии. На карте без огня — ноль.
+ */
+export function unpoweredHearths(s: SimState): number {
+  const fire = s.map.fire;
+  if (fire === undefined) return 0;
+  const width = s.map.width;
+  const height = s.map.height;
+  const total = width * height;
+  // Компоненты огня: 0 — не огонь и не посещено, иначе номер компонента с 1.
+  const component = new Int32Array(total);
+  const sparks = s.entities.filter(isLiveSpark);
+  const cellsOf: number[][] = [];
+  let hearths = 0;
+  for (let start = 0; start < total; start++) {
+    if ((fire[start] ?? 0) !== 1 || component[start] !== 0) continue;
+    hearths++;
+    const cells: number[] = [start];
+    cellsOf.push(cells);
+    component[start] = hearths;
+    // Заливка по 4 соседям: очаги заданы прямоугольниками (compileFireSectors),
+    // связность 4 покрывает их целиком и не склеивает отдельные очаги.
+    for (let at = 0; at < cells.length; at++) {
+      const cell = cells[at]!;
+      const cx = cell % width;
+      const cy = (cell - cx) / width;
+      for (const n of [cy > 0 ? cell - width : -1, cy + 1 < height ? cell + width : -1, cx > 0 ? cell - 1 : -1, cx + 1 < width ? cell + 1 : -1]) {
+        if (n < 0 || (fire[n] ?? 0) !== 1 || component[n] !== 0) continue;
+        component[n] = hearths;
+        cells.push(n);
+      }
+    }
+  }
+  const r = FIRE.auraRadiusCells;
+  const r2 = r * r;
+  // powered[c] — 1, если живая Искра стоит в Ауре очага c (по клетке тела
+  // Искры, как у множителей правила огня — fire.ts inFireAura).
+  const powered = cellsOf.map(() => 0);
+  for (const spark of sparks) {
+    const sx = Math.floor(spark.x);
+    const sy = Math.floor(spark.y);
+    for (let c = 0; c < cellsOf.length; c++) {
+      if ((powered[c] ?? 0) !== 0) continue;
+      for (const cell of cellsOf[c] ?? []) {
+        const cx = cell % width;
+        const cy = (cell - cx) / width;
+        const dx = cx - sx;
+        const dy = cy - sy;
+        if (dx * dx + dy * dy <= r2) {
+          powered[c] = 1;
+          break;
+        }
+      }
+    }
+  }
+  let unpowered = 0;
+  for (const flag of powered) if (flag === 0) unpowered++;
+  return unpowered;
+}
+
+/**
+ * Аура жара, % ([К]-спека §2.2–§2.3): PREACHER.heatAuraPerGuardPct за каждую
+ * живую Искру-охранницу (тег волны), потолок heatAuraMaxPct, снижаемый на
+ * PREACHER.hearthCapPenaltyPct за каждый очаг без подпитки:
+ * cap = max(0, 50 − 10 × погашенные) — при 5 погашенных щита нет вовсе.
+ * Зеркало slaveShieldPct; читает combat.ts при уроне Проповеднику, «Персей»
+ * пробивает (HitOptions.piercesSlaveShield — тот же флаг, combat.ts).
+ */
+export function heatAuraPct(s: SimState): number {
+  let guards = 0;
+  for (const e of s.entities) if (isSparkGuard(e)) guards++;
+  const cap = Math.max(0, PREACHER.heatAuraMaxPct - PREACHER.hearthCapPenaltyPct * unpoweredHearths(s));
+  return Math.min(cap, PREACHER.heatAuraPerGuardPct * guards);
 }
 
 /**
@@ -265,8 +395,10 @@ export function stepPuppets(s: SimState): void {
   }
 
   // 4. Волны — только пока Кукловод жив: после гибели приказов нет
-  //    (PUPPETEER.wavesAfterDeath = 0, ст. 1702).
-  if (!s.bossDead && boss !== null && !boss.dead) {
+  //    (PUPPETEER.wavesAfterDeath = 0, ст. 1702). Правило кукольное: босс R1
+  //    Проповедник волн не приказывает — его охрана активна с первого кадра
+  //    (SUMWOLF-302), теги волн у Искр — маркеры групп, не приказы.
+  if (!s.bossDead && boss !== null && !boss.dead && boss.kind === 'puppeteer') {
     for (const wave of PUPPET_WAVES) {
       if (!s.wavesOrdered.has(wave.id) && waveTriggered(s, wave.id)) s.wavesOrdered.add(wave.id);
     }
@@ -366,15 +498,34 @@ function alertLairOnPuppetHit(s: SimState, target: EntityState, attacker: Player
 }
 
 /**
+ * Чуяние боли своих ([К]-спека 302 §3.3, PREACHER.alertOnAnySparkHit; перенос
+ * В-5b/В-5c с кукол): ранение ИЛИ гибель ЛЮБОЙ Искры Рейда — любой причиной,
+ * одним выстрелом тоже, Искры с тегом и без («канцелярия» включительно) —
+ * будит Проповедника и даёт ему позицию бьющего (`attacker`). Канон — ст. 1833
+ * (самоорганизация) и ст. 1622 («рассказывали об этом всем своим
+ * соплеменникам»). Без правила дальний отстрел охраны через простенок — чиз,
+ * механический слепок alertLairOnPuppetHit. Босс — только Проповедник и пока
+ * жив; волны не приказываются (у Искр их нет).
+ */
+function alertBossOnSparkHit(s: SimState, attacker: PlayerState): void {
+  const boss = s.boss;
+  if (boss === null || boss.dead || s.bossDead || boss.ai === null) return;
+  if (boss.kind !== 'preacher' || !PREACHER.alertOnAnySparkHit) return;
+  alertByPain(boss, boss.ai, s.tick, attacker.id, attacker.x, attacker.y);
+}
+
+/**
  * Хук combat.ts: враг получил урон и выжил.
- *  - Кукловод: «первый урон» — триггер волны 1 (спека §6.3); он настораживается
- *    и знает, откуда ударили.
+ *  - Босс (Кукловод / Проповедник): «первый урон» — тревога и знание, откуда
+ *    ударили; у Кукловода это ещё триггер волны 1 (спека §6.3).
  *  - Кукла: ранение — приказ её волне и тревога Кукловода, пока тот жив
  *    (alertLairOnPuppetHit). Встаёт вся волна, а не только раненая, и Кукловод
  *    узнаёт позицию оперативника: кукла остаётся под его контролем, а сила
  *    Кукловода — от числа кукол (ст. 1703). Иначе кукол логова снимали по одной
  *    издалека бесшумно: семь кукол за 2,8 с при нуле активных, альт-килл без
  *    боя с волнами. Урон «страхующей» будит только Кукловода (В-5b).
+ *  - Искра (SUMWOLF-302): ранение любой Искры Рейда будит Проповедника
+ *    (alertBossOnSparkHit) — охрана активна с первого кадра, поднимать нечего.
  *  - Кукла в ожидании, в которую попали, поднимается — если есть свободное место.
  *    Без приказов тоже: кукла боеспособна и после гибели Кукловода
  *    (PUPPETEER.riseWithoutOrders, ст. 1700) — тогда только она одна, без волны.
@@ -386,7 +537,11 @@ export function onEnemyDamaged(s: SimState, target: EntityState, attacker: Playe
     if (ai !== null) alertByPain(target, ai, s.tick, attacker.id, attacker.x, attacker.y);
     return;
   }
-  if (target.kind !== 'puppet' || target.dead) return;
+  if (target.kind !== 'puppet') {
+    if (isLiveSpark(target)) alertBossOnSparkHit(s, attacker);
+    return;
+  }
+  if (target.dead) return;
   alertLairOnPuppetHit(s, target, attacker);
   if (target.puppetState === 'dormant') {
     if (activePuppetCount(s) < PUPPETEER.maxActivePuppets) {
@@ -397,31 +552,42 @@ export function onEnemyDamaged(s: SimState, target: EntityState, attacker: Playe
 
 /**
  * Хук combat.ts: враг погиб.
- *  - Кукловод: цель Рейда выполнена — Точка эвакуации открыта; куклы остаются
- *    в ожидании (ст. 1702). Событие puppeteerKilled различает путь — урон или
- *    истребление всех кукол.
+ *  - Босс (Кукловод / Проповедник): цель Рейда выполнена — Точка эвакуации
+ *    открыта. Событие bossKilled различает путь — урон или истребление всех
+ *    кукол ('allPuppetsDead'; путь только Кукловода — правило ст. 1703, у
+ *    Проповедника его нет, SUMWOLF-302). Куклы Кукловода остаются в ожидании
+ *    (ст. 1702); охрана Проповедника дерётся как обычные враги — ложиться ей
+ *    не с чего, dormant у Искр нет.
  *  - Кукла: гибель — для Кукловода то же, что ранение ([К]
  *    PUPPETEER.orderWaveOnPuppetDeath, В-5c): приказ её волне и тревога
  *    Кукловода — ЛЮБОЙ причиной, одним выстрелом тоже. Иначе однозалповые
  *    стволы («Марсельеза», «Сулейман», «Болт», «Шар») снимали лежащие волны
  *    без приказа. До проверки «последняя кукла»: Кукловод узнаёт об уроне,
  *    даже если этим же ударом погибает.
+ *  - Искра (SUMWOLF-302): гибель — тот же «чуй боли» (alertBossOnSparkHit):
+ *    Кукловод узнаёт о гибели даже своей же ударом; Искра Проповедника — тем
+ *    более (ст. 1622: рассказывают всем своим).
  *  - Последняя кукла: канон ст. 1703 — Кукловод умирает В ТОТ ЖЕ ТИК, если ещё
- *    жив. «Страхующие» считаются: все без исключения.
+ *    жив. «Страхующие» считаются: все без исключения. Правило кукольное:
+ *    у Проповедника альт-килла нет — «дождь на базу» ослабляет Ауру жара, а
+ *    не убивает (решение владельца, v1).
  */
-export function onEnemyKilled(s: SimState, target: EntityState, cause: PuppeteerDeathCause, killer: PlayerState): void {
-  if (target.kind === 'puppeteer') {
+export function onEnemyKilled(s: SimState, target: EntityState, cause: BossDeathCause, killer: PlayerState): void {
+  if (isBossKind(target.kind)) {
     s.bossDead = true;
-    for (const e of s.entities) {
-      if (isActivePuppet(e)) returnToDormant(s, e);
+    if (target.kind === 'puppeteer') {
+      for (const e of s.entities) {
+        if (isActivePuppet(e)) returnToDormant(s, e);
+      }
     }
-    s.events.emit(s.tick + 1, { kind: 'puppeteerKilled', cause });
+    s.events.emit(s.tick + 1, { kind: 'bossKilled', cause });
     return;
   }
   if (target.kind === 'puppet' && PUPPETEER.orderWaveOnPuppetDeath) alertLairOnPuppetHit(s, target, killer);
+  if (isSparkBody(target)) alertBossOnSparkHit(s, killer);
   if (target.kind !== 'puppet' || !PUPPETEER.diesWhenAllPuppetsDead) return;
   const boss = s.boss;
-  if (boss === null || boss.dead) return;
+  if (boss === null || boss.dead || boss.kind !== 'puppeteer') return;
   for (const e of s.entities) if (isLivePuppet(e)) return;
   // «Убито» за Кукловода растёт тому, кто срезал последнюю куклу, — как за неё саму.
   killEnemy(s, killer, boss, 'allPuppetsDead');

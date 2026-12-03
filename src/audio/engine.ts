@@ -855,7 +855,7 @@ export class AudioEngine implements AudioHandle {
    * полотна, какое бы место ни дёргало ручку. playerHit сюда не доходит для
    * чужого места вовсе (playEvent: боль — личный отклик), своё стоит у
    * атакующего — направление урона (DESIGN §4.9.6). Событие Рейда
-   * (puppeteerKilled) места не имеет — «у ушей».
+   * (bossKilled) места не имеет — «у ушей».
    */
   private eventParams(snap: Snapshot, event: SimEvent): SoundParams {
     if (event.kind === 'playerHit') return this.positionParams(event.fromX, event.fromY);

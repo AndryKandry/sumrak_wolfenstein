@@ -12,6 +12,9 @@
  *  - КУКЛОВОД бьёт на расстоянии психическим ударом только при зрительном
  *    контакте (укрытие защищает), пока [К] PUPPETEER.psychicNeedsLineOfSight;
  *    без контакта надвигается.
+ *  - ПРОПОВЕДНИК (SUMWOLF-302) — тот же босс-каркас: поводок от поста, стоит
+ *    и бьёт Огненной струёй на 18 кл при зрительном контакте
+ *    (PREACHER.beamNeedsLineOfSight), без контакта надвигается.
  *
  * ОТРЯД (ADR-0007 п. 3): целей несколько. Враг замечает ЛЮБОГО живого
  * оперативника в поле зрения; его цель (AiState.targetId) — ближайшая
@@ -138,9 +141,10 @@ import { circleAlongRay, lineClear, rayHitCell, rayHitsCircle, withinAimSlope } 
 import { startAnim } from './anim';
 import { acos, atan2, cos, sin } from './math';
 import { TICK_SEC } from './tick';
-import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, FIRE, PLAYER, PUPPETEER, SOLDIER, type AttackBalance, type EnemyBalance } from './data/stats';
+import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, FIRE, PLAYER, PREACHER, PUPPETEER, SOLDIER, type AttackBalance, type EnemyBalance } from './data/stats';
 import { STEP_NONE, stepDx, stepDy } from './path';
 import type { EntityState } from './entities';
+import { isBossKind } from './entities';
 import { fireAttackDamage, sparkInFireAura } from './fire';
 
 /** Градус в радиан. */
@@ -391,10 +395,11 @@ export interface AiContext {
    * Атака врага достала оперативника `target` — урон (combat.ts): удар
    * приходится на цель врага, в союзника не переходит. (fromX, fromY) —
    * центр атакующего на тике удара: событие playerHit несёт точку мира,
-   * откуда пришла атака (ADR-0004 п. 19). `psychic` — психический удар
-   * Кукловода: его Аура Храмовника принимает иначе, чем удар клинка или пули.
+   * откуда пришла атака (ADR-0004 п. 19). `bossAttack` — атака босса
+   * (психический удар Кукловода, Огненная струя Проповедника — SUMWOLF-302):
+   * его Аура Храмовника принимает иначе, чем удар клинка или пули.
    */
-  hitPlayer(target: AiTarget, damage: number, ignoresArmor: boolean, fromX: number, fromY: number, psychic: boolean): void;
+  hitPlayer(target: AiTarget, damage: number, ignoresArmor: boolean, fromX: number, fromY: number, bossAttack: boolean): void;
   /**
    * Луч атаки упёрся в препятствие в клетке (cx, cy). Если там Силовое поле —
    * оно поглощает атаку (true); стена атаку не считает (false).
@@ -562,14 +567,18 @@ function perceive(ai: AiState, seesHimself: AiTarget | null): void {
 /**
  * Дальней атаке этого врага нужна прямая видимость оперативника: пуля рейдера
  * и солдата обрывается о стену. Психическому удару Кукловода — только пока
- * [К] PUPPETEER.psychicNeedsLineOfSight (В-1: укрытие защищает); с флагом false
- * удар достаёт и из-за укрытия. ВСЕ проверки видимости дальней атаки (замах,
- * срыв, выстрел, «стоять и бить») идут через эти две функции — иначе флаг
- * читался бы в одном месте и был зашит в остальных. Союзники здесь не учтены:
- * для рядовых их прибавляет rangedLaneClear.
+ * [К] PUPPETEER.psychicNeedsLineOfSight (В-1: укрытие защищает); Огненной
+ * струе Проповедника — пока [К] PREACHER.beamNeedsLineOfSight (SUMWOLF-302,
+ * перенос §2.1); с флагом false удар достаёт и из-за укрытия. ВСЕ проверки
+ * видимости дальней атаки (замах, срыв, выстрел, «стоять и бить») идут через
+ * эти две функции — иначе флаг читался бы в одном месте и был зашит в
+ * остальных. Союзники здесь не учтены: для рядовых их прибавляет
+ * rangedLaneClear.
  */
 function rangedNeedsLineOfSight(e: EntityState): boolean {
-  return e.kind !== 'puppeteer' || PUPPETEER.psychicNeedsLineOfSight;
+  if (e.kind === 'puppeteer') return PUPPETEER.psychicNeedsLineOfSight;
+  if (e.kind === 'preacher') return PREACHER.beamNeedsLineOfSight;
+  return true;
 }
 
 /** Путь дальней атаки до цели `target` свободен от МИРА: видимость есть либо удару не нужна. */
@@ -1416,8 +1425,9 @@ function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, 
 }
 
 /**
- * Цель шага Кукловода — известная позиция оперативника, ограниченная кругом
- * поводка PUPPETEER.leashRadiusCells вокруг поста (спека §6.5, п. 8): дальше
+ * Цель шага босса — известная позиция оперативника, ограниченная кругом
+ * поводка PUPPETEER.leashRadiusCells вокруг поста (спека §6.5, п. 8; пост —
+ * точка спавна босса, у R1 это пост Проповедника — SUMWOLF-302): дальше
  * поста не отпускает — точка на окружности поводка в сторону оперативника.
  *
  * Без поводка Кукловод шёл за отступившим оперативником через карман прохода
@@ -1464,15 +1474,16 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   ai.goalSet = true;
   ai.goalX = ai.knownX;
   ai.goalY = ai.knownY;
-  if (e.kind === 'puppeteer') {
-    // Поводок читается и в поиске: потеряв оперативника из виду, Кукловод
-    // ищет у последней известной позиции — но не дальше поводка от поста.
+  if (isBossKind(e.kind)) {
+    // Поводок читается и в поиске: потеряв оперативника из виду, босс ищет у
+    // последней известной позиции — но не дальше поводка от поста (общий
+    // каркас: Кукловод §6.2, Проповедник — SUMWOLF-302, пост тот же).
     const target = leashTarget(ai, ctx);
     ai.goalX = target.x;
     ai.goalY = target.y;
     if (ai.mode === 'search') return approach(e, ai, ctx, target.x, target.y);
-    // В дальности психического удара Кукловод стоит и бьёт; без нужной удару
-    // видимости (укрытие при PUPPETEER.psychicNeedsLineOfSight) — надвигается.
+    // В дальности дальней атаки босс стоит и бьёт; без нужной удару видимости
+    // (укрытие — psychicNeedsLineOfSight / beamNeedsLineOfSight) — надвигается.
     const ranged = balance.ranged;
     const reach = distance(e.x, e.y, ai.knownX, ai.knownY);
     // Зрительный контакт — с ЦЕЛЬЮ Кукловода; своей цели нет (узнал позицию
@@ -1541,11 +1552,16 @@ function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, target: Ai
     if (obstacle !== null) ctx.absorbByFieldCell(obstacle.cx, obstacle.cy);
     return;
   }
-  // Психический удар Кукловода Броню пропускает (ст. 1467), Щит Сил и Ауру — нет.
-  const psychic = e.kind === 'puppeteer';
+  // Атака босса — Аура Храмовника режет её отдельно (combat.ts, bossAttack):
+  // психический удар Кукловода; Огненная струя Проповедника (SUMWOLF-302) —
+  // тот же флаг. Броню цели пропускает только психоудар (ст. 1467,
+  // psychicIgnoresArmor); струя — физический жар, Броню учитывает
+  // (PREACHER.beamIgnoresArmor: false).
+  const bossAttack = isBossKind(e.kind);
+  const ignoresArmor = e.kind === 'puppeteer' && PUPPETEER.psychicIgnoresArmor;
   // Аура огня дальний урон не растёт: [К] FIRE.rangedDamagePct = 100 — функция
   // возвращает то же число до всяких проверок (fire.ts); правилу одна точка входа.
-  ctx.hitPlayer(target, fireAttackDamage(e, ctx.map, 'ranged', atk.damage), psychic && PUPPETEER.psychicIgnoresArmor, e.x, e.y, psychic);
+  ctx.hitPlayer(target, fireAttackDamage(e, ctx.map, 'ranged', atk.damage), ignoresArmor, e.x, e.y, bossAttack);
 }
 
 /** Конец атаки: восстановление, солдату — смещение вбок после очереди. */

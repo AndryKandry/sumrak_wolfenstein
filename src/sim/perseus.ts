@@ -67,7 +67,7 @@ import type { SimState } from './state';
 import { TICK_SEC } from './tick';
 import { eyeAt, floorHAt, isBlockedCell } from './world';
 import { HEIGHT_UNITS_PER_CELL, type PlayerId, type ProjectileSnapshot } from './types';
-import { COMBAT, PERSEUS, PERSEUS_SCHEMES, PUPPETEER, type SchemeBalance, type SchemeId } from './data/stats';
+import { COMBAT, PERSEUS, PERSEUS_SCHEMES, PREACHER, PUPPETEER, type SchemeBalance, type SchemeId } from './data/stats';
 
 /** Градус в радиан. */
 const DEG_TO_RAD = Math.PI / 180;
@@ -78,10 +78,11 @@ const SCHEME_IDS: readonly SchemeId[] = Object.keys(PERSEUS_SCHEMES) as SchemeId
 /** Стартовая Схема — «Болт», базовая конфигурация канона (ст. 1096). */
 const START_SCHEME: SchemeId = 'bolt';
 
-/** Попадание «Персея»: пробитие 15 (канон) и Щит рабов Кукловода ему не помеха (В-3). */
+/** Попадание «Персея»: пробитие 15 (канон) и щит босса ему не помеха — Щит
+ * рабов Кукловода (В-3) и Аура жара Проповедника (SUMWOLF-302, перенос ТТХ). */
 const PERSEUS_HIT: HitOptions = {
   piercing: PERSEUS.piercing,
-  piercesSlaveShield: PUPPETEER.shieldPiercedByPerseus,
+  piercesSlaveShield: PUPPETEER.shieldPiercedByPerseus || PREACHER.auraPiercedByPerseus,
   painBonusPct: 0,
 };
 

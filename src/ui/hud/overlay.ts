@@ -352,7 +352,7 @@ export function createHudOverlay(
     for (let i = 0; i < events.length; i++) {
       const e = events[i]!;
       if (e.seq > maxSeq) maxSeq = e.seq;
-      if (e.kind === 'puppeteerKilled' && snap.tick - e.tick < EVAC_BLINK_TICKS) evacTick = e.tick;
+      if (e.kind === 'bossKilled' && snap.tick - e.tick < EVAC_BLINK_TICKS) evacTick = e.tick;
     }
     // Первый снапшот: курсор = seq последнего события — историю не проигрывают.
     if (primeSeq < 0) primeSeq = maxSeq;

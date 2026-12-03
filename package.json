@@ -24,6 +24,7 @@
     "test:heights": "node tests/sim/heights-smoke.mjs",
     "test:math": "node tests/sim/math-smoke.mjs",
     "test:difficulty": "node tests/sim/difficulty-smoke.mjs",
+    "test:preacher": "node tests/sim/preacher-smoke.mjs",
     "test:death": "node tests/sim/death-smoke.mjs",
     "test:squad": "node tests/sim/squad-smoke.mjs",
     "test:ai": "node tests/sim/ai-smoke.mjs",

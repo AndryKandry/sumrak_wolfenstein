@@ -140,15 +140,15 @@ export async function runPuppets(R, m, T) {
     R.ok('Кукловод погиб от урона тем же вызовом; bossDead', boss(q).dead && q.bossDead && q.tick === tickKill);
     R.ok('активные куклы вернулись в ожидание (dormant), не насторожены — не освобождены', active.every((e) => e.puppetState === 'dormant' && e.alerted === false), states(active));
     step(q, 1);
-    const killed = snap(q).events.filter((e) => e.kind === 'puppeteerKilled');
-    R.ok('событие puppeteerKilled { cause: damage } в журнале на следующем тике', killed.length === 1 && killed[0].cause === 'damage' && killed[0].tick === tickKill + 1, JSON.stringify(killed[0]));
+    const killed = snap(q).events.filter((e) => e.kind === 'bossKilled');
+    R.ok('событие bossKilled { cause: damage } в журнале на следующем тике', killed.length === 1 && killed[0].cause === 'damage' && killed[0].tick === tickKill + 1, JSON.stringify(killed[0]));
     const ordered = q.wavesOrdered.size;
     step(q, 300);
     // Кукла wave-3 (19,5; 23,5) в 1 кл по ряду 23: она не входила ни в одну
     // приказанную волну — встаёт сама, потому что хозяина больше нет, а опасность осталась.
     const near = ofWave(q, 'wave-3').find((e) => e.x < 20);
     R.ok('новых приказов волнам нет (В-5); кукла рядом поднимается и без хозяина — остаётся опасной', q.wavesOrdered.size === ordered && near.puppetState === 'active' && !q.wavesOrdered.has('wave-3'), `волн было ${ordered}, стало ${q.wavesOrdered.size}; бывшие активные: ${states(active)}; ближняя wave-3: ${near.puppetState}`);
-    R.ok('событие puppeteerKilled покинуло окно 60 тиков', !snap(q).events.some((e) => e.kind === 'puppeteerKilled'));
+    R.ok('событие bossKilled покинуло окно 60 тиков', !snap(q).events.some((e) => e.kind === 'bossKilled'));
   }
 
   // ── 5. Кукла в ожидании, в которую попали, поднимается ──

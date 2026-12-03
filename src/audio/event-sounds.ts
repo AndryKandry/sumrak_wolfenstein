@@ -116,8 +116,8 @@ export const EVENT_SOUNDS: { [K in SimEventKind]: EventSynth<K> } = {
     tone(110, 55, 0.2, 0.35, 'triangle'),
     tone(300 + ev.damage * 4, 180, 0.1, 0.14, 'sawtooth', 0.03),
   ],
-  /** Кукловод погиб: цель сменена — тёмный удар и спад. */
-  puppeteerKilled: () => [
+  /** Босс погиб (Кукловод / Проповедник): цель сменена — тёмный удар и спад. */
+  bossKilled: () => [
     hiss('lowpass', 500, 80, 0.6, 0.7),
     tone(160, 40, 0.7, 0.45, 'triangle'),
     tone(880, 220, 0.4, 0.16, 'sine', 0.25),

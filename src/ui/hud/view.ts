@@ -227,7 +227,7 @@ export function drawPuppeteerBar(frame: FrameBuffer, ft: FrameText, snap: Snapsh
   for (let i = 0; i < entities.length; i++) {
     const e = entities[i]!;
     if (
-      e.kind === 'puppeteer' && !e.dead && e.alerted === true &&
+      (e.kind === 'puppeteer' || e.kind === 'preacher') && !e.dead && e.alerted === true &&
       e.hp !== undefined && e.maxHp !== undefined && e.maxHp > 0
     ) {
       bossHp = e.hp;
@@ -354,7 +354,7 @@ export function messageOf(e: SimEvent, coop = false): MsgRow | null {
       return coop
         ? playerRow(e.playerId, ': Отказ — остывает', P.PELENA4, { marker: true })
         : { text: 'Отказ — остывает', color: P.PELENA4, marker: true };
-    case 'puppeteerKilled':
+    case 'bossKilled':
       // Канон-инвариант: куклы не освобождаются — истребление логова тоже
       // убивает Кукловода, и игрок обязан знать, каким путём (контракт события).
       return e.cause === 'allPuppetsDead'

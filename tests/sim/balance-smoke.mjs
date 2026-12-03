@@ -64,8 +64,14 @@ const iconClasses = [...new Set([...design.matchAll(/icon:class:([a-z]+)/g)].map
 const iconSchemes = [...new Set([...design.matchAll(/icon:scheme:([a-z]+)/g)].map((m) => m[1]))].sort();
 ok('ID-3', same(Object.keys(CLASSES).slice().sort(), iconClasses) && same(Object.keys(PERSEUS_SCHEMES).slice().sort(), iconSchemes), `ключи классов и Схем = canonical-ключам глифов DESIGN.md §4.11 (${iconClasses.join(', ')}; ${iconSchemes.join(', ')})`);
 const raidSrc = readFileSync(new URL('../../src/sim/data/raid-map.ts', import.meta.url), 'utf8');
-const kinds = [...new Set([...raidSrc.matchAll(/kind: '(raider|soldier|puppet|puppeteer)'/g)].map((m) => m[1]))].sort();
-ok('ID-4', same(Object.keys(ENEMIES).slice().sort(), kinds), `враги = EntityKind и спавнам карты: ${kinds.join(', ')}`);
+// SUMWOLF-302: множество видов задаёт EnemyKind (types.ts); ENEMIES держит
+// баланс каждого; карты рейдов используют подмножество (raid-1 — без preacher,
+// его bringит content R1). Формула «враги = EntityKind, спавны — из ENEMIES».
+const typesSrc = readFileSync(new URL('../../src/sim/types.ts', import.meta.url), 'utf8');
+const krakowSrc = readFileSync(new URL('../../src/sim/data/krakow-map.ts', import.meta.url), 'utf8');
+const enemyKinds = [...typesSrc.matchAll(/export type EnemyKind = ([^;]+);/g)].flatMap((m) => [...m[1].matchAll(/'([a-z]+)'/g)].map((q) => q[1])).sort();
+const spawnedKinds = [...new Set([...raidSrc.matchAll(/kind: '([a-z]+)'/g), ...krakowSrc.matchAll(/kind: '([a-z]+)'/g)].map((m) => m[1]))].filter((k) => k !== 'item').sort();
+ok('ID-4', same(Object.keys(ENEMIES).slice().sort(), enemyKinds) && spawnedKinds.every((k) => enemyKinds.includes(k)), `враги = EntityKind (${enemyKinds.join(', ')}); спавны обеих карт — из ENEMIES (${spawnedKinds.join(', ')})`);
 
 console.log('\n== Т. Таймер необратимости ==');
 ok('Т-0', TICK_HZ === TICKS_PER_SEC, `частота тиков едина: TICK_HZ (sim/tick.ts) = TICKS_PER_SEC (sim/data/stats.ts) = ${TICKS_PER_SEC} Гц`);
