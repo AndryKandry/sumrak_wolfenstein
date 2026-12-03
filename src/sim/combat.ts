@@ -59,6 +59,7 @@
  * ни шанса, ни длительности.
  */
 import type { EntityState } from './entities';
+import { isBossKind } from './entities';
 import { startAnim } from './anim';
 import { ALARM, AURA, COMBAT, DIFFICULTY, SHIELD_OF_POWER } from './data/stats';
 import { alertByPain, scheduleWake } from './ai';
@@ -67,14 +68,23 @@ import { lineClear, rayHitsCircle } from './rays';
 import type { PlayerState } from './player';
 import type { SimState } from './state';
 
-/** Причина гибели Кукловода — та же пара, что у события puppeteerKilled. */
-export type PuppeteerDeathCause = 'damage' | 'allPuppetsDead';
+/**
+ * Причина гибели босса — та же пара, что у события bossKilled. 'allPuppetsDead'
+ * — путь ТОЛЬКО Кукловода (ст. 1703); у Проповедника альт-килла нет
+ * (SUMWOLF-302) — его гибель всегда 'damage'.
+ */
+export type BossDeathCause = 'damage' | 'allPuppetsDead';
 
 /** Что попадание знает о своём снаряде (спека §3.3). */
 export interface HitOptions {
   /** Пробитие: снимает показатель брони цели (канон, гл. 3). */
   readonly piercing: number;
-  /** Пробивает Щит рабов Кукловода («Персей»: 15 пробитий, канон ст. 1096). */
+  /**
+   * Пробивает щит босса — Щит рабов Кукловода И Ауру жара Проповедника
+   * (SUMWOLF-302: перенос shieldPiercedByPerseus; «Персей»: 15 пробитий,
+   * канон ст. 1096). Имя поля оставлено со времён Щита рабов — второй щит
+   * появился позже; смена имени — правка контракта, не этой задачи.
+   */
   readonly piercesSlaveShield: boolean;
   /** Прибавка к шансу боли цели, процентные пункты (WEAPONS.painBonusPct). */
   readonly painBonusPct: number;
@@ -139,23 +149,26 @@ export function firstTargetAlongRay(
  * Урон врагу от выстрела оперативника `shooter`. Возвращает снятые HP
  * (0 — попадание не было: цель уже мертва или Рейд закончен).
  *
- * Спека §3.3: dmg − max(0, armor − piercing), не менее 1; Кукловоду затем
- * × (100 − Щит рабов) / 100, кроме «Персея». Все доли — целые проценты, урон —
- * целые числа: никакого float-накопления в состоянии (ADR-0002).
+ * Спека §3.3: dmg − max(0, armor − piercing), не менее 1; боссу затем
+ * × (100 − щит) / 100, кроме «Персея» — Щит рабов Кукловода (ст. 1699) или
+ * Аура жара Проповедника (SUMWOLF-302, зеркало). Все доли — целые проценты,
+ * урон — целые числа: никакого float-накопления в состоянии (ADR-0002).
  *
  * Порядок при смертельном ударе: сначала смерть (killEnemy и её хук
  * onEnemyKilled), хук onEnemyDamaged — только выжившему.
  *
  * Событие enemyHit записывается сразу после снятия HP — до смерти и её
- * последствий (для Кукловода это puppeteerKilled): попадание произошло раньше.
+ * последствий (для босса это bossKilled): попадание произошло раньше.
  */
 export function damageEnemy(s: SimState, shooter: PlayerState, target: EntityState, damage: number, hit: HitOptions): number {
   if (target.enemy === null || target.dead || target.removed || s.outcome !== undefined) return 0;
   const armor = Math.max(0, target.enemy.armor - hit.piercing);
   let applied = Math.max(COMBAT.minDamage, damage - armor);
-  if (target.kind === 'puppeteer' && !hit.piercesSlaveShield) {
-    // Щит рабов: +10 % за каждую живую куклу логова, до 50 % (ст. 1699).
-    applied = Math.max(COMBAT.minDamage, Math.floor((applied * (100 - s.slaveShieldPct())) / 100));
+  if (isBossKind(target.kind) && !hit.piercesSlaveShield) {
+    // Щит босса: Щит рабов (куклы логова, ст. 1699) либо Аура жара (Искры-
+    // охранницы, «дождь на базу» — SUMWOLF-302); оба по 10 % за тело до 50 %.
+    const shieldPct = target.kind === 'puppeteer' ? s.slaveShieldPct() : s.heatAuraPct();
+    applied = Math.max(COMBAT.minDamage, Math.floor((applied * (100 - shieldPct)) / 100));
   }
   target.hp -= applied;
   s.events.emit(s.tick + 1, { kind: 'enemyHit', playerId: shooter.id, entityId: target.id, damage: applied });
@@ -208,7 +221,7 @@ function painAlert(s: SimState, target: EntityState, shooter: PlayerState): void
  * её прогресс 0..1 за COMBAT.deathTicks (SUMWOLF-139). Последствия по виду
  * (куклы, Кукловод) — хук boss.ts.
  */
-export function killEnemy(s: SimState, killer: PlayerState, target: EntityState, cause: PuppeteerDeathCause): void {
+export function killEnemy(s: SimState, killer: PlayerState, target: EntityState, cause: BossDeathCause): void {
   if (target.enemy === null || target.dead || target.removed) return;
   target.hp = 0;
   target.dead = true;
@@ -237,8 +250,11 @@ export function killEnemy(s: SimState, killer: PlayerState, target: EntityState,
  *  3. Броня класса: floor(dmg × (100 − Броня) / 100), не менее 1. Психический
  *     удар Кукловода пропускает этот шаг (ст. 1467: «без учёта стойкости и
  *     брони») — но не шаг Сложности: психический удар — атака врага (СЛ-1).
- *  4. Аура Храмовника, если активна: × AURA.damageTakenPct / 100 (от Кукловода
- *     — × AURA.puppeteerDamageTakenPct / 100), тоже не менее 1: Аура, как
+ *     Огненная струя Проповедника — физический жар: Броню УЧИТЫВАЕТ
+ *     (SUMWOLF-302 §2.1, PREACHER.beamIgnoresArmor: false).
+ *  4. Аура Храмовника, если активна: × AURA.damageTakenPct / 100 (от босса —
+ *     психоудар Кукловода и струя Проповедника —
+ *     × AURA.bossAttackDamageTakenPct / 100), тоже не менее 1: Аура, как
  *     Броня, не даёт иммунитета.
  *  5. Щит Сил Воина Ордена поглощает первым, остаток снимается с HP. Удар
  *     отодвигает регенерацию Щита на SHIELD_OF_POWER.regenDelayTicks.
@@ -262,7 +278,11 @@ export function killEnemy(s: SimState, killer: PlayerState, target: EntityState,
  * них не выводится из другого и из полей снапшота: за кадр бывает несколько
  * попаданий, а щитового удара HP не меняет вовсе.
  *
- * `psychic` — удар Кукловода: без него Аура не различит, чей урон принимает.
+ * `bossAttack` — атака босса (SUMWOLF-302: переименование `psychic` — семантика
+ * шире вида): психический удар Кукловода raid-1 и Огненная струя Проповедника
+ * R1. Отличие от рядовых одно — Аура Храмовника режет такую атаку до
+ * AURA.bossAttackDamageTakenPct (50 %); пропуск Брони решает не этот флаг, а
+ * `ignoresArmor`, который ai.ts ставит отдельно (ст. 1467 — только психоудар).
  */
 export function damagePlayer(
   s: SimState,
@@ -271,13 +291,14 @@ export function damagePlayer(
   ignoresArmor: boolean,
   fromX: number,
   fromY: number,
-  psychic: boolean = false,
+  bossAttack: boolean = false,
 ): number {
   if (s.outcome !== undefined || p.dead) return 0;
   if (absorbAttack(s, p, fromX, fromY)) return 0;
   // Сложность Рейда ([К] СЛ-1, SUMWOLF-301): урон ВСЕХ атак врагов —
-  // ближний и дальний бой рядовых и кукол, психический удар Кукловода (psychic
-  // идёт сюда же), — умножает пресет DIFFICULTY[s.difficulty].enemyDamagePct:
+  // ближний и дальний бой рядовых и кукол, психический удар Кукловода и струя
+  // Проповедника (bossAttack идёт сюда же), — умножает пресет
+  // DIFFICULTY[s.difficulty].enemyDamagePct:
   // round(урон × % / 100), целые (75/100/125/150 → рейдер 8/10/13/15, солдат
   // 7/9/11/14, кукла 6/8/10/12, Кукловод 14/18/23/27). Одна точка входа: сюда
   // приходит любой дошедший удар ИИ (hitPlayer, state.ts), включая Искру в
@@ -291,7 +312,7 @@ export function damagePlayer(
   const armorPct = ignoresArmor ? 0 : p.armorPct;
   let applied = Math.max(COMBAT.minDamage, Math.floor((scaled * (100 - armorPct)) / 100));
   if (p.abilities.auraActive) {
-    const takenPct = psychic ? AURA.puppeteerDamageTakenPct : AURA.damageTakenPct;
+    const takenPct = bossAttack ? AURA.bossAttackDamageTakenPct : AURA.damageTakenPct;
     applied = Math.max(COMBAT.minDamage, Math.floor((applied * takenPct) / 100));
   }
   let lost = applied;

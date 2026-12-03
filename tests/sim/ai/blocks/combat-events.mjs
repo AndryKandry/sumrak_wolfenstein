@@ -487,8 +487,8 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
     damageEnemy(s, s.players[0], s.boss, ENEMIES.puppeteer.hp * 10, { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 }); // смерть с одного удара (броня 4)
     const sn2 = snap(s);
     const evac2 = sn2.entities.find((e) => String(e.spriteKey).startsWith('item:evac'));
-    R.ok('гибель Кукловода: событие puppeteerKilled, Этап «evacuate», ключ Точки открыт',
-      sn2.events.some((e) => e.kind === 'puppeteerKilled') && sn2.stage === 'evacuate' && evac2.spriteKey === 'item:evac',
+    R.ok('гибель Кукловода: событие bossKilled, Этап «evacuate», ключ Точки открыт',
+      sn2.events.some((e) => e.kind === 'bossKilled') && sn2.stage === 'evacuate' && evac2.spriteKey === 'item:evac',
       `#${evac2.id} ${evac2.spriteKey}, этап ${sn2.stage}`);
   }
 

@@ -63,8 +63,8 @@ export async function runBoss(R, m, T) {
   R.ok('истрачена последняя («страхующая») — Кукловод гибнет ТЕМ ЖЕ ВЫЗОВОМ, без шага симуляции', b.dead && s.bossDead && s.tick === tickKill, `dead = ${b.dead}, тик ${s.tick} = ${tickKill}`);
   R.ok('«Убито»: +1 за куклу и +1 за Кукловода', s.players[0].kills === killsBefore + 2, `${killsBefore} → ${s.players[0].kills}`);
   stepSim(s, []);
-  const ev = snap(s).events.filter((e) => e.kind === 'puppeteerKilled');
-  R.ok('событие puppeteerKilled { cause: allPuppetsDead } на следующем тике', ev.length === 1 && ev[0].cause === 'allPuppetsDead' && ev[0].tick === tickKill + 1, JSON.stringify(ev[0]));
+  const ev = snap(s).events.filter((e) => e.kind === 'bossKilled');
+  R.ok('событие bossKilled { cause: allPuppetsDead } на следующем тике', ev.length === 1 && ev[0].cause === 'allPuppetsDead' && ev[0].tick === tickKill + 1, JSON.stringify(ev[0]));
   const bs = snap(s).entities.find((e) => e.kind === 'puppeteer');
   R.ok('убитый Кукловод в снапшоте: dead, anim death, без hp/alerted', bs.dead === true && bs.anim === 'death' && bs.hp === undefined && bs.maxHp === undefined && bs.alerted === undefined);
   T.teleport(s, 12.5, 3.5);
@@ -89,8 +89,8 @@ export async function runBoss(R, m, T) {
     hit(q, boss(q), 5000, { piercesSlaveShield: true });
     R.ok('урон, превышающий HP, убивает Кукловода тем же вызовом; «Убито» +1', boss(q).dead && q.bossDead && q.players[0].kills === k + 1);
     stepSim(q, []);
-    const killed = snap(q).events.filter((e) => e.kind === 'puppeteerKilled');
-    R.ok('событие puppeteerKilled { cause: damage }', killed.length === 1 && killed[0].cause === 'damage');
+    const killed = snap(q).events.filter((e) => e.kind === 'bossKilled');
+    R.ok('событие bossKilled { cause: damage }', killed.length === 1 && killed[0].cause === 'damage');
     T.clearRankAndFile(q);
     // (20,5; 21,5): отсюда куклу wave-1 видно — но хозяин мёртв, приказа не будет.
     T.teleport(q, 20.5, 21.5);

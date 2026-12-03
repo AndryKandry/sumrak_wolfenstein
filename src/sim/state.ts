@@ -37,7 +37,8 @@
  * 100 %: Рейд побайтно прежний). Хранится ключом (SimState.difficulty); числа
  * пресета по нему читают системы — DIFFICULTY[s.difficulty], как CLASSES по
  * classId. Применение пресета (SUMWOLF-301): сборка здесь ставит запас
- * Кукловода ([К] СЛ-2) и per-raid длительность Таймера в снапшоте ([К] СЛ-3);
+ * босса ([К] СЛ-2 — Кукловод raid-1 и Проповедник R1, SUMWOLF-302) и per-raid
+ * длительность Таймера в снапшоте ([К] СЛ-3);
  * урон врагов ([К] СЛ-1) — combat.ts, damagePlayer; пороги Деградации
  * ([К] СЛ-4), пауза пугала (СЛ-6) и база порчи портрета (СЛ-7) — потребители
  * кадра (render/ui) читают DIFFICULTY[d] сами по ключу из снапшота: sim их не
@@ -57,6 +58,7 @@ import type { AiContext } from './ai';
 import { gainAdrenalineOnKill, inAura } from './abilities';
 import { arsenalSnapshot, PERSEUS_ACTIVE } from './arsenal';
 import {
+  heatAuraPct,
   nudgePuppet as puppetNudged,
   onEnemyDamaged as puppetOnDamaged,
   onEnemyKilled as puppetOnKilled,
@@ -64,13 +66,13 @@ import {
 } from './boss';
 import type { Body } from './collision';
 import { BODY_RADIUS, isFree } from './collision';
-import { raiseAlarm, damagePlayer, type PuppeteerDeathCause } from './combat';
+import { raiseAlarm, damagePlayer, type BossDeathCause } from './combat';
 import type { RaidMapData, RaidPlayerSpawn } from './data/raid-map';
 import { AURA, DIFFICULTY, SQUAD } from './data/stats';
 import { RaidDoors } from './doors';
 import { EnemyBlocks, absorbFieldAt, fieldBetween } from './fields';
 import { withFireAura } from './fire';
-import { createEvacPoint, isSolidBody, spawnEntities, toEntitySnapshot, type EntityState, type PuppetWaveId } from './entities';
+import { createEvacPoint, isBossKind, isSolidBody, spawnEntities, toEntitySnapshot, type EntityState, type PuppetWaveId } from './entities';
 import { EventLog } from './events';
 import { PathFields, type Occupancy } from './path';
 import {
@@ -110,7 +112,7 @@ export interface SimState extends AiContext {
    * 'edge' «Окраина» · 'depth' «Глубина» (дефолт, баланс 1:1) · 'deep'
    * «Глубокая Пелена» · 'eclipse' «Затмение» (types.ts, DifficultyId). Входит
    * один раз, при создании, и не меняется — как сид. Читают системы —
-   * DIFFICULTY[s.difficulty] (data/stats.ts): урон врагов, запас Кукловода,
+   * DIFFICULTY[s.difficulty] (data/stats.ts): урон врагов, запас босса,
    * длительность Таймера и пороги Деградации; в снапшот уходит ключом
    * (Snapshot.difficulty). rng от него не зависит.
    */
@@ -219,33 +221,37 @@ export interface SimState extends AiContext {
    */
   outcome: RaidOutcome | undefined;
   /**
-   * Кукловод Рейда; null — в данных его нет (фикстуры смоуков: «тихий» Рейд
-   * без врагов). Больше одного — ошибка старта (createSimState): цель одна,
+   * Босс Рейда; null — в данных его нет (фикстуры смоуков: «тихий» Рейд
+   * без врагов). Вид — Кукловод (raid-1) или Проповедник (R1, SUMWOLF-302),
+   * isBossKind. Больше одного — ошибка старта (createSimState): цель одна,
    * а гибель «лишнего» этап Рейда не открывает.
    */
   readonly boss: EntityState | null;
   /**
-   * Пост Кукловода — точка его спавна (центр в клетках): от неё считается
-   * поводок PUPPETEER.leashRadiusCells (ai.ts). Хранится состоянием и не
-   * следует за Кукловодом. null — Кукловода в Рейде нет.
+   * Пост босса — точка его спавна (центр в клетках): от неё считается поводок
+   * PUPPETEER.leashRadiusCells (ai.ts). Имя поля со времён, когда босс был
+   * только Кукловодом; на R1 это пост Проповедника (SUMWOLF-302). Хранится
+   * состоянием и не следует за боссом. null — босса в Рейде нет.
    */
   readonly puppeteerPost: { x: number; y: number } | null;
   /** Волны, получившие приказ (GLOSSARY «Волна кукол»); после гибели Кукловода не растёт. */
   readonly wavesOrdered: Set<PuppetWaveId>;
-  /** Был ли урон Кукловоду — триггер волны 1 (спека §6.3). */
+  /** Был ли урон боссу — триггер волны 1 у Кукловода (спека §6.3). */
   bossDamaged: boolean;
-  /** Кукловод погиб: Точка эвакуации открыта, волны больше не активируются. */
+  /** Босс погиб: Точка эвакуации открыта, волны больше не активируются. */
   bossDead: boolean;
   /** Щит рабов, % (boss.ts) — читает combat.ts при уроне Кукловоду. */
   slaveShieldPct(): number;
+  /** Аура жара, % (boss.ts, SUMWOLF-302) — читает combat.ts при уроне Проповеднику. */
+  heatAuraPct(): number;
   /** Хук combat.ts: враг получил урон от `attacker` и выжил. */
   onEnemyDamaged(target: EntityState, attacker: PlayerState): void;
   /**
-   * Хук combat.ts: враг погиб от руки `killer`; cause — путь гибели Кукловода.
-   * Последствия — логово (boss.ts) и Заряд Адреналина Штурмовика за килл
-   * вблизи (abilities.ts).
+   * Хук combat.ts: враг погиб от руки `killer`; cause — путь гибели босса
+   * ('allPuppetsDead' — только Кукловод). Последствия — логово (boss.ts) и
+   * Заряд Адреналина Штурмовика за килл вблизи (abilities.ts).
    */
-  onEnemyKilled(target: EntityState, cause: PuppeteerDeathCause, killer: PlayerState): void;
+  onEnemyKilled(target: EntityState, cause: BossDeathCause, killer: PlayerState): void;
 }
 
 /**
@@ -254,7 +260,8 @@ export interface SimState extends AiContext {
  * подменяется: повторяемость важнее «тихо починить».
  *
  * Валидации Рейда целиком (SUMWOLF-48), кроме записей спавна (spawnEntities):
- *  - Кукловод не больше одного; ни одного — Рейд без цели, допустим для
+ *  - босс (Кукловод raid-1 / Проповедник R1, isBossKind) не больше одного; ни
+ *    одного — Рейд без цели, допустим для
  *    фикстур смоуков (boss = null, этап 'evacuate' недостижим);
  *  - Точка эвакуации есть, и её позиция проходима (placeEvacPoint);
  *  - слой Ауры огня — производный: строится здесь из fire (fire.ts
@@ -273,7 +280,7 @@ export interface SimState extends AiContext {
  * умолчанию DIFFICULTY_DEFAULT = 'depth' — все множители 100 %, Рейд
  * побайтно прежний (фикстуры смоуков и сетевой путь протокола v3 пятого
  * аргумента не передают). Хранится ключом; числа пресета системы читают по
- * нему из data/stats.ts, и сборка применяет их сама — запас Кукловода (СЛ-2)
+ * нему из data/stats.ts, и сборка применяет их сама — запас босса (СЛ-2)
  * и per-raid Таймер снапшота (СЛ-3; SUMWOLF-301). Значение приходит без
  * типов (JSON, чужая сборка, сохранённый выбор): незнакомый ключ роняет старт
  * исключением ДО сборки мира — как неизвестный classId, — а не подменяется
@@ -303,18 +310,22 @@ export function createSimState(
   const players = activateSquad(raid, classId, squad, map, doors);
   const solids: Body[] = [...players];
   const entities = spawnEntities(raid.spawns, map, solids, rng, doors);
-  const puppeteers = entities.filter((e) => e.kind === 'puppeteer');
-  if (puppeteers.length > 1) {
-    throw new Error(`Кукловодов в данных Рейда ${puppeteers.length} — допустим только один`);
+  // Босс Рейда — один: Кукловод (raid-1) или Проповедник (R1, SUMWOLF-302).
+  const bosses = entities.filter((e) => isBossKind(e.kind));
+  if (bosses.length > 1) {
+    throw new Error(`Боссов в данных Рейда ${bosses.length} (Кукловод/Проповедник) — допустим только один`);
   }
-  // СЛ-2 (SUMWOLF-301): Сложность Рейда ставит запас Кукловода один раз здесь,
-  // при сборке, поверх видовых HP из ENEMIES ([К] DIFFICULTY[d].bossHpPct:
-  // 1200 / 1200 / 1380 / 1560; round(HP × % / 100) — целые при всех N). В бою
-  // не меняется: у пресета нет сеттера, как у класса. Пресет «Глубина» (100 %)
-  // шаг пропускает — сборка бит в бит прежняя (инвариант СЛ-0). Стек Отряда
-  // ОТ-7 (SQUAD.bossHpPerExtraOperativePct) — отдельный слайс, здесь не
-  // собирается. Рядовых и кукол пресет НЕ касается (дизайн 260 §3.4).
-  const boss = puppeteers[0];
+  // СЛ-2 (SUMWOLF-301; SUMWOLF-302 — применяется к обоим боссам-видам):
+  // Сложность Рейда ставит запас БОССА один раз здесь, при сборке, поверх
+  // видовых HP из ENEMIES ([К] DIFFICULTY[d].bossHpPct — имя поля со времён
+  // единственного Кукловода, НЕ переименовано: инвариант СЛ-0/301, дефолт
+  // побайтно; 1200 / 1200 / 1380 / 1560; round(HP × % / 100) — целые при всех
+  // N). В бою не меняется: у пресета нет сеттера, как у класса. Пресет
+  // «Глубина» (100 %) шаг пропускает — сборка бит в бит прежняя (инвариант
+  // СЛ-0). Стек Отряда ОТ-7 (SQUAD.bossHpPerExtraOperativePct) — отдельный
+  // слайс, здесь не собирается. Рядовых, кукол и Искр пресет НЕ касается
+  // (дизайн 260 §3.4).
+  const boss = bosses[0];
   if (boss !== undefined) {
     const bossHpPct = DIFFICULTY[difficulty].bossHpPct;
     if (bossHpPct !== 100) {
@@ -349,8 +360,8 @@ export function createSimState(
     events: new EventLog(),
     evacPoint,
     outcome: undefined,
-    boss: puppeteers[0] ?? null,
-    puppeteerPost: puppeteers[0] !== undefined ? { x: puppeteers[0].x, y: puppeteers[0].y } : null,
+    boss: bosses[0] ?? null,
+    puppeteerPost: bosses[0] !== undefined ? { x: bosses[0].x, y: bosses[0].y } : null,
     wavesOrdered: new Set<PuppetWaveId>(),
     bossDamaged: false,
     bossDead: false,
@@ -372,10 +383,10 @@ export function createSimState(
     nudgePuppet: (puppet, knownX, knownY, targetId) => {
       puppetNudged(state, puppet, knownX, knownY, targetId);
     },
-    hitPlayer: (target, damage, ignoresArmor, fromX, fromY, psychic) => {
+    hitPlayer: (target, damage, ignoresArmor, fromX, fromY, bossAttack) => {
       // Цель врага — оперативник того же номера (targets и есть Отряд из живых).
       const p = state.players[target.id];
-      if (p !== undefined) damagePlayer(state, p, damage, ignoresArmor, fromX, fromY, psychic);
+      if (p !== undefined) damagePlayer(state, p, damage, ignoresArmor, fromX, fromY, bossAttack);
     },
     absorbByFieldCell: (cx, cy) => absorbFieldAt(state, cx, cy),
     // Аура Храмовника замедляет врагов в радиусе и тянет их замах (abilities.ts).
@@ -385,6 +396,7 @@ export function createSimState(
       raiseAlarm(state, source);
     },
     slaveShieldPct: () => slaveShieldPct(state),
+    heatAuraPct: () => heatAuraPct(state),
     onEnemyDamaged: (target, attacker) => {
       puppetOnDamaged(state, target, attacker);
     },
@@ -547,7 +559,7 @@ export function remainMsAt(difficulty: DifficultyId, tick: number): number {
  * места 0) — гвард тот же, в leadPlayerOf.
  *
  * Этап Рейда и ключ спрайта Точки эвакуации — ОДНА производная от гибели
- * Кукловода (bossDead; ADR-0004 п. 14): в одном снапшоте stage = 'evacuate'
+ * босса (bossDead; ADR-0004 п. 14): в одном снапшоте stage = 'evacuate'
  * ⇔ у Точки ключ открытый. Расходиться они не могут — второго писателя нет.
  *
  * Сложность Рейда (SUMWOLF-260) уходит ключом состояния (Snapshot.difficulty)

@@ -74,8 +74,11 @@ export async function runStatic(R, m, T) {
     bad('кукла без wave и без insurance — ошибка данных', [{ kind: 'puppet', ...open }], 'РОВНО ОДНО');
     bad('кукла с wave И insurance — ошибка данных', [{ kind: 'puppet', ...open, wave: 'wave-1', insurance: true }], 'РОВНО ОДНО');
     bad('тег волны не из PUPPET_WAVES', [{ kind: 'puppet', ...open, wave: 'wave-9' }], 'не из PUPPET_WAVES');
-    bad('рейдер с тегом волны', [{ kind: 'raider', ...open, wave: 'wave-1' }], 'это поля куклы');
-    bad('солдат с insurance', [{ kind: 'soldier', ...open, insurance: true }], 'это поля куклы');
+    bad('рейдер с тегом волны без spark — тег только у куклы или Искры-охранницы', [{ kind: 'raider', ...open, wave: 'wave-1' }], 'тег волны бывает у куклы или Искры-охранницы');
+    bad('солдат с insurance — поле куклы', [{ kind: 'soldier', ...open, insurance: true }], 'это поле куклы');
+    // SUMWOLF-302: Искра-охранница босса R1 — raider/soldier со spark несёт тег волны законно.
+    const guard = run([{ kind: 'raider', ...open, wave: 'wave-1', spark: true }, { kind: 'soldier', x: 9.5, y: 4.5, wave: 'wave-2', spark: true }]);
+    R.ok('Искры-охранницы (raider/soldier со spark + тег волны) — валидный спавн', guard.length === 2 && guard.every((e) => e.wave !== null && e.spark));
     bad("предмет 'pass' без passTier", [{ kind: 'item', ...open, spriteKey: 'item:pass', itemId: 'pass' }], 'только вместе');
     bad('passTier без itemId pass', [{ kind: 'item', ...open, spriteKey: 'item:medkit', itemId: 'medkit', passTier: 1 }], 'только вместе');
     bad('passTier = 0', [{ kind: 'item', ...open, spriteKey: 'item:pass', itemId: 'pass', passTier: 0 }], 'целое число');

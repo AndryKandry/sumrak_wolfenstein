@@ -93,7 +93,7 @@ console.log('\n== S. Адаптер журнала: scanCombatAges ==');
   check(out.shotAge === 0 && out.shotStyle === NO_FLASH_STYLE && out.hitAge === NO_EVENT_AGE, 'S2 ствол без стиля (нож, незнакомый ствол): событие есть, стиль −1 → вспышки нет; прошлые события не протекают');
   scanCombatAges([ev('playerShot', 101, 9, { weaponId: 'judge' })], 100, new Map([['judge', 0]]), out);
   check(out.shotAge === NO_EVENT_AGE, 'S3 событие из «будущего» (tick > tick снапшота) не показывается');
-  scanCombatAges([ev('medkitPicked', 100, 10, { heal: 25 }), ev('puppeteerKilled', 100, 11, { cause: 'damage' })], 100, undefined, out);
+  scanCombatAges([ev('medkitPicked', 100, 10, { heal: 25 }), ev('bossKilled', 100, 11, { cause: 'damage' })], 100, undefined, out);
   check(out.shotAge === NO_EVENT_AGE && out.hitAge === NO_EVENT_AGE, 'S4 прочие события эффектов не включают; стили не заданы — не падает');
 }
 
@@ -428,7 +428,7 @@ let keepout = null;
   });
   const hit0 = { kind: 'playerHit', tick: T0 + 1, seq: 9, playerId: 0, damage: 7, hpLost: 7, fromX: behind.x, fromY: behind.y };
   const MESSAGES = [
-    { kind: 'puppeteerKilled', tick: T0, seq: 1, cause: 'allPuppetsDead' }, // «Куклы уничтожены — Кукловод погиб»
+    { kind: 'bossKilled', tick: T0, seq: 1, cause: 'allPuppetsDead' }, // «Куклы уничтожены — Кукловод погиб»
     { kind: 'doorLocked', tick: T0, seq: 2, playerId: 0, x: 1, y: 1, tier: 3 }, // «Заперто — нужен пропуск»
     { kind: 'medkitPicked', tick: T0, seq: 3, playerId: 0, heal: 25 }, // «Аптечка +25»
   ];

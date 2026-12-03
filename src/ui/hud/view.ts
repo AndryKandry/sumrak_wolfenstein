@@ -186,8 +186,13 @@ export function drawReticle(frame: FrameBuffer): void {
 
 /**
  * Строка «Цель» по центру сверху (§4.9.6). На этапе 'evacuate' текст signal;
- * сразу после гибели Кукловода мигает два раза (evacTick — тик события).
- * Блок для keep-out каймы (§2.8) — прямоугольник полосы.
+ * сразу после гибели босса мигает два раза (evacTick — тик события).
+ * Текст цели per-raid подаёт точка сборки (SUMWOLF-302/306, RAID_META.goal)
+ * ЦЕЛИКОМ и готовым («Цель: …»): оверлей собирает его один раз в замыкании —
+ * toLowerCase/конкатенация на кадре аллоцировали бы строку каждый draw и рвали
+ * аллокационный бюджет кадра (A11); умолчание — прежняя строка raid-1: смоуки
+ * и фикстуры без Рейда (без класса) не врут. Блок для keep-out каймы (§2.8) —
+ * прямоугольник полосы.
  */
 export function drawTargetLine(
   frame: FrameBuffer,
@@ -195,9 +200,10 @@ export function drawTargetLine(
   snap: Snapshot,
   evacTick: number | undefined,
   blocks: HudBlockSink,
+  goalLine: string = 'Цель: уничтожить Кукловода',
 ): void {
   const evacuate = snap.stage === 'evacuate';
-  const text = evacuate ? 'Цель: Точка эвакуации' : 'Цель: уничтожить Кукловода';
+  const text = evacuate ? 'Цель: Точка эвакуации' : goalLine;
   const width = ft.measure(text);
   const x = VIEW_3D.x + Math.floor((VIEW_3D.width - width) / 2);
   const y = VIEW_3D.y + 4;
@@ -227,7 +233,7 @@ export function drawPuppeteerBar(frame: FrameBuffer, ft: FrameText, snap: Snapsh
   for (let i = 0; i < entities.length; i++) {
     const e = entities[i]!;
     if (
-      e.kind === 'puppeteer' && !e.dead && e.alerted === true &&
+      (e.kind === 'puppeteer' || e.kind === 'preacher') && !e.dead && e.alerted === true &&
       e.hp !== undefined && e.maxHp !== undefined && e.maxHp > 0
     ) {
       bossHp = e.hp;
@@ -354,7 +360,7 @@ export function messageOf(e: SimEvent, coop = false): MsgRow | null {
       return coop
         ? playerRow(e.playerId, ': Отказ — остывает', P.PELENA4, { marker: true })
         : { text: 'Отказ — остывает', color: P.PELENA4, marker: true };
-    case 'puppeteerKilled':
+    case 'bossKilled':
       // Канон-инвариант: куклы не освобождаются — истребление логова тоже
       // убивает Кукловода, и игрок обязан знать, каким путём (контракт события).
       return e.cause === 'allPuppetsDead'

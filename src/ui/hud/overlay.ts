@@ -166,7 +166,15 @@ export interface HudOverlay extends FrameOverlay, HudBlocksSource {
 export function createHudOverlay(
   ft: FrameText,
   seatsLost?: () => readonly PlayerId[],
+  /** Цель Рейда — RAID_META.goal (SUMWOLF-302/306); умолчание — raid-1 (смоуки). */
+  goal?: string,
 ): HudOverlay {
+  // Строка цели собирается ОДИН раз: конкатенация на кадре аллоцировала бы
+  // строку в каждом draw (аллокационный бюджет кадра, A11). Форма — как в
+  // реестре («Уничтожить …», M1 reviewer: toLowerCase искажал живой HUD на
+  // обоих Рейдах); умолчание — литералом raid-1: термин с большой (GLOSSARY),
+  // H1-эталоны (смоуки зовут без goal) не уезжают.
+  const goalLine = goal !== undefined ? `Цель: ${goal}` : 'Цель: уничтожить Кукловода';
   bindReducedMotion(); // reduced motion — состояние модуля (§5.5), см. выше
   let primeSeq = -1; // курсор событий; -1 — первый снапшот ещё не виден
   let prevResource = -1; // ресурс класса на прошлом кадре (-1 — нет данных)
@@ -352,7 +360,7 @@ export function createHudOverlay(
     for (let i = 0; i < events.length; i++) {
       const e = events[i]!;
       if (e.seq > maxSeq) maxSeq = e.seq;
-      if (e.kind === 'puppeteerKilled' && snap.tick - e.tick < EVAC_BLINK_TICKS) evacTick = e.tick;
+      if (e.kind === 'bossKilled' && snap.tick - e.tick < EVAC_BLINK_TICKS) evacTick = e.tick;
     }
     // Первый снапшот: курсор = seq последнего события — историю не проигрывают.
     if (primeSeq < 0) primeSeq = maxSeq;
@@ -442,7 +450,7 @@ export function createHudOverlay(
     // индикатор, «Цель», подпись Кукловода и плашки стоят поверх. Последним он
     // стирал «Цель» и значки плашек на всё время отклика (~120 мс = 7 тиков).
     drawDamageDirection(frame, snap.events, snap, primeSeq);
-    drawTargetLine(frame, ft, snap, evacTick, blocks);
+    drawTargetLine(frame, ft, snap, evacTick, blocks, goalLine);
     drawPuppeteerBar(frame, ft, snap, blocks);
     drawMessages(frame, ft, visibleRows, blocks); // живой канал, без копии на кадр
   };

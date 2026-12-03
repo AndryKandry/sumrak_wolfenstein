@@ -51,6 +51,14 @@ export interface RaidMeta {
   readonly order: number;
   /** Одна строка-подзаголовок списка: что за Рейд, без спойлеров цели (канон — content, Ф3 ADR-0009). */
   readonly brief: string;
+  /**
+   * Цель Рейда [game] (SUMWOLF-302/306): кто босс логова этой карты — подпись
+   * брифинга («Цель»), «Об игре» и HUD-строки «Цель: …». Санкция владельца
+   * (SUMWOLF-306): data-строка per-raid, sync, как name/brief (raidName —
+   * прецедент 272); спойлер цели отделён от brief. Босса менять — меняется
+   * spawns карты и эта строка вместе (один источник — метаданные реестра).
+   */
+  readonly goal: string;
 }
 
 /** Запись Рейда реестра: метаданные списков + ленивая фабрика карты (ADR-0009 п. А.2). */
@@ -75,6 +83,7 @@ export const RAID_ENTRIES: readonly RaidEntry[] = [
       name: 'Узел МИСП 7-Б',
       order: 1,
       brief: 'Павший узел МИСП: казармы рейдеров, склад фракционного оружия и Точка эвакуации в Тамбуре',
+      goal: 'Уничтожить Кукловода',
     },
     load: () => import('./raid-map').then((m) => m.createRaidMap()),
   },
@@ -84,6 +93,7 @@ export const RAID_ENTRIES: readonly RaidEntry[] = [
       name: 'Краковский пузырь — база Искр',
       order: 2,
       brief: 'Сожжённый город: форт-пост МИСП, улицы Пепелища и очаги Ауры огня',
+      goal: 'Уничтожить Пламенного проповедника',
     },
     load: () => import('./krakow-map').then((m) => m.createKrakowRaidMap()),
   },

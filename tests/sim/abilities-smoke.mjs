@@ -436,7 +436,7 @@ section('6. Храмовник — Аура (И-6)');
   const T = special(s);
   ok(`SpecialCmd: Аура включена, первый расход — на тике T + ${D}`, s.players[0].abilities.auraActive && s.players[0].resource === MAX && s.players[0].abilities.auraTick === T + D);
   ok('Аура без Брони: урон 10 → 7 (damageTakenPct 70)', damagePlayer(s, s.players[0], 10, false, 5.5, 1.5, false) === 7 && s.players[0].hp === 93);
-  ok('психический удар Кукловода 18 → 9 (puppeteerDamageTakenPct 50)', damagePlayer(s, s.players[0], 18, true, 5.5, 1.5, true) === 9 && s.players[0].hp === 84);
+  ok('психический удар Кукловода 18 → 9 (bossAttackDamageTakenPct 50)', damagePlayer(s, s.players[0], 18, true, 5.5, 1.5, true) === 9 && s.players[0].hp === 84);
   ok('малый урон Аура не гасит в ноль: 1 → 1', damagePlayer(s, s.players[0], 1, false, 5.5, 1.5, false) === 1 && s.players[0].hp === 83);
   stepTo(s, T + D);
   near('расхода до drainIntervalTicks нет', s.players[0].resource, MAX);

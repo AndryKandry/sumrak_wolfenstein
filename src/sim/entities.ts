@@ -41,7 +41,11 @@ export interface EnemySpawn {
    * — 'ante-room', 'wave-1', …). Кукла волны поднимается, когда её волна
    * активирована (спека §6.3), и входит в Щит рабов Кукловода.
    *
-   * Имеет смысл только для kind 'puppet'.
+   * SUMWOLF-302: тот же тег — маркер группы Искры-охранницы босса R1
+   * (Проповедника): «Галерея» = ante-room, залы логова = wave-1/2/3. У Искр
+   * волн-приказов нет (охрана активна с первого кадра Рейда), тег держит счёт
+   * Ауры жара, журнал и приёмку. Разрешён raider/soldier со `spark: true`
+   * ([К] FIRE.affects) — проверка в spawnEntities.
    */
   readonly wave?: string;
   /**
@@ -49,9 +53,10 @@ export interface EnemySpawn {
    * в Щит рабов не входит, поднимается при подходе оперативника, а не по волне,
    * но держит Кукловода живым, пока её не нашли (PUPPET_INSURANCE_COUNT).
    *
-   * Имеет смысл только для kind 'puppet'. У спавна куклы задаётся РОВНО ОДНО
-   * из двух — wave или insurance; иное — ошибка данных Рейда: sim не стартует
-   * (проверка в spawnEntities — SUMWOLF-10).
+   * Имеет смысл только для kind 'puppet' (SUMWOLF-302: на R1 «страхующих» нет —
+   * их смысл умер вместе с альт-киллом кукол). У спавна куклы задаётся РОВНО
+   * ОДНО из двух — wave или insurance; иное — ошибка данных Рейда: sim не
+   * стартует (проверка в spawnEntities — SUMWOLF-10).
    */
   readonly insurance?: boolean;
   /**
@@ -252,6 +257,18 @@ export function isSolidBody(e: EntityState): boolean {
 }
 
 /**
+ * Босс Рейда — Кукловод (raid-1, механика §6.2–6.3) или Проповедник (R1,
+ * «Пламенный проповедник» — SUMWOLF-302). Один на Рейд (createSimState):
+ * обе ветки босс-каркаса ai.ts/boss.ts/combat.ts читают вид через этот
+ * предикат, видоспецифичные числа — PUPPETEER и PREACHER (data/stats.ts).
+ * Живёт в entities.ts, а не в boss.ts: boss.ts импортирует combat.ts
+ * (killEnemy) — обратная зависимость дала бы цикл модулей.
+ */
+export function isBossKind(kind: EntityKind): boolean {
+  return kind === 'puppeteer' || kind === 'preacher';
+}
+
+/**
  * Приставка canonical-ключа предмета (контракт EntityKind). По ней sim
  * собирает ключ ствола, вытесненного на пол при обмене (Э-10c, конвенция A-12:
  * `item:` + weaponId — тот же ключ, что у находки в данных Рейда).
@@ -282,9 +299,10 @@ type SnapshotDraft = { -readonly [K in keyof EntitySnapshot]: EntitySnapshot[K] 
  *  - кукла: РОВНО ОДНО из `wave` / `insurance`; тег волны — из PUPPET_WAVES;
  *  - вид врага — ключ ENEMIES: неизвестный `kind` (данные пришли JSON-ом) не
  *    превращается в тело без баланса — бессмертное, твёрдое и с ИИ;
- *  - не кукла: ни `wave`, ни `insurance`;
+ *  - `insurance` — только кукла; `wave` — кукла либо Искра-охранница босса R1
+ *    (SUMWOLF-302: raider/soldier со `spark: true`, тег из PUPPET_WAVES);
  *  - Искра (`spark`): только рейдер и солдат ([К] FIRE.affects, SUMWOLF-267);
- *    у куклы, Кукловода и предмета флага быть не может;
+ *    у куклы, Кукловода, Проповедника и предмета флага быть не может;
  *  - предмет: itemId 'pass' ⇔ passTier (целое ≥ 1); itemId — из PICKUPS или
  *    WEAPONS;
  *  - у врага не бывает itemId/passTier (карта может прийти JSON-ом — типы
@@ -344,8 +362,10 @@ export function spawnEntities(
       }
       const hasWave = spawn.wave !== undefined;
       insurance = spawn.insurance === true;
-      if (spawn.kind !== 'puppet' && (hasWave || insurance)) {
-        throw new Error(`Спавн врага #${id} «${spawn.kind}» несёт wave/insurance — это поля куклы`);
+      // «Страхующая» — только кукла (ст. 1703); SUMWOLF-302: на R1 их нет, у
+      // Искр поле бессмысленно — оно держало альт-килл кукол.
+      if (insurance && spawn.kind !== 'puppet') {
+        throw new Error(`Спавн врага #${id} «${spawn.kind}» несёт insurance — это поле куклы`);
       }
       if (spawn.kind === 'puppet' && hasWave === insurance) {
         throw new Error(
@@ -354,7 +374,15 @@ export function spawnEntities(
       }
       if (spawn.wave !== undefined && !WAVE_IDS.has(spawn.wave)) {
         throw new Error(
-          `Спавн куклы #${id} (${spawn.x}, ${spawn.y}): тег волны «${spawn.wave}» не из PUPPET_WAVES`,
+          `Спавн врага #${id} (${spawn.x}, ${spawn.y}): тег волны «${spawn.wave}» не из PUPPET_WAVES`,
+        );
+      }
+      // Искра-охранница босса R1 (SUMWOLF-302, [К]-спека §3.3/§7): `wave`
+      // разрешается raider/soldier со `spark` — у прочих видов тега быть не
+      // может (у куклы он приказ волны, у боссов и предмета — ничто).
+      if (hasWave && spawn.kind !== 'puppet' && !(spawn.spark === true && isSparkKind(spawn.kind))) {
+        throw new Error(
+          `Спавн врага #${id} «${spawn.kind}» (${spawn.x}, ${spawn.y}) несёт wave — тег волны бывает у куклы или Искры-охранницы (${FIRE.affects.join(', ')} со spark)`,
         );
       }
       if (spawn.wave !== undefined) wave = spawn.wave as PuppetWaveId;

@@ -51,6 +51,12 @@ export interface BriefingDeps {
    */
   raidName(): string;
   /**
+   * Цель Рейда выбранного Рейда (SUMWOLF-302/306, [game]: RAID_META.goal —
+   * raid-1 «Уничтожить Кукловода», R1 «Уничтожить Пламенного проповедника»).
+   * Геттер, как raidName: Рейд может смениться между посещениями брифинга.
+   */
+  goal(): string;
+  /**
    * Таймер Рейда выбранного пресета Сложности (SUMWOLF-301, [К] СЛ-3,
    * DIFFICULTY[d].raidSeconds: 14:00/12:00/11:00/10:30; «Глубина» — 12:00).
    * Геттер, как raidName: пресет может смениться между посещениями брифинга
@@ -121,9 +127,12 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
   // визуал. Заполняется в onShow: выбор может смениться между посещениями.
   const raidValue = rowValue('Рейд');
   const classValue = rowValue('Класс');
+  // Цель — Рейда (SUMWOLF-302/306): goal в onShow, как raidName. Примечание —
+  // механика логова raid-1 (куклы); per-raid примечание — задача content.
   const goalValue = rowValue('Цель');
+  const goalMain = el('span', 'sw-row-main');
   goalValue.append(
-    el('span', 'sw-row-main', 'Уничтожить Кукловода'),
+    goalMain,
     el('span', 'sw-row-note',
       'Куклы не освобождаются. Альтернативный путь — истребить всех кукол логова: Кукловод погибает вместе с последней.'),
   );
@@ -200,6 +209,7 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
     const card = deps.cards[deps.selected()] as ClassCard;
     raidValue.replaceChildren(el('span', 'sw-chip', deps.raidName()));
     classValue.replaceChildren(el('span', 'sw-row-main', card.fullName));
+    goalMain.replaceChildren(deps.goal());
     timerValue.replaceChildren(el('span', 'sw-nums sw-nums-lg sw-nums-warn', deps.timerText()));
     // Центр не бывает пуст: фокус на доступном действии.
     (enterButton.disabled ? chooseButton : enterButton).focus({ preventScroll: true });

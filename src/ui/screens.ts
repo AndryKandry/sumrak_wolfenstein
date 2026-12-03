@@ -317,7 +317,12 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     menuFullscreen.sync(fullscreenState);
     pauseFullscreen.sync(fullscreenState);
   };
-  const menu: MenuScreen = buildMenuScreen(go, sounds, mute(), menuFullscreen);
+  /**
+   * Метаданные Рейдов — до меню (цели «Об игре», SUMWOLF-302/306) и raidSelect
+   * (ADR-0009 п. Е): порядок по order держит экран (raids.ts).
+   */
+  const raids = [...RAID_META].sort((a, b) => a.order - b.order);
+  const menu: MenuScreen = buildMenuScreen(go, sounds, mute(), menuFullscreen, raids.map((meta) => meta.goal));
   /**
    * Выбор Рейда (ADR-0009 п. Е, SUMWOLF-272): список — метаданные RAID_META
    * по возрастанию order (фабрик карт ui не импортирует — иначе код-сплит
@@ -326,7 +331,6 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
    * ADR-0009 п. Е.4; он же первый по order).
    */
   let selectedRaid = RAID1_ID;
-  const raids = [...RAID_META].sort((a, b) => a.order - b.order);
   const raidSelect: RaidSelectScreen = buildRaidSelectScreen({
     raids,
     selected: () => Math.max(raids.findIndex((meta) => meta.id === selectedRaid), 0),
@@ -370,6 +374,8 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     selected: () => Math.max(cards.findIndex((card) => card.id === hostClass), 0),
     // Дискриминатор старта (SUMWOLF-272): имя Рейда, выбранного на raidSelect.
     raidName: () => raids.find((meta) => meta.id === selectedRaid)?.name ?? selectedRaid,
+    // Цель Рейда (SUMWOLF-302/306, RAID_META.goal) — геттер, как raidName.
+    goal: () => raids.find((meta) => meta.id === selectedRaid)?.goal ?? '',
     // Таймер пресета (SUMWOLF-301, СЛ-3): DIFFICULTY[d].raidSeconds выбранной
     // Сложности, формат М:СС ячейки «Таймер» HUD; «Глубина» (дефолт) — 12:00.
     // DIFFICULTY — data/stats, он и так в boot-наборе (карточки классов):

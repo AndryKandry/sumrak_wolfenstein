@@ -348,7 +348,7 @@ section('6. Эвакуация: любой живой (ОТ-5)');
   const log = logOf(s);
   killEnemy(s, P(s, 0), s.entities[0], 'damage');
   stepSim(s, []);
-  ok('Кукловод погиб от руки оперативника 0 — Точка эвакуации открыта, «Убито» — ему', s.bossDead && snapshotOf(s).stage === 'evacuate' && P(s, 0).kills === 1 && log().some((e) => e.kind === 'puppeteerKilled'));
+  ok('Кукловод погиб от руки оперативника 0 — Точка эвакуации открыта, «Убито» — ему', s.bossDead && snapshotOf(s).stage === 'evacuate' && P(s, 0).kills === 1 && log().some((e) => e.kind === 'bossKilled'));
   put(P(s, 1), 8.5, 1.5);
   stepSim(s, []);
   ok("любой живой в радиусе Точки — исход 'evacuation', даже если Ведущий далеко", s.outcome === 'evacuation' && P(s, 0).x === 1.5, `outcome ${s.outcome}`);
