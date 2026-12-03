@@ -3130,15 +3130,20 @@ export class CanvasRenderer extends Base {
    * игра» (выбор класса §4.5, SUMWOLF-257 — без лобби Отряда) → «Вход в пузырь» → Esc →
    * «В главное меню». Внутри main.ts Рейд остаётся (Sim не выбрасывается — ADR-0006 п. 3);
    * сетевой старт обязан его сменить, а не молча отказать.
+   * Старт асинхронный (ADR-0009 п. В.3, SUMWOLF-272): Sim собирается после await ленивой
+   * фабрики карты — до оборота события UI на брифинге; второй клик в ожидании guard'ом
+   * отброшен, Sim ровно один (проба повторного клика — приёмка Ф1).
    */
   const abandonedLocalRaid = async (b, label) => {
     b.button('Одиночная игра').click();
     b.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
     b.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
     equal(`${label} локальный путь цел: выбор класса → брифинг`, b.state(), 'sw-screen sw-briefing');
+    const raidsBeforeStart = probe.raids.length;
     b.button('Вход в пузырь').click();
     b.button('Вход в пузырь').click();
-    equal(`${label} …«Вход в пузырь» → game`, b.state(), 'game');
+    await run(b, 2); // асинхронная точка старта: сборка Sim разрешается за оборот события
+    equal(`${label} …«Вход в пузырь» → game, Sim ровно один (второй клик отброшен)`, `${b.state()}/${probe.raids.length - raidsBeforeStart}`, 'game/1');
     await run(b, 3);
     press(b, 'Escape');
     b.button('В главное меню').click();
