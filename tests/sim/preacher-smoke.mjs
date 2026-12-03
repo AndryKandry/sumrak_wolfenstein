@@ -82,7 +82,7 @@ const { makeRng } = m.rng;
 const { spawnEntities } = m.entities;
 const { damageEnemy, damagePlayer } = m.combat;
 const { fireAttackDamage, withFireAura } = m.fire;
-const { ENEMIES, PREACHER, DIFFICULTY, CLASSES } = m.stats;
+const { ENEMIES, PREACHER, DIFFICULTY, CLASSES, AURA } = m.stats;
 
 const NO_HIT = { piercing: 0, piercesSlaveShield: false, painBonusPct: 0 };
 const PERSEUS_HIT = { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 };
@@ -171,7 +171,8 @@ R.section('A. Вид preacher и [К]-числа (stats.ts, entities.ts)');
       PREACHER.alertOnAnySparkHit === true,
     JSON.stringify(PREACHER),
   );
-  R.ok('[К] 302 §2.1: Аура Храмовника режет атаку босса до 50 % (поле bossAttackDamageTakenPct, поведение то же)', DIFFICULTY.depth.bossHpPct === 100, `СЛ-2 «Глубина»: ${DIFFICULTY.depth.bossHpPct} %`);
+  R.ok('[К] 302 §2.1: Аура Храмовника режет атаку босса до 50 % (bossAttackDamageTakenPct, поведение то же)', AURA.bossAttackDamageTakenPct === 50, `bossAttackDamageTakenPct = ${AURA.bossAttackDamageTakenPct} %`);
+  R.ok('[К] 302 §6 ПР-1: СЛ-2 «Глубина» — bossHpPct 100, HP Проповедника на «Глубине» не масштабируется (СЛ-0)', DIFFICULTY.depth.bossHpPct === 100, `СЛ-2 «Глубина»: ${DIFFICULTY.depth.bossHpPct} %`);
 
   const s = make();
   const boss = bossOf(s);

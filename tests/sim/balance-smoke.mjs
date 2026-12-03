@@ -447,7 +447,7 @@ ok('R1-1', new Set(r1RegKeys).size === 2 && /RAID1_ID = 'sumwolf-raid-1'/.test(r
 ok('R1-2', r1Enemies.length === 41 && r1ByKind.raider === 30 && r1ByKind.soldier === 10 && r1ByKind.preacher === 1 && (r1ByKind.puppet ?? 0) === 0 && (r1ByKind.puppeteer ?? 0) === 0 && r1Problems.length === 0 && r1DupCells.length === 0,
   `состав [К] §7Б.3 → R1-ПР (302 §3.1/§5): 40 рядовых и Проповедник — Искры (raider) ${r1ByKind.raider} (18 постов + 10 охраны логова + 2 канцелярии), элита в броне Доминиона (soldier) ${r1ByKind.soldier} (9 постов + «старейшина» зал-2), босс preacher ${r1ByKind.preacher}; куклы (puppet) и Кукловод (puppeteer) на R1 не спавнятся — 0; все клетки свободны и не дверные, повторов нет${r1Problems.length ? '; ПРОБЛЕМЫ: ' + r1Problems.join('; ') : ''}${r1DupCells.length ? '; ПОВТОРЫ: ' + r1DupCells.join(', ') : ''}`);
 // R1-ПР-1 (302 §6): HP логова целиком (босс + охрана логова + «страхующие»-
-// канцелярия) против кукольной базы 1200 + 13 × 24 = 1514; дрейф ≤ 10 %.
+// канцелярия) против кукольной базы 1200 + 13 × 24 = 1512; дрейф ≤ 10 %.
 // Логово в статике: босс + Искры с тегом волны (11 охранниц) + канцелярия
 // (2 Искры без тега в области секрета «Канцелярия топливного склада»).
 const r1Office = r1Src.match(/id: 'fuel-office'[\s\S]*?area: \{ x: (\d+), y: (\d+), w: (\d+), h: (\d+) \}/);
