@@ -1044,9 +1044,9 @@ R.section('K. Компилятор Секторов высот и валидац
     else r1Kind[s.kind] = (r1Kind[s.kind] ?? 0) + 1;
   }
   R.ok(
-    'R1-ПЛ: 40 рядовых и Кукловод — 18 Искр (raider), 9 элитных Искр (soldier, броня Доминиона), 13 кукол (11 волн §7Б.6 + 2 «страхующие»); плотность 960 / 40 = 24,0 (рамка 20–25)',
-    r1Kind.raider === 18 && r1Kind.soldier === 9 && r1Kind.puppet === 13 && r1Kind.puppeteer === 1 && Math.abs(r1Free / 40 - 24) < 1e-9,
-    `рейдеры ${r1Kind.raider}, солдаты ${r1Kind.soldier}, куклы ${r1Kind.puppet}, Кукловод ${r1Kind.puppeteer}; плотность ${(r1Free / 40).toFixed(1)}`,
+    'R1-ПЛ: 40 рядовых и Проповедник (SUMWOLF-302) — 30 Искр (raider: 18 постов + 10 охраны логова + 2 канцелярии), 10 элитных Искр (soldier, броня Доминиона: 9 постов + «старейшина» зал-2), босс preacher; кукол на R1 нет; плотность 960 / 40 = 24,0 (рамка 20–25)',
+    r1Kind.raider === 30 && r1Kind.soldier === 10 && r1Kind.preacher === 1 && r1Kind.puppet === undefined && r1Kind.puppeteer === undefined && Math.abs(r1Free / 40 - 24) < 1e-9,
+    `рейдеры ${r1Kind.raider}, солдаты ${r1Kind.soldier}, Проповедник ${r1Kind.preacher}, куклы ${r1Kind.puppet ?? 0}; плотность ${(r1Free / 40).toFixed(1)}`,
   );
   // R1-Т-3: маршрут с обоими секретами (вейпоинты рига game-designer
   // tmp/gd-r1/r1-skeleton.mjs), BFS со Ступенью, двери открыты. [К]: 194 кл =
