@@ -51,6 +51,7 @@ const ENTRIES = {
   math: 'src/sim/math.ts',
   hash: 'src/sim/hash.ts',
   world: 'src/sim/world.ts',
+  raidmap: 'src/sim/data/raid-map.ts',
 };
 
 async function buildBundle(out, minify) {
@@ -481,9 +482,9 @@ const script = (t) => {
 };
 const EVERY = 30;
 const TICKS = 1800;
-/** Прогон через публичный API Sim: хеши и снапшоты каждые EVERY тиков. raid = null — карта Рейда по умолчанию (undefined занят значением по умолчанию). */
+/** Прогон через публичный API Sim: хеши и снапшоты каждые EVERY тиков. raid = null — плоская raid-1 (createRaidMap(); дефолт sim снят, ADR-0009 п. Б — карта передаётся явно). */
 const runSim = (seed, classId, cmds = script, ticks = TICKS, raid = QUIET_RAID) => {
-  const sim = new Sim(seed, raid === null ? undefined : raid, classId);
+  const sim = new Sim(seed, raid === null ? m.raidmap.createRaidMap() : raid, classId);
   const hashes = [];
   const snaps = [];
   for (let t = 0; t < ticks; t++) {

@@ -9,7 +9,7 @@
 import { REID } from '../tools.mjs';
 
 export async function runEnemyAi(R, m, T) {
-  const { createSimState, stepSim, step, kill, ofKind } = T;
+  const { createSimState, createRaidMap, stepSim, step, kill, ofKind } = T;
   const { ENEMIES, COMBAT } = T;
   const { SCOUT, CLASSES } = m.stats;
   const { makeNoise, inflictPain } = m.combat;
@@ -20,7 +20,7 @@ export async function runEnemyAi(R, m, T) {
 
   /** Карта без врагов, кроме вида `keep`; возвращает состояние. */
   const bare = (keep, seed = REID) => {
-    const s = createSimState(seed);
+    const s = createSimState(seed, createRaidMap()); // raid-1 — бывший дефолт sim, теперь явный (ADR-0009 п. Б)
     for (const e of s.entities) {
       if (e.kind !== 'item' && e.kind !== keep) kill(s, e);
     }

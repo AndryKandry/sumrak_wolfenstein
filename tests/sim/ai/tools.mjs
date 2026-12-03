@@ -85,6 +85,9 @@ export function makeTools(m) {
   const { createSimState, snapshotOf } = m.state;
   const { isFree, BODY_RADIUS } = m.collision;
   const { ENEMY_WALK_SPEED, IDLE_PERIOD_TICKS, WALK_PERIOD_TICKS } = m.entities;
+  // Карта Рейда для фикстур (ADR-0009 п. Б): дефолт в sim снят — смоуки
+  // передают createRaidMap() явно, свежий объект на каждое состояние.
+  const { createRaidMap } = m.raidmap;
   const { killEnemy, damageEnemy } = m.combat;
   const { slaveShieldPct, activePuppetCount } = m.boss;
   const { PLAYER, TIMER, COMBAT, ENEMIES, PUPPETEER } = m.stats;
@@ -321,7 +324,7 @@ export function makeTools(m) {
   }
 
   return {
-    Sim, stepSim, SIM_TICK_MS, createSimState, snapshotOf, isFree, BODY_RADIUS,
+    Sim, stepSim, SIM_TICK_MS, createSimState, createRaidMap, snapshotOf, isFree, BODY_RADIUS,
     ENEMY_WALK_SPEED, IDLE_PERIOD_TICKS, WALK_PERIOD_TICKS, PLAYER, TIMER, COMBAT, ENEMIES, PUPPETEER,
     killEnemy, damageEnemy, slaveShieldPct, activePuppetCount, NO_HIT,
     step, snap, byId, ofKind, boss, dist, p0, teleport, clearRankAndFile, kill, hit,

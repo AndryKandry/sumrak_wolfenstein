@@ -9,8 +9,9 @@
  *
  * Пробы — подмены на этапе бандла (alias), без правок src:
  *  - sim-probe: перехват конструктора Sim — ВСЕ аргументы (сид, карта, класс
- *    места 0, состав мест 1..N−1), экземпляр; hitSeat — смертельный урон месту
- *    (damagePlayer, единственный путь к HP = 0);
+ *    места 0, состав мест 1..N−1), экземпляр; карта аргумента сверяется с
+ *    фабриками данных (mapIsRaidMap, mapIsKrakow — SUMWOLF-272); hitSeat —
+ *    смертельный урон месту (damagePlayer, единственный путь к HP = 0);
  *  - sink-probe: лог команд, дошедших до транспорта (то, что вентиль пропустил);
  *  - gate-probe: лог команд, пришедших в вентиль (до его решения);
  *  - gamepad-probe: экземпляр GamepadController + счётчик поданного контроллером
@@ -71,6 +72,7 @@ writeFileSync(
 import { Sim as BaseSim } from '${ROOT}/src/sim/sim';
 import { damagePlayer } from '${ROOT}/src/sim/combat';
 import { createRaidMap } from '${ROOT}/src/sim/data/raid-map';
+import { createKrakowRaidMap } from '${ROOT}/src/sim/data/krakow-map';
 const log = globalThis.__smoke;
 export class Sim extends BaseSim {
   constructor(...args) {
@@ -79,6 +81,7 @@ export class Sim extends BaseSim {
     log.raids.push({
       sim: this, args, seed, classId, squad,
       mapIsRaidMap: raid !== undefined && JSON.stringify(raid) === JSON.stringify(createRaidMap()),
+      mapIsKrakow: raid !== undefined && JSON.stringify(raid) === JSON.stringify(createKrakowRaidMap()),
     });
   }
 }
@@ -208,6 +211,17 @@ await build({
   },
 });
 const load = (name) => import(pathToFileURL(resolve(OUT, `${name}.mjs`)).href);
+
+/**
+ * Обороты события Node для асинхронной точки старта (ADR-0009 п. В): Sim
+ * собирается после await ленивой фабрики карты. В браузере прогрев делает
+ * await микрозадачей; здесь модули чанков грузит настоящий ESM-импорт из tmp,
+ * поэтому — несколько setTimeout(0): закрывают и микро-, и макрозадачи. Кадры
+ * мини-DOM (step) старт не подменяют — цикл вне 'game' стоит.
+ */
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+};
 
 // ============================================================================
 const { window, document, canvas, created, step } = installDom({ href: 'http://localhost:5173/' });
@@ -416,7 +430,7 @@ document.body.dispatchEvent(key('keydown', 'Escape'));
 document.body.dispatchEvent(key('keyup', 'Escape'));
 eq('N0h Esc в сетевом лобби → меню', state(), 'sw-screen sw-menu');
 
-console.log('\n== N. Экранная машина: меню → выбор класса → брифинг (SUMWOLF-257, канон §4.4) ==');
+console.log('\n== N. Экранная машина: меню → выбор Рейда → выбор класса → брифинг (SUMWOLF-257 §4.4; ADR-0009 п. Е) ==');
 // Порядок пунктов фиксирован каноном: «Одиночная игра», «Сетевой Рейд», «Об игре».
 {
   const menuItems = all((el) => el.classList.contains('sw-menu-items'))[0];
@@ -437,7 +451,12 @@ console.log('\n== N. Экранная машина: меню → выбор кл
 const startButton = button('Одиночная игра');
 check('N1c в меню пункт «Одиночная игра» доступен', startButton !== undefined && !startButton.disabled);
 startButton.click();
-eq('N2 «Одиночная игра» → выбор класса (§4.5), без лобби Отряда', state(), 'sw-screen sw-class');
+eq('N2 «Одиночная игра» → выбор Рейда (ADR-0009 п. Е.1, SUMWOLF-272)', state(), 'sw-screen sw-raids');
+// Фокус при входе — выбранная строка списка (ADR-0009 п. Е.2): Enter подтверждает
+// Рейд и ведёт к выбору класса — маршрут menu → raidSelect → classSelect.
+keydown(document.activeElement, 'Enter');
+keyup(document.activeElement, 'Enter');
+eq('N2b Enter подтвердил Рейд → выбор класса (§4.5), без лобби Отряда', state(), 'sw-screen sw-class');
 // Клавиша вне Рейда — как реальное нажатие: цель Node (body), bubbles до
 // window (SUMWOLF-92: синтетический keydown на window даёт target = window —
 // не Node, capture-гард экранов в браузере падает с TypeError).
@@ -485,18 +504,24 @@ check('N8 брифинг показывает класс места 0', uiText()
 const enterButton = button('Вход в пузырь');
 check('N9 «Вход в пузырь» разблокирован (setRaidAvailable)', enterButton !== undefined && !enterButton.disabled);
 // Esc — назад по сингл-маршруту (§4.6 «Esc — то же» для «К выбору», §4.4 «Esc —
-// назад» в меню): брифинг → выбор класса → меню → снова выбор класса.
+// назад» в меню; ADR-0009 п. Е.1): брифинг → выбор класса → выбор Рейда → меню.
 document.body.dispatchEvent(key('keydown', 'Escape'));
 document.body.dispatchEvent(key('keyup', 'Escape'));
 eq('N10 Esc из брифинга → выбор класса («К выбору», §4.6)', state(), 'sw-screen sw-class');
 document.body.dispatchEvent(key('keydown', 'Escape'));
 document.body.dispatchEvent(key('keyup', 'Escape'));
-eq('N11 Esc из выбора класса → меню (§4.4)', state(), 'sw-screen sw-menu');
+eq('N11 Esc из выбора класса → выбор Рейда (ADR-0009 п. Е.1)', state(), 'sw-screen sw-raids');
+document.body.dispatchEvent(key('keydown', 'Escape'));
+document.body.dispatchEvent(key('keyup', 'Escape'));
+eq('N11b Esc из выбора Рейда → меню (§4.4)', state(), 'sw-screen sw-menu');
 button('Одиночная игра').click();
-eq('N12 меню → выбор класса (путь снова открыт, выбор сохранён)', state(), 'sw-screen sw-class');
+keydown(document.activeElement, 'Enter');
+keyup(document.activeElement, 'Enter');
+eq('N12 меню → выбор Рейда → выбор класса (путь снова открыт, выбор сохранён)', state(), 'sw-screen sw-class');
 
 console.log('\n== R. Старт Рейда: «Вход в пузырь» ==');
 enterButton.click();
+await settle(); // старт асинхронный (ADR-0009 п. В.3): Sim возникает после await фабрики карты
 const raid0 = log.raids[0];
 eq('R1 создан ровно один Sim', log.raids.length, 1);
 eq('R2 сид Рейда — константа точки сборки', raid0?.seed, 20261126);
@@ -521,41 +546,47 @@ document.body.dispatchEvent(key('keyup', 'KeyW'));
 // ============================================================================
 // SUMWOLF-269. Точка сборки больше не держит свой реестр карт: id Рейда →
 // фабрика — из данных (src/sim/data/raids.ts, RAID_MAPS). «Одиночная игра»
-// берёт карту тем же реестром по RAID1_ID — маршрут сингла (R3, секция D)
-// побайтно прежний; R1 «Краковский пузырь» в реестре доступна (id krakow-bubble),
-// экран выбора Рейда — отдельная задача ui.
+// берёт карту тем же реестром по выбранному на raidSelect id (умолчание
+// RAID1_ID — маршрут сингла (R3, секция D) побайтно прежний); R1 «Краковский
+// пузырь» в реестре доступна (id krakow-bubble), экран выбора Рейда — Ф2
+// SUMWOLF-272 (ADR-0009 п. Е).
 // ============================================================================
-console.log('\n== RG. Реестр Рейдов: точка сборки берёт карты из данных (SUMWOLF-160/269) ==');
+console.log('\n== RG. Реестр Рейдов: точка сборки берёт карты из данных (SUMWOLF-160/269; ADR-0009 — фабрики ленивые) ==');
 {
-  const { RAID_MAPS, RAID1_ID, KRAKOW_RAID_ID } = await load('raids');
+  const { RAID_MAPS, RAID1_ID, KRAKOW_RAID_ID, RAID_META, preloadRaids } = await load('raids');
   const { createKrakowRaidMap } = await load('krakowmap');
   const mainSrc = readFileSync(resolve(ROOT, 'src/main.ts'), 'utf8');
   check(
-    'RG1 main.ts без своего реестра: RAID1_ID/RAID_MAPS импортированы из src/sim/data/raids.ts; ни const RAIDS/RAID_ID, ни прямого createRaidMap() в точке сборки нет',
-    /import \{ RAID1_ID, RAID_MAPS \} from '\.\/sim\/data\/raids'/.test(mainSrc) && !/\bconst RAIDS?\b/.test(mainSrc) && !/createRaidMap\(/.test(mainSrc),
-    `import: ${/import \{ RAID1_ID, RAID_MAPS \} from '\.\/sim\/data\/raids'/.test(mainSrc)}`,
+    'RG1 main.ts без своего реестра: карты из src/sim/data/raids.ts (RAID_MAPS + прогрев preloadRaids, ADR-0009 п. В/Г); ни const RAIDS/RAID_ID, ни прямого createRaidMap() в точке сборки нет',
+    /import \{[^}]*\bRAID_MAPS\b[^}]*\} from '\.\/sim\/data\/raids'/.test(mainSrc) && /\bpreloadRaids\(/.test(mainSrc) && !/\bconst RAIDS?\b/.test(mainSrc) && !/createRaidMap\(/.test(mainSrc),
+    `import: ${/import \{[^}]*\bRAID_MAPS\b[^}]*\} from '\.\/sim\/data\/raids'/.test(mainSrc)}, прогрев: ${/\bpreloadRaids\(/.test(mainSrc)}`,
   );
   eq('RG2 RAID1_ID — тот же id, что хост называет в start и что берёт «Одиночная игра»', RAID1_ID, 'sumwolf-raid-1');
   eq('RG3 KRAKOW_RAID_ID — R1 «Краковский пузырь»', KRAKOW_RAID_ID, 'krakow-bubble');
-  check('RG4 RAID_MAPS[RAID1_ID] — та же фабрика, что createRaidMap(): карта «Одиночной игры» побайтно прежняя (R3)', RAID_MAPS[RAID1_ID] === createRaidMap);
-  check('RG5 RAID_MAPS[KRAKOW_RAID_ID] — createKrakowRaidMap', RAID_MAPS[KRAKOW_RAID_ID] === createKrakowRaidMap);
+  // Фабрики ленивые (ADR-0009 п. А.2): RAID_MAPS[id] — () => Promise<RaidMapData>,
+  // тождество функции больше не смысл — сверяются СОБРАННЫЕ данные с фабриками напрямую.
+  check('RG4 RAID_MAPS[RAID1_ID] — ленивая фабрика (динамический import), собранные данные — те же, что createRaidMap(): карта «Одиночной игры» побайтно прежняя (R3)',
+    typeof RAID_MAPS[RAID1_ID] === 'function' && RAID_MAPS[RAID1_ID]() instanceof Promise &&
+    JSON.stringify(await RAID_MAPS[RAID1_ID]()) === JSON.stringify(createRaidMap()));
+  check('RG5 RAID_MAPS[KRAKOW_RAID_ID] — ленивая фабрика, собранные данные — те же, что createKrakowRaidMap', JSON.stringify(await RAID_MAPS[KRAKOW_RAID_ID]()) === JSON.stringify(createKrakowRaidMap()));
   // Обе карты реестра собираются: фабрика = validateRaidData (внутри — compileHeightSectors и
   // compileFireSectors); ошибки данных роняют сборку, а не играют молча.
-  const built = Object.keys(RAID_MAPS).map((id) => {
-    const data = RAID_MAPS[id]();
+  const built = [];
+  for (const id of Object.keys(RAID_MAPS)) {
+    const data = await RAID_MAPS[id]();
     const cells = data.map.cells;
     let free = 0;
     for (let i = 0; i < cells.length; i++) if (cells[i] === 0) free++;
     let fire = 0;
     if (data.map.fire) for (let i = 0; i < data.map.fire.length; i++) if (data.map.fire[i] === 1) fire++;
     const flat = data.map.floorH.every((v, i) => v === 0 && data.map.ceilH[i] === 16);
-    return {
+    built.push({
       id, w: data.map.width, h: data.map.height, free, fire, flat,
       letters: data.map.zones.map((region) => region.zone).join(''),
       heights: data.heightSectors.length,
       fireSectors: data.fireSectors?.length ?? 0,
-    };
-  });
+    });
+  }
   const r1 = built.find((b) => b.id === RAID1_ID);
   const k1 = built.find((b) => b.id === KRAKOW_RAID_ID);
   check(
@@ -564,6 +595,11 @@ console.log('\n== RG. Реестр Рейдов: точка сборки бер�
       k1.w === 40 && k1.h === 40 && k1.free === 960 && k1.heights === 13 && k1.fireSectors === 8 && k1.fire === 19 && k1.letters === 'DEF',
     built.map((b) => `${b.id}: ${b.w}×${b.h}, свободных ${b.free}, зоны ${b.letters}, секторов ${b.heights}, огонь ${b.fireSectors}/${b.fire}, плоская ${b.flat}`).join(' | '),
   );
+  check('RG7 прогрев и метаданные (ADR-0009 п. А.3/Г): preloadRaids() — Promise без отказа; RAID_META — синхронный список без фабрик по возрастанию order',
+    typeof preloadRaids === 'function' && await preloadRaids() === undefined &&
+    JSON.stringify(RAID_META.map((m) => [m.id, m.order])) === JSON.stringify([[RAID1_ID, 1], [KRAKOW_RAID_ID, 2]]) &&
+    RAID_META.every((m) => typeof m.name === 'string' && typeof m.brief === 'string'),
+    JSON.stringify(RAID_META.map((m) => m.id)));
 }
 
 console.log('\n== I. Ввод: клавиатура и мышь идут через вентиль ==');
@@ -677,11 +713,15 @@ console.log('\n== P. Новый Рейд после паузы: зажатая �
 button('В главное меню').click();
 eq('P0 «В главное меню» из паузы → меню', state(), 'sw-screen sw-menu');
 button('Одиночная игра').click();
-eq('P1 выбор класса: прежний выбор сохранён', cards[1]?.getAttribute('aria-selected'), 'true');
+eq('P1 «Одиночная игра» → выбор Рейда (ADR-0009 п. Е.1)', state(), 'sw-screen sw-raids');
+keydown(document.activeElement, 'Enter'); // Рейд подтверждён — тот же, что в N12
+keyup(document.activeElement, 'Enter');
+eq('P1b выбор класса: прежний выбор сохранён', cards[1]?.getAttribute('aria-selected'), 'true');
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
-eq('P1b подтвердил класс → брифинг', state(), 'sw-screen sw-briefing');
+eq('P1c подтвердил класс → брифинг', state(), 'sw-screen sw-briefing');
 button('Вход в пузырь').click();
+await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
 eq('P2 создан новый Sim (старый не переиспользуется)', log.raids.length, 2);
 eq('P3 класс тот же — assault', log.raids[1]?.classId, 'assault');
 check('P4 у нового Рейда новый транспорт', log.sinks.length === 2 && log.sinks[1]?.target === log.raids[1]?.sim);
@@ -714,6 +754,7 @@ document.body.dispatchEvent(key('keydown', 'KeyF'));
 step(5);
 eq('O9 ввод после исхода в транспорт не доходит', log.commands.length - mark, 0);
 retryButton.click();
+await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
 eq('O10 «Повторить Рейд» → новый Sim тем же классом', `${log.raids.length}/${log.raids[2]?.classId}/${log.raids[2]?.seed}`, `3/assault/20261126`);
 eq('O11 экранная машина снова в game', state(), 'game');
 
@@ -744,7 +785,9 @@ const killSeat = (index, seat) => log.hitSeat(log.raids[index].sim, seat, 100000
 // значения D7/D11 — из тех же данных, что читает игра, не из констант.
 const hostCard = buildClassCards()[1];
 button('Одиночная игра').click();
-eq('D1 меню → выбор класса', state(), 'sw-screen sw-class');
+keydown(document.activeElement, 'Enter'); // Рейд подтверждён (маршрут ADR-0009 п. Е.1)
+keyup(document.activeElement, 'Enter');
+eq('D1 меню → выбор Рейда → выбор класса', state(), 'sw-screen sw-class');
 {
   const rows = all((el) => el.classList.contains('sw-seat')).filter(inVisibleScreen);
   check(
@@ -757,6 +800,7 @@ keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
 eq('D2b подтвердил класс → брифинг', state(), 'sw-screen sw-briefing');
 button('Вход в пузырь').click();
+await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
 eq('D3 «Вход в пузырь» → game, создан новый Sim', `${state()}/${log.raids.length}`, 'game/4');
 eq('D4 конструктор Sim получил 4 аргумента', log.raids[3]?.args.length, 4);
 eq('D5 args[3] — классы мест 1..N−1: пуст (в лобби только место 0)', JSON.stringify(log.raids[3]?.squad), '[]');
@@ -789,12 +833,131 @@ check(
   );
 }
 button('Повторить Рейд').click();
+await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
 eq(
   'D13 «Повторить Рейд» → новый Sim: args[3] по-прежнему пуст, Отряд из одного',
   `${log.raids.length}/${JSON.stringify(log.raids[4]?.squad)}/${snap(4).players.length}`,
   '5/[]/1',
 );
 eq('D14 экранная машина снова в game', state(), 'game');
+
+// ============================================================================
+// SUMWOLF-272. Не-дефолтный выбор Рейда доходит до точки сборки. До этой
+// секции смоук подтверждал Рейд только Enter'ом по строке, выбранной по
+// умолчанию (умолчание RAID1_ID), а RG видел «krakow-bubble» лишь в данных
+// реестра — маршрут «выбор не-дефолта в UI → карта в Sim» не был покрыт, и в
+// этой щели жил мнимый баг ручного репро. Полный маршрут сингла трижды:
+// КЛИК по строке R1 «Краковский пузырь», КЛАВИАТУРА (↑/↓ + Enter, выбор
+// персистентен между входами) и дефолт — пара инверсией. Карту Sim сверяем
+// с фабриками данных (identity JSON в пробе Sim) и слоями карты: R1 — 40×40
+// со слоем fire (19 клеток), raid-1 — 32×32 плоская, огня нет.
+// Секция оставляет в игре Рейд по умолчанию — дальнейшие секции (H и дальше)
+// продолжают в нём, как раньше продолжали рейд секции D.
+// ============================================================================
+console.log('\n== RK. Не-дефолтный выбор Рейда доходит до Sim: клик и клавиатура (SUMWOLF-272; ADR-0009 п. Е) ==');
+{
+  const raidRows = () => all((el) => el.classList.contains('sw-raid-row'));
+  const selectedRowLabel = () =>
+    raidRows().find((el) => el.getAttribute('aria-selected') === 'true')?.textContent.trim() ?? '<нет>';
+  const krakowRow = () => raidRows().find((el) => el.getAttribute('aria-label')?.includes('Краковский'));
+  /** Выход из текущего Рейда в меню и снова «Одиночная игра» → выбор Рейда. */
+  const toRaidSelect = (label) => {
+    document.body.dispatchEvent(key('keydown', 'Escape'));
+    document.body.dispatchEvent(key('keyup', 'Escape'));
+    step(1);
+    eq(`${label}a Esc из Рейда → пауза`, state(), 'sw-screen sw-pause');
+    button('В главное меню').click();
+    step(1);
+    eq(`${label}b «В главное меню» → меню`, state(), 'sw-screen sw-menu');
+    button('Одиночная игра').click();
+    eq(`${label}c «Одиночная игра» → выбор Рейда`, state(), 'sw-screen sw-raids');
+  };
+  /** Подтверждение класса → брифинг → «Вход в пузырь» → game (асинхронный старт). */
+  const confirmToGame = async (label) => {
+    keydown(document.activeElement, 'Enter');
+    keyup(document.activeElement, 'Enter');
+    eq(`${label}a класс подтверждён → брифинг`, state(), 'sw-screen sw-briefing');
+    const enterBubble = button('Вход в пузырь');
+    check(`${label}b «Вход в пузырь» разблокирован`, enterBubble !== undefined && !enterBubble.disabled);
+    enterBubble.click();
+    await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
+    eq(`${label}c оверлей скрыт → game`, state(), 'game');
+  };
+  /** Сводка по Sim: размеры сетки, клетки огня, какая карта. */
+  const simMapSummary = (index) => {
+    const raid = log.raids[index];
+    const map = raid?.sim.s.map;
+    let fire = 0;
+    if (map?.fire !== undefined) for (let i = 0; i < map.fire.length; i += 1) if (map.fire[i] === 1) fire += 1;
+    const name = raid?.mapIsKrakow ? 'Краков' : raid?.mapIsRaidMap ? 'raid-1' : 'НЕИЗВЕСТНАЯ';
+    return `${map?.width}×${map?.height}, клеток огня ${fire}, карта ${name}`;
+  };
+  const fireCellsOf = (index) => {
+    const fire = log.raids[index]?.sim.s.map.fire;
+    let cells = 0;
+    if (fire !== undefined) for (let i = 0; i < fire.length; i += 1) if (fire[i] === 1) cells += 1;
+    return cells;
+  };
+
+  // ── Маршрут 1: КЛИК по строке R1 ──────────────────────────────────────────
+  toRaidSelect('RK1');
+  eq('RK2 строк списка — 2 (реестр RAID_META)', raidRows().length, 2);
+  eq('RK3 до выбора выбрана строка raid-1 (умолчание)', selectedRowLabel(), raidRows()[0]?.textContent.trim());
+  krakowRow()?.click();
+  eq('RK4 клик по строке R1: aria-selected перешёл на Краков', selectedRowLabel(), krakowRow()?.textContent.trim());
+  screenButton('Подтвердить').click();
+  eq('RK5 подтверждение Рейда → выбор класса', state(), 'sw-screen sw-class');
+  await confirmToGame('RK6');
+  eq('RK7 собран следующий Sim (шестой)', log.raids.length, 6);
+  check(
+    'RK8 Sim собран с картой КРАКОВА: клик по не-дефолту дошёл до точки сборки',
+    log.raids[5]?.mapIsKrakow === true && log.raids[5]?.mapIsRaidMap === false,
+    simMapSummary(5),
+  );
+  check(
+    'RK9 сетка Sim — 40×40 со слоем огня данных: 19 клеток',
+    log.raids[5]?.sim.s.map.width === 40 && log.raids[5]?.sim.s.map.height === 40 && fireCellsOf(5) === 19,
+    simMapSummary(5),
+  );
+
+  // ── Маршрут 2: КЛАВИАТУРА (↑/↓ + Enter), выбор персистентен ───────────────
+  toRaidSelect('RK10');
+  eq('RK11 выбор персистентен между входами: Краков остался выбран', selectedRowLabel(), krakowRow()?.textContent.trim());
+  keydown(document.activeElement, 'ArrowUp');
+  keyup(document.activeElement, 'ArrowUp');
+  eq('RK12 ArrowUp → строка raid-1 (границы списка ходят)', selectedRowLabel(), raidRows()[0]?.textContent.trim());
+  keydown(document.activeElement, 'ArrowDown');
+  keyup(document.activeElement, 'ArrowDown');
+  eq('RK13 ArrowDown → снова Краков', selectedRowLabel(), krakowRow()?.textContent.trim());
+  keydown(document.activeElement, 'Enter');
+  keyup(document.activeElement, 'Enter');
+  eq('RK14 Enter подтвердил Рейд → выбор класса (§4.5)', state(), 'sw-screen sw-class');
+  await confirmToGame('RK15');
+  check(
+    'RK16 Sim собран с картой КРАКОВА и клавиатурным путём',
+    `${log.raids.length}/${log.raids[6]?.mapIsKrakow}/${log.raids[6]?.mapIsRaidMap}`,
+    '7/true/false',
+  );
+
+  // ── Маршрут 3: дефолт — пара инверсией ────────────────────────────────────
+  toRaidSelect('RK17');
+  keydown(document.activeElement, 'ArrowUp'); // с персистентного Кракова на raid-1
+  keyup(document.activeElement, 'ArrowUp');
+  keydown(document.activeElement, 'Enter');
+  keyup(document.activeElement, 'Enter');
+  eq('RK18 ArrowUp → raid-1, Enter подтвердил → выбор класса', state(), 'sw-screen sw-class');
+  await confirmToGame('RK19');
+  check(
+    'RK20 ПАРА ИНВЕРСИЕЙ — дефолт: Sim собран с картой raid-1',
+    `${log.raids.length}/${log.raids[7]?.mapIsRaidMap}/${log.raids[7]?.mapIsKrakow}`,
+    '8/true/false',
+  );
+  check(
+    'RK21 сетка дефолта — 32×32, огня нет (плоская)',
+    log.raids[7]?.sim.s.map.width === 32 && log.raids[7]?.sim.s.map.height === 32 && log.raids[7]?.sim.s.map.fire === undefined,
+    simMapSummary(7),
+  );
+}
 
 console.log('\n== H. Пады после 257: лобби выведено — привязки нет, padSink — guard (SUMWOLF-257) ==');
 // Локальное лобби выведено из UI (SUMWOLF-257): привязка пада к месту жила
@@ -855,10 +1018,13 @@ stick(padB, 0, 1);
 buttonState(padB, 7, true); // RT — курок
 buttonState(padB, 9, true); // Start
 button('Одиночная игра').click();
-eq('H4 меню → выбор класса', state(), 'sw-screen sw-class');
+keydown(document.activeElement, 'Enter'); // Рейд подтверждён (маршрут ADR-0009 п. Е.1)
+keyup(document.activeElement, 'Enter');
+eq('H4 меню → выбор Рейда → выбор класса', state(), 'sw-screen sw-class');
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
 button('Вход в пузырь').click();
+await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
 const RAID_H = log.raids.length - 1; // Рейд «Одиночной игры» с зажатыми падами
 eq('H5 вход в пузырь → game, новый Sim', `${state()}/${log.raids.length}`, `game/${log.raids.length}`);
 {
@@ -972,9 +1138,12 @@ button('В главное меню').click();
 step(1);
 eq('H15 из паузы → меню', state(), 'sw-screen sw-menu');
 button('Одиночная игра').click();
+keydown(document.activeElement, 'Enter'); // Рейд подтверждён (маршрут ADR-0009 п. Е.1)
+keyup(document.activeElement, 'Enter');
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
 button('Вход в пузырь').click();
+await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
 const RAID_H2 = log.raids.length - 1;
 step(5);
 eq(

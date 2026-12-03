@@ -700,10 +700,25 @@ export interface WsRoomGuestStats {
   readonly desyncs: number;
   /** Повторы join/rejoin после временного reject (noHost/rate). */
   readonly retries: number;
+  /** Пакеты окна пересборки, отброшенные сверх потолка REBUILD_QUEUE_MAX. */
+  readonly rebuildDropped: number;
 }
 
 /** Причина терминального состояния — для текста плашки. */
 export type GuestReject = 'noRoom' | 'full' | 'started' | 'protocol' | 'hostLost';
+
+/**
+ * Потолок очереди окна пересборки в тик-пакетах (ADR-0009 п. В.5, дополнение
+ * SUMWOLF-272). При коалесцированном залпе (node-ws: «desync + replay + пакеты»
+ * одной макрозадачей) окно вмещает ВЕСЬ реплей 0..emitted, поэтому потолок
+ * обязан покрывать полный журнал Рейда: Таймер необратимости [К] — 12:00 =
+ * 43 200 тиков, запас 600. Меньший потолок ломал бы восстановление desync
+ * в середине Рейда (обрезанный реплей = дыра = повторный desync до kick).
+ * Сверх потолка пакеты отбрасываются со счётчиком `rebuildDropped` — это
+ * возможно, только если точка сборки заморожена минутами (страница умерла):
+ * комнату в этом случае закрывают hostless/pagehide, очередь роняет dispose.
+ */
+export const REBUILD_QUEUE_MAX = 43_800;
 
 export class WsRoomGuest implements Transport {
   private readonly link: WsLink;
@@ -716,7 +731,7 @@ export class WsRoomGuest implements Transport {
   private readonly rebuildListeners: ((start: StartMsg) => void)[] = [];
   private readonly stateListeners: ((state: GuestNetState, detail?: GuestReject | 'retry') => void)[] = [];
   private readonly tokenListeners: ((token: Token) => void)[] = [];
-  private readonly counters = { undecodableInputs: 0, suppressedInputs: 0, hashesSent: 0, replayedPackets: 0, desyncs: 0, retries: 0 };
+  private readonly counters = { undecodableInputs: 0, suppressedInputs: 0, hashesSent: 0, replayedPackets: 0, desyncs: 0, retries: 0, rebuildDropped: 0 };
   private connId: NodeId | null = null;
   private seatNo: PlayerId | null = null;
   private squadSize = 0;
@@ -727,6 +742,19 @@ export class WsRoomGuest implements Transport {
   private lastDelivered = -1;
   /** Тик, которым кончается реплей; −1 — реплея нет. */
   private replayUntil = -1;
+  /**
+   * ОКНО ПЕРЕСБОРКИ (ADR-0009 п. В.5, дополнение SUMWOLF-272): от кадра
+   * `desync` до `rebuildApplied()` точки сборки. Залп хоста «desync + replay +
+   * пакеты» — один синхронный send: транспорт, складывающий несколько кадров
+   * одной сети в одну макрозадачу (node-ws), иначе доставил бы пакеты реплея
+   * ДО await'нутого reset — их применил бы старый Sim, а reset сбросил applied
+   * в −1, и гость ждал бы тик 0, которого не будет. Пока окно открыто,
+   * тик-пакеты ставятся в очередь (сверх REBUILD_QUEUE_MAX — отброс со
+   * счётчиком); flush — синхронный, по порядку прихода, обычным deliver().
+   * Корректность не держится на планировщике задач.
+   */
+  private rebuildPending = false;
+  private readonly rebuildQueue: TickPacket[] = [];
   private deliberate = false;
   /**
    * Терминальное состояние (rejected/kicked/superseded): закрытый нами сокет
@@ -794,6 +822,8 @@ export class WsRoomGuest implements Transport {
     this.link.attach(null);
     this.link.close();
     this.setState('left');
+    this.rebuildPending = false; // окно пересборки умерло вместе с комнатой — очередь роняется
+    this.rebuildQueue.length = 0;
     this.packetListeners.length = 0;
     this.controlListeners.length = 0;
     this.seatNo = null;
@@ -809,6 +839,23 @@ export class WsRoomGuest implements Transport {
   /** Хеши разошлись (desync): точка сборки делает driver.reset(new Sim по start) — дальше реплей с 0. */
   onRebuild(listener: (start: StartMsg) => void): void {
     this.rebuildListeners.push(listener);
+  }
+
+  /**
+   * Точка сборки применила пересборку (driver.reset с новым Sim) — закрыть
+   * окно: очередь отдаётся слушателям синхронно, в порядке прихода, обычным
+   * deliver() (счётчик реплея, конец реплея, хеш чекпоинта — как прежде).
+   * Вне окна — no-op: повторный вызов и desync без пересборки безопасны.
+   * Вызывается РОВНО ОДИН раз на desync, сразу после reset; все иные пути
+   * точки сборки (ошибка сборки, конец Рейда) завершают комнату — dispose
+   * роняет очередь, терминальные состояния не затронуты.
+   */
+  rebuildApplied(): void {
+    if (!this.rebuildPending) return;
+    this.rebuildPending = false;
+    const queue = this.rebuildQueue;
+    for (const packet of queue) this.deliver(packet);
+    queue.length = 0;
   }
 
   /** Управляющие хоста, дошедшие до этого гостя: welcome, reject, pause, resume, seat, replay, desync, kick. */
@@ -929,6 +976,14 @@ export class WsRoomGuest implements Transport {
       if (this.seatNo === null || (route !== ROUTE_ALL && route !== this.seatNo)) return;
       const packet = decodeTickPacket(payload, this.squadSize);
       if (packet === null) return; // битый пакет игнорируется
+      if (this.rebuildPending) {
+        // Окно пересборки: пакет ждёт новый Sim (см. поле rebuildPending).
+        // lastDelivered в окне не двигается: rejoin после обрыва в окне
+        // перезапросит реплей от прежнего applied.
+        if (this.rebuildQueue.length >= REBUILD_QUEUE_MAX) this.counters.rebuildDropped++;
+        else this.rebuildQueue.push(packet);
+        return;
+      }
       this.deliver(packet);
       return;
     }
@@ -998,6 +1053,11 @@ export class WsRoomGuest implements Transport {
         if (!toMe || this.start === null) return;
         this.counters.desyncs++;
         this.setState('replaying'); // дальше идёт replay с 0
+        // Окно открывается ДО слушателей: залп «desync + replay + пакеты»
+        // (desyncGuest — один синхронный send) доходит в порядке кадров, и
+        // пакеты реплея обязаны застать окно открытыми, что бы ни вернули
+        // await'нутые слушатели (ADR-0009 п. В.5).
+        this.rebuildPending = true;
         for (const listener of [...this.rebuildListeners]) listener(this.start);
         break;
       }

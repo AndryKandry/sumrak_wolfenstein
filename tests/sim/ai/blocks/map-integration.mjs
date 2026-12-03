@@ -7,13 +7,13 @@
 import { REID } from '../tools.mjs';
 
 export async function runMapIntegration(R, m, T) {
-  const { createSimState, snap, stepSim, step } = T;
+  const { createSimState, createRaidMap, snap, stepSim, step } = T;
   const { lineClear } = m.rays;
   const { PathFields } = m.path;
   const { DOOR_OPEN_TICKS } = m.doors;
   R.section('2. Интеграция карты: двери, замки, пропуска, вход в логово');
 
-  const s = createSimState(REID);
+  const s = createSimState(REID, createRaidMap()); // raid-1 — бывший дефолт sim, теперь явный (ADR-0009 п. Б)
   T.clearRankAndFile(s);
 
   // Журнал — окно в 60 тиков; для сценария собираем события в длинный список.
@@ -117,7 +117,7 @@ export async function runMapIntegration(R, m, T) {
 
   // ── юнит: закрытая дверь закрывает и путь, и взгляд ──
   {
-    const f = createSimState(REID);
+    const f = createSimState(REID, createRaidMap());
     const paths = new PathFields(f.map, f.doors);
     R.ok('закрытая дверь: взгляда сквозь неё нет, пути через неё нет', lineClear(f.map, f.doors, 9.5, 6.5, 9.5, 3.5) === false && paths.nextStep(9, 6, 9, 3) === -1);
     T.teleport(f, 9.5, 4.5);

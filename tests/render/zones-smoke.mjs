@@ -427,8 +427,8 @@ console.log('\n== K. Краков: зоны D/E/F — словарь §2.5.1, н
     check(D.riser === WALL_BARRACKS && D.soffit === WALL_STONE && E.riser === WALL_STONE && E.soffit === WALL_METAL && F.riser === WALL_METAL && F.soffit === WALL_METAL,
       'K4 WALL_KRAKOW_* в словаре ещё нет (visuals): грани D/E/F — ВРЕМЕННЫЕ подмены материала легенды R1 (кирпич → казарма, бетон → кладка МИСП, сталь → WALL_METAL); с появлением id проверка потребует словарь §2.5.1', faceText);
   }
-  check(RAID1_ID === 'sumwolf-raid-1' && KRAKOW_RAID_ID === 'krakow-bubble' && Object.keys(RAID_MAPS).join(',') === `${RAID1_ID},${KRAKOW_RAID_ID}` && RAID_MAPS[KRAKOW_RAID_ID] === createKrakowRaidMap,
-    'K5 реестр RAID_MAPS (данные): raid-1 «sumwolf-raid-1» и R1 «krakow-bubble»; фабрика R1 — та же, что собрала карту в этой секции', Object.keys(RAID_MAPS).join(', '));
+  check(RAID1_ID === 'sumwolf-raid-1' && KRAKOW_RAID_ID === 'krakow-bubble' && Object.keys(RAID_MAPS).join(',') === `${RAID1_ID},${KRAKOW_RAID_ID}` && JSON.stringify(await RAID_MAPS[KRAKOW_RAID_ID]()) === JSON.stringify(createKrakowRaidMap()),
+    'K5 реестр RAID_MAPS (данные): raid-1 «sumwolf-raid-1» и R1 «krakow-bubble»; ленивая фабрика R1 (ADR-0009 п. А, динамический import) собирает ту же карту, что собрала секция', Object.keys(RAID_MAPS).join(', '));
 
   // Плоский мир-прямоугольники D/E/F против по пиксельного эталона — с НАСТОЯЩЕЙ таблицей.
   const floorPx6 = [toPixel(STYLE.floor), ...table.map((z) => toPixel(z.floor))];

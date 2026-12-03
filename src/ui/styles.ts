@@ -426,11 +426,15 @@ const CSS = `
 }
 
 /* ── Выбор класса (§4.5): рейл 304 + панель деталей 592 при k = 3 ─────── */
-/* .sw-lobby (SUMWOLF-151) и .sw-netlobby (SUMWOLF-246, §4.13) делят раскладку
-   рейла с выбором класса: сетевое лобби — тот же DOM-каркас §4.1. */
+/* .sw-lobby (SUMWOLF-151), .sw-netlobby (SUMWOLF-246, §4.13) и .sw-raids
+   (ADR-0009 п. Е, SUMWOLF-272) делят раскладку рейла с выбором класса —
+   один DOM-каркас §4.1: внешние поля 24 px (арт-гейт 272, MED-1: без общих
+   полей панель ползёт в full-bleed, H1 прижимается к раме), тело тянется
+   до низа кадра. */
 .sw-class,
 .sw-lobby,
-.sw-netlobby {
+.sw-netlobby,
+.sw-raids {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -612,6 +616,22 @@ const CSS = `
   color: var(--accent);
   box-shadow: inset 4px 0 0 var(--accent);
 }
+/* Селектор Рейда (ADR-0009 п. Е.5, SUMWOLF-272): тот же сегментированный
+   вид, что у числа мест, но кнопки-строки с именами Рейдов — ширина по
+   содержимому, длинные имена переносят набор на новую строку. Вид выбранной —
+   как у числа мест: лицо g3, планка 4 px amber слева, текст amber. */
+.sw-net-raids {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sw-net-raid { min-width: 0; }
+.sw-net-raid[aria-pressed='true'],
+.sw-net-raid[aria-pressed='true']:hover {
+  background: var(--panel-head);
+  color: var(--accent);
+  box-shadow: inset 4px 0 0 var(--accent);
+}
 
 /* Код в комнате (§4.13.1): углубление, mono 32/36 700 капс g8, разрядка
    +0.08em, user-select: text; рядом — малая вторичная кнопка 32 px. */
@@ -684,6 +704,9 @@ const CSS = `
 }
 .sw-net-you { color: var(--accent); }
 .sw-net-guest-note { padding: 0 2px; }
+/* Справка гостя о Рейде (ADR-0009 п. Д.3): «Рейд выбирает хост» — тот же
+   нейтральный тон, что у «Состав подтверждает хост» (§4.13.2). */
+.sw-net-raid-note { padding: 0 2px; }
 
 /* Строка состояния лобби (§4.13.2): sans 13/18, максимум две строки; текст
    важнее цвета — обычное g5, ожидание amber, терминальный отказ pelena4
@@ -1102,6 +1125,92 @@ const CSS = `
   gap: 12px;
   padding: 0 24px 24px;
 }
+/* Строка сборки Рейда на брифинге (ADR-0009 п. Е.3, SUMWOLF-272): слева в
+   подвале (остаток ширины), тон — как строка состояния лобби §4.13.2:
+   ожидание amber, отказ pelena4 и role="alert". Спиннера и мигания нет. */
+.sw-brief-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-self: center;
+  text-align: left;
+  max-height: 36px;
+  overflow: hidden;
+}
+.sw-brief-status--wait { color: var(--accent); }
+.sw-brief-status--error { color: var(--danger); }
+
+/* ── Выбор Рейда (ADR-0009 п. Е, SUMWOLF-272): список Рейдов ───────────── */
+/* Панель и подвал — каркас выбора класса (.sw-detail/.sw-detail-foot); свои
+   только строки списка: имя mono 16 капс + подзаголовок sans 13/18 (brief из
+   RAID_META). Состояния — §4.5/§4.7, те же токены, что у карточки класса:
+   hover — рамка g5; выбранная — лицо g3, планка 4 px amber слева, рамка amber. */
+.sw-raids-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  overflow: hidden;
+}
+.sw-raid-row {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 6px 12px 6px 16px;
+  text-align: left;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-top-color: var(--line-hi);
+  transition: border-color var(--t-fast) var(--ease-step),
+    background-color var(--t-fast) var(--ease-step),
+    box-shadow var(--t-fast) var(--ease-step);
+}
+.sw-raid-name {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 16px;
+  line-height: 20px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+  transition: color var(--t-fast) var(--ease-step);
+}
+.sw-raid-brief {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--ink-soft);
+  transition: color var(--t-fast) var(--ease-step);
+}
+/* Hover и selected раздельны (§4.5; арт-гейт 272, MED-2): наведение — только
+   рамка 1 px g5 и имя g8, лицо и планку не трогает; на выбранной строке hover
+   не действует вовсе — amber держится строго за aria-selected. Фокус курсором
+   не двигается: roving tabindex следует только клавиатуре и клику. */
+@media (hover: hover) {
+  .sw-raid-row:not([aria-selected='true']):hover { border-color: var(--ink-soft); }
+  .sw-raid-row:not([aria-selected='true']):hover .sw-raid-name { color: var(--ink-hi); }
+}
+.sw-raid-row[aria-selected='true'] {
+  background: var(--panel-head);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.sw-raid-row[aria-selected='true']::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--accent);
+}
+.sw-raid-row[aria-selected='true'] .sw-raid-name { color: var(--accent); }
+.sw-raid-row[aria-selected='true'] .sw-raid-brief { color: var(--ink); }
+.sumwolf-ui--compact .sw-raids-list { padding: 8px 16px; gap: 4px; }
+.sumwolf-ui--compact .sw-raid-row { padding: 4px 8px 4px 12px; }
 
 /* ── Пауза (§4.10): кадр затемнён --bg на 60 %, панель по центру ───────── */
 /* Прозрачность --bg — единственное разрешённое затемнение DOM (§2.4 п. 4). */
@@ -1365,6 +1474,7 @@ const CSS = `
    (§4.5), лицо карточки 26×26 + рамка 1 px = 28: бюст 24 по центру с
    зазором 1 px (DS-01, SUMWOLF-114). */
 .sumwolf-ui--compact .sw-class { padding: 16px; gap: 4px; }
+.sumwolf-ui--compact .sw-raids { padding: 16px; gap: 4px; }
 .sumwolf-ui--compact .sw-class-head { gap: 4px; }
 .sumwolf-ui--compact .sw-class-head .sw-ribbon { display: none; }
 .sumwolf-ui--compact .sw-class-body { gap: 8px; }

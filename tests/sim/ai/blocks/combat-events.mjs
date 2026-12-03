@@ -39,7 +39,7 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
   };
   /** Тихий Рейд: Кукловод мёртв (волны не приказываются), живы только враги вида keep. */
   const quiet = (seed = REID, keep = 'puppet', classId = null) => {
-    const s = createSimState(seed);
+    const s = createSimState(seed, createRaidMap());
     killEnemy(s, s.players[0], s.boss, { piercing: 0, piercesSlaveShield: true, painBonusPct: 0 });
     for (const e of s.entities) if (e.enemy !== null && e.kind !== keep) killEnemy(s, s.players[0], e, 'damage');
     if (classId) s.players[0].arsenal = createArsenal(classId);
@@ -475,7 +475,7 @@ export async function runCombatEvents(R, m /* , T — утилиты смоук�
   R.section('Данные Рейда: Точка эвакуации — сущность и ошибки старта');
   {
     const raid = createRaidMap();
-    const s = createSimState(REID);
+    const s = createSimState(REID, createRaidMap());
     const sn = snap(s);
     const evac = sn.entities.find((e) => String(e.spriteKey).startsWith('item:evac'));
     R.ok('на авторской карте Точка — сущность #78 из 78, последняя в списке (id = записям спавна + 1), ключ закрытого состояния (Этап «hunt»)',

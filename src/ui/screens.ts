@@ -1,9 +1,10 @@
 /**
- * Экранная машина UI (SUMWOLF-7): главное меню → выбор класса (§4.5) →
- * брифинг → Рейд с Отрядом из одного («Одиночная игра», SUMWOLF-257 — канон
- * §4.4; лобби Отряда общего экрана выведено из UI, кооп — только Сетевой
- * Рейд), 'game' — оверлей скрыт. Экраны — DOM-оверлеи точно поверх кадра
- * (DESIGN §4.1): доступны клавиатуре, скринридеру и playwright.
+ * Экранная машина UI (SUMWOLF-7): главное меню → выбор Рейда (ADR-0009 п. Е,
+ * SUMWOLF-272) → выбор класса (§4.5) → брифинг → Рейд с Отрядом из одного
+ * («Одиночная игра», SUMWOLF-257 — канон §4.4; лобби Отряда общего экрана
+ * выведено из UI, кооп — только Сетевой Рейд), 'game' — оверлей скрыт.
+ * Экраны — DOM-оверлеи точно поверх кадра (DESIGN §4.1): доступны клавиатуре,
+ * скринридеру и playwright.
  *
  * Границы модуля: UI не знает о сим — только о данных карточек (stats.ts)
  * и колбэках интеграции. Ввод: пока оверлей виден, игровые клавиши
@@ -17,6 +18,9 @@
  *   // Кнопка mute читает/переключает состояние движка (isMuted/toggleMuted);
  *   // громкость (слайдер) — отдельный шаг после среза.
  *   screens.onStartRaid((classId) => { ...поднять Рейд с классом classId... });
+ *   screens.selectedRaidId();         // Рейд, выбранный на raidSelect (ADR-0009 Е)
+ *   screens.setBriefingBusy(true);    // сборка карты в полёте: «Сборка Рейда…»
+ *   screens.setBriefingError('...');  // ошибка сборки — строка брифинга (pelena4)
  *   screens.setRaidAvailable(true);   // после того как старт Рейда готов
  *   screens.show('menu');             // или сразу 'game', если Рейд идёт
  *   // Исход Рейда (по snap.outcome в кадре); players — строки по игрокам
@@ -51,6 +55,7 @@ import { buildClassCards } from './class-cards';
 import { el } from './dom';
 import { buildFullscreenButton, type FullscreenButton } from './fullscreen-button';
 import { buildMenuScreen, type MenuScreen } from './menu-screen';
+import { buildRaidSelectScreen, type RaidSelectScreen } from './raid-select-screen';
 import { buildClassSelectScreen, type ClassSelectScreen } from './class-select-screen';
 import { buildNetLobbyScreen, type NetLobbyScreen } from './net-lobby-screen';
 import { buildBriefingScreen, type BriefingScreen } from './briefing-screen';
@@ -72,6 +77,7 @@ import type {
   SquadEntry,
 } from './types';
 import type { UiAudio } from '../audio/api';
+import { RAID1_ID, RAID_META } from '../sim/data/raids';
 import type { ClassId } from '../sim/data/stats';
 
 /** Шаг кадра — 320 px (DESIGN §4.1); k = floor(ширина кадра / 320). */
@@ -109,6 +115,30 @@ export interface ScreensHandle {
   readonly state: ScreenState;
   /** Класс места 0 (хоста), выбранный на экране выбора класса. */
   readonly selectedClass: ClassId;
+  /**
+   * Экран выбора Рейда (ADR-0009 п. Е.4): список RAID_META, выбор хранит
+   * экранная машина — main.ts читает его selectedRaidId() в момент старта.
+   */
+  readonly raidSelect: RaidSelectScreen;
+  /**
+   * id Рейда, выбранного на raidSelect (ADR-0009 п. Е.4): умолчание RAID1_ID
+   * до первого выбора (первый по order реестра); точка сборки собирает карту
+   * по нему. Выбор живёт в screens до выхода в меню — локальный «Повторить
+   * Рейд» ведёт тот же Рейд (ADR-0009 п. Д.6).
+   */
+  selectedRaidId(): string;
+  /**
+   * Сборка Рейда в полёте (ADR-0009 п. Е.3): «Вход в пузырь» на брифинге
+   * блокируется, строка состояния — «Сборка Рейда…» (текст, без спиннера —
+   * DESIGN §5). Прецедент — setBusy сетевого лобби.
+   */
+  setBriefingBusy(busy: boolean): void;
+  /**
+   * Ошибка сборки Рейда — строка состояния брифинга текстом точки сборки
+   * (ADR-0009 п. Е.3, тон pelena4, role="alert"); null — убрать. Молчаливого
+   * проглатывания нет: show('game') при ошибке не происходит.
+   */
+  setBriefingError(text: string | null): void;
   /** Показать экран; 'game' прячет оверлей и возвращает ввод симуляции. */
   show(state: ScreenState): void;
   /** Разблокировать «Вход в пузырь» (интеграция готова стартовать Рейд). */
@@ -240,6 +270,25 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   };
   const menu: MenuScreen = buildMenuScreen(go, sounds, mute(), menuFullscreen);
   /**
+   * Выбор Рейда (ADR-0009 п. Е, SUMWOLF-272): список — метаданные RAID_META
+   * по возрастанию order (фабрик карт ui не импортирует — иначе код-сплит
+   * мёртв). Массив реестра уже отсортирован, но экран держит порядок по полю
+   * сам (raids.ts). Выбор — до первого подтверждения RAID1_ID (умолчание
+   * ADR-0009 п. Е.4; он же первый по order).
+   */
+  let selectedRaid = RAID1_ID;
+  const raids = [...RAID_META].sort((a, b) => a.order - b.order);
+  const raidSelect: RaidSelectScreen = buildRaidSelectScreen({
+    raids,
+    selected: () => Math.max(raids.findIndex((meta) => meta.id === selectedRaid), 0),
+    select: (index) => {
+      selectedRaid = raids[index]!.id;
+    },
+    confirm: () => go('classSelect'),
+    back: () => go('menu'),
+    sounds,
+  });
+  /**
    * Выбор класса (§4.5) — сингл-путь «Одиночная игра» (SUMWOLF-257): состав
    * Отряда всегда одно место 0 (клавиатура и мышь), строк мест нет. Класс
    * фиксируется «Подтвердить»-ом и уводит в брифинг — состав входит в Рейд
@@ -254,11 +303,15 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
       hostClass = cards[index]!.id;
     },
     confirm: () => go('briefing'),
-    back: () => go('menu'),
+    // Назад — по сингл-маршруту к выбору Рейда (ADR-0009 п. Е.1): выбор класса
+    // открывается только из raidSelect, шаг назад у него один.
+    back: () => go('raidSelect'),
   });
   const briefing: BriefingScreen = buildBriefingScreen({
     cards,
     selected: () => Math.max(cards.findIndex((card) => card.id === hostClass), 0),
+    // Дискриминатор старта (SUMWOLF-272): имя Рейда, выбранного на raidSelect.
+    raidName: () => raids.find((meta) => meta.id === selectedRaid)?.name ?? selectedRaid,
     back: () => go('classSelect'),
     raid: () => {
       // Состав отряда — раньше класса: точка сборки строит Sim по обоим.
@@ -300,6 +353,7 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
 
   const screens = new Map<ScreenState, ScreenView>([
     ['menu', menu],
+    ['raidSelect', raidSelect],
     ['classSelect', classSelect],
     ['netlobby', netLobby],
     ['briefing', briefing],
@@ -373,12 +427,19 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
       netBack();
       return;
     }
-    // Сингл-путь (SUMWOLF-257, §4.4/§4.6): Esc — назад. На выборе класса — в
-    // меню, на брифинге — «К выбору» (та же кнопка вторичных действий).
-    if (state === 'classSelect') {
+    // Сингл-путь (SUMWOLF-257, §4.4/§4.6; маршрут ADR-0009 п. Е.1): Esc —
+    // назад. На выборе Рейда — в меню, на выборе класса — к выбору Рейда
+    // (он единственный вход), на брифинге — «К выбору» (та же кнопка).
+    if (state === 'raidSelect') {
       event.preventDefault();
       event.stopPropagation();
       go('menu');
+      return;
+    }
+    if (state === 'classSelect') {
+      event.preventDefault();
+      event.stopPropagation();
+      go('raidSelect');
       return;
     }
     if (state === 'briefing') {
@@ -457,6 +518,16 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     },
     get selectedClass(): ClassId {
       return hostClass;
+    },
+    raidSelect,
+    selectedRaidId(): string {
+      return selectedRaid;
+    },
+    setBriefingBusy(busy: boolean): void {
+      briefing.setBusy(busy);
+    },
+    setBriefingError(text: string | null): void {
+      briefing.setError(text);
     },
     show,
     setRaidAvailable(available: boolean): void {

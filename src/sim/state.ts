@@ -9,8 +9,10 @@
  * создали состояние (createSimState), шагают (stepSim) и зовут те же системы,
  * что и сам sim, — например, урон врагу (combat.ts) для сценария альт-килла.
  *
- * ИГРА собирает Рейд из createRaidMap() (data/raid-map.ts). Та же форма данных
- * у фикстуры world.ts (STUB_RAID) — для смоуков без авторской карты.
+ * Карта Рейда — ОБЯЗАТЕЛЬНЫЙ аргумент сборки (ADR-0009 п. Б: единственный её
+ * источник — реестр data/raids.ts, точка сборки передаёт её из createRaidMap();
+ * сама форма данных — data/raid-map.ts). Та же форма данных у фикстуры
+ * world.ts (STUB_RAID) — для смоуков без авторской карты.
  *
  * ОТРЯД (ADR-0007 п. 2–3; SUMWOLF-148). В Рейде от одного до SQUAD_MAX
  * оперативников — по местам (SimState.players). Сингл — Отряд из одного.
@@ -61,7 +63,7 @@ import {
 import type { Body } from './collision';
 import { BODY_RADIUS, isFree } from './collision';
 import { raiseAlarm, damagePlayer, type PuppeteerDeathCause } from './combat';
-import { createRaidMap, type RaidMapData, type RaidPlayerSpawn } from './data/raid-map';
+import type { RaidMapData, RaidPlayerSpawn } from './data/raid-map';
 import { AURA, SQUAD, TIMER } from './data/stats';
 import { RaidDoors } from './doors';
 import { EnemyBlocks, absorbFieldAt, fieldBetween } from './fields';
@@ -276,7 +278,7 @@ export interface SimState extends AiContext {
  */
 export function createSimState(
   seed: number,
-  raid: RaidMapData = createRaidMap(),
+  raid: RaidMapData,
   classId: string = '',
   squad: readonly string[] = [],
   difficulty: DifficultyId = DIFFICULTY_DEFAULT,

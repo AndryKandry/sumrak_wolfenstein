@@ -1,10 +1,11 @@
 /**
- * Брифинг Рейда (DESIGN §4.6): строки «Класс», «Цель», «Маршрут Рейда»,
- * «Таймер необратимости», «Точка эвакуации» (подпись mono 14 капс g5 —
- * значение sans 16 g7), таблица управления клавишами (keycap + действие —
- * controls.ts), кнопки. «Вход в пузырь» активен, когда точка сборки
- * подтвердила старт (setRaidAvailable); «К выбору» — возврат к выбору класса,
- * Esc — то же самое.
+ * Брифинг Рейда (DESIGN §4.6): строки «Рейд» (дискриминатор старта, SUMWOLF-272:
+ * имя выбранного Рейда справочным тегом — паттерн плашки «МИСП» §4.3),
+ * «Класс», «Цель», «Маршрут Рейда», «Таймер необратимости», «Точка эвакуации»
+ * (подпись mono 14 капс g5 — значение sans 16 g7), таблица управления
+ * клавишами (keycap + действие — controls.ts), кнопки. «Вход в пузырь» активен,
+ * когда точка сборки подтвердила старт (setRaidAvailable); «К выбору» —
+ * возврат к выбору класса, Esc — то же самое.
  *
  * Маршрут — компактная схема трёх узлов линией (SUMWOLF-115, ревью UI-08):
  * Точка входа → Кукловод → Точка эвакуации. Это не карта Рейда: секреты и
@@ -13,6 +14,10 @@
  *
  * Канон-инвариант (GLOSSARY «Кукловод»): смерть Кукловода не освобождает
  * кукол; альтернативный путь — истребить всех кукол логова.
+ *
+ * Сборка карты Рейда — Promise (ADR-0009 п. В/Е): после «Входа в пузырь»
+ * строка состояния в подвале — «Сборка Рейда…» (amber), отказ сборки — текст
+ * точки сборки pelena4 с role="alert"; show('game') при ошибке не происходит.
  */
 import { TICKS_PER_SEC, TIMER } from '../sim/data/stats';
 import type { ClassCard } from './class-cards';
@@ -24,12 +29,27 @@ export interface BriefingScreen {
   readonly root: HTMLElement;
   onShow(): void;
   setRaidAvailable(available: boolean): void;
+  /**
+   * Сборка Рейда в полёте (ADR-0009 п. Е.3): «Вход в пузырь» блокируется,
+   * строка состояния — «Сборка Рейда…» (текст, без спиннера и мигания —
+   * DESIGN §5). Снимает себя, но НЕ строку ошибки: отказ сборки переживает
+   * разблокировку, пока его не заменят.
+   */
+  setBusy(busy: boolean): void;
+  /** Отказ сборки Рейда текстом точки сборки (pelena4, role="alert"); null — убрать. */
+  setError(text: string | null): void;
 }
 
 export interface BriefingDeps {
   readonly cards: readonly ClassCard[];
   /** Индекс выбранного класса (синхронен с рейлом выбора). */
   selected(): number;
+  /**
+   * Имя выбранного Рейда (ADR-0009 п. Е, SUMWOLF-272): дискриминатор старта —
+   * игрок видит, какой Рейд входит. Геттер: выбор может смениться между
+   * посещениями брифинга (назад → другой Рейд → снова брифинг).
+   */
+  raidName(): string;
   /** Обратно к выбору класса. */
   back(): void;
   /** «Вход в пузырь»: игрок подтвердил — интеграция стартует Рейд. */
@@ -95,6 +115,11 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
     return value;
   }
 
+  // Дискриминатор Рейда (SUMWOLF-272): первая строка отчёта — какой Рейд
+  // входит; имя — из выбора экрана raidSelect. Значение — справочный тег
+  // (паттерн плашки «МИСП» §4.3, sw-chip: mono 14 капс в рамке), не новый
+  // визуал. Заполняется в onShow: выбор может смениться между посещениями.
+  const raidValue = rowValue('Рейд');
   const classValue = rowValue('Класс');
   const goalValue = rowValue('Цель');
   goalValue.append(
@@ -133,24 +158,73 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
     deps.back();
   });
 
+  // Строка сборки Рейда (ADR-0009 п. Е.3): слева в подвале, как строка
+  // состояния лобби (§4.13.2). Текст важнее цвета: ожидание amber, отказ
+  // pelena4 и role="alert". Многоточие статично: спиннера и мигания нет.
+  const statusNode = el('span', 'sw-help sw-brief-status');
+  statusNode.setAttribute('role', 'status');
+  statusNode.setAttribute('aria-live', 'polite');
+  statusNode.hidden = true;
+
   const foot = el('div', 'sw-brief-foot');
-  foot.append(enterButton, chooseButton);
+  foot.append(statusNode, enterButton, chooseButton);
   // Попытка нажать заблокированный «Вход в пузырь» — uiDeny (SUMWOLF-12).
   denyOnBlockedPointer(foot, () => enterButton, deps.sounds);
 
   panel.append(body, el('div', 'sw-sep'), foot);
   root.append(panel);
 
-  return { root, onShow, setRaidAvailable };
+  // Доступность «Входа в пузырь» — состояние точки сборки (setRaidAvailable)
+  // минус сборка в полёте (setBusy): оба сеттера пишут один атрибут, поэтому
+  // хранятся отдельно и сводятся здесь.
+  let available = false;
+  let busy = false;
+  /** Тон строки сейчас: отказ (error) переживает setBusy(false), ожидание (wait) — нет. */
+  let tone: 'wait' | 'error' | null = null;
+
+  function syncEnter(): void {
+    enterButton.disabled = !available || busy;
+  }
+
+  function showStatus(text: string, next: 'wait' | 'error'): void {
+    tone = next;
+    statusNode.textContent = text;
+    statusNode.classList.toggle('sw-brief-status--wait', next === 'wait');
+    statusNode.classList.toggle('sw-brief-status--error', next === 'error');
+    statusNode.setAttribute('role', next === 'error' ? 'alert' : 'status');
+    statusNode.hidden = false;
+  }
+
+  return { root, onShow, setRaidAvailable, setBusy, setError };
 
   function onShow(): void {
     const card = deps.cards[deps.selected()] as ClassCard;
+    raidValue.replaceChildren(el('span', 'sw-chip', deps.raidName()));
     classValue.replaceChildren(el('span', 'sw-row-main', card.fullName));
     // Центр не бывает пуст: фокус на доступном действии.
     (enterButton.disabled ? chooseButton : enterButton).focus({ preventScroll: true });
   }
 
-  function setRaidAvailable(available: boolean): void {
-    enterButton.disabled = !available;
+  function setRaidAvailable(next: boolean): void {
+    available = next;
+    syncEnter();
+  }
+
+  function setBusy(next: boolean): void {
+    busy = next;
+    syncEnter();
+    if (next) showStatus('Сборка Рейда…', 'wait');
+    else if (tone !== 'error') hideStatus(); // отказ сборки не глотается — строку ошибки оставляем
+  }
+
+  function setError(text: string | null): void {
+    if (text === null) hideStatus();
+    else showStatus(text, 'error');
+  }
+
+  function hideStatus(): void {
+    tone = null;
+    statusNode.textContent = '';
+    statusNode.hidden = true;
   }
 }

@@ -6,13 +6,13 @@
 import { REID, TICK_MS } from '../tools.mjs';
 
 export async function runOutcomes(R, m, T) {
-  const { Sim, createSimState, snap, stepSim, step, boss, ofKind, kill, dist } = T;
+  const { Sim, createSimState, createRaidMap, snap, stepSim, step, boss, ofKind, kill, dist } = T;
   const { TIMER } = T;
   R.section('6. Исходы Рейда: смерть, Таймер, эвакуация');
 
   // ── 1. Смерть оперативника ──
   {
-    const s = createSimState(REID);
+    const s = createSimState(REID, createRaidMap()); // raid-1 — бывший дефолт sim, теперь явный (ADR-0009 п. Б)
     T.teleport(s, 8.5, 9.5); // центр казарм: 7 рейдеров
     let deathTick = -1;
     let seenAlive = 0;
@@ -27,7 +27,7 @@ export async function runOutcomes(R, m, T) {
     R.ok('остаток Таймера в момент смерти больше нуля (не путать с провалом)', sn.timerRemainMs > 0 && sn.outcome === 'death', `${sn.timerRemainMs} мс`);
     step(s, 600);
     R.ok('Рейд закончен: мир замер — через 600 тиков снапшот побайтно тот же', JSON.stringify(snap(s)) === final);
-    const sim = new Sim(REID);
+    const sim = new Sim(REID, createRaidMap());
     let guard = 0;
     while (sim.getSnapshot().outcome === undefined && guard++ < 4000) sim.update(250);
     const done = sim.getSnapshot();
@@ -39,7 +39,7 @@ export async function runOutcomes(R, m, T) {
 
   // ── 2. Таймер необратимости ──
   {
-    const s = createSimState(REID);
+    const s = createSimState(REID, createRaidMap()); // raid-1 — бывший дефолт sim, теперь явный (ADR-0009 п. Б)
     T.clearRankAndFile(s);
     for (const e of s.entities) if (e.kind !== 'item') kill(s, e);
     step(s, TIMER.totalTicks - 1);
@@ -56,7 +56,7 @@ export async function runOutcomes(R, m, T) {
 
   // ── 3. Точка эвакуации ──
   {
-    const s = createSimState(REID);
+    const s = createSimState(REID, createRaidMap()); // raid-1 — бывший дефолт sim, теперь явный (ADR-0009 п. Б)
     T.clearRankAndFile(s);
     T.teleport(s, 12.5, 3.5); // Точка эвакуации данных Рейда
     step(s, 5);
@@ -64,7 +64,7 @@ export async function runOutcomes(R, m, T) {
     T.kill(s, boss(s));
     step(s, 1);
     R.ok('Кукловод погиб → Точка эвакуации открыта: оперативник в ней → исход evacuation', s.outcome === 'evacuation' && s.players[0].hp === s.players[0].maxHp);
-    const f = createSimState(REID);
+    const f = createSimState(REID, createRaidMap());
     T.clearRankAndFile(f);
     T.kill(f, boss(f));
     T.teleport(f, 13.5, 3.5); // 1,0 кл от Точки — дальше радиуса достижения 0,6
@@ -77,7 +77,7 @@ export async function runOutcomes(R, m, T) {
 
   // ── 4. Приоритет: смерть на последнем тике Таймера ──
   {
-    const s = createSimState(REID);
+    const s = createSimState(REID, createRaidMap()); // raid-1 — бывший дефолт sim, теперь явный (ADR-0009 п. Б)
     for (const e of s.entities) if (e.kind !== 'item' && e.kind !== 'raider') kill(s, e);
     const raider = ofKind(s, 'raider')[0];
     for (const e of ofKind(s, 'raider').slice(1)) kill(s, e);
