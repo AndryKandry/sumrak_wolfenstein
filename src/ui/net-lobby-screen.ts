@@ -21,6 +21,12 @@
  * недоступен или отклонён — код выделяется и «Скопируйте код вручную»
  * (ложного успеха нет).
  *
+ * РЕЙД (ADR-0009 п. Е.5, SUMWOLF-272): селектор — только у Хоста, рядом с
+ * «Местами в Отряде» (компактный набор кнопок-строк по RAID_META, без фабрик
+ * карт); умолчание RAID1_ID, выбор живёт до старта, после create/join
+ * заблокирован, как класс. Гость видит справку «Рейд выбирает хост» —
+ * неизвестное не выдаётся за известное (§4.13.2).
+ *
  * СОСТОЯНИЯ (§4.13.2): idle — форма редактируется; connecting/reconnecting —
  * режим, класс, параметры и основное действие заблокированы, «Назад» доступен,
  * состав и код не очищаются; комната хоста — строки мест и «Начать Рейд»
@@ -43,7 +49,15 @@ import { bustCanvas, busts } from './busts';
 import { el } from './dom';
 import { attachHoverSounds, type UiSounds } from './sounds';
 import type { NetRoomView } from './types';
+import { RAID1_ID, RAID_META, type RaidMeta } from '../sim/data/raids';
 import { SQUAD_MAX } from '../sim/types';
+
+/**
+ * Рейды этой сборки по возрастанию order (ADR-0009 п. Е.5): только метаданные
+ * — фабрики карт ui не импортирует (иначе код-сплит мёртв, п. А.4). Массив
+ * реестра уже отсортирован, но экран держит порядок по полю сам (raids.ts).
+ */
+const RAIDS: readonly RaidMeta[] = [...RAID_META].sort((a, b) => a.order - b.order);
 
 /** Роль места в комнате (§4.13.1): тег режима «Хост»/«Гость» и вёрстка. */
 export type NetLobbyRole = 'host' | 'guest';
@@ -111,6 +125,13 @@ export interface NetLobbyScreen {
   seats(): number;
   /** Класс своего места (id карточки рейла): место 0 у хоста, pick у гостя. */
   classId(): string;
+  /**
+   * Рейд, выбранный Хостом в лобби (ADR-0009 п. Е.5): тот же id уходит в
+   * `start` (StartMsg.raidId) — гость собирает по нему. Умолчание RAID1_ID
+   * (первый по order); выбор живёт до старта и не переносится из сингл-пути
+   * (п. Е.6 — Рейд и состав подтверждает одно «Начать Рейд»).
+   */
+  raidId(): string;
   /** Код комнаты из поля (гость), как введено — нормализует точка сборки. */
   roomCode(): string;
   /** Комната: код и классы мест (null — место свободно); null — комнаты нет. */
@@ -154,6 +175,11 @@ export function buildNetLobbyScreen(deps: NetLobbyDeps): NetLobbyScreen {
   // ── Состояние экрана (§4.13.2); всё остальное — производное от него ──────
   let mode: NetLobbyMode = 'create';
   let seatCount = 2;
+  /** Рейд Хоста (ADR-0009 п. Е.5): умолчание RAID1_ID, свой выбор — не из сингл-пути. */
+  let raidIndex = Math.max(
+    RAIDS.findIndex((meta) => meta.id === RAID1_ID),
+    0,
+  );
   let classIndex = 0;
   let room: NetRoomView | null = null;
   let role: NetLobbyRole | null = null;
@@ -268,6 +294,32 @@ export function buildNetLobbyScreen(deps: NetLobbyDeps): NetLobbyScreen {
   // над формами режимов, а не внутри «Создания».
   panelBody.append(relayField, relayNote);
 
+  // Селектор Рейда (ADR-0009 п. Е.5) — только у Хоста, рядом с выбором числа
+  // мест (§4.13.1): компактный набор кнопок-строк, как сегмент «Мест в Отряде».
+  // Рейд подтверждается тем же «Начать Рейд», поэтому выбор живёт до старта и
+  // в комнате остаётся виден (заблокирован после create, как класс — §4.13.2).
+  const raidField = el('div', 'sw-net-field');
+  const raidLabel = el('span', 'sw-label', 'Рейд');
+  const raidGroup = el('div', 'sw-net-raids');
+  raidGroup.setAttribute('role', 'group');
+  raidGroup.setAttribute('aria-label', 'Рейд');
+  const raidButtons: HTMLButtonElement[] = [];
+  RAIDS.forEach((raid, index) => {
+    const raidButton = el('button', 'sw-btn sw-btn-secondary sw-net-raid', raid.name);
+    raidButton.type = 'button';
+    raidButton.setAttribute('aria-label', `Рейд: ${raid.name}`);
+    raidButton.addEventListener('click', () => {
+      if (inRoom() || inFlight()) return; // как класс: после create/join выбор заблокирован
+      raidIndex = index;
+      deps.sounds.click();
+      sync();
+    });
+    raidButtons.push(raidButton);
+    raidGroup.append(raidButton);
+  });
+  raidField.append(raidLabel, raidGroup);
+  panelBody.append(raidField);
+
   const seatsField = el('div', 'sw-net-field');
   const seatsLabel = el('span', 'sw-label', 'Мест в Отряде');
   const seatsGroup = el('div', 'sw-net-segs');
@@ -326,6 +378,11 @@ export function buildNetLobbyScreen(deps: NetLobbyDeps): NetLobbyScreen {
   roomBlock.append(seatList);
   const guestNote = el('span', 'sw-help sw-net-guest-note', 'Состав подтверждает хост');
   roomBlock.append(guestNote);
+  // Гостю Рейд не показывается: список — привилегия Хоста (ADR-0009 п. Д.3,
+  // прецедент §4.13.2 «Состав подтверждает хост» — неизвестное не выдаётся за
+  // известное). Свой выбор гость видит по факту start — кадром Рейда.
+  const raidGuestNote = el('span', 'sw-help sw-net-raid-note', 'Рейд выбирает хост');
+  roomBlock.append(raidGuestNote);
   panelBody.append(formCreate, formJoin, roomBlock);
 
   /** Строка копирования: «Скопировано» на --t-msg, затем подпись возвращается. */
@@ -529,6 +586,17 @@ export function buildNetLobbyScreen(deps: NetLobbyDeps): NetLobbyScreen {
     relayNote.hidden = shownRoom || IS_DEV;
     relayInput.disabled = flight;
     codeInput.disabled = flight;
+    // Селектор Рейда — только у Хоста (ADR-0009 п. Е.5): создание (режим
+    // «Создать») и комната хоста; в режиме «Войти» и у гостя его нет —
+    // справка «Рейд выбирает хост» (§4.13.2). Блокировки — как у числа мест:
+    // соединение в полёте и комната после create/join.
+    raidField.hidden = asGuest || (!shownRoom && mode === 'join');
+    for (let index = 0; index < raidButtons.length; index += 1) {
+      const raidButton = raidButtons[index]!;
+      raidButton.disabled = flight || (room !== null && roomRole() === 'host');
+      raidButton.setAttribute('aria-pressed', index === raidIndex ? 'true' : 'false');
+    }
+    raidGuestNote.hidden = !asGuest;
     for (const button of seatButtons) {
       const seats = Number(button.textContent);
       button.disabled = flight || (room !== null && roomRole() === 'host');
@@ -620,6 +688,9 @@ export function buildNetLobbyScreen(deps: NetLobbyDeps): NetLobbyScreen {
     },
     classId(): string {
       return card().id;
+    },
+    raidId(): string {
+      return RAIDS[raidIndex]!.id;
     },
     roomCode(): string {
       return codeInput.value;

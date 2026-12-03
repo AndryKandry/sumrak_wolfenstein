@@ -612,6 +612,22 @@ const CSS = `
   color: var(--accent);
   box-shadow: inset 4px 0 0 var(--accent);
 }
+/* Селектор Рейда (ADR-0009 п. Е.5, SUMWOLF-272): тот же сегментированный
+   вид, что у числа мест, но кнопки-строки с именами Рейдов — ширина по
+   содержимому, длинные имена переносят набор на новую строку. Вид выбранной —
+   как у числа мест: лицо g3, планка 4 px amber слева, текст amber. */
+.sw-net-raids {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sw-net-raid { min-width: 0; }
+.sw-net-raid[aria-pressed='true'],
+.sw-net-raid[aria-pressed='true']:hover {
+  background: var(--panel-head);
+  color: var(--accent);
+  box-shadow: inset 4px 0 0 var(--accent);
+}
 
 /* Код в комнате (§4.13.1): углубление, mono 32/36 700 капс g8, разрядка
    +0.08em, user-select: text; рядом — малая вторичная кнопка 32 px. */
@@ -684,6 +700,9 @@ const CSS = `
 }
 .sw-net-you { color: var(--accent); }
 .sw-net-guest-note { padding: 0 2px; }
+/* Справка гостя о Рейде (ADR-0009 п. Д.3): «Рейд выбирает хост» — тот же
+   нейтральный тон, что у «Состав подтверждает хост» (§4.13.2). */
+.sw-net-raid-note { padding: 0 2px; }
 
 /* Строка состояния лобби (§4.13.2): sans 13/18, максимум две строки; текст
    важнее цвета — обычное g5, ожидание amber, терминальный отказ pelena4
@@ -1102,6 +1121,88 @@ const CSS = `
   gap: 12px;
   padding: 0 24px 24px;
 }
+/* Строка сборки Рейда на брифинге (ADR-0009 п. Е.3, SUMWOLF-272): слева в
+   подвале (остаток ширины), тон — как строка состояния лобби §4.13.2:
+   ожидание amber, отказ pelena4 и role="alert". Спиннера и мигания нет. */
+.sw-brief-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-self: center;
+  text-align: left;
+  max-height: 36px;
+  overflow: hidden;
+}
+.sw-brief-status--wait { color: var(--accent); }
+.sw-brief-status--error { color: var(--danger); }
+
+/* ── Выбор Рейда (ADR-0009 п. Е, SUMWOLF-272): список Рейдов ───────────── */
+/* Панель и подвал — каркас выбора класса (.sw-detail/.sw-detail-foot); свои
+   только строки списка: имя mono 16 капс + подзаголовок sans 13/18 (brief из
+   RAID_META). Состояния — §4.5/§4.7, те же токены, что у карточки класса:
+   hover — рамка g5; выбранная — лицо g3, планка 4 px amber слева, рамка amber. */
+.sw-raids-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  overflow: hidden;
+}
+.sw-raid-row {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 6px 12px 6px 16px;
+  text-align: left;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-top-color: var(--line-hi);
+  transition: border-color var(--t-fast) var(--ease-step),
+    background-color var(--t-fast) var(--ease-step),
+    box-shadow var(--t-fast) var(--ease-step);
+}
+.sw-raid-name {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 16px;
+  line-height: 20px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+  transition: color var(--t-fast) var(--ease-step);
+}
+.sw-raid-brief {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--ink-soft);
+  transition: color var(--t-fast) var(--ease-step);
+}
+@media (hover: hover) {
+  .sw-raid-row:hover { border-color: var(--ink-soft); }
+  .sw-raid-row:hover .sw-raid-name { color: var(--ink-hi); }
+}
+.sw-raid-row[aria-selected='true'] {
+  background: var(--panel-head);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.sw-raid-row[aria-selected='true']::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--accent);
+}
+.sw-raid-row[aria-selected='true'] .sw-raid-name { color: var(--accent); }
+.sw-raid-row[aria-selected='true'] .sw-raid-brief { color: var(--ink); }
+.sumwolf-ui--compact .sw-raids-list { padding: 8px 16px; gap: 4px; }
+.sumwolf-ui--compact .sw-raid-row { padding: 4px 8px 4px 12px; }
 
 /* ── Пауза (§4.10): кадр затемнён --bg на 60 %, панель по центру ───────── */
 /* Прозрачность --bg — единственное разрешённое затемнение DOM (§2.4 п. 4). */

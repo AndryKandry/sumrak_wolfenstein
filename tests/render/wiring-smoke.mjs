@@ -3127,18 +3127,23 @@ export class CanvasRenderer extends Base {
   };
   /**
    * Брошенный локальный Рейд (путь игрока «поиграл — вышел — пошёл по сети»): меню → «Одиночная
-   * игра» (выбор класса §4.5, SUMWOLF-257 — без лобби Отряда) → «Вход в пузырь» → Esc →
-   * «В главное меню». Внутри main.ts Рейд остаётся (Sim не выбрасывается — ADR-0006 п. 3);
-   * сетевой старт обязан его сменить, а не молча отказать.
+   * игра» → выбор Рейда (ADR-0009 п. Е.1, SUMWOLF-272) → выбор класса §4.5 (SUMWOLF-257 —
+   * без лобби Отряда) → «Вход в пузырь» → Esc → «В главное меню». Внутри main.ts Рейд
+   * остаётся (Sim не выбрасывается — ADR-0006 п. 3); сетевой старт обязан его сменить,
+   * а не молча отказать.
    * Старт асинхронный (ADR-0009 п. В.3, SUMWOLF-272): Sim собирается после await ленивой
    * фабрики карты — до оборота события UI на брифинге; второй клик в ожидании guard'ом
    * отброшен, Sim ровно один (проба повторного клика — приёмка Ф1).
    */
   const abandonedLocalRaid = async (b, label) => {
     b.button('Одиночная игра').click();
+    equal(`${label} «Одиночная игра» → выбор Рейда (ADR-0009 п. Е)`, b.state(), 'sw-screen sw-raids');
+    b.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter')); // Рейд подтверждён
+    b.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
+    equal(`${label} локальный путь цел: выбор Рейда → выбор класса`, b.state(), 'sw-screen sw-class');
     b.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
     b.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
-    equal(`${label} локальный путь цел: выбор класса → брифинг`, b.state(), 'sw-screen sw-briefing');
+    equal(`${label} …выбор класса → брифинг`, b.state(), 'sw-screen sw-briefing');
     const raidsBeforeStart = probe.raids.length;
     b.button('Вход в пузырь').click();
     b.button('Вход в пузырь').click();

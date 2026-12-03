@@ -427,7 +427,7 @@ document.body.dispatchEvent(key('keydown', 'Escape'));
 document.body.dispatchEvent(key('keyup', 'Escape'));
 eq('N0h Esc в сетевом лобби → меню', state(), 'sw-screen sw-menu');
 
-console.log('\n== N. Экранная машина: меню → выбор класса → брифинг (SUMWOLF-257, канон §4.4) ==');
+console.log('\n== N. Экранная машина: меню → выбор Рейда → выбор класса → брифинг (SUMWOLF-257 §4.4; ADR-0009 п. Е) ==');
 // Порядок пунктов фиксирован каноном: «Одиночная игра», «Сетевой Рейд», «Об игре».
 {
   const menuItems = all((el) => el.classList.contains('sw-menu-items'))[0];
@@ -448,7 +448,12 @@ console.log('\n== N. Экранная машина: меню → выбор кл
 const startButton = button('Одиночная игра');
 check('N1c в меню пункт «Одиночная игра» доступен', startButton !== undefined && !startButton.disabled);
 startButton.click();
-eq('N2 «Одиночная игра» → выбор класса (§4.5), без лобби Отряда', state(), 'sw-screen sw-class');
+eq('N2 «Одиночная игра» → выбор Рейда (ADR-0009 п. Е.1, SUMWOLF-272)', state(), 'sw-screen sw-raids');
+// Фокус при входе — выбранная строка списка (ADR-0009 п. Е.2): Enter подтверждает
+// Рейд и ведёт к выбору класса — маршрут menu → raidSelect → classSelect.
+keydown(document.activeElement, 'Enter');
+keyup(document.activeElement, 'Enter');
+eq('N2b Enter подтвердил Рейд → выбор класса (§4.5), без лобби Отряда', state(), 'sw-screen sw-class');
 // Клавиша вне Рейда — как реальное нажатие: цель Node (body), bubbles до
 // window (SUMWOLF-92: синтетический keydown на window даёт target = window —
 // не Node, capture-гард экранов в браузере падает с TypeError).
@@ -496,15 +501,20 @@ check('N8 брифинг показывает класс места 0', uiText()
 const enterButton = button('Вход в пузырь');
 check('N9 «Вход в пузырь» разблокирован (setRaidAvailable)', enterButton !== undefined && !enterButton.disabled);
 // Esc — назад по сингл-маршруту (§4.6 «Esc — то же» для «К выбору», §4.4 «Esc —
-// назад» в меню): брифинг → выбор класса → меню → снова выбор класса.
+// назад» в меню; ADR-0009 п. Е.1): брифинг → выбор класса → выбор Рейда → меню.
 document.body.dispatchEvent(key('keydown', 'Escape'));
 document.body.dispatchEvent(key('keyup', 'Escape'));
 eq('N10 Esc из брифинга → выбор класса («К выбору», §4.6)', state(), 'sw-screen sw-class');
 document.body.dispatchEvent(key('keydown', 'Escape'));
 document.body.dispatchEvent(key('keyup', 'Escape'));
-eq('N11 Esc из выбора класса → меню (§4.4)', state(), 'sw-screen sw-menu');
+eq('N11 Esc из выбора класса → выбор Рейда (ADR-0009 п. Е.1)', state(), 'sw-screen sw-raids');
+document.body.dispatchEvent(key('keydown', 'Escape'));
+document.body.dispatchEvent(key('keyup', 'Escape'));
+eq('N11b Esc из выбора Рейда → меню (§4.4)', state(), 'sw-screen sw-menu');
 button('Одиночная игра').click();
-eq('N12 меню → выбор класса (путь снова открыт, выбор сохранён)', state(), 'sw-screen sw-class');
+keydown(document.activeElement, 'Enter');
+keyup(document.activeElement, 'Enter');
+eq('N12 меню → выбор Рейда → выбор класса (путь снова открыт, выбор сохранён)', state(), 'sw-screen sw-class');
 
 console.log('\n== R. Старт Рейда: «Вход в пузырь» ==');
 enterButton.click();
@@ -533,9 +543,10 @@ document.body.dispatchEvent(key('keyup', 'KeyW'));
 // ============================================================================
 // SUMWOLF-269. Точка сборки больше не держит свой реестр карт: id Рейда →
 // фабрика — из данных (src/sim/data/raids.ts, RAID_MAPS). «Одиночная игра»
-// берёт карту тем же реестром по RAID1_ID — маршрут сингла (R3, секция D)
-// побайтно прежний; R1 «Краковский пузырь» в реестре доступна (id krakow-bubble),
-// экран выбора Рейда — отдельная задача ui.
+// берёт карту тем же реестром по выбранному на raidSelect id (умолчание
+// RAID1_ID — маршрут сингла (R3, секция D) побайтно прежний); R1 «Краковский
+// пузырь» в реестре доступна (id krakow-bubble), экран выбора Рейда — Ф2
+// SUMWOLF-272 (ADR-0009 п. Е).
 // ============================================================================
 console.log('\n== RG. Реестр Рейдов: точка сборки берёт карты из данных (SUMWOLF-160/269; ADR-0009 — фабрики ленивые) ==');
 {
@@ -699,10 +710,13 @@ console.log('\n== P. Новый Рейд после паузы: зажатая �
 button('В главное меню').click();
 eq('P0 «В главное меню» из паузы → меню', state(), 'sw-screen sw-menu');
 button('Одиночная игра').click();
-eq('P1 выбор класса: прежний выбор сохранён', cards[1]?.getAttribute('aria-selected'), 'true');
+eq('P1 «Одиночная игра» → выбор Рейда (ADR-0009 п. Е.1)', state(), 'sw-screen sw-raids');
+keydown(document.activeElement, 'Enter'); // Рейд подтверждён — тот же, что в N12
+keyup(document.activeElement, 'Enter');
+eq('P1b выбор класса: прежний выбор сохранён', cards[1]?.getAttribute('aria-selected'), 'true');
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
-eq('P1b подтвердил класс → брифинг', state(), 'sw-screen sw-briefing');
+eq('P1c подтвердил класс → брифинг', state(), 'sw-screen sw-briefing');
 button('Вход в пузырь').click();
 await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
 eq('P2 создан новый Sim (старый не переиспользуется)', log.raids.length, 2);
@@ -768,7 +782,9 @@ const killSeat = (index, seat) => log.hitSeat(log.raids[index].sim, seat, 100000
 // значения D7/D11 — из тех же данных, что читает игра, не из констант.
 const hostCard = buildClassCards()[1];
 button('Одиночная игра').click();
-eq('D1 меню → выбор класса', state(), 'sw-screen sw-class');
+keydown(document.activeElement, 'Enter'); // Рейд подтверждён (маршрут ADR-0009 п. Е.1)
+keyup(document.activeElement, 'Enter');
+eq('D1 меню → выбор Рейда → выбор класса', state(), 'sw-screen sw-class');
 {
   const rows = all((el) => el.classList.contains('sw-seat')).filter(inVisibleScreen);
   check(
@@ -881,7 +897,9 @@ stick(padB, 0, 1);
 buttonState(padB, 7, true); // RT — курок
 buttonState(padB, 9, true); // Start
 button('Одиночная игра').click();
-eq('H4 меню → выбор класса', state(), 'sw-screen sw-class');
+keydown(document.activeElement, 'Enter'); // Рейд подтверждён (маршрут ADR-0009 п. Е.1)
+keyup(document.activeElement, 'Enter');
+eq('H4 меню → выбор Рейда → выбор класса', state(), 'sw-screen sw-class');
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
 button('Вход в пузырь').click();
@@ -999,6 +1017,8 @@ button('В главное меню').click();
 step(1);
 eq('H15 из паузы → меню', state(), 'sw-screen sw-menu');
 button('Одиночная игра').click();
+keydown(document.activeElement, 'Enter'); // Рейд подтверждён (маршрут ADR-0009 п. Е.1)
+keyup(document.activeElement, 'Enter');
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
 button('Вход в пузырь').click();
