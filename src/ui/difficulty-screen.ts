@@ -25,6 +25,13 @@
  *
  * Выбор хранит экранная машина (screens.ts → selectedDifficulty), она же —
  * сохранение в localStorage; экран только показывает и подтверждает.
+ *
+ * ЧАНК (ADR-0009 п. Е.7–Е.11): экран вне boot-набора — динамический импорт из
+ * screens.ts; root — не `.sw-screen` (его несёт sync-оболочка точек сборки,
+ * иначе состояние машины показывало класс дважды), каркас §4.13 — на оболочке,
+ * эта вёрстка встаёт в неё через display: contents. Состояние выбора и
+ * localStorage — sync в screens.ts; данные пресетов — здесь (entries, имена,
+ * слова градаций), точка сборки экран не собирает.
  */
 import { el } from './dom';
 import { bustPreview } from './busts';
@@ -114,8 +121,8 @@ function buildEntries(): readonly DifficultyEntry[] {
   });
 }
 
-/** Строки пресетов — один на процесс (данные статичны). */
-export const DIFFICULTY_ENTRIES: readonly DifficultyEntry[] = buildEntries();
+/** Строки пресетов — один на процесс (данные статичны); живут с экраном. */
+const DIFFICULTY_ENTRIES: readonly DifficultyEntry[] = buildEntries();
 
 /** «N пресета/пресетов» — тег-счётчик полосы панели (§4.3), русское множественное. */
 function presetCountLabel(count: number): string {
@@ -136,11 +143,9 @@ export interface DifficultySelectScreen {
 }
 
 export interface DifficultySelectDeps {
-  /** Строки пресетов (DIFFICULTY_ENTRIES) — экран данные не собирает. */
-  readonly entries: readonly DifficultyEntry[];
   /** Класс места 0 — бюст превью-лица (источник — экранная машина). */
   classId(): string;
-  /** Индекс выбранной строки (источник — экранная машина). */
+  /** Индекс выбранной строки (источник — экранная машина, sync DIFFICULTY_ORDER). */
   selected(): number;
   select(index: number): void;
   /** «Подтвердить» → брифинг. */
@@ -152,8 +157,7 @@ export interface DifficultySelectDeps {
 }
 
 export function buildDifficultyScreen(deps: DifficultySelectDeps): DifficultySelectScreen {
-  const root = el('section', 'sw-screen sw-difficulty');
-  root.setAttribute('aria-label', 'Сложность');
+  const root = el('div', 'sw-difficulty-view');
   attachHoverSounds(root, deps.sounds);
 
   const head = el('div', 'sw-class-head');
@@ -165,7 +169,7 @@ export function buildDifficultyScreen(deps: DifficultySelectDeps): DifficultySel
   rail.setAttribute('role', 'listbox');
   rail.setAttribute('aria-label', 'Сложность Рейда');
 
-  deps.entries.forEach((entry, index) => {
+  DIFFICULTY_ENTRIES.forEach((entry, index) => {
     const row = document.createElement('button');
     row.type = 'button';
     row.className = 'sw-diff-row';
@@ -188,7 +192,7 @@ export function buildDifficultyScreen(deps: DifficultySelectDeps): DifficultySel
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const delta = event.key === 'ArrowDown' ? 1 : -1;
-      const next = Math.min(Math.max(deps.selected() + delta, 0), deps.entries.length - 1);
+      const next = Math.min(Math.max(deps.selected() + delta, 0), DIFFICULTY_ENTRIES.length - 1);
       deps.select(next);
       sync();
       rowAt(next)?.focus({ preventScroll: true });
@@ -206,7 +210,7 @@ export function buildDifficultyScreen(deps: DifficultySelectDeps): DifficultySel
   const panel = el('div', 'sw-detail sw-bevel-out');
   const detailHead = el('div', 'sw-detail-head');
   const detailTitle = el('h2', 'sw-h2 sw-detail-title', 'Сложность Рейда');
-  const detailChip = el('span', 'sw-chip sw-chip-on-head', presetCountLabel(deps.entries.length));
+  const detailChip = el('span', 'sw-chip sw-chip-on-head', presetCountLabel(DIFFICULTY_ENTRIES.length));
   detailHead.append(detailTitle, detailChip);
 
   const detailBody = el('div', 'sw-detail-body');
@@ -253,7 +257,7 @@ export function buildDifficultyScreen(deps: DifficultySelectDeps): DifficultySel
       row.tabIndex = index === selected ? 0 : -1;
       row.setAttribute('aria-selected', index === selected ? 'true' : 'false');
     }
-    renderDetail(deps.entries[selected] as DifficultyEntry);
+    renderDetail(DIFFICULTY_ENTRIES[selected] as DifficultyEntry);
   }
 
   /** Строка деталей §4.5: тег-подпись + значение (формой представления). */

@@ -3144,6 +3144,10 @@ export class CanvasRenderer extends Base {
     b.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
     b.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
     equal(`${label} …выбор класса → «Сложность» (SUMWOLF-301, РВ-3)`, b.state(), 'sw-screen sw-difficulty');
+    // Ленивый чанк (ADR-0009 п. Е.7–Е.11): оболочка показана, строки пресетов
+    // собирает динамический импорт — ждём сборку оборотами событий, Enter по
+    // строке становится возможен (прогрев idle не привязан к кадрам).
+    await until(b, () => b.dom.created.filter((el) => el.classList.contains('sw-diff-row')).length === 4, 50);
     b.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
     b.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
     equal(`${label} …«Сложность» → брифинг`, b.state(), 'sw-screen sw-briefing');

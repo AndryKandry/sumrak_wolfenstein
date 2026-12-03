@@ -423,6 +423,10 @@ const netEntry = button('Сетевой Рейд');
 check('N0a в меню пункт «Сетевой Рейд» доступен', netEntry !== undefined && !netEntry.disabled);
 netEntry.click();
 eq('N0b «Сетевой Рейд» → сетевое лобби', state(), 'sw-screen sw-netlobby');
+// Ленивый чанк лобби (ADR-0009 п. Е.7–Е.11): оболочка показана сразу (N0b),
+// содержимое экрана собирает динамический импорт — прогрев idle после меню
+// и сам показ гонят макрозадачи; дренаж settle закрывает и их (как async-старт).
+await settle();
 const netlobbyEl = screenEls().find((el) => el.classList.contains('sw-netlobby'));
 check('N0c сетевое лобби прикреплено к оверлею (как остальные экраны)', netlobbyEl !== undefined && attached(netlobbyEl));
 const relayField = all((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === 'Адрес релея')[0];

@@ -59,12 +59,8 @@ import { buildFullscreenButton, type FullscreenButton } from './fullscreen-butto
 import { buildMenuScreen, type MenuScreen } from './menu-screen';
 import { buildRaidSelectScreen, type RaidSelectScreen } from './raid-select-screen';
 import { buildClassSelectScreen, type ClassSelectScreen } from './class-select-screen';
-import {
-  buildDifficultyScreen,
-  DIFFICULTY_ENTRIES,
-  type DifficultySelectScreen,
-} from './difficulty-screen';
-import { buildNetLobbyScreen, type NetLobbyScreen } from './net-lobby-screen';
+import type { DifficultySelectScreen } from './difficulty-screen';
+import type { NetLobbyPhase, NetLobbyRole, NetLobbyScreen } from './net-lobby-screen';
 import { buildBriefingScreen, type BriefingScreen } from './briefing-screen';
 import { buildPauseScreen, type PauseScreen } from './pause-screen';
 import {
@@ -77,6 +73,7 @@ import { buildMuteButton, type MuteButton } from './mute-button';
 import { createUiSounds, type UiSounds } from './sounds';
 import { mountStyles } from './styles';
 import type {
+  NetRoomView,
   OutcomeAction,
   OutcomeData,
   FullscreenState,
@@ -86,7 +83,12 @@ import type {
 import type { UiAudio } from '../audio/api';
 import { RAID1_ID, RAID_META } from '../sim/data/raids';
 import type { ClassId } from '../sim/data/stats';
-import { DIFFICULTY_DEFAULT, isDifficultyId, type DifficultyId } from '../sim/types';
+import {
+  DIFFICULTY_DEFAULT,
+  DIFFICULTY_ORDER,
+  isDifficultyId,
+  type DifficultyId,
+} from '../sim/types';
 
 /** Шаг кадра — 320 px (DESIGN §4.1); k = floor(ширина кадра / 320). */
 const FRAME_UNIT = 320;
@@ -358,22 +360,10 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
    * DIFFICULTY, превью-лицо — бюст выбранного класса со ступенью морока.
    * Выбор живёт здесь и переживает страницу (localStorage, «мусор → depth»);
    * пишется на каждом выборе, читается точкой сборки в момент старта.
+   * Индекс — по sync DIFFICULTY_ORDER (sim/types); строки пресетов — данные
+   * модуля экрана (чанк, ADR-0009 п. Е.7–Е.11).
    */
   let selectedDifficulty = readStoredDifficulty();
-  const difficultySelect: DifficultySelectScreen = buildDifficultyScreen({
-    entries: DIFFICULTY_ENTRIES,
-    classId: () => hostClass,
-    selected: () => Math.max(DIFFICULTY_ENTRIES.findIndex((entry) => entry.id === selectedDifficulty), 0),
-    select: (index) => {
-      selectedDifficulty = DIFFICULTY_ENTRIES[index]!.id;
-      writeStoredDifficulty(selectedDifficulty);
-    },
-    confirm: () => go('briefing'),
-    // Назад — шаг сингл-маршрута к выбору класса (РВ-3: экран между классом
-    // и брифингом; маршрут classSelect → difficulty → briefing).
-    back: () => go('classSelect'),
-    sounds,
-  });
   const briefing: BriefingScreen = buildBriefingScreen({
     cards,
     selected: () => Math.max(cards.findIndex((card) => card.id === hostClass), 0),
@@ -395,19 +385,168 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     mute: mute(),
     fullscreen: pauseFullscreen,
   });
+  // ── Ленивые экраны (ADR-0009 п. Е.7–Е.11) ────────────────────────────────
   /**
-   * Сетевое лобби (SUMWOLF-160, каркас волны 5): тот же рейл классов, что у
-   * выбора класса §4.5; кнопки — в слушатели точки сборки, комнату она же и
-   * ведёт. Единственный вход в кооп (SUMWOLF-257, §4.4).
+   * Экраны вне boot-набора (difficulty, netlobby) — динамические чанки: модули
+   * прогреваются idle-колбэком после меню (warmLazyScreens ниже), до сборки
+   * экраны видит sync-оболочка. Машина состояний и Esc-гвард промисов не ждут:
+   * оболочка — полноценный ScreenView, класс видимости и каркас §4.13 на ней
+   * (root экрана — не `.sw-screen`, иначе state показывал класс дважды), при
+   * показе до сборки — статичная строка ожидания (§5, без спиннеров), после —
+   * replaceChildren корнем экрана (view — display: contents, каркас один).
    */
-  const netLobby: NetLobbyScreen = buildNetLobbyScreen({
-    cards,
-    sounds,
-    create: (relayUrl, seats, classId) => netCreateListener?.(relayUrl, seats, classId),
-    join: (relayUrl, code, classId) => netJoinListener?.(relayUrl, code, classId),
-    start: () => netStartListener?.(),
-    back: () => netBack(),
-  });
+  const lazyShell = (stateClass: string, label: string, wait: string): { root: HTMLElement; mount(viewRoot: HTMLElement): void } => {
+    const root = el('section', stateClass);
+    root.setAttribute('aria-label', label);
+    root.append(el('p', 'sw-notice', wait));
+    return {
+      root,
+      mount(viewRoot: HTMLElement): void {
+        root.replaceChildren(viewRoot);
+      },
+    };
+  };
+
+  /**
+   * once-промис сборки чанка «Сложности»: deps — sync-состояние экранной
+   * машины (выбор и localStorage выше), данные пресетов — с модулем экрана.
+   * Отказ (сеть офлайн) сбрасывает промис — следующий перевод повторит
+   * загрузку; warn в консоль — не молча (прецедент preloadRaids).
+   */
+  let difficultyScreen: DifficultySelectScreen | null = null;
+  let difficultyChunk: Promise<void> | null = null;
+  const difficultyShell = lazyShell('sw-screen sw-difficulty', 'Сложность', 'Сборка экрана…');
+  const ensureDifficultyScreen = (): Promise<void> => {
+    if (difficultyScreen !== null) return Promise.resolve();
+    difficultyChunk ??= import('./difficulty-screen')
+      .then(({ buildDifficultyScreen }) => {
+        difficultyScreen = buildDifficultyScreen({
+          classId: () => hostClass,
+          selected: () => Math.max(DIFFICULTY_ORDER.indexOf(selectedDifficulty), 0),
+          select: (index) => {
+            selectedDifficulty = DIFFICULTY_ORDER[index]!;
+            writeStoredDifficulty(selectedDifficulty);
+          },
+          confirm: () => go('briefing'),
+          // Назад — шаг сингл-маршрута к выбору класса (РВ-3: экран между
+          // классом и брифингом; маршрут classSelect → difficulty → briefing).
+          back: () => go('classSelect'),
+          sounds,
+        });
+        difficultyShell.mount(difficultyScreen.root);
+        if (state === 'difficulty') difficultyScreen.onShow(); // открыт до сборки — фокус строке
+      })
+      .catch((error: unknown) => {
+        difficultyChunk = null;
+        console.warn('Экран «Сложность» не собран', error);
+        throw error;
+      });
+    return difficultyChunk;
+  };
+  const difficultyView: ScreenView = {
+    root: difficultyShell.root,
+    onShow(): void {
+      if (difficultyScreen !== null) difficultyScreen.onShow();
+      else void ensureDifficultyScreen().catch(() => {}); // warn — внутри ensure
+    },
+  };
+
+  /**
+   * Сетевое лобби (SUMWOLF-160, каркас волны 5): sync-обёртка ленивого чанка
+   * с тем же NetLobbyScreen-контрактом — точка сборки зовёт сеттеры и читает
+   * геттеры без промисов. Пришедшие до сборки сеттеры (setRelayUrl при маунте,
+   * статусы) стоят в очереди и применяются один раз после сборки; геттеры до
+   * сборки отвечают дефолтами экрана (по путям main.ts до сборки не читаются:
+   * геттеры живут на кнопках собранного экрана). Единственный вход в кооп
+   * (SUMWOLF-257, §4.4).
+   */
+  let netLobbyScreen: NetLobbyScreen | null = null;
+  let netLobbyChunk: Promise<void> | null = null;
+  let storedRelayUrl = '';
+  const netLobbyShell = lazyShell('sw-screen sw-netlobby', 'Сетевой Рейд', 'Сборка лобби…');
+  const pendingNetLobby: Array<() => void> = [];
+  const applyOrQueue = (apply: () => void): void => {
+    if (netLobbyScreen === null) pendingNetLobby.push(apply);
+    else apply();
+  };
+  const ensureNetLobbyScreen = (): Promise<void> => {
+    if (netLobbyScreen !== null) return Promise.resolve();
+    netLobbyChunk ??= import('./net-lobby-screen')
+      .then(({ buildNetLobbyScreen }) => {
+        netLobbyScreen = buildNetLobbyScreen({
+          cards,
+          sounds,
+          create: (relayUrl, seats, classId) => netCreateListener?.(relayUrl, seats, classId),
+          join: (relayUrl, code, classId) => netJoinListener?.(relayUrl, code, classId),
+          start: () => netStartListener?.(),
+          back: () => netBack(),
+        });
+        netLobbyShell.mount(netLobbyScreen.root);
+        pendingNetLobby.splice(0).forEach((apply) => apply());
+        if (state === 'netlobby') netLobbyScreen.onShow(); // открыт до сборки — фокус рейлу
+      })
+      .catch((error: unknown) => {
+        netLobbyChunk = null;
+        console.warn('Сетевое лобби не собрано', error);
+        throw error;
+      });
+    return netLobbyChunk;
+  };
+  const netLobbyView: ScreenView = {
+    root: netLobbyShell.root,
+    onShow(): void {
+      if (netLobbyScreen !== null) netLobbyScreen.onShow();
+      else void ensureNetLobbyScreen().catch(() => {});
+    },
+  };
+  const netLobby: NetLobbyScreen = {
+    get root(): HTMLElement {
+      return netLobbyScreen === null ? netLobbyShell.root : netLobbyScreen.root;
+    },
+    onShow(): void {
+      netLobbyView.onShow();
+    },
+    relayUrl(): string {
+      return netLobbyScreen === null ? storedRelayUrl : netLobbyScreen.relayUrl();
+    },
+    setRelayUrl(url: string): void {
+      storedRelayUrl = url;
+      applyOrQueue(() => netLobbyScreen!.setRelayUrl(url));
+    },
+    seats(): number {
+      return netLobbyScreen === null ? 2 : netLobbyScreen.seats();
+    },
+    classId(): string {
+      return netLobbyScreen === null ? cards[0]!.id : netLobbyScreen.classId();
+    },
+    raidId(): string {
+      return netLobbyScreen === null ? RAID1_ID : netLobbyScreen.raidId();
+    },
+    roomCode(): string {
+      return netLobbyScreen === null ? '' : netLobbyScreen.roomCode();
+    },
+    setRoom(room: NetRoomView | null): void {
+      applyOrQueue(() => netLobbyScreen!.setRoom(room));
+    },
+    setStatus(text: string): void {
+      applyOrQueue(() => netLobbyScreen!.setStatus(text));
+    },
+    setBusy(busy: boolean): void {
+      applyOrQueue(() => netLobbyScreen!.setBusy(busy));
+    },
+    setStartEnabled(enabled: boolean): void {
+      applyOrQueue(() => netLobbyScreen!.setStartEnabled(enabled));
+    },
+    setRole(role: NetLobbyRole | null): void {
+      applyOrQueue(() => netLobbyScreen!.setRole(role));
+    },
+    setOwnSeat(seat: number | null): void {
+      applyOrQueue(() => netLobbyScreen!.setOwnSeat(seat));
+    },
+    setPhase(phase: NetLobbyPhase): void {
+      applyOrQueue(() => netLobbyScreen!.setPhase(phase));
+    },
+  };
 
   // Экраны исхода (SUMWOLF-8): показывают showOutcome, кнопки — в слушатель.
   const outcomeHandlers = {
@@ -422,8 +561,8 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     ['menu', menu],
     ['raidSelect', raidSelect],
     ['classSelect', classSelect],
-    ['difficulty', difficultySelect],
-    ['netlobby', netLobby],
+    ['difficulty', difficultyView],
+    ['netlobby', netLobbyView],
     ['briefing', briefing],
     ['pause', pause],
     ['death', death],
@@ -549,6 +688,26 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   // Стартовое состояние — меню: маунт сразу даёт coherent-оверлей; интеграция
   // может сразу перевести в 'game'.
   show('menu');
+
+  /**
+   * Прогрев ленивых чанков (ADR-0009 п. Е.9): idle-колбэк после меню; среда
+   * без idle (мини-DOM смоуков) — таймер простоя, как у preloadRaids
+   * (main.ts scheduleRaidWarmup). Отказ прогрева — не ошибка страницы:
+   * перевод экрана повторит загрузку (warn — внутри ensure).
+   */
+  const warmLazyScreens = (): void => {
+    const warm = (): void => {
+      void ensureDifficultyScreen().catch(() => {});
+      void ensureNetLobbyScreen().catch(() => {});
+    };
+    const idle = (window as Window & { requestIdleCallback?: (callback: () => void) => number }).requestIdleCallback;
+    if (typeof idle === 'function') {
+      idle(warm);
+      return;
+    }
+    setTimeout(warm, 0);
+  };
+  warmLazyScreens();
 
   function go(next: ScreenState): void {
     show(next);

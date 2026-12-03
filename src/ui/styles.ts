@@ -441,6 +441,13 @@ const CSS = `
   gap: 8px;
   padding: 24px;
 }
+/* Вёрстка ленивых экранов (ADR-0009 п. Е.7–Е.11): класс видимости и каркас
+   §4.13 несёт sync-оболочка (.sw-difficulty/.sw-netlobby), вёрстка экрана
+   растворяется в ней — padding и поля не удваиваются. */
+.sw-difficulty-view,
+.sw-netlobby-view {
+  display: contents;
+}
 .sw-class-head {
   display: flex;
   flex-direction: column;
