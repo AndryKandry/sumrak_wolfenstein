@@ -39,8 +39,8 @@ export const KRAKOW_RAID_ID = 'krakow-bubble';
  * Метаданные Рейда для списков UI (ADR-0009 п. А.2): экран выбора Рейда читает
  * RAID_META синхронно — фабрики карт ему не нужны (иначе код-сплит мёртв).
  * Имена — решение владельца [game]: raid-1 «Узел МИСП 7-Б», R1 «Краковский
- * пузырь — база Искр»; brief — черновик архитектора до Ф3, канон наполняет
- * content по MCP sumrak и GLOSSARY.
+ * пузырь — база Искр»; brief — канон content (Ф3 ADR-0009): по MCP sumrak и
+ * GLOSSARY, без спойлеров цели Рейда.
  */
 export interface RaidMeta {
   /** id Рейда — ключ RAID_MAPS, тот же, что хост называет в `start`. */
@@ -49,7 +49,7 @@ export interface RaidMeta {
   readonly name: string;
   /** Порядок в списке выбора по возрастанию: вставка новой карты в середину списка старые не пересортировывает. */
   readonly order: number;
-  /** Одна строка-подзаголовок списка (канон — content, Ф3 ADR-0009). */
+  /** Одна строка-подзаголовок списка: что за Рейд, без спойлеров цели (канон — content, Ф3 ADR-0009). */
   readonly brief: string;
 }
 
@@ -74,7 +74,7 @@ export const RAID_ENTRIES: readonly RaidEntry[] = [
       id: RAID1_ID,
       name: 'Узел МИСП 7-Б',
       order: 1,
-      brief: 'Узел сдерживания: казармы, склад оружия, логово Кукловода и Точка эвакуации в Тамбуре',
+      brief: 'Павший узел МИСП: казармы рейдеров, склад фракционного оружия и Точка эвакуации в Тамбуре',
     },
     load: () => import('./raid-map').then((m) => m.createRaidMap()),
   },
@@ -83,7 +83,7 @@ export const RAID_ENTRIES: readonly RaidEntry[] = [
       id: KRAKOW_RAID_ID,
       name: 'Краковский пузырь — база Искр',
       order: 2,
-      brief: 'Сожжённый город: форт-пост, улицы Пепелища и база Искр с Аурой огня',
+      brief: 'Сожжённый город: форт-пост МИСП, улицы Пепелища и очаги Ауры огня',
     },
     load: () => import('./krakow-map').then((m) => m.createKrakowRaidMap()),
   },
