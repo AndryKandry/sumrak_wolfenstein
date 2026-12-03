@@ -710,31 +710,34 @@ export class AudioEngine implements AudioHandle {
     }
   }
 
-  /** Сущности: подъём куклы, крик-тревога, появление Кукловода. */
+  /** Сущности: подъём куклы, крик-тревога, появление босса (Кукловод | Проповедник). */
   private trackEntities(snap: Snapshot): void {
     const ctx = this.ctx;
     if (ctx === null) return;
     const frame = this.frameNo;
     for (const entity of snap.entities) {
       const entry = this.entityWatch.get(entity.id);
+      // Босс логова — вид Рейда (SUMWOLF-302: preacher к raid-1 puppeteer):
+      // sting появления один на оба вида (появление босса, не особи).
+      const isBoss = (kind: string): boolean => kind === 'puppeteer' || kind === 'preacher';
       if (entry === undefined) {
-        const puppeteer = entity.kind === 'puppeteer' && !entity.dead;
+        const boss = isBoss(entity.kind) && !entity.dead;
         this.entityWatch.set(entity.id, {
           frame,
           puppet: entity.puppetState,
           alerted: entity.alerted,
-          seen: puppeteer,
+          seen: boss,
         });
-        if (puppeteer) this.play(PUPPETEER_SEEN, this.positionParams(entity.x, entity.y));
+        if (boss) this.play(PUPPETEER_SEEN, this.positionParams(entity.x, entity.y));
         continue;
       }
       entry.frame = frame;
       const rising = entity.puppetState === 'rising' && entry.puppet === 'dormant';
       const alarmed = entity.alerted === true && entry.alerted === false && !entity.dead;
-      const puppeteer = entity.kind === 'puppeteer' && !entity.dead && !entry.seen;
+      const boss = isBoss(entity.kind) && !entity.dead && !entry.seen;
       if (rising) this.play(PUPPET_RISING, this.positionParams(entity.x, entity.y));
       if (alarmed) this.play(ENEMY_ALERT, this.positionParams(entity.x, entity.y));
-      if (puppeteer) {
+      if (boss) {
         entry.seen = true;
         this.play(PUPPETEER_SEEN, this.positionParams(entity.x, entity.y));
       }

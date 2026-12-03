@@ -16,8 +16,9 @@ export interface MenuScreen {
 const ABOUT_LINES: readonly string[] = [
   'Планету накрыла Пелена — аномалия, искажающая разум и материю. Люди внутри её пузыря перестают быть собой.',
   'МИСП — Международная Инициатива Сдерживания Пелены. Её оперативники входят в пузырь, пока отметка держит разум.',
-  'Цель Рейда — Кукловод: тварь Пелены, порабощающая людей. Смерть Кукловода не освобождает кукол.',
 ];
+/** Лор-хвост «Об игре» после цели: инвариант Кукловода (GLOSSARY). */
+const ABOUT_GOAL_TAIL = 'Смерть Кукловода не освобождает кукол.';
 
 const VERSION_LINE = 'Сумрак: Рейд · вертикальный срез v0.1.0';
 
@@ -26,6 +27,8 @@ export function buildMenuScreen(
   sounds: UiSounds,
   mute?: MuteButton,
   fullscreen?: FullscreenButton,
+  /** Цели Рейдов реестра (SUMWOLF-302/306, RAID_META.goal) — «Об игре». */
+  goals?: readonly string[],
 ): MenuScreen {
   const root = el('section', 'sw-screen sw-menu');
   root.setAttribute('aria-label', 'Главное меню');
@@ -73,11 +76,17 @@ export function buildMenuScreen(
   if (fullscreen !== undefined) items.append(fullscreen.root);
   col.append(items);
 
-  // Модалка «Об игре»: панель §4.3, три строки о мире.
+  // Модалка «Об игре»: панель §4.3, три строки о мире. Цель — из реестра
+  // (SUMWOLF-302/306): Рейды сборки перечислены с их целями, инвариант
+  // Кукловода — хвостом (GLOSSARY; куклы — raid-1).
   const modal = el('div', 'sw-modal');
   modal.hidden = true;
   const aboutBody = el('div', 'sw-about-body');
   for (const line of ABOUT_LINES) aboutBody.append(el('p', 'sw-body', line));
+  const goalLines = goals ?? [];
+  if (goalLines.length > 0) {
+    aboutBody.append(el('p', 'sw-body', `Цели Рейдов: ${goalLines.join('; ')}. ${ABOUT_GOAL_TAIL}`));
+  }
   const closeButton = el('button', 'sw-btn sw-btn-secondary', 'Закрыть');
   closeButton.type = 'button';
   closeButton.addEventListener('click', () => {

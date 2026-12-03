@@ -107,7 +107,7 @@ import { CanvasRenderer, frameText } from './render/canvas-renderer';
 import { VIEW_3D } from './render/renderer';
 import { Sim } from './sim/sim';
 import type { RaidMapData } from './sim/data/raid-map';
-import { RAID_MAPS, preloadRaids } from './sim/data/raids';
+import { RAID_MAPS, RAID_META, preloadRaids } from './sim/data/raids';
 import { CLASSES, type ClassId } from './sim/data/stats';
 import { SQUAD_MAX, leadOf, type PlayerId, type RaidOutcome, type Snapshot } from './sim/types';
 import { createHudOverlay, type HudOverlay } from './ui/hud/overlay';
@@ -329,6 +329,15 @@ async function buildRaidSim(seed: number, raidId: string, squad: readonly string
   });
   const [lead, ...mates] = classes;
   return new Sim(seed, await raidMapOf(raidId), lead ?? '', mates);
+}
+
+/**
+ * Цель Рейда по id реестра (SUMWOLF-302/306, RAID_META.goal) — HUD-строка
+ * «Цель: …» и оверлей. Неизвестный id сюда не доходит: карта того же id
+ * собралась раньше (raidMapOf).
+ */
+function goalOf(raidId: string): string {
+  return RAID_META.find((meta) => meta.id === raidId)?.goal ?? '';
 }
 
 /** Текст исключения для плашки: Error.message, иное — как есть. */
@@ -700,7 +709,7 @@ function main(): void {
    * @param mateSeats — места союзников по возрастанию (локально — места лобби с уплотнением, в сети — 1..N−1).
    * @param lostSeats — места, потерянные до старта (пад, не вернувшийся с прошлого Рейда); в сети пусто.
    */
-  const beginRaid = (transport: CommandSink, mateSeats: readonly number[], lostSeats: readonly number[], gesture: boolean): void => {
+  const beginRaid = (transport: CommandSink, mateSeats: readonly number[], lostSeats: readonly number[], gesture: boolean, goal: string): void => {
     // Отряд стартует плотно: союзники по порядку становятся оперативниками 1..N−1.
     // Таблица адресации ввода падов и пула мест — из того же порядка.
     operativeOfSeat.clear();
@@ -716,8 +725,9 @@ function main(): void {
     // HUD-оверлей — на Рейд: его презентационное состояние (курсор событий,
     // очередь плашек, след Ведущего) начинается с нового Рейда. Шрифт кадра
     // («М-8») и пул потерянных мест вводятся здесь — ui не собирает точку
-    // сборки, только получает инструмент (ADR-0006 п. 3).
-    const overlay = createHudOverlay(frameText, () => seatsLost);
+    // сборки, только получает инструмент (ADR-0006 п. 3). Цель Рейда — данные
+    // реестра по id (SUMWOLF-302/306, RAID_META.goal): HUD-строка «Цель: …».
+    const overlay = createHudOverlay(frameText, () => seatsLost, goal);
     hud = overlay;
     // Высота 3D-вида — на Рейд по составу Отряда (DESIGN §4.1, ADR-0005 п. 1–2;
     // SUMWOLF-229): в коопе под вид встаёт HUD-ряд Отряда (строки 132–159,
@@ -786,7 +796,7 @@ function main(): void {
       if (screens.state !== fromState) return; // игрок ушёл, пока карта собиралась — Рейд без жеста не поднимаем
       const transport = new LoopbackSink(sim);
       raid = { kind: 'local', sim, classId, transport };
-      beginRaid(transport, mates.map((entry) => entry.seat), gamepads.lostSeats(), true);
+      beginRaid(transport, mates.map((entry) => entry.seat), gamepads.lostSeats(), true, goalOf(raidId));
     } catch (error) {
       // Ошибка данных — строка состояния брифинга (ADR-0009 п. Е.3, pelena4)
       // плюс консоль для разработчика: молчаливого проглатывания нет.
@@ -1054,7 +1064,7 @@ function main(): void {
     // точка сборки закрывает его на старт-пути; flush отдаёт queued-пакеты
     // (реплей 0..emitted) свежему Sim в порядке прихода. Вне окна — no-op.
     room.rebuildApplied();
-    beginRaid(input, netMateSeats(start.squad.length, seat), [], false);
+    beginRaid(input, netMateSeats(start.squad.length, seat), [], false, goalOf(start.raidId));
   };
 
   /**
@@ -1304,7 +1314,7 @@ function main(): void {
     driver.reset(sim); // Sim места 0 подключается к драйверу, подписка жива с комнатой
     room.startRaid({ seed: RAID_SEED, raidId, squad }); // start всем, hub.start — расписание с этого момента
     driver.start(); // ввод тиков 0..D−1 уходит сразу
-    beginRaid(driver, netMateSeats(squad.length, 0), [], true);
+    beginRaid(driver, netMateSeats(squad.length, 0), [], true, goalOf(raidId));
     syncHostLobby(session);
   };
 
