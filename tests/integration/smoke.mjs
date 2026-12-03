@@ -9,8 +9,9 @@
  *
  * Пробы — подмены на этапе бандла (alias), без правок src:
  *  - sim-probe: перехват конструктора Sim — ВСЕ аргументы (сид, карта, класс
- *    места 0, состав мест 1..N−1), экземпляр; hitSeat — смертельный урон месту
- *    (damagePlayer, единственный путь к HP = 0);
+ *    места 0, состав мест 1..N−1), экземпляр; карта аргумента сверяется с
+ *    фабриками данных (mapIsRaidMap, mapIsKrakow — SUMWOLF-272); hitSeat —
+ *    смертельный урон месту (damagePlayer, единственный путь к HP = 0);
  *  - sink-probe: лог команд, дошедших до транспорта (то, что вентиль пропустил);
  *  - gate-probe: лог команд, пришедших в вентиль (до его решения);
  *  - gamepad-probe: экземпляр GamepadController + счётчик поданного контроллером
@@ -71,6 +72,7 @@ writeFileSync(
 import { Sim as BaseSim } from '${ROOT}/src/sim/sim';
 import { damagePlayer } from '${ROOT}/src/sim/combat';
 import { createRaidMap } from '${ROOT}/src/sim/data/raid-map';
+import { createKrakowRaidMap } from '${ROOT}/src/sim/data/krakow-map';
 const log = globalThis.__smoke;
 export class Sim extends BaseSim {
   constructor(...args) {
@@ -79,6 +81,7 @@ export class Sim extends BaseSim {
     log.raids.push({
       sim: this, args, seed, classId, squad,
       mapIsRaidMap: raid !== undefined && JSON.stringify(raid) === JSON.stringify(createRaidMap()),
+      mapIsKrakow: raid !== undefined && JSON.stringify(raid) === JSON.stringify(createKrakowRaidMap()),
     });
   }
 }
@@ -837,6 +840,124 @@ eq(
   '5/[]/1',
 );
 eq('D14 экранная машина снова в game', state(), 'game');
+
+// ============================================================================
+// SUMWOLF-272. Не-дефолтный выбор Рейда доходит до точки сборки. До этой
+// секции смоук подтверждал Рейд только Enter'ом по строке, выбранной по
+// умолчанию (умолчание RAID1_ID), а RG видел «krakow-bubble» лишь в данных
+// реестра — маршрут «выбор не-дефолта в UI → карта в Sim» не был покрыт, и в
+// этой щели жил мнимый баг ручного репро. Полный маршрут сингла трижды:
+// КЛИК по строке R1 «Краковский пузырь», КЛАВИАТУРА (↑/↓ + Enter, выбор
+// персистентен между входами) и дефолт — пара инверсией. Карту Sim сверяем
+// с фабриками данных (identity JSON в пробе Sim) и слоями карты: R1 — 40×40
+// со слоем fire (19 клеток), raid-1 — 32×32 плоская, огня нет.
+// Секция оставляет в игре Рейд по умолчанию — дальнейшие секции (H и дальше)
+// продолжают в нём, как раньше продолжали рейд секции D.
+// ============================================================================
+console.log('\n== RK. Не-дефолтный выбор Рейда доходит до Sim: клик и клавиатура (SUMWOLF-272; ADR-0009 п. Е) ==');
+{
+  const raidRows = () => all((el) => el.classList.contains('sw-raid-row'));
+  const selectedRowLabel = () =>
+    raidRows().find((el) => el.getAttribute('aria-selected') === 'true')?.textContent.trim() ?? '<нет>';
+  const krakowRow = () => raidRows().find((el) => el.getAttribute('aria-label')?.includes('Краковский'));
+  /** Выход из текущего Рейда в меню и снова «Одиночная игра» → выбор Рейда. */
+  const toRaidSelect = (label) => {
+    document.body.dispatchEvent(key('keydown', 'Escape'));
+    document.body.dispatchEvent(key('keyup', 'Escape'));
+    step(1);
+    eq(`${label}a Esc из Рейда → пауза`, state(), 'sw-screen sw-pause');
+    button('В главное меню').click();
+    step(1);
+    eq(`${label}b «В главное меню» → меню`, state(), 'sw-screen sw-menu');
+    button('Одиночная игра').click();
+    eq(`${label}c «Одиночная игра» → выбор Рейда`, state(), 'sw-screen sw-raids');
+  };
+  /** Подтверждение класса → брифинг → «Вход в пузырь» → game (асинхронный старт). */
+  const confirmToGame = async (label) => {
+    keydown(document.activeElement, 'Enter');
+    keyup(document.activeElement, 'Enter');
+    eq(`${label}a класс подтверждён → брифинг`, state(), 'sw-screen sw-briefing');
+    const enterBubble = button('Вход в пузырь');
+    check(`${label}b «Вход в пузырь» разблокирован`, enterBubble !== undefined && !enterBubble.disabled);
+    enterBubble.click();
+    await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
+    eq(`${label}c оверлей скрыт → game`, state(), 'game');
+  };
+  /** Сводка по Sim: размеры сетки, клетки огня, какая карта. */
+  const simMapSummary = (index) => {
+    const raid = log.raids[index];
+    const map = raid?.sim.s.map;
+    let fire = 0;
+    if (map?.fire !== undefined) for (let i = 0; i < map.fire.length; i += 1) if (map.fire[i] === 1) fire += 1;
+    const name = raid?.mapIsKrakow ? 'Краков' : raid?.mapIsRaidMap ? 'raid-1' : 'НЕИЗВЕСТНАЯ';
+    return `${map?.width}×${map?.height}, клеток огня ${fire}, карта ${name}`;
+  };
+  const fireCellsOf = (index) => {
+    const fire = log.raids[index]?.sim.s.map.fire;
+    let cells = 0;
+    if (fire !== undefined) for (let i = 0; i < fire.length; i += 1) if (fire[i] === 1) cells += 1;
+    return cells;
+  };
+
+  // ── Маршрут 1: КЛИК по строке R1 ──────────────────────────────────────────
+  toRaidSelect('RK1');
+  eq('RK2 строк списка — 2 (реестр RAID_META)', raidRows().length, 2);
+  eq('RK3 до выбора выбрана строка raid-1 (умолчание)', selectedRowLabel(), raidRows()[0]?.textContent.trim());
+  krakowRow()?.click();
+  eq('RK4 клик по строке R1: aria-selected перешёл на Краков', selectedRowLabel(), krakowRow()?.textContent.trim());
+  screenButton('Подтвердить').click();
+  eq('RK5 подтверждение Рейда → выбор класса', state(), 'sw-screen sw-class');
+  await confirmToGame('RK6');
+  eq('RK7 собран следующий Sim (шестой)', log.raids.length, 6);
+  check(
+    'RK8 Sim собран с картой КРАКОВА: клик по не-дефолту дошёл до точки сборки',
+    log.raids[5]?.mapIsKrakow === true && log.raids[5]?.mapIsRaidMap === false,
+    simMapSummary(5),
+  );
+  check(
+    'RK9 сетка Sim — 40×40 со слоем огня данных: 19 клеток',
+    log.raids[5]?.sim.s.map.width === 40 && log.raids[5]?.sim.s.map.height === 40 && fireCellsOf(5) === 19,
+    simMapSummary(5),
+  );
+
+  // ── Маршрут 2: КЛАВИАТУРА (↑/↓ + Enter), выбор персистентен ───────────────
+  toRaidSelect('RK10');
+  eq('RK11 выбор персистентен между входами: Краков остался выбран', selectedRowLabel(), krakowRow()?.textContent.trim());
+  keydown(document.activeElement, 'ArrowUp');
+  keyup(document.activeElement, 'ArrowUp');
+  eq('RK12 ArrowUp → строка raid-1 (границы списка ходят)', selectedRowLabel(), raidRows()[0]?.textContent.trim());
+  keydown(document.activeElement, 'ArrowDown');
+  keyup(document.activeElement, 'ArrowDown');
+  eq('RK13 ArrowDown → снова Краков', selectedRowLabel(), krakowRow()?.textContent.trim());
+  keydown(document.activeElement, 'Enter');
+  keyup(document.activeElement, 'Enter');
+  eq('RK14 Enter подтвердил Рейд → выбор класса (§4.5)', state(), 'sw-screen sw-class');
+  await confirmToGame('RK15');
+  check(
+    'RK16 Sim собран с картой КРАКОВА и клавиатурным путём',
+    `${log.raids.length}/${log.raids[6]?.mapIsKrakow}/${log.raids[6]?.mapIsRaidMap}`,
+    '7/true/false',
+  );
+
+  // ── Маршрут 3: дефолт — пара инверсией ────────────────────────────────────
+  toRaidSelect('RK17');
+  keydown(document.activeElement, 'ArrowUp'); // с персистентного Кракова на raid-1
+  keyup(document.activeElement, 'ArrowUp');
+  keydown(document.activeElement, 'Enter');
+  keyup(document.activeElement, 'Enter');
+  eq('RK18 ArrowUp → raid-1, Enter подтвердил → выбор класса', state(), 'sw-screen sw-class');
+  await confirmToGame('RK19');
+  check(
+    'RK20 ПАРА ИНВЕРСИЕЙ — дефолт: Sim собран с картой raid-1',
+    `${log.raids.length}/${log.raids[7]?.mapIsRaidMap}/${log.raids[7]?.mapIsKrakow}`,
+    '8/true/false',
+  );
+  check(
+    'RK21 сетка дефолта — 32×32, огня нет (плоская)',
+    log.raids[7]?.sim.s.map.width === 32 && log.raids[7]?.sim.s.map.height === 32 && log.raids[7]?.sim.s.map.fire === undefined,
+    simMapSummary(7),
+  );
+}
 
 console.log('\n== H. Пады после 257: лобби выведено — привязки нет, padSink — guard (SUMWOLF-257) ==');
 // Локальное лобби выведено из UI (SUMWOLF-257): привязка пада к месту жила
