@@ -171,7 +171,9 @@ export function createHudOverlay(
 ): HudOverlay {
   // Строка цели собирается ОДИН раз: toLowerCase/конкатенация на кадре
   // аллоцировали бы строку в каждом draw (аллокационный бюджет кадра, A11).
-  const goalLine = `Цель: ${(goal ?? 'уничтожить Кукловода').toLowerCase()}`;
+  // Умолчание — литералом: термин «Кукловод» с большой (GLOSSARY), toLowerCase
+  // по дефолту давал «кукловода» с малой (H1-эталоны, интеграция 302).
+  const goalLine = goal !== undefined ? `Цель: ${goal.toLowerCase()}` : 'Цель: уничтожить Кукловода';
   bindReducedMotion(); // reduced motion — состояние модуля (§5.5), см. выше
   let primeSeq = -1; // курсор событий; -1 — первый снапшот ещё не виден
   let prevResource = -1; // ресурс класса на прошлом кадре (-1 — нет данных)
