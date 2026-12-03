@@ -426,11 +426,15 @@ const CSS = `
 }
 
 /* ── Выбор класса (§4.5): рейл 304 + панель деталей 592 при k = 3 ─────── */
-/* .sw-lobby (SUMWOLF-151) и .sw-netlobby (SUMWOLF-246, §4.13) делят раскладку
-   рейла с выбором класса: сетевое лобби — тот же DOM-каркас §4.1. */
+/* .sw-lobby (SUMWOLF-151), .sw-netlobby (SUMWOLF-246, §4.13) и .sw-raids
+   (ADR-0009 п. Е, SUMWOLF-272) делят раскладку рейла с выбором класса —
+   один DOM-каркас §4.1: внешние поля 24 px (арт-гейт 272, MED-1: без общих
+   полей панель ползёт в full-bleed, H1 прижимается к раме), тело тянется
+   до низа кадра. */
 .sw-class,
 .sw-lobby,
-.sw-netlobby {
+.sw-netlobby,
+.sw-raids {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1181,9 +1185,13 @@ const CSS = `
   color: var(--ink-soft);
   transition: color var(--t-fast) var(--ease-step);
 }
+/* Hover и selected раздельны (§4.5; арт-гейт 272, MED-2): наведение — только
+   рамка 1 px g5 и имя g8, лицо и планку не трогает; на выбранной строке hover
+   не действует вовсе — amber держится строго за aria-selected. Фокус курсором
+   не двигается: roving tabindex следует только клавиатуре и клику. */
 @media (hover: hover) {
-  .sw-raid-row:hover { border-color: var(--ink-soft); }
-  .sw-raid-row:hover .sw-raid-name { color: var(--ink-hi); }
+  .sw-raid-row:not([aria-selected='true']):hover { border-color: var(--ink-soft); }
+  .sw-raid-row:not([aria-selected='true']):hover .sw-raid-name { color: var(--ink-hi); }
 }
 .sw-raid-row[aria-selected='true'] {
   background: var(--panel-head);
@@ -1466,6 +1474,7 @@ const CSS = `
    (§4.5), лицо карточки 26×26 + рамка 1 px = 28: бюст 24 по центру с
    зазором 1 px (DS-01, SUMWOLF-114). */
 .sumwolf-ui--compact .sw-class { padding: 16px; gap: 4px; }
+.sumwolf-ui--compact .sw-raids { padding: 16px; gap: 4px; }
 .sumwolf-ui--compact .sw-class-head { gap: 4px; }
 .sumwolf-ui--compact .sw-class-head .sw-ribbon { display: none; }
 .sumwolf-ui--compact .sw-class-body { gap: 8px; }

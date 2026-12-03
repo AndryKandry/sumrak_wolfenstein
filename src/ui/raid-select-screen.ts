@@ -12,6 +12,12 @@
  * Данных карт здесь нет: ui читает ТОЛЬКО метаданные (ADR-0009 п. А.4 —
  * статический импорт фабрик перечёркивает код-сплит). Выбор хранит экранная
  * машина (screens.ts → selectedRaidId), точка сборки собирает карту по нему.
+ *
+ * Арт-гейт 272 (MED-1/2): внешний каркас §4.1 — общие поля 24 px и растяжка
+ * панели до низа кадра даёт базовое правило .sw-raids в styles.ts (тот же
+ * каркас, что .sw-class); hover строки разделен с selected — рамка 1 px g5 и
+ * имя g8 только на невыбранной, amber держится строго за aria-selected,
+ * фокус курсором не двигается (roving tabindex — клавиатура и клик).
  */
 import { el } from './dom';
 import type { RaidMeta } from '../sim/data/raids';
@@ -36,6 +42,19 @@ export interface RaidSelectDeps {
   readonly sounds: UiSounds;
 }
 
+/** «N Рейд/Рейда/Рейдов» — тег-счётчик полосы панели (§4.3), русское множественное. */
+function raidCountLabel(count: number): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  const word =
+    mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)
+      ? 'Рейда'
+      : mod10 === 1 && mod100 !== 11
+        ? 'Рейд'
+        : 'Рейдов';
+  return `${count} ${word}`;
+}
+
 export function buildRaidSelectScreen(deps: RaidSelectDeps): RaidSelectScreen {
   const root = el('section', 'sw-screen sw-raids');
   root.setAttribute('aria-label', 'Выбор Рейда');
@@ -46,10 +65,13 @@ export function buildRaidSelectScreen(deps: RaidSelectDeps): RaidSelectScreen {
   root.append(head);
 
   // Панель списка (§4.3) — тот же каркас, что панель деталей выбора класса:
-  // полоса-заголовок, тело, разделитель, подвал действий.
+  // полоса-заголовок с тегом справа (как «Защита» у класса, «МИСП» у
+  // брифинга), тело, разделитель, подвал действий.
   const panel = el('section', 'sw-detail sw-bevel-out');
   const panelHead = el('div', 'sw-detail-head');
-  panelHead.append(el('h2', 'sw-h2', 'Рейды'));
+  const panelTitle = el('h2', 'sw-h2 sw-detail-title', 'Рейды');
+  const panelChip = el('span', 'sw-chip sw-chip-on-head', raidCountLabel(deps.raids.length));
+  panelHead.append(panelTitle, panelChip);
   panel.append(panelHead);
 
   // ── Список Рейдов: listbox с roving tabindex (§4.5) ──────────────────────
