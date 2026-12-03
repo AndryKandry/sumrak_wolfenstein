@@ -1,10 +1,10 @@
 /**
  * Экранная машина UI (SUMWOLF-7): главное меню → выбор Рейда (ADR-0009 п. Е,
- * SUMWOLF-272) → выбор класса (§4.5) → брифинг → Рейд с Отрядом из одного
- * («Одиночная игра», SUMWOLF-257 — канон §4.4; лобби Отряда общего экрана
- * выведено из UI, кооп — только Сетевой Рейд), 'game' — оверлей скрыт.
- * Экраны — DOM-оверлеи точно поверх кадра (DESIGN §4.1): доступны клавиатуре,
- * скринридеру и playwright.
+ * SUMWOLF-272) → выбор класса (§4.5) → «Сложность» (SUMWOLF-301, РВ-3) →
+ * брифинг → Рейд с Отрядом из одного («Одиночная игра», SUMWOLF-257 — канон
+ * §4.4; лобби Отряда общего экрана выведено из UI, кооп — только Сетевой
+ * Рейд), 'game' — оверлей скрыт. Экраны — DOM-оверлеи точно поверх кадра
+ * (DESIGN §4.1): доступны клавиатуре, скринридеру и playwright.
  *
  * Границы модуля: UI не знает о сим — только о данных карточек (stats.ts)
  * и колбэках интеграции. Ввод: пока оверлей виден, игровые клавиши
@@ -19,6 +19,8 @@
  *   // громкость (слайдер) — отдельный шаг после среза.
  *   screens.onStartRaid((classId) => { ...поднять Рейд с классом classId... });
  *   screens.selectedRaidId();         // Рейд, выбранный на raidSelect (ADR-0009 Е)
+ *   screens.selectedDifficulty();     // Сложность, выбранная на difficulty (301) —
+ *                                     // локальный старт; сеть значения не читает (v3)
  *   screens.setBriefingBusy(true);    // сборка карты в полёте: «Сборка Рейда…»
  *   screens.setBriefingError('...');  // ошибка сборки — строка брифинга (pelena4)
  *   screens.setRaidAvailable(true);   // после того как старт Рейда готов
@@ -57,6 +59,11 @@ import { buildFullscreenButton, type FullscreenButton } from './fullscreen-butto
 import { buildMenuScreen, type MenuScreen } from './menu-screen';
 import { buildRaidSelectScreen, type RaidSelectScreen } from './raid-select-screen';
 import { buildClassSelectScreen, type ClassSelectScreen } from './class-select-screen';
+import {
+  buildDifficultyScreen,
+  DIFFICULTY_ENTRIES,
+  type DifficultySelectScreen,
+} from './difficulty-screen';
 import { buildNetLobbyScreen, type NetLobbyScreen } from './net-lobby-screen';
 import { buildBriefingScreen, type BriefingScreen } from './briefing-screen';
 import { buildPauseScreen, type PauseScreen } from './pause-screen';
@@ -79,6 +86,7 @@ import type {
 import type { UiAudio } from '../audio/api';
 import { RAID1_ID, RAID_META } from '../sim/data/raids';
 import type { ClassId } from '../sim/data/stats';
+import { DIFFICULTY_DEFAULT, isDifficultyId, type DifficultyId } from '../sim/types';
 
 /** Шаг кадра — 320 px (DESIGN §4.1); k = floor(ширина кадра / 320). */
 const FRAME_UNIT = 320;
@@ -92,6 +100,34 @@ const FRAME_UNIT = 320;
  * (styles.ts). Переключение — live, на каждом resize кадра.
  */
 const COMPACT_MAX_K = 2;
+
+/**
+ * Ключ сохранения выбора Сложности Рейда (SUMWOLF-301, дизайн 260 §3.6):
+ * переживает страницу, как mute и громкость у аудио. Значение — ключ пресета
+ * (DifficultyId); нет значения или мусор → DIFFICULTY_DEFAULT («мусор → depth»
+ * — правило сохранения; sim на границе данных свой ключ проверяет сам).
+ */
+const STORAGE_DIFFICULTY = 'sumwolf:raid:difficulty';
+
+/** Прочитать сохранённый выбор без исключений (приватный режим — как аудио). */
+function readStoredDifficulty(): DifficultyId {
+  try {
+    if (typeof localStorage === 'undefined') return DIFFICULTY_DEFAULT;
+    const raw = localStorage.getItem(STORAGE_DIFFICULTY);
+    return isDifficultyId(raw) ? raw : DIFFICULTY_DEFAULT;
+  } catch {
+    return DIFFICULTY_DEFAULT;
+  }
+}
+
+/** Записать выбор (null — среда без хранилища: выбор живёт до перезагрузки). */
+function writeStoredDifficulty(id: DifficultyId): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(STORAGE_DIFFICULTY, id);
+  } catch {
+    // хранилище недоступно — сохранение не условие игры, не ошибка
+  }
+}
 
 /** Игровые клавиши (bindings KeyboardController), глушимые вне 'game'. */
 const GAME_KEYS: ReadonlySet<string> = new Set([
@@ -127,6 +163,16 @@ export interface ScreensHandle {
    * Рейд» ведёт тот же Рейд (ADR-0009 п. Д.6).
    */
   selectedRaidId(): string;
+  /**
+   * Сложность Рейда, выбранная на экране «Сложность» (SUMWOLF-301): читается
+   * точкой сборки в момент локального старта — пятый аргумент new Sim. Дефолт
+   * DIFFICULTY_DEFAULT; сохранённый в localStorage выбор переживает страницу
+   * («мусор → дефолт» — readStoredDifficulty). СЕТЕВОЙ ПУТЬ ЗНАЧЕНИЕ НЕ ЧИТАЕТ:
+   * протокол v3 поля в `start` не несёт (types.ts, SUMWOLF-260) — сетевой Рейд
+   * собирается на дефолте у всех, иначе хост и гость разошлись бы на первом
+   * чекпоинте; выбор Хоста в лобби — отдельная задача после v4.
+   */
+  selectedDifficulty(): DifficultyId;
   /**
    * Сборка Рейда в полёте (ADR-0009 п. Е.3): «Вход в пузырь» на брифинге
    * блокируется, строка состояния — «Сборка Рейда…» (текст, без спиннера —
@@ -291,8 +337,8 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   /**
    * Выбор класса (§4.5) — сингл-путь «Одиночная игра» (SUMWOLF-257): состав
    * Отряда всегда одно место 0 (клавиатура и мышь), строк мест нет. Класс
-   * фиксируется «Подтвердить»-ом и уводит в брифинг — состав входит в Рейд
-   * один раз, при создании (ADR-0007 п. 3).
+   * фиксируется «Подтвердить»-ом и уводит на экран «Сложность» (SUMWOLF-301,
+   * РВ-3) — состав входит в Рейд один раз, при создании (ADR-0007 п. 3).
    */
   let hostClass: ClassId = cards[0]!.id;
   const classSelect: ClassSelectScreen = buildClassSelectScreen({
@@ -302,17 +348,38 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     select: (index) => {
       hostClass = cards[index]!.id;
     },
-    confirm: () => go('briefing'),
+    confirm: () => go('difficulty'),
     // Назад — по сингл-маршруту к выбору Рейда (ADR-0009 п. Е.1): выбор класса
     // открывается только из raidSelect, шаг назад у него один.
     back: () => go('raidSelect'),
+  });
+  /**
+   * Экран «Сложность» (SUMWOLF-301, дизайн 260 §3.6 РВ-3): четыре пресета
+   * DIFFICULTY, превью-лицо — бюст выбранного класса со ступенью морока.
+   * Выбор живёт здесь и переживает страницу (localStorage, «мусор → depth»);
+   * пишется на каждом выборе, читается точкой сборки в момент старта.
+   */
+  let selectedDifficulty = readStoredDifficulty();
+  const difficultySelect: DifficultySelectScreen = buildDifficultyScreen({
+    entries: DIFFICULTY_ENTRIES,
+    classId: () => hostClass,
+    selected: () => Math.max(DIFFICULTY_ENTRIES.findIndex((entry) => entry.id === selectedDifficulty), 0),
+    select: (index) => {
+      selectedDifficulty = DIFFICULTY_ENTRIES[index]!.id;
+      writeStoredDifficulty(selectedDifficulty);
+    },
+    confirm: () => go('briefing'),
+    // Назад — шаг сингл-маршрута к выбору класса (РВ-3: экран между классом
+    // и брифингом; маршрут classSelect → difficulty → briefing).
+    back: () => go('classSelect'),
+    sounds,
   });
   const briefing: BriefingScreen = buildBriefingScreen({
     cards,
     selected: () => Math.max(cards.findIndex((card) => card.id === hostClass), 0),
     // Дискриминатор старта (SUMWOLF-272): имя Рейда, выбранного на raidSelect.
     raidName: () => raids.find((meta) => meta.id === selectedRaid)?.name ?? selectedRaid,
-    back: () => go('classSelect'),
+    back: () => go('difficulty'),
     raid: () => {
       // Состав отряда — раньше класса: точка сборки строит Sim по обоим.
       // Сингл (SUMWOLF-257): Отряд из одного — место 0, класс рейла.
@@ -355,6 +422,7 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     ['menu', menu],
     ['raidSelect', raidSelect],
     ['classSelect', classSelect],
+    ['difficulty', difficultySelect],
     ['netlobby', netLobby],
     ['briefing', briefing],
     ['pause', pause],
@@ -427,9 +495,10 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
       netBack();
       return;
     }
-    // Сингл-путь (SUMWOLF-257, §4.4/§4.6; маршрут ADR-0009 п. Е.1): Esc —
-    // назад. На выборе Рейда — в меню, на выборе класса — к выбору Рейда
-    // (он единственный вход), на брифинге — «К выбору» (та же кнопка).
+    // Сингл-путь (SUMWOLF-257, §4.4/§4.6; маршрут ADR-0009 п. Е.1, SUMWOLF-301):
+    // Esc — назад. На выборе Рейда — в меню, на выборе класса — к выбору Рейда
+    // (он единственный вход), на «Сложности» — к выбору класса (шаг РВ-3),
+    // на брифинге — «К выбору» (та же кнопка → «Сложность»).
     if (state === 'raidSelect') {
       event.preventDefault();
       event.stopPropagation();
@@ -442,10 +511,16 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
       go('raidSelect');
       return;
     }
-    if (state === 'briefing') {
+    if (state === 'difficulty') {
       event.preventDefault();
       event.stopPropagation();
       go('classSelect');
+      return;
+    }
+    if (state === 'briefing') {
+      event.preventDefault();
+      event.stopPropagation();
+      go('difficulty');
       return;
     }
     if (OUTCOME_STATES.has(state)) {
@@ -522,6 +597,9 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     raidSelect,
     selectedRaidId(): string {
       return selectedRaid;
+    },
+    selectedDifficulty(): DifficultyId {
+      return selectedDifficulty;
     },
     setBriefingBusy(busy: boolean): void {
       briefing.setBusy(busy);

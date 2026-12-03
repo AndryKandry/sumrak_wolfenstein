@@ -5,8 +5,9 @@
  * Атлас один на процесс: собирается при загрузке модуля, ошибка в статических
  * данных падает здесь (как у спрайтов и шрифта), на кадре и на смене выбора —
  * только выборка из таблиц. Потребители: выбор класса (рейл 24×24, панель
- * деталей 24×30, §4.5) и ячейка «Портрет» HUD (кадр, §4.9.1) — та же картинка
- * класса на обеих поверхностях, без вторых версий.
+ * деталей 24×30, §4.5), ячейка «Портрет» HUD (кадр, §4.9.1) и превью-лицо
+ * экрана «Сложность» (§4.9.1: бюст + статичный морок ступени) — та же картинка
+ * класса на всех поверхностях, без вторых версий.
  *
  * DOM: растер текстуры в canvas — ImageData из pixels напрямую (нативный
  * формат, 0 — прозрачный тексель), масштаб ЗАДАЁТ CSS целым числом по
@@ -15,8 +16,8 @@
  * дублируются в инлайновых стилях. Среда без canvas (node-прогоны смоука)
  * получает null: экран остаётся без растра и не падает.
  */
-import { createBusts, type BustAtlas } from '../assets/busts';
-import type { Texture } from '../render/engine/texture';
+import { createBusts, type BustAtlas, type MorokStage } from '../assets/busts';
+import { createTexture, type Texture } from '../render/engine/texture';
 
 /** Атлас бюстов — один на процесс (ui). */
 export const busts: BustAtlas = createBusts();
@@ -40,4 +41,22 @@ export function bustCanvas(texture: Texture): HTMLCanvasElement | null {
   new Uint32Array(image.data.buffer).set(texture.pixels);
   ctx.putImageData(image, 0, 0);
   return canvas;
+}
+
+/**
+ * Превью-лицо экрана «Сложность» (§4.9.1): расширенный бюст класса со
+ * статичным слоем морока ступени пресета в одном растре — текселы слоя
+ * пишутся поверх бюста, прозрачные бюст не трогают (тот же порядок слоёв,
+ * что у ячейки «Портрет» HUD). stage 0 — чистый бюст. null — среда без
+ * 2D-контекста (эмуляция DOM смоука): экран остаётся без растра.
+ */
+export function bustPreview(classId: string, stage: number): HTMLCanvasElement | null {
+  const tall = busts.tall(classId, 'calm');
+  const layer = busts.morok(classId, stage as MorokStage);
+  if (layer === null) return bustCanvas(tall);
+  const merged = createTexture(tall.width, tall.height, (x, y) => {
+    const at = y * tall.width + x;
+    return layer.pixels[at]! || tall.pixels[at]!;
+  });
+  return bustCanvas(merged);
 }

@@ -9,6 +9,10 @@ import type { PlayerId } from '../sim/types';
  * 'classSelect' — выбор класса (§4.5): сингл-путь «Одиночная игра» ведёт в него
  * из raidSelect. Локальное лобби общего экрана выведено из UI (решение
  * владельца 2026-12-01); кооп — только Сетевой Рейд.
+ * 'difficulty' — выбор Сложности Рейда (SUMWOLF-301, дизайн 260 §3.6 РВ-3):
+ * отдельный шаг сингл-маршрута classSelect → difficulty → briefing; список —
+ * четыре пресета DIFFICULTY (data/stats.ts), строки-имена — в ui. Выбор Хоста
+ * в сетевом лобби — не эта волна (сеть — протокол v4).
  * 'netlobby' — сетевое лобби (SUMWOLF-160): комната по коду, релей, состав
  * удалённых мест; из него точка сборки переводит в 'game' по старту Рейда.
  * 'game' — оверлей скрыт: кадр и HUD в работе, ввод идёт в CommandSink.
@@ -22,6 +26,7 @@ export type ScreenState =
   | 'menu'
   | 'raidSelect'
   | 'classSelect'
+  | 'difficulty'
   | 'netlobby'
   | 'briefing'
   | 'game'

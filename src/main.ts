@@ -768,14 +768,20 @@ function main(): void {
       // Рейд — выбор экрана raidSelect (ADR-0009 п. Е.4, умолчание RAID1_ID);
       // читается до await, чтобы карта строилась ровно для названного id.
       const raidId = screens.selectedRaidId();
-      // Класс и состав Отряда входят в sim один раз — здесь (ADR-0006 п. 4,
-      // ADR-0007 п. 3). Ошибка данных Рейда не глотается: до show('game') дело
-      // не доходит, UI остаётся на брифинге со строкой отказа.
+      // Сложность — выбор экрана «Сложность» (SUMWOLF-301, РВ-3), тоже до
+      // await. Сетевой путь значения не читает: в протоколе v3 поля в `start`
+      // нет — Сетевой Рейд собирается на дефолте у всех (buildRaidSim без
+      // пятого аргумента), выбор Хоста в лобби — после v4 (types.ts, 260).
+      const difficulty = screens.selectedDifficulty();
+      // Класс, состав Отряда и сложность входят в sim один раз — здесь
+      // (ADR-0006 п. 4, ADR-0007 п. 3). Ошибка данных Рейда не глотается: до
+      // show('game') дело не доходит, UI остаётся на брифинге со строкой отказа.
       const sim = new Sim(
         RAID_SEED,
         await raidMapOf(raidId), // карта — из реестра данных, как и в сети
         classId,
         mates.map((entry) => entry.classId),
+        difficulty,
       );
       if (screens.state !== fromState) return; // игрок ушёл, пока карта собиралась — Рейд без жеста не поднимаем
       const transport = new LoopbackSink(sim);

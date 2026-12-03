@@ -225,6 +225,18 @@ const settle = async () => {
 
 // ============================================================================
 const { window, document, canvas, created, step } = installDom({ href: 'http://localhost:5173/' });
+// localStorage в мини-DOM нет (SUMWOLF-301): до загрузки main подставляется
+// fake с МУСОРОМ вместо сохранённой Сложности — маунт обязан открыть экран
+// «Сложность» на дефолте «Глубина» («мусор → depth», readStorage), а не
+// упасть или взять мусор. Экраны читают хранилище один раз — в mountScreens.
+const storage = (() => {
+  const map = new Map([['sumwolf:raid:difficulty', 'deap']]);
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(String(k), String(v)),
+  };
+})();
+Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true });
 await load('main'); // main() исполняется при импорте — сборка игры
 const { InputGate } = await load('gate');
 const { CLASSES, TIMER } = await load('stats');
@@ -499,15 +511,31 @@ eq(
   all((el) => el.classList.contains('sw-seat')).filter(inVisibleScreen).length,
   0,
 );
-eq('N7 Enter подтвердил класс → брифинг', state(), 'sw-screen sw-briefing');
+// Сингл-путь (SUMWOLF-301, РВ-3): Enter подтверждает класс → экран «Сложность»
+// — отдельный шаг между классом и брифингом (дизайн 260 §3.6). Строк мест
+// (локальное лобби) не существует; скрытое сетевое лобби свои строки мест не
+// считает (inVisibleScreen).
+eq(
+  'N6 строк мест на видимом экране выбора класса нет (лобби выведено из UI)',
+  all((el) => el.classList.contains('sw-seat')).filter(inVisibleScreen).length,
+  0,
+);
+eq('N7 Enter подтвердил класс → экран «Сложность» (SUMWOLF-301, РВ-3)', state(), 'sw-screen sw-difficulty');
+keydown(document.activeElement, 'Enter');
+keyup(document.activeElement, 'Enter');
+eq('N7b Enter подтвердил пресет → брифинг', state(), 'sw-screen sw-briefing');
 check('N8 брифинг показывает класс места 0', uiText().includes('Штурмовик МИСП'));
 const enterButton = button('Вход в пузырь');
 check('N9 «Вход в пузырь» разблокирован (setRaidAvailable)', enterButton !== undefined && !enterButton.disabled);
 // Esc — назад по сингл-маршруту (§4.6 «Esc — то же» для «К выбору», §4.4 «Esc —
-// назад» в меню; ADR-0009 п. Е.1): брифинг → выбор класса → выбор Рейда → меню.
+// назад» в меню; ADR-0009 п. Е.1, SUMWOLF-301): брифинг → «Сложность» →
+// выбор класса → выбор Рейда → меню.
 document.body.dispatchEvent(key('keydown', 'Escape'));
 document.body.dispatchEvent(key('keyup', 'Escape'));
-eq('N10 Esc из брифинга → выбор класса («К выбору», §4.6)', state(), 'sw-screen sw-class');
+eq('N10 Esc из брифинга → экран «Сложность» (цепочка SUMWOLF-301)', state(), 'sw-screen sw-difficulty');
+document.body.dispatchEvent(key('keydown', 'Escape'));
+document.body.dispatchEvent(key('keyup', 'Escape'));
+eq('N10b Esc из «Сложности» → выбор класса (РВ-3)', state(), 'sw-screen sw-class');
 document.body.dispatchEvent(key('keydown', 'Escape'));
 document.body.dispatchEvent(key('keyup', 'Escape'));
 eq('N11 Esc из выбора класса → выбор Рейда (ADR-0009 п. Е.1)', state(), 'sw-screen sw-raids');
@@ -518,6 +546,69 @@ button('Одиночная игра').click();
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
 eq('N12 меню → выбор Рейда → выбор класса (путь снова открыт, выбор сохранён)', state(), 'sw-screen sw-class');
+
+// ============================================================================
+// SUMWOLF-301. Экран «Сложность» (дизайн 260 §3.6, РВ-3): отдельный шаг
+// сингл-маршрута classSelect → difficulty → briefing. Список — четыре пресета
+// DIFFICULTY (data/stats.ts) строками-именами ui; выбор живёт в screens и
+// переживает страницу в localStorage («мусор → дефолт» — readStorage). Мини-DOM
+// localStorage не создаёт, поэтому до загрузки main сюда подставлен fake с
+// мусором 'deap': маунт обязан открыть «Сложность» на ДЕФОЛТЕ «Глубина».
+// Секция оставляет брифинг видимым — секция R стартует с ним.
+// ============================================================================
+console.log('\n== SD. Экран «Сложность»: пресеты, Esc-цепочка, сохранение (SUMWOLF-301) ==');
+{
+  const diffRows = () => all((el) => el.classList.contains('sw-diff-row'));
+  const selectedRow = () => diffRows().find((el) => el.getAttribute('aria-selected') === 'true');
+  keydown(document.activeElement, 'Enter');
+  keyup(document.activeElement, 'Enter');
+  eq('SD1 подтвердил класс → экран «Сложность» (РВ-3)', state(), 'sw-screen sw-difficulty');
+  eq('SD2 четыре строки-пресета (DIFFICULTY_ORDER)', diffRows().length, 4);
+  check(
+    'SD3 сохранение «deap» — мусор → дефолт «Глубина» выбрана, фокус на ней',
+    selectedRow()?.getAttribute('aria-label')?.startsWith('Глубина.') === true,
+    selectedRow()?.getAttribute('aria-label') ?? '<нет>',
+  );
+  check(
+    'SD4 строки читают данные DIFFICULTY словами: Таймер М:СС, градации урона и Деградации',
+    uiText().includes('Таймер 14:00') && uiText().includes('Урон врагов ниже') && uiText().includes('Деградация позже'),
+    uiText().slice(0, 200),
+  );
+  check(
+    'SD5 панель деталей: заголовок «Сложность Рейда», счётчик «4 пресета», канон-фраза',
+    uiText().includes('Сложность Рейда') && uiText().includes('4 пресета') && uiText().includes('Обычная операция'),
+    uiText().slice(0, 200),
+  );
+  document.body.dispatchEvent(key('keydown', 'Escape'));
+  document.body.dispatchEvent(key('keyup', 'Escape'));
+  eq('SD6 Esc из «Сложности» → выбор класса (РВ-3)', state(), 'sw-screen sw-class');
+  keydown(document.activeElement, 'Enter');
+  keyup(document.activeElement, 'Enter');
+  eq('SD7 класс подтверждён → «Сложность» снова', state(), 'sw-screen sw-difficulty');
+  keydown(document.activeElement, 'ArrowDown');
+  keyup(document.activeElement, 'ArrowDown');
+  check(
+    'SD8 ↓ → «Глубокая Пелена» выбрана (roving tabindex), выбор ушёл в localStorage',
+    selectedRow()?.getAttribute('aria-label')?.startsWith('Глубокая Пелена.') === true &&
+      storage.getItem('sumwolf:raid:difficulty') === 'deep',
+    `aria: ${selectedRow()?.getAttribute('aria-label') ?? '<нет>'}, storage: ${storage.getItem('sumwolf:raid:difficulty')}`,
+  );
+  keydown(document.activeElement, 'Enter');
+  keyup(document.activeElement, 'Enter');
+  eq('SD9 Enter подтвердил пресет → брифинг', state(), 'sw-screen sw-briefing');
+  document.body.dispatchEvent(key('keydown', 'Escape'));
+  document.body.dispatchEvent(key('keyup', 'Escape'));
+  eq('SD10 Esc из брифинга → «Сложность» (обновлённая цепочка)', state(), 'sw-screen sw-difficulty');
+  check('SD11 выбор пережил Esc: «Глубокая Пелена» осталась выбранной', selectedRow()?.getAttribute('aria-label')?.startsWith('Глубокая Пелена.') === true, selectedRow()?.getAttribute('aria-label') ?? '<нет>');
+  // Дефолт обратно: дальнейшие секции (R/O — Таймер 12:00, fail@43200) играют
+  // «Глубину» — инвариант «Глубина = 1:1» (stats.ts §2А).
+  keydown(document.activeElement, 'ArrowUp');
+  keyup(document.activeElement, 'ArrowUp');
+  check('SD12 ↑ → дефолт «Глубина» возвращён', selectedRow()?.getAttribute('aria-label')?.startsWith('Глубина.') === true, selectedRow()?.getAttribute('aria-label') ?? '<нет>');
+  keydown(document.activeElement, 'Enter');
+  keyup(document.activeElement, 'Enter');
+  eq('SD13 Enter → брифинг (секция R стартует отсюда)', state(), 'sw-screen sw-briefing');
+}
 
 console.log('\n== R. Старт Рейда: «Вход в пузырь» ==');
 enterButton.click();
@@ -530,6 +621,7 @@ eq('R4 класс входит в Sim при создании', raid0?.classId, 
 check('R5 транспорт ровно один, его цель — созданный Sim', log.sinks.length === 1 && log.sinks[0]?.target === raid0?.sim);
 eq('R6 экранная машина перешла в game (оверлей скрыт)', state(), 'game');
 eq('R6b сингл-путь «Одиночная игра»: состав — только место 0 (args[3] пуст)', JSON.stringify(raid0?.squad), '[]');
+eq('R6c сложность входит в Sim при создании: выбранная на «Сложности» (SD12 — дефолт depth)', raid0?.args?.[4], 'depth');
 const spawn0 = pose(0);
 const tick0 = snap(0).tick;
 step(60);
@@ -719,11 +811,15 @@ keyup(document.activeElement, 'Enter');
 eq('P1b выбор класса: прежний выбор сохранён', cards[1]?.getAttribute('aria-selected'), 'true');
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
-eq('P1c подтвердил класс → брифинг', state(), 'sw-screen sw-briefing');
+eq('P1c подтвердил класс → экран «Сложность» (SUMWOLF-301)', state(), 'sw-screen sw-difficulty');
+keydown(document.activeElement, 'Enter');
+keyup(document.activeElement, 'Enter');
+eq('P1d подтвердил пресет → брифинг', state(), 'sw-screen sw-briefing');
 button('Вход в пузырь').click();
 await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
 eq('P2 создан новый Sim (старый не переиспользуется)', log.raids.length, 2);
 eq('P3 класс тот же — assault', log.raids[1]?.classId, 'assault');
+eq('P3b сложность та же — выбор живёт в screens, не сбрасывается маршрутом', log.raids[1]?.args?.[4], 'depth');
 check('P4 у нового Рейда новый транспорт', log.sinks.length === 2 && log.sinks[1]?.target === log.raids[1]?.sim);
 eq('P5 экранная машина в game', state(), 'game');
 const spawn1 = pose(1);
@@ -756,6 +852,7 @@ eq('O9 ввод после исхода в транспорт не доходи�
 retryButton.click();
 await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
 eq('O10 «Повторить Рейд» → новый Sim тем же классом', `${log.raids.length}/${log.raids[2]?.classId}/${log.raids[2]?.seed}`, `3/assault/20261126`);
+eq('O10b «Повторить Рейд» ведёт ту же Сложность (выбор живёт в screens, SUMWOLF-301)', log.raids[2]?.args?.[4], 'depth');
 eq('O11 экранная машина снова в game', state(), 'game');
 
 console.log('\n== M. Пауза → «В главное меню» ==');
@@ -798,11 +895,15 @@ eq('D1 меню → выбор Рейда → выбор класса', state(),
 }
 keydown(document.activeElement, 'Enter');
 keyup(document.activeElement, 'Enter');
-eq('D2b подтвердил класс → брифинг', state(), 'sw-screen sw-briefing');
+eq('D2b подтвердил класс → экран «Сложность» (SUMWOLF-301)', state(), 'sw-screen sw-difficulty');
+keydown(document.activeElement, 'Enter');
+keyup(document.activeElement, 'Enter');
+eq('D2c подтвердил пресет → брифинг', state(), 'sw-screen sw-briefing');
 button('Вход в пузырь').click();
 await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
 eq('D3 «Вход в пузырь» → game, создан новый Sim', `${state()}/${log.raids.length}`, 'game/4');
-eq('D4 конструктор Sim получил 4 аргумента', log.raids[3]?.args.length, 4);
+eq('D4 конструктор Sim получил 5 аргументов (класс, состав, сложность)', log.raids[3]?.args.length, 5);
+eq('D4b args[4] — сложность «Глубина» (дефолт из хранилища «мусор → depth»)', log.raids[3]?.args?.[4], 'depth');
 eq('D5 args[3] — классы мест 1..N−1: пуст (в лобби только место 0)', JSON.stringify(log.raids[3]?.squad), '[]');
 eq('D6 Отряд в состоянии — один оперативник (snap.players)', snap(3).players.length, 1);
 eq('D7 args[2] — класс места 0 (хост): id карточки 1 ростера', log.raids[3]?.classId, hostCard.id);
@@ -876,12 +977,15 @@ console.log('\n== RK. Не-дефолтный выбор Рейда доходи
   const confirmToGame = async (label) => {
     keydown(document.activeElement, 'Enter');
     keyup(document.activeElement, 'Enter');
-    eq(`${label}a класс подтверждён → брифинг`, state(), 'sw-screen sw-briefing');
+    eq(`${label}a класс подтверждён → экран «Сложность» (SUMWOLF-301)`, state(), 'sw-screen sw-difficulty');
+    keydown(document.activeElement, 'Enter');
+    keyup(document.activeElement, 'Enter');
+    eq(`${label}b пресет подтверждён → брифинг`, state(), 'sw-screen sw-briefing');
     const enterBubble = button('Вход в пузырь');
-    check(`${label}b «Вход в пузырь» разблокирован`, enterBubble !== undefined && !enterBubble.disabled);
+    check(`${label}c «Вход в пузырь» разблокирован`, enterBubble !== undefined && !enterBubble.disabled);
     enterBubble.click();
     await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
-    eq(`${label}c оверлей скрыт → game`, state(), 'game');
+    eq(`${label}d оверлей скрыт → game`, state(), 'game');
   };
   /** Сводка по Sim: размеры сетки, клетки огня, какая карта. */
   const simMapSummary = (index) => {

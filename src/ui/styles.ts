@@ -434,7 +434,8 @@ const CSS = `
 .sw-class,
 .sw-lobby,
 .sw-netlobby,
-.sw-raids {
+.sw-raids,
+.sw-difficulty {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1153,7 +1154,9 @@ const CSS = `
   padding: 16px;
   overflow: hidden;
 }
-.sw-raid-row {
+/* Строки списков Рейда и «Сложности» (SUMWOLF-301, РВ-3) — одна форма. */
+.sw-raid-row,
+.sw-diff-row {
   position: relative;
   display: block;
   width: 100%;
@@ -1166,7 +1169,8 @@ const CSS = `
     background-color var(--t-fast) var(--ease-step),
     box-shadow var(--t-fast) var(--ease-step);
 }
-.sw-raid-name {
+.sw-raid-name,
+.sw-diff-name {
   display: block;
   font-family: var(--font-mono);
   font-size: 16px;
@@ -1177,7 +1181,8 @@ const CSS = `
   color: var(--ink);
   transition: color var(--t-fast) var(--ease-step);
 }
-.sw-raid-brief {
+.sw-raid-brief,
+.sw-diff-brief {
   display: block;
   margin-top: 2px;
   font-size: 13px;
@@ -1190,15 +1195,19 @@ const CSS = `
    не действует вовсе — amber держится строго за aria-selected. Фокус курсором
    не двигается: roving tabindex следует только клавиатуре и клику. */
 @media (hover: hover) {
-  .sw-raid-row:not([aria-selected='true']):hover { border-color: var(--ink-soft); }
-  .sw-raid-row:not([aria-selected='true']):hover .sw-raid-name { color: var(--ink-hi); }
+  .sw-raid-row:not([aria-selected='true']):hover,
+  .sw-diff-row:not([aria-selected='true']):hover { border-color: var(--ink-soft); }
+  .sw-raid-row:not([aria-selected='true']):hover .sw-raid-name,
+  .sw-diff-row:not([aria-selected='true']):hover .sw-diff-name { color: var(--ink-hi); }
 }
-.sw-raid-row[aria-selected='true'] {
+.sw-raid-row[aria-selected='true'],
+.sw-diff-row[aria-selected='true'] {
   background: var(--panel-head);
   border-color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-.sw-raid-row[aria-selected='true']::before {
+.sw-raid-row[aria-selected='true']::before,
+.sw-diff-row[aria-selected='true']::before {
   content: '';
   position: absolute;
   left: 0;
@@ -1207,10 +1216,25 @@ const CSS = `
   width: 4px;
   background: var(--accent);
 }
-.sw-raid-row[aria-selected='true'] .sw-raid-name { color: var(--accent); }
-.sw-raid-row[aria-selected='true'] .sw-raid-brief { color: var(--ink); }
+.sw-raid-row[aria-selected='true'] .sw-raid-name,
+.sw-diff-row[aria-selected='true'] .sw-diff-name { color: var(--accent); }
+.sw-raid-row[aria-selected='true'] .sw-raid-brief,
+.sw-diff-row[aria-selected='true'] .sw-diff-brief { color: var(--ink); }
 .sumwolf-ui--compact .sw-raids-list { padding: 8px 16px; gap: 4px; }
-.sumwolf-ui--compact .sw-raid-row { padding: 4px 8px 4px 12px; }
+.sumwolf-ui--compact .sw-raid-row,
+.sumwolf-ui--compact .sw-diff-row { padding: 4px 8px 4px 12px; }
+
+/* ── «Сложность» (SUMWOLF-301): детали пресета — строки градаций (Таймер,
+   урон врагов, Деградация) в форме строки метра §4.5; каркас, рейл и панель —
+   общие с .sw-class/.sw-raids; превью-лицо — .sw-portrait деталей класса. */
+.sw-diff-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sw-diff-meta .sw-meta { align-items: center; gap: 8px; }
+.sw-diff-meta .sw-tag { flex: none; }
+.sw-diff-value { font-size: 16px; line-height: 26px; color: var(--ink); }
 
 /* ── Пауза (§4.10): кадр затемнён --bg на 60 %, панель по центру ───────── */
 /* Прозрачность --bg — единственное разрешённое затемнение DOM (§2.4 п. 4). */
@@ -1475,6 +1499,7 @@ const CSS = `
    зазором 1 px (DS-01, SUMWOLF-114). */
 .sumwolf-ui--compact .sw-class { padding: 16px; gap: 4px; }
 .sumwolf-ui--compact .sw-raids { padding: 16px; gap: 4px; }
+.sumwolf-ui--compact .sw-difficulty { padding: 16px; gap: 4px; }
 .sumwolf-ui--compact .sw-class-head { gap: 4px; }
 .sumwolf-ui--compact .sw-class-head .sw-ribbon { display: none; }
 .sumwolf-ui--compact .sw-class-body { gap: 8px; }
