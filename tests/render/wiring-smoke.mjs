@@ -3197,6 +3197,7 @@ export class CanvasRenderer extends Base {
     A.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
     A.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
     equal('S7 выбор «Глубокой Пелены» подтверждён → брифинг', A.state(), 'sw-screen sw-briefing');
+    isTrue('S7b брифинг показывает Таймер пресета — 11:00 (СЛ-3, DIFFICULTY.raidSeconds)', A.text().includes('11:00'), A.text().slice(0, 200));
     A.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Escape'));
     A.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Escape'));
     equal('S8 Esc из брифинга → «Сложность» (обновлённая Esc-цепочка)', A.state(), 'sw-screen sw-difficulty');

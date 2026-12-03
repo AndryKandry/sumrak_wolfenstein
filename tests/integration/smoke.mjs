@@ -600,6 +600,11 @@ console.log('\n== SD. Экран «Сложность»: пресеты, Esc-ц�
   keydown(document.activeElement, 'Enter');
   keyup(document.activeElement, 'Enter');
   eq('SD9 Enter подтвердил пресет → брифинг', state(), 'sw-screen sw-briefing');
+  check(
+    'SD9b брифинг показывает Таймер пресета «Глубокая Пелена» — 11:00 (СЛ-3, DIFFICULTY.raidSeconds)',
+    uiText().includes('Таймер необратимости') && uiText().includes('11:00'),
+    uiText().slice(0, 200),
+  );
   document.body.dispatchEvent(key('keydown', 'Escape'));
   document.body.dispatchEvent(key('keyup', 'Escape'));
   eq('SD10 Esc из брифинга → «Сложность» (обновлённая цепочка)', state(), 'sw-screen sw-difficulty');

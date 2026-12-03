@@ -83,6 +83,7 @@ import type {
 import type { UiAudio } from '../audio/api';
 import { RAID1_ID, RAID_META } from '../sim/data/raids';
 import type { ClassId } from '../sim/data/stats';
+import { DIFFICULTY } from '../sim/data/stats';
 import {
   DIFFICULTY_DEFAULT,
   DIFFICULTY_ORDER,
@@ -369,6 +370,16 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     selected: () => Math.max(cards.findIndex((card) => card.id === hostClass), 0),
     // Дискриминатор старта (SUMWOLF-272): имя Рейда, выбранного на raidSelect.
     raidName: () => raids.find((meta) => meta.id === selectedRaid)?.name ?? selectedRaid,
+    // Таймер пресета (SUMWOLF-301, СЛ-3): DIFFICULTY[d].raidSeconds выбранной
+    // Сложности, формат М:СС ячейки «Таймер» HUD; «Глубина» (дефолт) — 12:00.
+    // DIFFICULTY — data/stats, он и так в boot-наборе (карточки классов):
+    // ленивый чанк difficulty-screen трогать не нужно (ADR-0009 п. Е.7).
+    timerText: () => {
+      const totalSec = DIFFICULTY[selectedDifficulty]!.raidSeconds;
+      const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
+      const ss = String(totalSec % 60).padStart(2, '0');
+      return `${mm}:${ss}`;
+    },
     back: () => go('difficulty'),
     raid: () => {
       // Состав отряда — раньше класса: точка сборки строит Sim по обоим.
