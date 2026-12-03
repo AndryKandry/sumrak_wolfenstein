@@ -15,6 +15,10 @@
  *    успел — он уже закрыт) → равенство; повторный start проигнорирован.
  *  - X — расхождение: гость шлёт чужой хеш на чекпоинте → desync → onRebuild
  *    (driver.reset с новым Sim) → реплей с 0 → applied = emitted, sha256 равен.
+ *  - B — burst (ADR-0009 п. В.5, дополнение SUMWOLF-272): await'нутая пересборка
+ *    при залпе «desync + replay + пакеты» одним send — окно комнаты держит
+ *    пакеты до rebuildApplied(), flush применяет их новому Sim по порядку
+ *    прихода: applied = emitted, догон inRaid, отбросов из очереди нет.
  *  - H — обрыв хоста: hub.pause, reconnecting → host-claim по токену → created →
  *    гостям start + хвост → resume → все продолжают, равенство; затем хост
  *    пропал навсегда → relay hostless 15 с → гости 4004, состояние rejected.
@@ -77,9 +81,11 @@ room.open();
 await waitFor(() => room.room !== null);
 const ROOM = room.room.code;
 
-/** Гость: комната + Sim + драйвер; hashes — хеши чекпоинтов, hashOverride — инъекция расхождения. */
-const makeGuest = (token = undefined, roomCode = ROOM) => {
-  const g = { sim: null, driver: null, start: null, token: token ?? null, hashes: {}, hashOverride: null, lastTick: -1, control: [], states: [] };
+/** Гость: комната + Sim + драйвер; hashes — хеши чекпоинтов, hashOverride — инъекция расхождения.
+ * rebuild — проводка onRebuild (точка сборки): 'sync' — reset сразу (как прежние разделы);
+ * 'async' — reset + rebuildApplied() через оборот события, как await фабрики карты в main.ts. */
+const makeGuest = (token = undefined, roomCode = ROOM, rebuild = 'sync') => {
+  const g = { sim: null, driver: null, start: null, token: token ?? null, hashes: {}, hashOverride: null, lastTick: -1, control: [], states: [], rebuilds: 0, rebuildDone: 0, appliedAtRebuild: -1 };
   g.link = new WsLink({ url: relay.url, clock });
   g.room = new WsRoomGuest({
     link: g.link,
@@ -105,8 +111,15 @@ const makeGuest = (token = undefined, roomCode = ROOM) => {
     g.room.onTickPacket((p) => (g.lastTick = p.tick)); // после драйвера: хеш берётся от применённого тика
   });
   g.room.onRebuild((start) => {
-    g.sim = new Sim(start.seed, createRaidMap(), start.squad[0], start.squad.slice(1)); // точка сборки обновляет ссылку — кадр читает её
-    g.driver.reset(g.sim);
+    g.rebuilds++;
+    const apply = () => {
+      g.sim = new Sim(start.seed, createRaidMap(), start.squad[0], start.squad.slice(1)); // точка сборки обновляет ссылку — кадр читает её
+      g.appliedAtRebuild = g.driver.appliedTick; // сколько успел применить СТАРЫЙ Sim до закрытия окна
+      g.driver.reset(g.sim);
+      g.room.rebuildApplied(); // ровно один вызов, сразу после reset (ADR-0009 п. В.5); вне окна — no-op
+      g.rebuildDone++;
+    };
+    rebuild === 'async' ? setTimeout(apply, 0) : apply();
   });
   g.room.join();
   return g;
@@ -275,6 +288,62 @@ console.log('\n== X. Расхождение хеша: desync → пересбо�
   await runUntil(nextCp + 1, [g1, g2]);
   equal(`X3 …до следующего чекпоинка (${nextCp}): равны, хеши обоих гостей сверенны чисто`, `${allEqual([g1, g2])}/${g1.hashes[nextCp] === room.checkpoints.get(nextCp) && g2.hashes[nextCp] === room.checkpoints.get(nextCp)}/${room.stats.hashMismatched - mismatchesBefore}`, 'true/true/1');
 }
+
+// ============================================================================
+console.log('\n== B. Burst: залп desync+replay+пакеты при await' + "'" + 'нутой пересборке (ADR-0009 п. В.5) ==');
+{
+  // Свежая комната хост + 1 гость (Отряд из 2); пересборка гостя — как в main.ts:
+  // reset + rebuildApplied() через оборот события (await фабрики карты). Залп
+  // хоста desyncGuest — один синхронный send: desync, replay и пакеты 0..emitted
+  // доезжают подряд (node-ws складывает их в одну макрозадачу — проба
+  // tmp/probe-272/ws-burst.mjs), и окно комнаты обязано их все удержать.
+  const hubB = new HostHub({ seats: 2, clock });
+  const simB = new Sim(SEED, createRaidMap(), SQUAD[0], SQUAD.slice(1, 2));
+  const driverB = new LockstepDriver({ transport: hubB, sim: simB, seats: [0] });
+  const linkB = new WsLink({ url: relay.url, clock });
+  const roomB = new WsRoomHost({ link: linkB, hub: hubB, clock, seats: 2, hostHash: () => simB.stateHash(), isKnownClass: (id) => KNOWN_CLASSES.has(id) });
+  roomB.open();
+  await waitFor(() => roomB.room !== null);
+  const gb = makeGuest(undefined, roomB.room.code, 'async');
+  await waitFor(() => gb.room.seat !== null);
+  gb.room.pick('scout');
+  await waitFor(() => roomB.classOf(1) === 'scout');
+  roomB.startRaid({ seed: SEED, raidId: RAID_ID, squad: ['assault', 'scout'] });
+  driverB.start();
+  await waitFor(() => gb.driver !== null);
+  /** Гнать до тика target: время → poll хоста и гостя (+ keepalive ссылок). */
+  const pumpB = async (target) => {
+    let guard = 0;
+    while (hubB.emittedTick < target && guard++ < 4000) {
+      clock.advance(TICK);
+      hubB.poll();
+      gb.room.poll();
+      linkB.poll();
+      await pause(1);
+    }
+    return hubB.emittedTick;
+  };
+  await pumpB(60);
+  gb.hashOverride = 'deadbeef'; // чужой хеш на ближайшем чекпоинте → desync + залп
+  const targetB = Math.ceil((gb.driver.appliedTick + 1) / HASH_EVERY_TICKS) * HASH_EVERY_TICKS;
+  await pumpB(targetB + 2); // чекпоинт: хеш ушёл, хост сверил → desyncGuest одним send
+  await waitFor(() => gb.room.stats.desyncs === 1);
+  const emittedAtDesync = hubB.emittedTick; // конец залпа: реплей идёт до этого тика
+  gb.hashOverride = null;
+  await waitFor(() => gb.rebuildDone === 1);
+  equal('B1 desync → окно комнаты держит залп: onRebuild ×1, rebuildApplied ×1; старый Sim применял только то, что пришло до кадра desync',
+    `${gb.room.stats.desyncs}/${gb.rebuilds}/${gb.rebuildDone}/${gb.appliedAtRebuild <= emittedAtDesync}`,
+    '1/1/1/true');
+  await waitFor(() => gb.driver.appliedTick === hubB.emittedTick && gb.room.netState === 'inRaid');
+  equal('B2 flush по порядку прихода: реплей 0..emitted применён НОВОМУ Sim, applied = emitted, догон inRaid, отбросов из очереди нет',
+    `${gb.driver.appliedTick === hubB.emittedTick}/${gb.room.netState}/${gb.room.stats.rebuildDropped}/${gb.room.stats.replayedPackets >= targetB}`,
+    'true/inRaid/0/true');
+  await pumpB(hubB.emittedTick + 30);
+  equal('B2 …sha256 снапшотов равны: пересборка по буферизованному журналу вернула гостя в строй', snapshotHash(gb.sim.getSnapshot()) === snapshotHash(simB.getSnapshot()), 'true');
+  gb.room.dispose();
+  linkB.close();
+}
+
 
 // ============================================================================
 console.log('\n== H. Обрыв хоста: host-claim по токену, догон, resume ==');

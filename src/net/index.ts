@@ -77,6 +77,7 @@ export { HashLedger, isCheckpointTick, type HashVerdict } from './checkpoint';
 export {
   CATCH_UP_TICKS,
   DEFAULT_CLASS_ID,
+  REBUILD_QUEUE_MAX,
   WsRoomGuest,
   WsRoomHost,
   guestInputDelay,
