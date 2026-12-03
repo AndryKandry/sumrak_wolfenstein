@@ -136,6 +136,14 @@ const RAID_SEED = 20261126;
  * Полный экран выбора Рейда (netlobby-стиль) — отдельная задача ui: тогда
  * здесь появится выбор игрока (id из RAID_MAPS), а маршруты не меняются —
  * локальный берёт карту по id, гость собирает по start.raidId.
+ *
+ * ADR-0009 (SUMWOLF-272): выбор уходит в UI, SELECTED_RAID_ID удаляется —
+ * локальный путь читает screens.selectedRaidId(), хост — netLobby.raidId()
+ * и называет тот же id в start (протокол v3 не меняется: поле уже есть).
+ * Точка старта становится асинхронной (фабрики карт — ленивые, п. В ADR) —
+ * await в startRaid/startHostRaid/startGuestRaid/rebuildGuestRaid, прогрев
+ * модулей карт на show('menu') обязателен: после `start` сетевых запросов
+ * чанков быть не должно, иначе тики до подписки драйвера гостя теряются.
  */
 const SELECTED_RAID_ID = RAID1_ID;
 
