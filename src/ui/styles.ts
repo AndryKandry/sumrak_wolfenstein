@@ -51,7 +51,10 @@ const CSS = `
 }
 
 .sumwolf-ui * { box-sizing: border-box; margin: 0; padding: 0; }
-.sumwolf-ui button {
+/* Сброс кнопки — в :where() (нулевая специфичность): иначе (0,1,1) перебивает
+   одиночные классы строк/кнопок (0,1,0) — .sw-diff-row/.sw-raid-row/.sw-card/
+   .sw-btn-primary оставались без лица и рамки, hover невидим (арт-гейт 301). */
+.sumwolf-ui :where(button) {
   font: inherit;
   color: inherit;
   background: none;

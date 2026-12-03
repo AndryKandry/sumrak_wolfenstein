@@ -17,7 +17,7 @@
  * получает null: экран остаётся без растра и не падает.
  */
 import { createBusts, type BustAtlas, type MorokStage } from '../assets/busts';
-import { createTexture, type Texture } from '../render/engine/texture';
+import type { Texture } from '../render/engine/texture';
 
 /** Атлас бюстов — один на процесс (ui). */
 export const busts: BustAtlas = createBusts();
@@ -49,14 +49,22 @@ export function bustCanvas(texture: Texture): HTMLCanvasElement | null {
  * пишутся поверх бюста, прозрачные бюст не трогают (тот же порядок слоёв,
  * что у ячейки «Портрет» HUD). stage 0 — чистый бюст. null — среда без
  * 2D-контекста (эмуляция DOM смоука): экран остаётся без растра.
+ *
+ * Слои сливаются в НАТИВНОМ формате (pixel.ts), минуя painter: обе текстуры
+ * уже через toPixel, повторная конвертация в createTexture давала бы двойной
+ * toPixel — обмен каналов R↔B (масса morok читалась бы свапнутой, арт-гейт
+ * 301 BLOCK). Текстура собирается литералом интерфейса Texture — painter у
+ * слияния готовых слоёв не нужен.
  */
 export function bustPreview(classId: string, stage: number): HTMLCanvasElement | null {
   const tall = busts.tall(classId, 'calm');
   const layer = busts.morok(classId, stage as MorokStage);
   if (layer === null) return bustCanvas(tall);
-  const merged = createTexture(tall.width, tall.height, (x, y) => {
-    const at = y * tall.width + x;
-    return layer.pixels[at]! || tall.pixels[at]!;
-  });
+  const pixels = new Uint32Array(tall.pixels);
+  for (let at = 0; at < pixels.length; at += 1) {
+    const texel = layer.pixels[at]!;
+    if (texel !== 0) pixels[at] = texel;
+  }
+  const merged: Texture = { width: tall.width, height: tall.height, pixels };
   return bustCanvas(merged);
 }
