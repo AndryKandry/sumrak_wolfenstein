@@ -33,6 +33,12 @@
  *      столбец не закрывают; на плоской карте — как раньше (H1).
  *  H9. Бенч: draw(snap) на высотной сцене ≤ 0,25 мс/кадр (запуск в смоуке —
  *      справочно; порог — задача SUMWOLF-247 Ф1).
+ *  H13. Плавная высота глаз (SUMWOLF-299): сборщик ведёт ВИЗУАЛЬНЫЙ z — кадр
+ *      перехода ступени докатывается по тикам снапшота (не снап), тот же тик
+ *      глаз не двигает, смена Ведущего и откат тика встают на цель сразу;
+ *      докат ступени 6 — 7 тиков ≈ 117 мс, дальше глаз ровно на цели (кадр
+ *      несглаженного). Утверждение кривой — game-designer (константа
+ *      EYE_APPROACH_PER_TICK в canvas-renderer.ts).
  * Дампы PNG — tmp/render-f1/heights-*.png.
  *
  * ПЕРЕДАЧА (ADR-0008 «План внедрения»: смоуки — test-devops): написан engine-dev
@@ -550,11 +556,64 @@ console.log('\n== H9. Бенч: точка сборки на высотной с
   }
   const gcs = await gcsDuring(() => game.draw(heightsSnap), 20000);
   console.log(`  (замер: CanvasRenderer.draw — плоская ${flatMs.toFixed(4)} мс/кадр, высотная ${ms.toFixed(4)} мс/кадр (мин из 3 × 4000, чередование), ${gcs} GC / 20 000 кадров)`);
-  check(ms <= 0.3, 'H9 draw(snap) на высотной сцене ≤ 0,30 мс/кадр (оценка ADR-0008 «Последствия»: 0,3–0,45)', `${ms.toFixed(4)} мс (плоская ${flatMs.toFixed(4)}); цель задачи ≤ 0,25 — ${ms <= 0.25 ? 'да' : 'нет'}`);
+  // Порог 0,32 мс — ратификация [К] SUMWOLF-286 (журнал §11, 116a9f0): был 0,30
+  // из оценки ADR-0008, но на горячих машинах замеры дают узкий кластер
+  // 0,308–0,314 — «вечно-красный гейт нормализует красное». Потолок замеров
+  // 0,314 + 2 %. Величина машина-зависимая, трипвайр — косвенный гейт ниже
+  // (≤ 2,2× плоского кадра); цель задачи ≤ 0,25 остаётся целью, не гейтом.
+  check(ms <= 0.32, 'H9 draw(snap) на высотной сцене ≤ 0,32 мс/кадр (ратификация [К] SUMWOLF-286: потолок замеров 0,314 + 2 %; оценка ADR-0008 была 0,3–0,45)', `${ms.toFixed(4)} мс (плоская ${flatMs.toFixed(4)}); цель задачи ≤ 0,25 — ${ms <= 0.25 ? 'да' : 'нет'}`);
   check(ms <= flatMs * 2.2, 'H9 …цена высот не больше 2,2× плоского кадра', `${ms.toFixed(4)} / ${flatMs.toFixed(4)}`);
   const spawnFloor = floorH[Math.floor(snap.players[0].y) * map.width + Math.floor(snap.players[0].x)] / U;
   check(game.camera.z === spawnFloor + 0.5, 'H9 точка сборки: камера стоит на полу своей клетки — z = floorH/16 + 0,5', String(game.camera.z));
   dump('heights-game', [{ width: W, height: H, pixels: copy(shown(state)) }]);
+}
+
+console.log('\n== H13. Плавная высота глаз на ступени (SUMWOLF-299): сборщик ведёт визуальный z ==');
+{
+  // Точка сборки (CanvasRenderer.draw) — единственное место, где живёт кривая:
+  // сырое подмножество движка (rig выше) camera.set передаёт z как есть.
+  const { canvas, state } = makeCanvas();
+  const game = new CanvasRenderer(canvas);
+  game.setOverlay(createHudOverlay(frameText));
+  const sim = new Sim(20261126, createRaidMap(), 'assault');
+  sim.update(DT);
+  const snap = sim.getSnapshot();
+  const lead = snap.players[snap.leadPlayerId];
+  const flat = { ...snap, events: [], tick: 100 };
+  game.draw(flat);
+  check(game.camera.z === 0.5, 'H13 свежий рендер на плоской карте: глаз встал на цель сразу — ровно 0,5 (эталоны H1/H9 от кривой не зависят)', String(game.camera.z));
+  // Ступень 6 ПОД клеткой Ведущего (копия слоёв карты — снапшот не мутируется):
+  // цель z = 6/16 + 0,5 = 0,875. Тики ведёт смоук — как сетевой драйвер.
+  const map = snap.map;
+  const floorH = new Uint8Array(map.width * map.height);
+  const ceilH = new Uint8Array(map.width * map.height).fill(16);
+  const cx = Math.floor(lead.x);
+  const cy = Math.floor(lead.y);
+  floorH[cy * map.width + cx] = 6;
+  ceilH[cy * map.width + cx] = 22;
+  const stepSnap = { ...snap, map: { ...map, floorH, ceilH }, events: [] };
+  game.draw({ ...stepSnap, tick: 101 });
+  const z1 = game.camera.z;
+  check(z1 > 0.5 && z1 < 0.875, 'H13 тик перехода (101): глаз МЕЖДУ этажами — не снап; за тик закрывается 0,3 перепада (резкий старт)', String(z1));
+  game.draw({ ...stepSnap, tick: 101 });
+  check(game.camera.z === z1, 'H13 тот же тик дважды (экран 120 Гц): глаз не двигается — время кривой тик снапшота, не вызов draw');
+  let settle = -1;
+  for (let t = 102; t <= 130; t++) {
+    game.draw({ ...stepSnap, tick: t });
+    if (game.camera.z === 0.875) {
+      settle = t;
+      break;
+    }
+  }
+  check(settle === 107, 'H13 докат: ступень 6 (0,375 кл) — точно на цели за 7 тиков (117 мс; остаток 0,7^7 = 8,2 % < пол-Единицы от ступени 8,33 %)', String(settle));
+  // Смена Ведущего (место 0 погибло — кадр перешёл месту 1 на базовом полу):
+  // глаз встаёт на цель нового Ведущего ТЕМ ЖЕ кадром, не летит через карту.
+  const alt = { ...lead, x: 5.5, y: 5.5, angle: Math.PI };
+  game.draw({ ...stepSnap, players: [lead, alt], leadPlayerId: 1, tick: 108 });
+  check(game.camera.z === 0.5, 'H13 смена Ведущего: глаз на цели места 1 сразу (0,5), без перелёта через карту', String(game.camera.z));
+  // Откат тика (новый Рейд, пересборка состояния) — тоже без доката.
+  game.draw({ ...flat, tick: 100 });
+  check(game.camera.z === 0.5, 'H13 откат тика (100 < 108): глаз на цели сразу — докатывать откат состояния нельзя', String(game.camera.z));
 }
 
 console.log('\nДампы: tmp/render-f1/heights-*.png');

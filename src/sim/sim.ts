@@ -58,7 +58,7 @@
 import type { PlayerCommand } from './commands';
 import type { CommandSink } from '../net/sink';
 import type { RaidMapData } from './data/raid-map';
-import { TIMER } from './data/stats';
+import { DIFFICULTY } from './data/stats';
 import { isSolidBody } from './entities';
 import { stateHashOf } from './hash';
 import { stepEnemy } from './ai';
@@ -69,7 +69,7 @@ import { applyFire, applyScheme, applySelect, applySwitch, applyTrigger, stepWea
 import { stepProjectiles } from './perseus';
 import { createSimState, snapshotOf, syncOccupancy, type SimState } from './state';
 import { TICK_HZ } from './tick';
-import type { Snapshot } from './types';
+import { DIFFICULTY_DEFAULT, type DifficultyId, type Snapshot } from './types';
 
 /** Частота тиков симуляции — из листового модуля tick.ts (A-7); здесь только переэкспорт. */
 export { TICK_HZ } from './tick';
@@ -121,7 +121,11 @@ export function stepSim(s: SimState, commands: readonly PlayerCommand[]): void {
   s.tick++;
   s.events.prune(s.tick);
   // Таймер необратимости истёк: остаток 0 на этом тике — провал Рейда.
-  if (s.outcome === undefined && s.tick >= TIMER.totalTicks) s.outcome = 'fail';
+  // Длительность — per-raid, по Сложности Рейда ([К] СЛ-3, SUMWOLF-301):
+  // DIFFICULTY[s.difficulty].raidSeconds × TICK_HZ — 840/720/660/630 с. На
+  // «Глубине» (дефолт) 720 × 60 = 43 200 = TIMER.totalTicks бит в бит
+  // (инвариант СЛ-0; равенство константе сверяет смоук — stats.ts §2А).
+  if (s.outcome === undefined && s.tick >= DIFFICULTY[s.difficulty].raidSeconds * TICK_HZ) s.outcome = 'fail';
 }
 
 /**
@@ -274,11 +278,23 @@ export class Sim implements CommandSink {
    * места 0 (ADR-0006): входит один раз, при создании Рейда; '' — Рейд без
    * класса. Четвёртый — состав Отряда: классы оперативников мест 1..N−1 по
    * возрастанию места (ADR-0007 п. 3); пуст (по умолчанию) — Отряд из одного,
-   * сингл.
+   * сингл. Пятый — Сложность Рейда (SUMWOLF-260/301): ключ пресета
+   * (DifficultyId), по умолчанию DIFFICULTY_DEFAULT = 'depth' — Рейд побайтно
+   * прежний. Входит один раз, при создании, как класс и состав Отряда; вызовы
+   * сингла и фикстур смоуков с двумя-четырьмя аргументами не меняются. Точка
+   * сборки передаёт выбор экрана «Сложность» (ui); сетевой путь протокола v3
+   * пятого аргумента не передаёт — все клиенты на дефолте (types.ts,
+   * DifficultyId; StartMsg.difficulty — версия 4).
    */
-  constructor(seed: number, raid: RaidMapData, classId: string = '', squad: readonly string[] = []) {
+  constructor(
+    seed: number,
+    raid: RaidMapData,
+    classId: string = '',
+    squad: readonly string[] = [],
+    difficulty: DifficultyId = DIFFICULTY_DEFAULT,
+  ) {
     this.seed = seed;
-    this.s = createSimState(seed, raid, classId, squad);
+    this.s = createSimState(seed, raid, classId, squad, difficulty);
   }
 
   /** CommandSink: точка входа команд — с адресатом (playerId) или без него (место 0). Немедленный приём, применение — на тике. */

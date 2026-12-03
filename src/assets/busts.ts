@@ -34,6 +34,9 @@
  *  - «Пелена — это чернота» (§1.2): порча — слой того же материала, что полоса
  *    Деградации (§5.3: только g0, pelena1, pelena2, кластеры 2×2) — см. блок
  *    «Пелена» ниже;
+ *  - ступень сложности на портрете — отдельный статичный слой морока
+ *    (§2.11/§4.9.1 v1.5.10: g0/morok1–morok3, без фаз и без «пропусков») —
+ *    см. блок «Морок» ниже;
  *  - детерминировано: шаблоны — статические данные, порча — чистая функция
  *    seed класса и номера фазы (raster.noise), без Math.random и состояния.
  *
@@ -42,6 +45,7 @@
  *   busts.rail(classId)                              // Texture 24×24, спокойное лицо
  *   busts.tall(classId, face)                        // Texture 24×30
  *   busts.pelena(classId, stage, phase)              // Texture 24×30 | null
+ *   busts.morok(classId, stage)                      // Texture 24×30 | null
  *   blitBust(frame, x, y, texture)                   // прозрачные тексели не пишет
  * Гримаса — по состоянию здоровья §4.9.2 (норма → calm, внимание → hurt,
  * критично/тревога/пусто → critical). Стадия порчи — по остатку Таймера
@@ -87,6 +91,15 @@ export type PelenaStage = 0 | 1 | 2 | 3;
 /** Число фаз шума порчи: слои одной стадии различаются только кромкой роста. */
 export const PELENA_PHASES = 4;
 
+/**
+ * Стадия слоя морока (ступень Сложности Рейда на портрете, §4.9.1): 0 — нет,
+ * 1–4 — покрытие силуэта 5 / 13 / 30 / 50 % (лестница MOROK_COVER). Превью
+ * экрана «Сложность» читает её из DIFFICULTY[d].previewStage (СЛ-7/ЛП-1,
+ * data/stats.ts: 0/1/3/4), HUD — из Snapshot.difficulty, когда ступень
+ * дойдёт до снапшота (слайс §4.9.1).
+ */
+export type MorokStage = 0 | 1 | 2 | 3 | 4;
+
 /** Атлас бюстов: данные без состояния, один на процесс. */
 export interface BustAtlas {
   /** Рейловый бюст 24×24 — верх расширенного, спокойное лицо. Незнакомый класс — заглушка-ошибка. */
@@ -95,6 +108,8 @@ export interface BustAtlas {
   tall(classId: string, face: BustFace): Texture;
   /** Слой порчи Пеленой 24×30 (прозрачный там, где бюст цел); stage 0 — null. */
   pelena(classId: string, stage: PelenaStage, phase: number): Texture | null;
+  /** Статичный слой морока 24×30 (ступень сложности, §4.9.1); stage 0 — null. */
+  morok(classId: string, stage: MorokStage): Texture | null;
 }
 
 /** Шаблоны бюстов: знак → токен — общая легенда src/assets (raster.ts). */
@@ -895,11 +910,12 @@ function checkLight(canvas: Canvas, budget: LightBudget, what: string): void {
   }
 }
 
-// ──────────────────────────────────────────────────────────────────── Пелена
+// ─────────────────────────────────────────────────── Пелена и морок (слои)
 /**
- * Порча бюста Пеленой — отдельный слой-текстура на стадию и фазу; ui кладёт
- * его поверх бюста. Механика та же, что у полосы Деградации (§5.3), только
- * материал ест не кадр от краёв, а портрет от края силуэта:
+ * Коррупция бюста — отдельные слои-текстуры поверх него; ui кладёт их в
+ * порядке §4.9.1: статичный морок ступени сложности, поверх — динамическая
+ * порча Пеленой (Таймер). Механика полей общая (corruptionLayers): материал
+ * ест не кадр от краёв, а портрет от края силуэта:
  *  - поле роста: «языки» поднимаются от плеч вверх по краю силуэта (высота
  *    языка — функция seed класса, поэтому семь классов портятся по-разному),
  *    плюс медленный подъём от нижней кромки. Пороги стадий — квантили поля:
@@ -919,6 +935,11 @@ const PELENA_COVER: readonly number[] = [0.05, 0.13, 0.3];
 const PELENA_STAGES = PELENA_COVER.length;
 /** Доля «пропущенных» кластеров на светлых текселах по стадиям (0 — их нет). */
 const PELENA_SKIP: readonly number[] = [0, 0.012, 0.03];
+
+/** Доля силуэта под мороком по ступеням сложности (§4.9.1: 5/13/30/50 %). */
+const MOROK_COVER: readonly number[] = [0.05, 0.13, 0.3, 0.5];
+/** Число ступеней морока — длина MOROK_COVER (0 — «ступени нет» у атласа). */
+export const MOROK_STAGES = MOROK_COVER.length;
 /** Дрожание жребия кластера от фазы: переключаются только точки у порога стадии. */
 const PELENA_JITTER = 0.1;
 /** Разнос равных значений поля: кластеры одного «ряда» поля получают свой такт. */
@@ -969,16 +990,57 @@ function faceKeepOut(faces: FacePatches): Uint8Array {
 }
 
 /**
- * Слои порчи класса: [стадия 1..PELENA_STAGES][фаза 0..PELENA_PHASES−1].
+ * Вид одного слоя коррупции бюста (Деградация §5.3 или ступень сложности
+ * §4.9.1): механика поля давления общая, различие — лестница покрытия,
+ * материал и живость кромки.
+ */
+interface CorruptionSkin {
+  /** Доля силуэта под слоем по стадиям (квантиль поля давления). */
+  readonly cover: readonly number[];
+  /** Разнарядка материала массы: индекс 1..n — токен (0-й индекс не читается). */
+  readonly deep: readonly number[];
+  /** Токен точки-кромки, живущей только шумом поля. */
+  readonly edge: number;
+  /** Доля «пропущенных» кластеров на светлых текселах по стадиям. */
+  readonly skip: readonly number[];
+  /** Число фаз шума кромки: 4 у Деградации; 1 — слой статичен (морок). */
+  readonly phases: number;
+}
+
+/** Деградация Таймера: багровая масса g0/pelena1/pelena2, точка — pelena2. */
+const PELENA_SKIN: CorruptionSkin = {
+  cover: PELENA_COVER,
+  deep: [0, P.G0, P.PELENA1, P.PELENA2],
+  edge: P.PELENA2,
+  skip: PELENA_SKIP,
+  phases: PELENA_PHASES,
+};
+
+/**
+ * Ступень сложности: фиолетовый морок g0/morok1/morok2 (§2.11), точка у
+ * порога — morok3 (морок-свет, кромка — «грани», не масса). Слой статичен:
+ * фазы и «пропуски» Деградации — динамика Таймера, у ступени сложности их
+ * нет (§4.9.1).
+ */
+const MOROK_SKIN: CorruptionSkin = {
+  cover: MOROK_COVER,
+  deep: [0, P.G0, P.MOROK1, P.MOROK2],
+  edge: P.MOROK3,
+  skip: [0, 0, 0, 0],
+  phases: 1,
+};
+
+/**
+ * Слои коррупции класса: [стадия 1..skin.cover.length][фаза 0..skin.phases−1].
  * `canvas` — спокойный расширенный бюст (силуэт), `keepOut` — неприкосновенное
  * выражение.
  *
- * Порог стадии — квантиль поля давления по силуэту: под порчей оказывается
- * ровно PELENA_COVER силуэта, какой бы формы ни был бюст. Внутри порога
+ * Порог стадии — квантиль поля давления по силуэту: под слоем оказывается
+ * ~skin.cover доли силуэта, какой бы формы ни был бюст. Внутри порога
  * решение принимает кластер 2×2: жребий кластера дрожит по фазам, поэтому
  * кромка распадается на точки, а ядро стоит.
  */
-function pelenaLayers(spec: BustSpec, canvas: Canvas, keepOut: Uint8Array): Texture[][] {
+function corruptionLayers(spec: BustSpec, canvas: Canvas, keepOut: Uint8Array, skin: CorruptionSkin): Texture[][] {
   const W = BUST_W;
   const H = BUST_TALL_H;
   const CW = W >> 1;
@@ -1040,14 +1102,14 @@ function pelenaLayers(spec: BustSpec, canvas: Canvas, keepOut: Uint8Array): Text
 
   // Пороги стадий — квантили поля всего силуэта (по убыванию).
   values.sort((a, b) => b - a);
-  const thresholds = PELENA_COVER.map(
+  const thresholds = skin.cover.map(
     (cover) => values[Math.min(values.length - 1, Math.floor(values.length * cover))] ?? 0,
   );
-  const lastThreshold = thresholds[PELENA_STAGES - 1]!;
+  const lastThreshold = thresholds[skin.cover.length - 1]!;
 
   // Материал — по рангу жребия среди кластеров последней стадии: доли точные,
-  // как в блоке полосы; кластер вне разнарядки (кромка фазы) — pelena2.
-  const material = new Uint8Array(CW * (H >> 1)).fill(3); // 3 — pelena2
+  // как в блоке полосы; кластер вне разнарядки (кромка фазы) — последний токен.
+  const material = new Uint8Array(CW * (H >> 1)).fill(skin.deep.length - 1);
   const deep: number[] = [];
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
@@ -1063,7 +1125,7 @@ function pelenaLayers(spec: BustSpec, canvas: Canvas, keepOut: Uint8Array): Text
     const share = rank / Math.max(1, deep.length);
     material[c] = share < PELENA_SHARE_G0 ? 1 : share < PELENA_SHARE_G0 + PELENA_SHARE_PELENA1 ? 2 : 3;
   });
-  const MATERIAL = [0, P.G0, P.PELENA1, P.PELENA2];
+  const MATERIAL = skin.deep;
 
   // Пропущенные кластеры: целиком в силуэте, вне выражения, со светлым текселом.
   const skips: number[] = [];
@@ -1083,17 +1145,17 @@ function pelenaLayers(spec: BustSpec, canvas: Canvas, keepOut: Uint8Array): Text
   }
 
   const layers: Texture[][] = [];
-  for (let stage = 1; stage <= PELENA_STAGES; stage++) {
+  for (let stage = 1; stage <= skin.cover.length; stage++) {
     const threshold = thresholds[stage - 1]!;
     const phases: Texture[] = [];
-    for (let phase = 0; phase < PELENA_PHASES; phase++) {
+    for (let phase = 0; phase < skin.phases; phase++) {
       const fringeSalt = saltOf(0x632be5ab + phase * 0x9e3779b1);
       const skipSalt = saltOf(0x51ed ^ (phase * 7919));
       const skip = new Set<number>();
       for (let i = 0; i < skips.length; i += 2) {
         const cx = skips[i]!;
         const cy = skips[i + 1]!;
-        if (roll(cx, cy, skipSalt) < PELENA_SKIP[stage - 1]!) skip.add(cy * CW + cx);
+        if (roll(cx, cy, skipSalt) < skin.skip[stage - 1]!) skip.add(cy * CW + cx);
       }
       phases.push(
         createTexture(W, H, (x, y) => {
@@ -1107,8 +1169,8 @@ function pelenaLayers(spec: BustSpec, canvas: Canvas, keepOut: Uint8Array): Text
           // Кромка живёт шумом: жребий кластера дрожит на фазе, ядро — нет.
           const jitter = (roll(cx, cy, fringeSalt) - 0.5) * PELENA_JITTER;
           if (value + jitter < threshold) return null;
-          if (value < threshold) return P.PELENA2; // точка, живущая только шумом
-          return MATERIAL[material[c]!] ?? P.PELENA2;
+          if (value < threshold) return skin.edge; // точка, живущая только шумом
+          return MATERIAL[material[c]!] ?? skin.edge;
         }),
       );
     }
@@ -1145,6 +1207,7 @@ export function createBusts(): BustAtlas {
   const tall = new Map<string, Texture>();
   const rail = new Map<string, Texture>();
   const pelena = new Map<string, Texture>();
+  const morok = new Map<string, Texture>();
   for (const spec of SPECS) {
     const parts = parseParts(spec);
     const calm = compose(spec, 'calm', parts, faces);
@@ -1154,8 +1217,13 @@ export function createBusts(): BustAtlas {
       tall.set(`${spec.id}|${face}`, paint(canvas, BUST_TALL_H, `${spec.id}/${face}`));
     }
     rail.set(spec.id, paint(calm, BUST_RAIL_H, `${spec.id}/rail`));
-    pelenaLayers(spec, calm, keepOut).forEach((phases, stage) => {
+    corruptionLayers(spec, calm, keepOut, PELENA_SKIN).forEach((phases, stage) => {
       phases.forEach((texture, phase) => pelena.set(`${spec.id}|${stage + 1}|${phase}`, texture));
+    });
+    // Ступень сложности — по тому же спокойному бюсту: поздняя ступень содержит
+    // раннюю (порог — квантиль того же поля), выражение лица неприкосновенно.
+    corruptionLayers(spec, calm, keepOut, MOROK_SKIN).forEach((phases, stage) => {
+      morok.set(`${spec.id}|${stage + 1}`, phases[0]!); // одна фаза — слой статичен
     });
   }
   const stubRail = errorStub(BUST_RAIL_H);
@@ -1174,6 +1242,12 @@ export function createBusts(): BustAtlas {
       if (stage > PELENA_STAGES) throw new Error(`Бюсты: стадия порчи 0..${PELENA_STAGES}, получено ${stage}`);
       if (stage === 0) return null;
       return pelena.get(`${classId}|${stage}|${phase % PELENA_PHASES}`) ?? null;
+    },
+    morok(classId, stage) {
+      checkIndex('ступень сложности', stage);
+      if (stage > MOROK_STAGES) throw new Error(`Бюсты: ступень сложности 0..${MOROK_STAGES}, получено ${stage}`);
+      if (stage === 0) return null;
+      return morok.get(`${classId}|${stage}`) ?? null;
     },
   };
 }

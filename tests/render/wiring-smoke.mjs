@@ -3143,7 +3143,14 @@ export class CanvasRenderer extends Base {
     equal(`${label} локальный путь цел: выбор Рейда → выбор класса`, b.state(), 'sw-screen sw-class');
     b.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
     b.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
-    equal(`${label} …выбор класса → брифинг`, b.state(), 'sw-screen sw-briefing');
+    equal(`${label} …выбор класса → «Сложность» (SUMWOLF-301, РВ-3)`, b.state(), 'sw-screen sw-difficulty');
+    // Ленивый чанк (ADR-0009 п. Е.7–Е.11): оболочка показана, строки пресетов
+    // собирает динамический импорт — ждём сборку оборотами событий, Enter по
+    // строке становится возможен (прогрев idle не привязан к кадрам).
+    await until(b, () => b.dom.created.filter((el) => el.classList.contains('sw-diff-row')).length === 4, 50);
+    b.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
+    b.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
+    equal(`${label} …«Сложность» → брифинг`, b.state(), 'sw-screen sw-briefing');
     const raidsBeforeStart = probe.raids.length;
     b.button('Вход в пузырь').click();
     b.button('Вход в пузырь').click();
@@ -3164,7 +3171,48 @@ export class CanvasRenderer extends Base {
   // ---------------------------------------------------------------- N1: main.ts — хост
   const A = await browser('http://localhost:5173/', 'main-a');
   await abandonedLocalRaid(A, 'N1');
-  const localRaids = probe.raids.length; // брошенный локальный Рейд A
+  // Экран «Сложность» (SUMWOLF-301, РВ-3): Esc-цепочка, выбор клавиатурой,
+  // локальный Sim собирается с выбранным пресетом (args[4]). Мини-DOM без
+  // localStorage — экраны открылись на дефолте «Глубина» (readStorage).
+  {
+    A.button('Одиночная игра').click();
+    equal('S1 «Одиночная игра» → выбор Рейда', A.state(), 'sw-screen sw-raids');
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
+    equal('S2 экран «Сложность»: четыре строки-пресета', A.state(), 'sw-screen sw-difficulty');
+    const diffRows = () => A.dom.created.filter((el) => el.classList.contains('sw-diff-row'));
+    const selectedRow = () => diffRows().find((el) => el.getAttribute('aria-selected') === 'true');
+    equal('S3 дефолт «Глубина» выбрана (без хранилища — readStorage → depth)', selectedRow()?.getAttribute('aria-label')?.startsWith('Глубина.'), true);
+    isTrue('S4 панель показывает превью-лицо и данные пресета словами', A.text().includes('Сложность Рейда') && A.text().includes('Таймер 12:00') && A.text().includes('Урон врагов обычный'), A.text().slice(0, 200));
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Escape'));
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Escape'));
+    equal('S5 Esc из «Сложности» → выбор класса (РВ-3)', A.state(), 'sw-screen sw-class');
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
+    equal('S6 класс подтверждён → «Сложность»', A.state(), 'sw-screen sw-difficulty');
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'ArrowDown')); // → «Глубокая Пелена»
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'ArrowDown'));
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
+    equal('S7 выбор «Глубокой Пелены» подтверждён → брифинг', A.state(), 'sw-screen sw-briefing');
+    isTrue('S7b брифинг показывает Таймер пресета — 11:00 (СЛ-3, DIFFICULTY.raidSeconds)', A.text().includes('11:00'), A.text().slice(0, 200));
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Escape'));
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Escape'));
+    equal('S8 Esc из брифинга → «Сложность» (обновлённая Esc-цепочка)', A.state(), 'sw-screen sw-difficulty');
+    equal('S9 выбор пережил Esc: «Глубокая Пелена» осталась', selectedRow()?.getAttribute('aria-label')?.startsWith('Глубокая Пелена.'), true);
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keydown', 'Enter'));
+    A.dom.document.activeElement.dispatchEvent(keyEvent('keyup', 'Enter'));
+    A.button('Вход в пузырь').click();
+    await run(A, 2); // асинхронная точка старта: сборка Sim разрешается за оборот события
+    equal('S10 локальный Sim собран с выбранным пресетом (args[4])', probe.raids.at(-1)?.args?.[4], 'deep');
+    await run(A, 2);
+    press(A, 'Escape');
+    A.button('В главное меню').click();
+    equal('S11 бросили Рейд «Глубокой Пелены» → меню', A.state(), 'sw-screen sw-menu');
+  }
+  const localRaids = probe.raids.length; // брошенные локальные Рейды A (оба в памяти, ADR-0006 п. 3)
   A.button('Сетевой Рейд').click();
   equal('N1 «Сетевой Рейд» → сетевое лобби', A.state(), 'sw-screen sw-netlobby');
   equal('N1 дефолт «Адрес релея» — relay-url по странице http://localhost:5173/ (ЛВС: hostname + :8099/relay)', A.input('Адрес релея').value, 'ws://localhost:8099/relay');
@@ -3189,6 +3237,10 @@ export class CanvasRenderer extends Base {
   A.button('Начать Рейд').click();
   await until(A, () => g1.driver !== null, 200, g1.poll);
   equal('N1 «Начать Рейд» хоста: машина в game, Sim собран по составу комнаты (класс места 0 + pick гостя), start ушёл гостю с Рейдом реестра', `${A.state()}/${probe.raids.length}/${probe.raids.at(-1)?.classId}/${probe.raids.at(-1)?.squad?.join('+')}/${g1.start?.squad.join('+')}/${g1.start?.raidId}/${g1.start?.seed}`, 'game/' + (localRaids + 1) + '/warrior/scout/warrior+scout/sumwolf-raid-1/20261126');
+  // Сеть (SUMWOLF-260/301): в протоколе v3 поля сложности в `start` нет —
+  // сетевой Sim собирается на дефолте у всех (buildRaidSim БЕЗ пятого
+  // аргумента), сохранение ui хоста ('deep' с S7) значение не читает.
+  equal('N1b сетевой Sim — 4 аргумента: сложность не уходит по v3, выбор ui не читается', probe.raids.at(-1)?.args?.length, 4);
   await until(A, () => hostHub.emittedTick >= 125, 2000, g1.poll); // по тикам, не по кадрам: под нагрузкой хост чаще ждёт дедлайна
   await settleUntil(() => g1.driver.appliedTick === hostDriver.appliedTick, 25, g1.poll);
   const hostSha = sha(probe.raids.at(-1).sim.getSnapshot());

@@ -135,10 +135,13 @@ export function sparkInFireAura(e: FireSubject, map: MapSnapshot): boolean {
 
 /**
  * Урон атаки Искры по [К]: в Ауре — база × meleeDamagePct для ближнего боя,
- * округление вниз (порядок урона спеки: «(база × melee%) floor»; множитель
- * Сложности Рейда, когда появится в sim, идёт после — тем же floor). Дальняя
- * атака — rangedDamagePct = 100: урон не растёт. Не Искра, вне Ауры или pct 100 —
- * то же число бит в бит (плоская регресс: дальний урон функция не касается).
+ * округление вниз (порядок урона спеки: «(база × melee%) floor»). Множитель
+ * Сложности Рейда добавляет следом damagePlayer (combat.ts): round(этого числа
+ * × СЛ-1 % / 100) — порядок §7Б.4 «(база × melee %) floor → × СЛ-1 %», по
+ * числам [К] 10 / 13 / 16 / 20 на «Окраина» / «Глубина» / «Глубокая Пелена» /
+ * «Затмение». Дальняя атака — rangedDamagePct = 100: урон не растёт. Не Искра,
+ * вне Ауры или pct 100 — то же число бит в бит (плоская регресс: дальний урон
+ * функция не касается).
  */
 export function fireAttackDamage(e: FireSubject, map: MapSnapshot, kind: 'melee' | 'ranged', damage: number): number {
   const pct = kind === 'melee' ? FIRE.meleeDamagePct : FIRE.rangedDamagePct;

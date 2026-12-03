@@ -9,8 +9,9 @@
  *
  * Маршрут — компактная схема трёх узлов линией (SUMWOLF-115, ревью UI-08):
  * Точка входа → Кукловод → Точка эвакуации. Это не карта Рейда: секреты и
- * планировка не раскрываются. Таймер «12:00» поднят крупным кеглем и amber —
- * тем же «светом», что тревога Таймера в HUD (§2.2).
+ * планировка не раскрываются. Таймер пресета Сложности (СЛ-3, SUMWOLF-301:
+ * 14:00…10:30) поднят крупным кеглем и amber — тем же «светом», что тревога
+ * Таймера в HUD (§2.2).
  *
  * Канон-инвариант (GLOSSARY «Кукловод»): смерть Кукловода не освобождает
  * кукол; альтернативный путь — истребить всех кукол логова.
@@ -19,7 +20,6 @@
  * строка состояния в подвале — «Сборка Рейда…» (amber), отказ сборки — текст
  * точки сборки pelena4 с role="alert"; show('game') при ошибке не происходит.
  */
-import { TICKS_PER_SEC, TIMER } from '../sim/data/stats';
 import type { ClassCard } from './class-cards';
 import { controlsList } from './controls';
 import { el } from './dom';
@@ -50,20 +50,20 @@ export interface BriefingDeps {
    * посещениями брифинга (назад → другой Рейд → снова брифинг).
    */
   raidName(): string;
+  /**
+   * Таймер Рейда выбранного пресета Сложности (SUMWOLF-301, [К] СЛ-3,
+   * DIFFICULTY[d].raidSeconds: 14:00/12:00/11:00/10:30; «Глубина» — 12:00).
+   * Геттер, как raidName: пресет может смениться между посещениями брифинга
+   * (Esc → «Сложность» → другой пресет → снова брифинг). Формат М:СС —
+   * как ячейка «Таймер» HUD.
+   */
+  timerText(): string;
   /** Обратно к выбору класса. */
   back(): void;
   /** «Вход в пузырь»: игрок подтвердил — интеграция стартует Рейд. */
   raid(): void;
   /** Звук кнопок и отказа на заблокированном «Входе в пузырь» (SUMWOLF-12). */
   sounds: UiSounds;
-}
-
-/** Длительность Рейда из баланса [К] (Т-1): «12:00». */
-function raidTimerText(): string {
-  const totalSec = Math.round(TIMER.totalTicks / TICKS_PER_SEC);
-  const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
-  const ss = String(totalSec % 60).padStart(2, '0');
-  return `${mm}:${ss}`;
 }
 
 /** Узел схемы маршрута: знак формы из токенов + подпись каноническим термином. */
@@ -129,10 +129,9 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
   );
   // Схема маршрута сразу под целью: маршрут раскрывает её, а не карту Рейда.
   rowValue('Маршрут Рейда', true).append(buildRoute());
-  // Таймер — крупным кеглем и amber: тот же «свет», что тревога Таймера в HUD.
-  rowValue('Таймер необратимости').append(
-    el('span', 'sw-nums sw-nums-lg sw-nums-warn', raidTimerText()),
-  );
+  // Таймер — крупным кеглем и amber: тот же «свет», что тревога Таймера в
+  // HUD. Значение — пресета Сложности (СЛ-3), заполняется в onShow.
+  const timerValue = rowValue('Таймер необратимости');
   rowValue('Точка эвакуации').append(el('span', 'sw-row-main', 'Открыта после гибели Кукловода'));
 
   // Таблица управления — один источник с паузой (controls.ts, SUMWOLF-8).
@@ -201,6 +200,7 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
     const card = deps.cards[deps.selected()] as ClassCard;
     raidValue.replaceChildren(el('span', 'sw-chip', deps.raidName()));
     classValue.replaceChildren(el('span', 'sw-row-main', card.fullName));
+    timerValue.replaceChildren(el('span', 'sw-nums sw-nums-lg sw-nums-warn', deps.timerText()));
     // Центр не бывает пуст: фокус на доступном действии.
     (enterButton.disabled ? chooseButton : enterButton).focus({ preventScroll: true });
   }

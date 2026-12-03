@@ -8,8 +8,9 @@
  *    weapons.ts и perseus.ts): лучи и снаряды приходят сюда с уже
  *    посчитанным уроном.
  *  - damagePlayer — урон оперативнику (спека §3.3, п. 4): Силовое поле
- *    Инженера, затем Броня класса, затем Аура Храмовника, затем Щит Сил Воина
- *    Ордена, остаток — HP. Вызывает ИИ врагов (ai.ts).
+ *    Инженера, затем Сложность Рейда (СЛ-1, SUMWOLF-301), затем Броня класса,
+ *    затем Аура Храмовника, затем Щит Сил Воина Ордена, остаток — HP.
+ *    Вызывает ИИ врагов (ai.ts).
  *  - healPlayer — лечение (аптечка, инъектор): не выше maxHp.
  *  - targetsAlongRay / firstTargetAlongRay — геометрия попадания по лучу
  *    (спека §3.3, п. 2) по списку врагов: кто стоит по лучу до первой стены.
@@ -59,7 +60,7 @@
  */
 import type { EntityState } from './entities';
 import { startAnim } from './anim';
-import { ALARM, AURA, COMBAT, SHIELD_OF_POWER } from './data/stats';
+import { ALARM, AURA, COMBAT, DIFFICULTY, SHIELD_OF_POWER } from './data/stats';
 import { alertByPain, scheduleWake } from './ai';
 import { absorbAttack } from './fields';
 import { lineClear, rayHitsCircle } from './rays';
@@ -229,22 +230,27 @@ export function killEnemy(s: SimState, killer: PlayerState, target: EntityState,
  *
  * Спека §3.3, п. 4 — шаги по порядку, все доли целые проценты, урон целые:
  *  1. Силовое поле Инженера на пути атаки поглощает её целиком (fields.ts).
- *  2. Броня класса: floor(dmg × (100 − Броня) / 100), не менее 1. Психический
+ *  2. Сложность Рейда ([К] СЛ-1, SUMWOLF-301): round(dmg ×
+ *     DIFFICULTY[s.difficulty].enemyDamagePct / 100) — урон ВСЕХ атак врагов,
+ *     какие сюда приходят (hitPlayer из ai.ts). На «Глубине» (100 %) шаг
+ *     пропущен — результат бит в бит прежний (инвариант СЛ-0).
+ *  3. Броня класса: floor(dmg × (100 − Броня) / 100), не менее 1. Психический
  *     удар Кукловода пропускает этот шаг (ст. 1467: «без учёта стойкости и
- *     брони»).
- *  3. Аура Храмовника, если активна: × AURA.damageTakenPct / 100 (от Кукловода
+ *     брони») — но не шаг Сложности: психический удар — атака врага (СЛ-1).
+ *  4. Аура Храмовника, если активна: × AURA.damageTakenPct / 100 (от Кукловода
  *     — × AURA.puppeteerDamageTakenPct / 100), тоже не менее 1: Аура, как
  *     Броня, не даёт иммунитета.
- *  4. Щит Сил Воина Ордена поглощает первым, остаток снимается с HP. Удар
+ *  5. Щит Сил Воина Ордена поглощает первым, остаток снимается с HP. Удар
  *     отодвигает регенерацию Щита на SHIELD_OF_POWER.regenDelayTicks.
  * HP = 0 — оперативник погиб (killOperative); исход 'death' — когда погибли все.
  *
  * (fromX, fromY) — центр атакующего на тике удара: событие playerHit несёт
  * точку мира, откуда пришла атака (ADR-0004 п. 19), а не угол экрана. Одна
  * дошедшая атака — одно событие, смертельная — тоже; урон Отказа «Персея» —
- * не здесь (врага-источника нет, его показывает perseusFailed).
+ * не здесь (врага-источника нет, его показывает perseusFailed) — и Сложностью
+ * не масштабируется: СЛ-1 умножает только атаки врагов.
  *
- * `damage` события — урон атаки после Брони и Ауры (шаги 2–3), не потеря HP:
+ * `damage` события — урон атаки после Брони и Ауры (шаги 3–4), не потеря HP:
  * удар, который целиком принял Щит, всё равно дошёл до оперативника, и отклик
  * на него (направление, звук) должен быть.
  *
@@ -269,8 +275,21 @@ export function damagePlayer(
 ): number {
   if (s.outcome !== undefined || p.dead) return 0;
   if (absorbAttack(s, p, fromX, fromY)) return 0;
+  // Сложность Рейда ([К] СЛ-1, SUMWOLF-301): урон ВСЕХ атак врагов —
+  // ближний и дальний бой рядовых и кукол, психический удар Кукловода (psychic
+  // идёт сюда же), — умножает пресет DIFFICULTY[s.difficulty].enemyDamagePct:
+  // round(урон × % / 100), целые (75/100/125/150 → рейдер 8/10/13/15, солдат
+  // 7/9/11/14, кукла 6/8/10/12, Кукловод 14/18/23/27). Одна точка входа: сюда
+  // приходит любой дошедший удар ИИ (hitPlayer, state.ts), включая Искру в
+  // Ауре огня — её ступень (база × melee %, floor, fire.ts) уже посчитана, и
+  // числа §7Б.4 10/13/16/20 выходят по порядку «(база × melee %) floor →
+  // × СЛ-1 % round». На «Глубине» (100 %) шаг пропущен — Рейд побайтно прежний
+  // (инвариант СЛ-0). Урон Отказа «Персея» сюда не входит: он не атака врага
+  // (perseus.ts снимает HP напрямую) и масштабируется НЕ должен.
+  const dmgPct = DIFFICULTY[s.difficulty].enemyDamagePct;
+  const scaled = dmgPct === 100 ? damage : Math.round((damage * dmgPct) / 100);
   const armorPct = ignoresArmor ? 0 : p.armorPct;
-  let applied = Math.max(COMBAT.minDamage, Math.floor((damage * (100 - armorPct)) / 100));
+  let applied = Math.max(COMBAT.minDamage, Math.floor((scaled * (100 - armorPct)) / 100));
   if (p.abilities.auraActive) {
     const takenPct = psychic ? AURA.puppeteerDamageTakenPct : AURA.damageTakenPct;
     applied = Math.max(COMBAT.minDamage, Math.floor((applied * takenPct) / 100));

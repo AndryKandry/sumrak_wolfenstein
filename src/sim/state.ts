@@ -36,12 +36,14 @@
  * раз — пятый аргумент createSimState, по умолчанию 'depth' (все множители
  * 100 %: Рейд побайтно прежний). Хранится ключом (SimState.difficulty); числа
  * пресета по нему читают системы — DIFFICULTY[s.difficulty], как CLASSES по
- * classId. Применение пресета (урон врагов, запас Кукловода, длительность
- * Таймера и пороги Деградации per-raid) — в системах, не в сборке: до таблицы
- * DIFFICULTY в data/stats.ts (game-designer) состояние несёт только ключ.
- * Сборка rng не читает и порядок сущностей не меняется ни при какой сложности:
- * случайность одна и та же, сложность меняет показатели, а не порядок
- * бросков (канон ст. 1788 — «оператор меняет показатели переменных»).
+ * classId. Применение пресета (SUMWOLF-301): сборка здесь ставит запас
+ * Кукловода ([К] СЛ-2) и per-raid длительность Таймера в снапшоте ([К] СЛ-3);
+ * урон врагов ([К] СЛ-1) — combat.ts, damagePlayer; пороги Деградации
+ * ([К] СЛ-4), пауза пугала (СЛ-6) и база порчи портрета (СЛ-7) — потребители
+ * кадра (render/ui) читают DIFFICULTY[d] сами по ключу из снапшота: sim их не
+ * знает. Сборка rng не читает и порядок сущностей не меняется ни при какой
+ * сложности: случайность одна и та же, сложность меняет показатели, а не
+ * порядок бросков (канон ст. 1788 — «оператор меняет показатели переменных»).
  * Неизвестный ключ роняет старт исключением — как неизвестный classId
  * (createPlayer), а не подменяется дефолтом.
  *
@@ -64,7 +66,7 @@ import type { Body } from './collision';
 import { BODY_RADIUS, isFree } from './collision';
 import { raiseAlarm, damagePlayer, type PuppeteerDeathCause } from './combat';
 import type { RaidMapData, RaidPlayerSpawn } from './data/raid-map';
-import { AURA, SQUAD, TIMER } from './data/stats';
+import { AURA, DIFFICULTY, SQUAD } from './data/stats';
 import { RaidDoors } from './doors';
 import { EnemyBlocks, absorbFieldAt, fieldBetween } from './fields';
 import { withFireAura } from './fire';
@@ -271,10 +273,12 @@ export interface SimState extends AiContext {
  * умолчанию DIFFICULTY_DEFAULT = 'depth' — все множители 100 %, Рейд
  * побайтно прежний (фикстуры смоуков и сетевой путь протокола v3 пятого
  * аргумента не передают). Хранится ключом; числа пресета системы читают по
- * нему из data/stats.ts. Значение приходит без типов (JSON, чужая сборка,
- * сохранённый выбор): незнакомый ключ роняет старт исключением ДО сборки
- * мира — как неизвестный classId, — а не подменяется дефолтом: на границе sim
- * данные свои, «мусор → depth» — правило сохранения в ui, не здесь.
+ * нему из data/stats.ts, и сборка применяет их сама — запас Кукловода (СЛ-2)
+ * и per-raid Таймер снапшота (СЛ-3; SUMWOLF-301). Значение приходит без
+ * типов (JSON, чужая сборка, сохранённый выбор): незнакомый ключ роняет старт
+ * исключением ДО сборки мира — как неизвестный classId, — а не подменяется
+ * дефолтом: на границе sim данные свои, «мусор → depth» — правило сохранения
+ * в ui, не здесь.
  */
 export function createSimState(
   seed: number,
@@ -302,6 +306,21 @@ export function createSimState(
   const puppeteers = entities.filter((e) => e.kind === 'puppeteer');
   if (puppeteers.length > 1) {
     throw new Error(`Кукловодов в данных Рейда ${puppeteers.length} — допустим только один`);
+  }
+  // СЛ-2 (SUMWOLF-301): Сложность Рейда ставит запас Кукловода один раз здесь,
+  // при сборке, поверх видовых HP из ENEMIES ([К] DIFFICULTY[d].bossHpPct:
+  // 1200 / 1200 / 1380 / 1560; round(HP × % / 100) — целые при всех N). В бою
+  // не меняется: у пресета нет сеттера, как у класса. Пресет «Глубина» (100 %)
+  // шаг пропускает — сборка бит в бит прежняя (инвариант СЛ-0). Стек Отряда
+  // ОТ-7 (SQUAD.bossHpPerExtraOperativePct) — отдельный слайс, здесь не
+  // собирается. Рядовых и кукол пресет НЕ касается (дизайн 260 §3.4).
+  const boss = puppeteers[0];
+  if (boss !== undefined) {
+    const bossHpPct = DIFFICULTY[difficulty].bossHpPct;
+    if (bossHpPct !== 100) {
+      boss.maxHp = Math.round((boss.maxHp * bossHpPct) / 100);
+      boss.hp = boss.maxHp;
+    }
   }
   // После всех записей спавна: id данных и их сдвиги фаз из rng не сдвигаются.
   const evacPoint = placeEvacPoint(raid, map, doors, entities, solids);
@@ -495,9 +514,16 @@ function placeEvacPoint(
   return point;
 }
 
-/** Остаток Таймера необратимости на тике: целые мс, не меньше нуля (контракт). */
-export function remainMsAt(tick: number): number {
-  return Math.round((Math.max(0, TIMER.totalTicks - tick) * 1000) / TICK_HZ);
+/**
+ * Остаток Таймера необратимости на тике: целые мс, не меньше нуля (контракт
+ * types.ts, Snapshot.timerRemainMs). Длительность Рейда — per-raid, по
+ * Сложности Рейда ([К] СЛ-3, SUMWOLF-301): DIFFICULTY[d].raidSeconds ×
+ * TICK_HZ — 840 / 720 / 660 / 630 с. На «Глубине» (дефолт) 720 × 60 =
+ * TIMER.totalTicks — формула и результат бит в бит прежние (инвариант СЛ-0;
+ * равенство пресета «Глубина» числам TIMER сверяет смоук — stats.ts §2А).
+ */
+export function remainMsAt(difficulty: DifficultyId, tick: number): number {
+  return Math.round((Math.max(0, DIFFICULTY[difficulty].raidSeconds * TICK_HZ - tick) * 1000) / TICK_HZ);
 }
 
 /**
@@ -554,8 +580,14 @@ export function snapshotOf(s: SimState): Snapshot {
     secretsTotal: 0,
     difficulty: s.difficulty, // Сложность Рейда (SUMWOLF-260): ключ, в хеш не входит
     stage: bossDead ? 'evacuate' : 'hunt', // Этап Рейда (контракт 9e96107)
-    timerRemainMs: remainMsAt(tick),
-    timerTotalMs: TIMER.totalMs,
+    // Таймер — per-raid по Сложности Рейда ([К] СЛ-3, SUMWOLF-301): остаток и
+    // полная длительность от DIFFICULTY[s.difficulty].raidSeconds; на «Глубине»
+    // бит в бит прежние значения (СЛ-0). Формула округления — types.ts: полная
+    // длительность raidSeconds × TICK_HZ × 1000 / TICK_HZ = raidSeconds × 1000,
+    // целое без накопления. Потребитель (HUD, портрет, рендер Деградации) считает
+    // долю остатка и пороги пресета по этой паре и ключу difficulty.
+    timerRemainMs: remainMsAt(s.difficulty, tick),
+    timerTotalMs: DIFFICULTY[s.difficulty].raidSeconds * 1000,
   };
   if (s.outcome !== undefined) snap.outcome = s.outcome;
   return snap;

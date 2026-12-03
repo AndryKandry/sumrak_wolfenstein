@@ -164,8 +164,10 @@ export interface NetLobbyDeps {
 }
 
 export function buildNetLobbyScreen(deps: NetLobbyDeps): NetLobbyScreen {
-  const root = el('section', 'sw-screen sw-netlobby');
-  root.setAttribute('aria-label', 'Сетевой Рейд');
+  // Root — не `.sw-screen` (ADR-0009 п. Е.7–Е.11): класс видимости несёт
+  // sync-оболочка точек сборки (ленивый чанк), эта вёрстка встаёт в неё
+  // через display: contents; aria-label и каркас §4.13 — на оболочке.
+  const root = el('div', 'sw-netlobby-view');
   attachHoverSounds(root, deps.sounds);
 
   const head = el('div', 'sw-class-head');
