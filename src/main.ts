@@ -472,7 +472,9 @@ function normalizeRoomCode(raw: string): string {
  * (desync-путь) на прогреве НЕ держится — его буферизует комната. Планирование
  * — idle-колбэк; среда без него (мини-DOM смоуков) — таймер простоя. Отказ
  * прогрева — не ошибка страницы: реальный старт Рейда повторит загрузку
- * (preloadRaids отказ глотает сам).
+ * (preloadRaids отказ глотает сам, но не молча — warn в консоль); провал
+ * первого прогрева закрывается одним повтором при входе в сетевое лобби
+ * (LOW-2 272).
  */
 function scheduleRaidWarmup(): void {
   const idle = (window as Window & { requestIdleCallback?: (callback: () => void) => number }).requestIdleCallback;
@@ -1040,6 +1042,12 @@ function main(): void {
     const input = seatSinkOf(driver, seat);
     raid = { kind: 'net', role: 'guest', sim, session, driver, input, seat };
     driver.start(); // ввод тиков 0..D−1 уходит сразу; тики — по пакетам хоста
+    // Desync мог прийти в окне старт-сборки (холодный чанк: чужой валидный хеш
+    // от прежнего Рейда на чекпоинте — security-гейт 272, MED): слушатель
+    // rebuild тогда уходит (building), окно в комнате остаётся открытым —
+    // точка сборки закрывает его на старт-пути; flush отдаёт queued-пакеты
+    // (реплей 0..emitted) свежему Sim в порядке прихода. Вне окна — no-op.
+    room.rebuildApplied();
     beginRaid(input, netMateSeats(start.squad.length, seat), [], false);
   };
 
@@ -1218,8 +1226,19 @@ function main(): void {
     room.onToken((token) => writeStoredRoom(GUEST_STORE_KEY, { code, token }));
     room.onControl((msg) => onGuestControl(session, msg));
     room.onNetState((state, detail) => onGuestNetState(session, state, detail));
-    room.onStart((start, inputDelayTicks) => startGuestRaid(session, start, inputDelayTicks));
-    room.onRebuild((start) => rebuildGuestRaid(session, start));
+    // Точки сборки гостя асинхронны: случайное исключение вне их внутренних
+    // catch не остаётся висящим Promise (LOW-4 272) — тот же исход, что отказ
+    // данных: failGuestRaid (leave + плашка), молчаливой заморозки нет.
+    room.onStart((start, inputDelayTicks) => {
+      void startGuestRaid(session, start, inputDelayTicks).catch((error: unknown) => {
+        if (net === session) failGuestRaid(session, error);
+      });
+    });
+    room.onRebuild((start) => {
+      void rebuildGuestRaid(session, start).catch((error: unknown) => {
+        if (net === session) failGuestRaid(session, error);
+      });
+    });
     const lobby = screens.netLobby;
     lobby.setRoom(null);
     lobby.setStartEnabled(false);
@@ -1359,11 +1378,20 @@ function main(): void {
   screens.setRaidAvailable(true); // старт Рейда готов
   screens.show('menu');
   scheduleRaidWarmup(); // модули карт — в кэш на простой страницы: инвариант lockstep сетевых маршрутов (ADR-0009 п. Г)
+  /** Повторный прогрев ещё не делался (LOW-2 272): один, при входе в сетевое лобби. */
+  let raidWarmupRetried = false;
 
   let last = performance.now();
   const frame = (now: number): void => {
     const dtMs = Math.min(Math.max(now - last, 0), MAX_FRAME_MS);
     last = now;
+    // Повторный прогрев (LOW-2 272): вход в сетевое лобби — последний дешёвый
+    // шанс перед первым сетевым стартом; после провала первого прогрева
+    // холодный кэш на start означал бы потерю тиков до подписки драйвера.
+    if (!raidWarmupRetried && screens.state === 'netlobby') {
+      raidWarmupRetried = true;
+      scheduleRaidWarmup();
+    }
     // Геймпады опрашиваются каждый кадр — и вне 'game' тоже: в лобби пад
     // привязывается к месту по A. До шага sim и до закрытия вентиля.
     gamepads.poll(dtMs);
