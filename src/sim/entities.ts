@@ -16,9 +16,9 @@ import type { Body } from './collision';
 import { BODY_RADIUS, isFree } from './collision';
 import { floorUnder, type CellBlocks } from './world';
 import { createAiState, type AiState } from './ai';
-import { FIRE, isSparkKind } from './fire';
+import { isSparkKind } from './fire';
 import { animPhaseAt as animPhaseAtInternal, type AnimState } from './anim';
-import { ENGINEER_DEVICE, ENEMIES, ENEMY_BODY_RADIUS, PICKUPS, PUPPET_WAVES, WEAPONS, type EnemyBalance, type PuppetWave } from './data/stats';
+import { ENGINEER_DEVICE, ENEMIES, ENEMY_BODY_RADIUS, FIRE, PICKUPS, PUPPET_WAVES, WEAPONS, type EnemyBalance, type PuppetWave } from './data/stats';
 
 /** Анимация сущностей — leaf-модуль anim.ts; здесь переэкспорт для потребителей сущностей. */
 export { startAnim, animPhaseAt, IDLE_PERIOD_TICKS, WALK_PERIOD_TICKS } from './anim';

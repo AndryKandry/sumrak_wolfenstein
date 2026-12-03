@@ -83,8 +83,9 @@ const { snapshotHash } = m.hash;
 const { alertByPain } = m.ai;
 const { applySpecial } = m.abilities;
 const { spawnEntities } = m.entities;
-const { FIRE, buildFireAura, withFireAura, fireAuraCell, inFireAura, sparkInFireAura, fireAttackDamage, isSparkKind } = m.fire;
-const { ENEMIES } = m.stats;
+const { buildFireAura, withFireAura, fireAuraCell, inFireAura, sparkInFireAura, fireAttackDamage, isSparkKind } = m.fire;
+// FIRE — числа [К] из data/stats.ts (SUMWOLF-271: прежде дубль в fire.ts).
+const { ENEMIES, FIRE } = m.stats;
 const { createRaidMap } = m.raidMap;
 
 // ---------- фикстуры ----------

@@ -138,10 +138,10 @@ import { circleAlongRay, lineClear, rayHitCell, rayHitsCircle, withinAimSlope } 
 import { startAnim } from './anim';
 import { acos, atan2, cos, sin } from './math';
 import { TICK_SEC } from './tick';
-import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, PLAYER, PUPPETEER, SOLDIER, type AttackBalance, type EnemyBalance } from './data/stats';
+import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, FIRE, PLAYER, PUPPETEER, SOLDIER, type AttackBalance, type EnemyBalance } from './data/stats';
 import { STEP_NONE, stepDx, stepDy } from './path';
 import type { EntityState } from './entities';
-import { FIRE, fireAttackDamage, sparkInFireAura } from './fire';
+import { fireAttackDamage, sparkInFireAura } from './fire';
 
 /** Градус в радиан. */
 const DEG_TO_RAD = Math.PI / 180;
