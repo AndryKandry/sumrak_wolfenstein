@@ -80,9 +80,28 @@
  * (точка − 0,5) — непрерывно на плоском значении, ассетный сдвиг vMove
  * сохраняется; на плоской карте (z = 0,5) запись получает z = 0 и кадр «Шара»
  * прежний (его вертикальное положение задаёт ассет).
+ *
+ * КРИВАЯ ВЫСОТЫ ТЕЛ (SUMWOLF-311, height-curve.ts): z тела — производная
+ * пола КЛЕТКИ, пересечение кромки меняет его СКАЧКОМ, и на плавном докате
+ * глаза (SUMWOLF-299) телепорт спрайта на ступень стал заметен («противник
+ * висел в воздухе, потом визуально спустился»). Тот же ратифицированный
+ * механизм, что у глаза: низ спрайта докатывает к полу своей клетки шагами
+ * approachHeight по тикам снапшота. Тик кадра приходит от сборщика —
+ * setTick() (сосед setMap / setDoors); не задан — сглаживания нет, z = пол
+ * клетки сразу (смоуки адаптера и эталонные сцены прежние до байта). Снаряду
+ * кривая не нужна: его z непрерывен от sim (п. 9), не производная клетки.
+ * ИДЕНТИЧНОСТЬ ЗАПИСЕЙ — КЛЮЧ id В НЕЙМСПЕЙСЕ ВЛАДЕЛЬЦА (HIGH ревью 311):
+ * у sim ТРИ непересекающихся счётчика — сущности и поля (1..N, общий:
+ * призрак распада продолжает запись своего поля), оперативники (0..4,
+ * players[i].id === i), снаряды (1..M, nextProjectileId, «с id сущностей не
+ * сравнивается»). Голый числовой id снаряда совпадал с тёзкой-врагом и сбивал
+ * его докат, поэтому снаряды в zGlide не пишутся вовсе, а оперативники
+ * получают ключ со сдвигом PLAYER_GLIDE_KEY_BASE. Индексы списка спрайтов
+ * сдвигаются от кадра к кадру — по слоту помнить нельзя.
  */
 import type { DoorSnapshot, EntitySnapshot, MapSnapshot, PlayerSnapshot, ProjectileSnapshot, ZoneRegion } from '../../sim/types';
 import { NO_EVENT_AGE, type EnemyHitAges, type FieldDecayGhost, type FieldEventAges } from './combat-events';
+import { HEIGHT_WARP_TICKS, approachHeight } from './height-curve';
 import type { ZonePlaneStyle } from './style';
 import { HEIGHT_UNITS_PER_CELL, type Door, type EngineWorld } from './world';
 import type { EngineSprite } from './sprites';
@@ -129,6 +148,15 @@ const PROJECTILE_EYE_Z = 0.5;
 const FIELD_SPRITE_KEY = 'field';
 
 /**
+ * Сдвиг ключа zGlide для оперативников Отряда (HIGH ревью 311): место —
+ * players[i].id === i, 0..4 (ADR-0007), а сущности нумеруются с 1 — голый id
+ * оперативника 1 совпадал с врагом 1 и делил с ним запись доката. Ключ
+ * оперативника = эта база + место: вне обоих счётчиков sim (сущности и
+ * снаряды растут от единиц до десятков за Рейд, база — 10⁹, Smi).
+ */
+const PLAYER_GLIDE_KEY_BASE = 1_000_000_000;
+
+/**
  * Стадия смерти по прогрессу падения 0..1 (PlayerSnapshot.animPhase погибшего;
  * тот же договор sim, что у EntitySnapshot): прогресс меньше 1 — кадр i, пока
  * прогресс < (i + 1) / (n − 1); прогресс 1 и фаза вне падения (NaN,
@@ -151,8 +179,9 @@ function cycleStageOf(phase: number, frames: number): number {
   return Math.floor(phase * frames) % frames;
 }
 
-/** Позиция в мире, клетки, — всё, что запись спрайта читает из записи сущности или оперативника (снаряд — ProjectileSnapshot целиком: ключ вида и высота полёта). */
+/** Позиция в мире, клетки, с id сущности — всё, что запись спрайта читает из записи сущности или оперативника (снаряд — ProjectileSnapshot целиком: ключ вида, id и высота полёта). */
 interface Position {
+  readonly id: number;
   readonly x: number;
   readonly y: number;
 }
@@ -200,6 +229,29 @@ interface SpriteRecord {
 
 export class SnapshotWorld implements EngineWorld {
   private map: MapSnapshot | null = null;
+
+  /**
+   * Тик кадра — setTick() от сборщика (canvas-renderer.draw), сосед setMap /
+   * setDoors в цепочке кадра. Время кривой высоты тел (zGlide): тот же тик
+   * дважды тело не двигает, откат тика (новый Рейд) и разрыв больше секунды
+   * ставят тела на пол сразу. Не задан (смоуки адаптера зовут sprites()
+   * напрямую) — кривой нет, z = пол клетки сразу, кадр прежний до байта.
+   */
+  private spriteTick: number | undefined = undefined;
+  /** Тик последнего sprites() с заданным временем: по нему считаются шаги кривой. */
+  private spriteSteppedTick: number | undefined = undefined;
+  /**
+   * Визуальная высота тел в докате, ключ неймспейса владельца → z, клетки
+   * (SUMWOLF-311; неймспейсы — в шапке класса). Пишут ТОЛЬКО тела: сущности и
+   * поля (голый id), оперативники (PLAYER_GLIDE_KEY_BASE + место); снаряды не
+   * пишут вовсе. Пополняется при первом зрении (сразу на полу клетки) и в
+   * докате; в стационаре только читается — аллокаций на кадр нет. Записи
+   * умерших сущностей остаются до варпа — число, копейки памяти, рост ограничен
+   * числом сущностей за Рейд; варп (откат тика, разрыв) чистит всё. Решение
+   * ревью 311 (LOW): чистка недокатившихся не заводим — карта мала, а пометка
+   * «виден в этом кадре» стоила бы второй структуры на кадр.
+   */
+  private readonly zGlide = new Map<number, number>();
 
   /**
    * Список дверей текущего кадра — тот, что передан в setDoors. Индекс
@@ -344,6 +396,16 @@ export class SnapshotWorld implements EngineWorld {
     const map = this.map;
     if (!map || x < 0 || y < 0 || x >= map.width || y >= map.height) return 0;
     return map.cells[y * map.width + x] ?? 0;
+  }
+
+  /**
+   * Тик снапшота текущего кадра — время кривой высоты тел (SUMWOLF-311,
+   * height-curve.ts). Зовёт сборщик на каждом draw() до sprites() (сосед
+   * setMap / setDoors). Не задан — сглаживания нет: z тела = пол его клетки
+   * сразу, кадр прежний (смоуки адаптера, эталонные сцены движка).
+   */
+  setTick(tick: number): void {
+    this.spriteTick = tick;
   }
 
   /** Дверь в ячейке — запись снапшота как есть; дверь узнаётся по ячейке, не по ссылке. */
@@ -504,6 +566,9 @@ export class SnapshotWorld implements EngineWorld {
     // заставляет V8 выбросить backing store, и следующая запись в массив его
     // выделит заново.
     if (list.length !== count) list.length = count;
+    // Шаг кривой высот тел — по тикам между вызовами sprites() (SUMWOLF-311):
+    // следующий вызов считает шаги от этого тика. Тот же тик — шага нет.
+    this.spriteSteppedTick = this.spriteTick;
     return list;
   }
 
@@ -542,22 +607,73 @@ export class SnapshotWorld implements EngineWorld {
   }
 
   /**
+   * ВИЗУАЛЬНАЯ высота тела — низ спрайта, клетки (SUMWOLF-311): пол клетки
+   * тела, докатывающий к ней по ратифицированной кривой глаза (height-curve.ts,
+   * SUMWOLF-299), когда кромка под телом сменилась. Цель — floorZ(x, y) снапшота
+   * (сим стоит на полу мгновенно, ADR-0008 п. 6 — правильно для логики);
+   * плавность — презентационная, здесь. Правила времени — как у глаза:
+   *  - тик не задан (setTick не звали — смоуки, эталонные сцены): без кривой,
+   *    z = цель сразу, кадр прежний до байта;
+   *  - первое зрение id: тело встаёт на свой пол сразу (спавн не падает с
+   *    неба), высота запоминается — старт следующего перехода;
+   *  - тот же тик (экран 120 Гц): запись не двигается;
+   *  - откат тика (новый Рейд) или разрыв больше секунды (сворачивание
+   *    страницы): варп — всё чистится, тела на полах своих клеток сразу.
+   * Смена Ведущего варпа НЕ требует: тела не телепортируются от смены глаза
+   * (в отличие от камеры, SUMWOLF-299). Зовут ТОЛЬКО тела (сущности/поля и
+   * оперативники со сдвигом ключа); снаряд не пишет запись — его числовой id
+   * живёт в своём неймспейсе sim и совпадает с тёзкой-врагом (HIGH ревью 311).
+   *
+   * Без аллокаций в стационаре: Map.get на тело в кадре; запись — только в
+   * докате (редкие переходы кромки, как перестройка индекса дверей на кадр).
+   * Записи не удаляются по достижении цели — стационарный кадр не пишет в
+   * карту вовсе; чистка — варпом.
+   */
+  private glideZ(id: number, x: number, y: number): number {
+    const target = this.floorZ(x, y);
+    const tick = this.spriteTick;
+    if (tick === undefined) return target;
+    const stored = this.zGlide.get(id);
+    if (stored === undefined) {
+      this.zGlide.set(id, target);
+      return target;
+    }
+    const steps = tick - (this.spriteSteppedTick ?? tick);
+    if (steps < 0 || steps > HEIGHT_WARP_TICKS) {
+      this.zGlide.clear();
+      return target;
+    }
+    if (steps === 0) return stored;
+    const z = approachHeight(stored, target, steps);
+    if (z !== stored) this.zGlide.set(id, z);
+    return z;
+  }
+
+  /**
    * Записать снаряд: вида по ключу, без кадров состояний и без вспышек.
    * Высота полёта — ProjectileSnapshot.z (ADR-0008 п. 9: ТОЧКА, отсутствие =
    * высота глаз 0,5 клетки): на плоской карте запись получает z = 0 и спрайт
    * стоит по ассету (vMove), как до высот; иначе низ спрайта переводится из
    * точки: z = точка − 0,5 — сдвиг низа на столько же, насколько точка выше
    * высоты глаз (непрерывно на 0,5; ассетный сдвиг vMove сохраняется).
+   * Кривая высоты тел (glideZ, SUMWOLF-311) на снаряд НЕ действует вовсе
+   * (glide = false): его z — не производная клетки, а непрерывная высота
+   * полёта от sim (п. 9), скачков кромки у неё нет — докат только отстал бы
+   * от истинной дуги. И запись под id снаряда не создаётся: числовые id
+   * снарядов (nextProjectileId, state.ts) живут в своём неймспейсе и совпадают
+   * с тёзками-сущностями — общая запись сбивала докат врага (HIGH ревью 311,
+   * репро tmp/review-311).
    */
   private placeShot(item: ProjectileSnapshot, slot: number): number {
     const asset = this.assetOf(item.spriteKey);
     if (asset === null) return slot;
-    const next = this.place(item, slot, NO_EVENT_AGE, asset, asset.texture, NO_EVENT_AGE);
+    const next = this.place(item, slot, NO_EVENT_AGE, asset, asset.texture, NO_EVENT_AGE, false);
     const point = item.z ?? PROJECTILE_EYE_Z;
     // Не плоская высота — запись поправляется после place (редко: снаряд с z).
     // Непрерывно на 0,5: сдвиг ассета относительный (центр спрайта уходит на
     // столько же, насколько точка выше высоты глаз), иначе «Шар» прыгал бы на
     // vMove клеток (≈ 49 px) при переходе от горизонтального полёта к наклонному.
+    // Знание высоты полёта — у sim, адаптер его не подменяет.
     if (point !== PROJECTILE_EYE_Z) (this.spriteList[slot] as SpriteRecord).z = point - PROJECTILE_EYE_Z;
     return next;
   }
@@ -586,7 +702,10 @@ export class SnapshotWorld implements EngineWorld {
     record.fieldFlashAge = fields.fieldHitAgeOf(ghost.entityId);
     record.fieldDecayAge = ghost.age;
     record.seat = NO_SEAT;
-    record.z = this.floorZ(ghost.x, ghost.y);
+    // Тот же низ спрайта, что у тел (glideZ, SUMWOLF-311): поле стояло на этой
+    // клетке — её пол и есть цель; докат от z поля, если клетка под призраком
+    // сменилась, — как у всякого тела.
+    record.z = this.glideZ(ghost.entityId, ghost.x, ghost.y);
     this.spriteList[slot] = record;
     return slot + 1;
   }
@@ -611,7 +730,11 @@ export class SnapshotWorld implements EngineWorld {
     record.fieldFlashAge = NO_EVENT_AGE;
     record.fieldDecayAge = undefined;
     record.seat = item.id;
-    record.z = this.floorZ(item.x, item.y);
+    // Тот же низ спрайта, что у врагов (glideZ, SUMWOLF-311): оперативник
+    // спускается по маршам так же плавно, как выглядит спуск камеры. Ключ —
+    // со сдвигом PLAYER_GLIDE_KEY_BASE: место players[i].id === i совпадало
+    // с голым id врага и делило с ним запись доката (HIGH ревью 311).
+    record.z = this.glideZ(PLAYER_GLIDE_KEY_BASE + item.id, item.x, item.y);
     this.spriteList[slot] = record;
     return slot + 1;
   }
@@ -726,6 +849,11 @@ export class SnapshotWorld implements EngineWorld {
    * и разными картами вида (таблица и записи оперативников) общая place()
    * в оптимизированном коде аллоцировала — 1002 GC на 400 000 вызовов sprites()
    * с Отрядом из пяти против 0, при том что каждый путь по отдельности чист.
+   *
+   * @param glide вести ли запись доката (glideZ, SUMWOLF-311): true — тела
+   *        (сущности, Силовое поле); false — снаряд: под его id запись НЕ
+   *        создаётся (числовой id снаряда — чужой неймспейс sim, тёзка врага
+   *        сбивался с кривой), z — пол клетки напрямую
    */
   private place(
     item: Position,
@@ -734,6 +862,7 @@ export class SnapshotWorld implements EngineWorld {
     asset: SpriteAsset,
     texture: number = asset.texture,
     fieldFlashAge: number = NO_EVENT_AGE,
+    glide = true,
   ): number {
     const record = this.recordAt(slot);
     record.x = item.x;
@@ -746,9 +875,12 @@ export class SnapshotWorld implements EngineWorld {
     record.fieldFlashAge = fieldFlashAge;
     record.fieldDecayAge = undefined;
     record.seat = NO_SEAT;
-    // Низ спрайта — пол клетки тела: считается здесь, а не приходит аргументом
-    // (double через границу вызова — HeapNumber на запись; плоская карта — Smi 0).
-    record.z = this.floorZ(item.x, item.y);
+    // Низ спрайта — визуальная высота тела (SUMWOLF-311): пол клетки тела,
+    // в докате кривой — между этажами. Снаряд (glide=false) — пол клетки
+    // напрямую, без записи в zGlide. Считается здесь, а не приходит
+    // аргументом (double через границу вызова — HeapNumber на запись; плоская
+    // карта — Smi 0).
+    record.z = glide ? this.glideZ(item.id, item.x, item.y) : this.floorZ(item.x, item.y);
     this.spriteList[slot] = record;
     return slot + 1;
   }
