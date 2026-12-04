@@ -62,6 +62,8 @@ import {
   nudgePuppet as puppetNudged,
   onEnemyDamaged as puppetOnDamaged,
   onEnemyKilled as puppetOnKilled,
+  preacherFx,
+  preacherSpriteKey,
   slaveShieldPct,
 } from './boss';
 import type { Body } from './collision';
@@ -575,7 +577,14 @@ export function snapshotOf(s: SimState): Snapshot {
   const entities: EntitySnapshot[] = [];
   for (const e of s.entities) {
     if (e.removed) continue;
-    entities.push(toEntitySnapshot(e, tick, e === evacPoint ? evacPointSpriteKey(bossDead) : e.spriteKey));
+    // Ключ спрайта в снимке переименовывают два производных состояния (оба —
+    // «механизм Точки эвакуации»: поле сущности не меняется, ключ выводит
+    // снимок): Точка — Этап Рейда (player.ts), Проповедник — телеграф замаха
+    // струи preacher:heat1..heat3 (boss.ts preacherSpriteKey; SUMWOLF-308).
+    let key = e.spriteKey;
+    if (e === evacPoint) key = evacPointSpriteKey(bossDead);
+    else if (e.kind === 'preacher') key = preacherSpriteKey(e, tick);
+    entities.push(toEntitySnapshot(e, tick, key));
   }
   const snap: {
     -readonly [K in keyof Snapshot]: Snapshot[K];
@@ -585,6 +594,11 @@ export function snapshotOf(s: SimState): Snapshot {
     doors: s.doors.toSnapshots(tick),
     entities,
     projectiles: toProjectileSnapshots(s.projectiles),
+    // Канал эффектов (SUMWOLF-308): сегменты струи Проповедника. Список, как
+    // события и снаряды — новый массив на каждый снапшот, пустой вне окна
+    // жизни луча; в хеш пустой канал не входит (hash.ts) — Рейд без струи
+    // даёт прежний поток байт.
+    fx: s.boss !== null && !s.boss.dead ? preacherFx(s.boss, tick) : [],
     players,
     leadPlayerId: leadPlayerOf(s),
     events: s.events.inWindow(tick),

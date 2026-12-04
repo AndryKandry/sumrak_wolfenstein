@@ -114,7 +114,7 @@ console.log('\n== C. Кодек: protocol + codec ==');
 {
   equal('C0 COMMAND_KINDS — порядок объединения Command (commands.ts)', COMMAND_KINDS.join(','), 'move,turn,use,fire,switch,trigger,special,scheme,select,angleDelta');
   equal('C0 …коды = индексы (move 0, trigger 5, angleDelta 9)', Object.entries(COMMAND_KIND_CODES).map(([k, v]) => `${k}=${v}`).join(','), 'move=0,turn=1,use=2,fire=3,switch=4,trigger=5,special=6,scheme=7,select=8,angleDelta=9');
-  equal('C0 …версия протокола и лимит (v3 — SUMWOLF-247/ADR-0008: тег хеша state/2; v2 — SUMWOLF-160: токен, pick, пауза, hash, rejoin)', `${PROTOCOL_VERSION}/${COMMANDS_PER_SEAT_MAX}`, '3/64');
+  equal('C0 …версия протокола и лимит (v4 — SUMWOLF-308: тег хеша state/3, канал fx; v3 — SUMWOLF-247/ADR-0008: слои высот; v2 — SUMWOLF-160: токен, pick, пауза, hash, rejoin)', `${PROTOCOL_VERSION}/${COMMANDS_PER_SEAT_MAX}`, '4/64');
 
   // Золотые байты — посчитаны руками по схеме (codec.ts, шапка).
   // Золотой пакет: тик 0x01020304, 3 места, 3 команды — move(место 1, dir 1),
@@ -324,7 +324,7 @@ console.log('\n== C. Кодек: protocol + codec ==');
   ];
   const checks = msgs.map((m) => [m.t, deepEqual(decodeControl(encodeControl(m)), m) && encodeControl(decodeControl(encodeControl(m))) === encodeControl(m)]);
   allOf('C7 encodeControl/decodeControl: round-trip шести типов (объект и текст)', checks);
-  equal('C7 …ключи в тексте: t, v (3 — SUMWOLF-247), затем поля', encodeControl(msgs[0]), '{"t":"join","v":3,"from":"node-guest-7"}');
+  equal('C7 …ключи в тексте: t, v (4 — SUMWOLF-308), затем поля', encodeControl(msgs[0]), '{"t":"join","v":4,"from":"node-guest-7"}');
   equal('C7 …start с squad из одного класса (Отряд из одного) декодится', decodeControl(encodeControl({ ...msgs[3], squad: ['scout'] }))?.squad.length, 1);
   isTrue('C7 …join с чужой версией декодится (политика версий — у комнаты)', decodeControl('{"t":"join","v":7,"from":"x"}') !== null);
   const bad = [

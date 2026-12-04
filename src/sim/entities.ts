@@ -153,6 +153,50 @@ export interface FieldState {
   expireTick: number;
 }
 
+/**
+ * Сколько тиков Огненная струя видна в канале fx после выстрела, ВКЛЮЧИТЕЛЬНО
+ * тик выстрела (SUMWOLF-308): 8 тиков ≈ 0,13 с на 60 Гц. Струя — хитскан:
+ * урон мгновенный, и без этого окна кадр показывал бы пламя один кадр —
+ * замах телеграфом (preacher:heat1..3) читается, а выстрел — нет. Число
+ * выбирает sim по читаемости, НЕ [К]: балансовых следствий нет (урон и цикл
+ * атаки от окна не зависят), game-designer его не ведёт.
+ */
+export const JET_BEAM_LIFE_TICKS = 8;
+
+/**
+ * Геометрия Огненной струи на тике выстрела (SUMWOLF-308): то, из чего boss.ts
+ * строит сегменты канала fx (Snapshot.fx, контракт — FxSnapshot, types.ts).
+ * Внутреннее состояние sim, в снапшот само не идёт. Луч — хитскан: урон
+ * приходится в тик выстрела, а пламя должно жить несколько тиков (окно выше) —
+ * поэтому геометрия записывается на тике выстрела и не пересчитывается: босс
+ * в восстановлении уже ходит, и луч, привязанный к нему на ходу, тянулся бы
+ * за ним, оторвавшись от точки удара.
+ *
+ * Пишет ТОЛЬКО ai.ts (fireShot), и только Проповеднику; читает boss.ts
+ * (preacherFx, preacherSpriteKey не читает). Начало координат — центр босса на
+ * тике выстрела; «рот» (отступ первого сегмента) — константа boss.ts.
+ */
+export interface JetBeamState {
+  /** Центр босса на тике выстрела, клетки. */
+  readonly x: number;
+  readonly y: number;
+  /** Высота глаза босса над базовым полом в точке (x, y), клетки (world.ts eyeAt). */
+  readonly z: number;
+  /** Уклон луча: Δz на клетку пути, к глазу цели (ВЫ-4); 0 — горизонтальный луч. */
+  readonly dz: number;
+  /** Направление луча, радианы (конвенция angle; у струи разброса нет). */
+  readonly angle: number;
+  /** Длина луча, клетки: до центра цели (попал), до стены/поля (упёрся) или вся дальность. */
+  readonly len: number;
+  /**
+   * Последний ТИК СНИМКА, когда луч ещё виден в канале fx: снимок выстрела
+   * плюс ещё JET_BEAM_LIFE_TICKS − 1. Метка снимка на единицу больше шага мира
+   * (stepSim шагает мир и в конце шага инкрементирует счётчик), поэтому
+   * записывает её ai.ts — ctx.tick выстрела + JET_BEAM_LIFE_TICKS.
+   */
+  readonly untilTick: number;
+}
+
 /** Сущность Рейда — внутреннее состояние. Мутирует только sim. */
 export interface EntityState extends Body, AnimState {
   /** Уникальный в Рейде id: выдаётся по порядку спавна и больше не меняется. */
@@ -249,6 +293,13 @@ export interface EntityState extends Body, AnimState {
    * поле. Имеет смысл только для kind 'field' (ставит fields.ts по SpecialCmd).
    */
   readonly field: FieldState | null;
+  /**
+   * Геометрия Огненной струи на тике выстрела (SUMWOLF-308); null — струи в
+   * ходу нет. Имеет смысл только для kind 'preacher' (пишет ai.ts, fireShot):
+   * из неё boss.ts строит сегменты канала fx, пока тик не прошёл untilTick.
+   * Психоудар Кукловода и прочие дальние атаки канал не пишут.
+   */
+  jetBeam: JetBeamState | null;
 }
 
 /** Твёрдое ли тело: живой враг блокирует движение, предмет и убитый — нет. */
@@ -442,6 +493,7 @@ export function spawnEntities(
       passTier,
       ai: enemy ? createAiState() : null,
       field: null,
+      jetBeam: null,
     };
     entities.push(e);
     if (isSolidBody(e)) solids.push(e);
@@ -496,6 +548,7 @@ export function createEvacPoint(id: number, x: number, y: number, spriteKey: str
     passTier: null,
     ai: null,
     field: null,
+    jetBeam: null,
   };
 }
 
@@ -550,6 +603,7 @@ export function createFieldEntity(id: number, cx: number, cy: number, tick: numb
     passTier: null,
     ai: null,
     field: { absorbLeft: ENGINEER_DEVICE.absorbMax, expireTick: tick + ENGINEER_DEVICE.durationTicks },
+    jetBeam: null,
   };
 }
 
@@ -574,8 +628,9 @@ export function createFieldEntity(id: number, cx: number, cy: number, tick: numb
  * 'field') их нет: кадр получает вид, центр клетки и циклическую фазу.
  *
  * `spriteKey` — ключ спрайта в снимке; по умолчанию — ключ самой сущности.
- * Переименовывает только state.ts, и только Точку эвакуации: её ключ называет
- * Этап Рейда, а не запись спавна.
+ * Переименовывает только state.ts: Точке эвакуации (ключ называет Этап Рейда,
+ * а не запись спавна) и Проповеднику — телеграф замаха струи
+ * (preacher:heat1..heat3, boss.ts preacherSpriteKey; SUMWOLF-308).
  */
 export function toEntitySnapshot(e: EntityState, tick: number, spriteKey: string = e.spriteKey): EntitySnapshot {
   const snap: SnapshotDraft = {

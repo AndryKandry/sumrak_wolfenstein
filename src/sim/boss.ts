@@ -84,8 +84,10 @@ import type { EntityState } from './entities';
 import { alertByPain, createAiState, nearestVisibleTarget, type AiTarget } from './ai';
 import type { PlayerState } from './player';
 import type { PlayerId } from './types';
+import type { FxSnapshot } from './types';
 import { startDormant, startRise } from './anim';
 import { isSparkKind } from './fire';
+import { cos, sin } from './math';
 import { FIRE, PREACHER, PUPPETEER, PUPPET_WAVES } from './data/stats';
 import { killEnemy, type BossDeathCause } from './combat';
 import { isBossKind, type PuppetWaveId } from './entities';
@@ -232,6 +234,93 @@ export function heatAuraPct(s: SimState): number {
   for (const e of s.entities) if (isSparkGuard(e)) guards++;
   const cap = Math.max(0, PREACHER.heatAuraMaxPct - PREACHER.hearthCapPenaltyPct * unpoweredHearths(s));
   return Math.min(cap, PREACHER.heatAuraPerGuardPct * guards);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Телеграф замаха и луч струи в кадре (SUMWOLF-308): замах струи невидим
+// (M2-ревью 302) — sim называет стадию прогрева ключом спрайта в снимке, а
+// выстрел отдаёт кадру сегменты луча каналом fx.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Стадий прогрева замаха: preacher (покой) → preacher:heat1..heat3 → выстрел. */
+const JET_HEAT_STAGES = 3;
+
+/** Отступ первого сегмента струи от центра босса («рот»), клетки: за краем его спрайта (0,9 / 2 = 0,45). */
+const JET_MOUTH_CELLS = 0.5;
+
+/**
+ * Шаг сегментов струи вдоль луча, клетки: сегмент 0,6×0,8 (объявляет
+ * src/assets) с рваными краями — соседние перекрываются, пламя сплошное,
+ * но без «гладкой стены».
+ */
+const JET_STEP_CELLS = 0.7;
+
+/** Canonical-ключ сегмента струи — объявляет src/assets (словарь fx, SUMWOLF-308). */
+const JET_SPRITE_KEY = 'fx:preacher-jet';
+
+/**
+ * Ключ спрайта Проповедника в снимке — телеграф замаха Огненной струи
+ * (SUMWOLF-308): покой — 'preacher', замах дальней атаки (ai.ts, AttackState)
+ * — 'preacher:heat1..heat3', ровно по трети замаха ([К] windupTicks 48 →
+ * 16 тиков на стадию; множитель Ауры Храмовника меняет длину замаха целиком —
+ * границы стадий следуют за ней, ключ каждый тик выводится заново). Тик
+ * выстрела и восстановление — обратно 'preacher': телеграф никогда не
+ * переживает свой выстрел, сброшенный замах (укрытие, цель потеряна) гаснет
+ * тем же тиком.
+ *
+ * Ключ — ПРОИЗВОДНАЯ тика и фазы атаки: состояние не добавляется, rng нет
+ * (ADR-0002). Механизм — тот же, что у Точки эвакуации (state.ts: поле
+ * сущности не меняется, ключ переименовывает снимок). Читает state.ts
+ * (snapshotOf); объявляет ключи src/assets (preacher:heat1..heat3).
+ */
+export function preacherSpriteKey(boss: EntityState, tick: number): string {
+  const attack = boss.ai !== null ? boss.ai.attack : null;
+  if (boss.dead || attack === null || attack.phase !== 'windup') return 'preacher';
+  const windup = attack.untilTick - attack.startTick;
+  if (windup <= 0) return 'preacher';
+  // startTick — шаг мира (ctx.tick), tick — метка снимка: она на единицу
+  // больше шага, чей мир в ней показан (stepSim инкрементирует счётчик в
+  // конце шага). Прогресс замаха — по шагам мира: elapsed 0..windup − 1.
+  const elapsed = Math.max(0, tick - 1 - attack.startTick);
+  const stage = Math.min(JET_HEAT_STAGES - 1, Math.floor((elapsed * JET_HEAT_STAGES) / windup));
+  return `preacher:heat${stage + 1}`;
+}
+
+/**
+ * Сегменты Огненной струи в канале fx (SUMWOLF-308; контракт — Snapshot.fx,
+ * types.ts): от «рта» босса вдоль записанного на тике выстрела луча
+ * (JetBeamState — пишет ai.ts, fireShot) шагом JET_STEP_CELLS, последний
+ * сегмент не дальше длины луча (до цели, стены/поля или полной дальности).
+ * Живёт JET_BEAM_LIFE_TICKS тиков с тика выстрела включительно — урон и пламя
+ * одного тика, потом луч гаснет. Мёртвый босс пламени не дышит.
+ *
+ * Позиция сегмента i — центр босса + (рот + i × шаг) по лучу (умножение, не
+ * накопление: нет дрейфа float), z — линия луча в этой точке (наклон к глазу
+ * цели, ВЫ-4; на плоской карте 0,5), угол — направление луча. Детерминизм:
+ * производная записи и тика, rng нет (ADR-0002). Читает state.ts (snapshotOf);
+ * Кукловод и прочие враги канала не пишут (у них jetBeam null).
+ */
+export function preacherFx(boss: EntityState, tick: number): readonly FxSnapshot[] {
+  const beam = boss.jetBeam;
+  if (boss.dead || beam === null || tick > beam.untilTick) return [];
+  // Целое число сегментов, влезающих между «ртом» и концом луча; последний
+  // центр заведомо ≤ len: рот + шаг × floor((len − рот)/шаг) ≤ len.
+  const count = Math.floor((beam.len - JET_MOUTH_CELLS) / JET_STEP_CELLS) + 1;
+  if (count <= 0) return [];
+  const dirX = cos(beam.angle);
+  const dirY = sin(beam.angle);
+  const segments: FxSnapshot[] = [];
+  for (let i = 0; i < count; i++) {
+    const d = JET_MOUTH_CELLS + i * JET_STEP_CELLS;
+    segments.push({
+      x: beam.x + dirX * d,
+      y: beam.y + dirY * d,
+      z: beam.z + beam.dz * d,
+      angle: beam.angle,
+      spriteKey: JET_SPRITE_KEY,
+    });
+  }
+  return segments;
 }
 
 /**

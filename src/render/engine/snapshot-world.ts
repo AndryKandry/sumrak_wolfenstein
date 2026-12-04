@@ -1,6 +1,7 @@
 /**
  * Адаптер снапшота sim → движок: карта и двери (EngineWorld), спрайты сущностей,
- * снарядов (ADR-0004) и оперативников Отряда (SUMWOLF-153, ADR-0007 п. 4).
+ * снарядов (ADR-0004), оперативников Отряда (SUMWOLF-153, ADR-0007 п. 4) и
+ * сегменты канала fx (Snapshot.fx, SUMWOLF-308).
  *
  * Контракт sim↔render (SPEC.md): рендер читает только снапшот и ничего в нём
  * не меняет. Здесь нет состояния игры — только производные от частей снапшота
@@ -99,7 +100,7 @@
  * получают ключ со сдвигом PLAYER_GLIDE_KEY_BASE. Индексы списка спрайтов
  * сдвигаются от кадра к кадру — по слоту помнить нельзя.
  */
-import type { DoorSnapshot, EntitySnapshot, MapSnapshot, PlayerSnapshot, ProjectileSnapshot, ZoneRegion } from '../../sim/types';
+import type { DoorSnapshot, EntitySnapshot, FxSnapshot, MapSnapshot, PlayerSnapshot, ProjectileSnapshot, ZoneRegion } from '../../sim/types';
 import { NO_EVENT_AGE, type EnemyHitAges, type FieldDecayGhost, type FieldEventAges } from './combat-events';
 import { HEIGHT_WARP_TICKS, approachHeight } from './height-curve';
 import type { ZonePlaneStyle } from './style';
@@ -129,6 +130,8 @@ const NO_OPERATIVES: OperativeTable = new Map<string, readonly OperativeAssetSou
 const NO_ZONE_STYLES: readonly ZonePlaneStyle[] = Object.freeze([]);
 const NO_ENTITIES: readonly EntitySnapshot[] = Object.freeze([]);
 const NO_PROJECTILES: readonly ProjectileSnapshot[] = Object.freeze([]);
+/** Канала fx в аргументах sprites() нет — сегментов нет (смоуки собирают снапшоты вручную). */
+const NO_FX: readonly FxSnapshot[] = Object.freeze([]);
 /** Отряда в аргументах sprites() нет — спрайтов союзников нет (смоуки, сингл-фикстуры). */
 const NO_PLAYERS: readonly PlayerSnapshot[] = Object.freeze([]);
 /** Место не задано: спрайт — не оперативник, поля seat не получает. */
@@ -521,6 +524,14 @@ export class SnapshotWorld implements EngineWorld {
    * призраков (смоуки, снапшоты без событий); для прочих сущностей возраст
    * удара NO_EVENT_AGE — вспышки нет.
    *
+   * КАНАЛ FX (SUMWOLF-308) — `fx`, восьмой аргумент: сегменты короткоживущих
+   * эффектов кадра (Snapshot.fx; первый житель — Огненная струя Проповедника,
+   * `fx:preacher-jet`). Встают последними в тот же список — общие сортировка
+   * по глубине и обрезка о стены; вид по ключу, без кадров состояний и вспышек,
+   * низ — по z записи (конвенция ProjectileSnapshot.z; placeFx). Не задан —
+   * сегментов нет (смоуки собирают снапшоты вручную); пустой канал (вне окна
+   * жизни луча) — список не растёт, кадр прежний.
+   *
    * Почему Отряд — в том же вызове, а не отдельным методом «добавить союзников»
    * вслед: длина списка меняется один раз за кадр. Отдельный вызов каждый кадр
    * укорачивал список (сущности) и отращивал обратно (союзники) — V8 подрезал
@@ -546,10 +557,12 @@ export class SnapshotWorld implements EngineWorld {
     players?: readonly PlayerSnapshot[],
     leadPlayerId?: number,
     fields?: FieldEventAges,
+    fx?: readonly FxSnapshot[],
   ): readonly EngineSprite[] {
     const source = entities ?? NO_ENTITIES;
     const shots = projectiles ?? NO_PROJECTILES;
     const squad = players ?? NO_PLAYERS;
+    const effects = fx ?? NO_FX;
     // Не задан — место 0 (сингл-фикстуры без поля: Ведущий — единственный).
     const lead = leadPlayerId ?? 0;
     let count = 0;
@@ -561,6 +574,10 @@ export class SnapshotWorld implements EngineWorld {
       const decays = fields.fieldDecays;
       for (let i = 0; i < decays.length; i++) count = this.placeDecay(decays.at(i), count, fields);
     }
+    // Сегменты короткоживущих эффектов кадра (Snapshot.fx, SUMWOLF-308) — последними:
+    // в рендере порядок списка не виден (SpriteRenderer сортирует по глубине),
+    // а канал самый короткоживущий (струя гаснет через 8 тиков).
+    for (let i = 0; i < effects.length; i++) count = this.placeFx(effects[i]!, count);
     const list = this.spriteList;
     // Длину меняем только при реальном изменении числа спрайтов: запись length
     // заставляет V8 выбросить backing store, и следующая запись в массив его
@@ -706,6 +723,47 @@ export class SnapshotWorld implements EngineWorld {
     // клетке — её пол и есть цель; докат от z поля, если клетка под призраком
     // сменилась, — как у всякого тела.
     record.z = this.glideZ(ghost.entityId, ghost.x, ghost.y);
+    this.spriteList[slot] = record;
+    return slot + 1;
+  }
+
+  /**
+   * Записать сегмент короткоживущего эффекта кадра (SUMWOLF-308; канал
+   * Snapshot.fx, контракт — FxSnapshot): вид по ключу (`fx:preacher-jet`),
+   * без кадров состояний и без вспышек — как у снаряда. Незнакомый ключ —
+   * заглушка-ошибка (виден как сбой, а не пропадает тихо), пустой — рисовать
+   * нечего (assetOf).
+   *
+   * Низ спрайта — по z записи, конвенция ProjectileSnapshot.z (ADR-0008 п. 8–9):
+   * z — высота ЛИНИИ ЛУЧА над базовым полом. На плоской карте (z = 0,5 — высота
+   * глаз) сегмент стоит на полу своей клетки (floorZ = 0) — кадр прежний;
+   * z != 0,5 — низ = z − 0,5 (сдвиг низа на столько же, насколько линия луча
+   * выше высоты глаз; непрерывен на 0,5, ассетный сдвиг vMove сохраняется).
+   * Кривой высоты тел (glideZ, SUMWOLF-311) нет: у записи нет id — идентичность
+   * сегмента от кадра к кадру контракту не нужна (луч узнаётся по позиции и
+   * окну жизни), и в zGlide писать нечего.
+   *
+   * Свой код записи, не общая place() — та же находка SUMWOLF-28, что у
+   * оперативника и призрака: третий caller с чужой картой объекта (FxSnapshot
+   * без id) аллоцировал бы в оптимизированном коде, как Отряд в замере
+   * tmp/render-153.
+   */
+  private placeFx(item: FxSnapshot, slot: number): number {
+    const asset = this.assetOf(item.spriteKey);
+    if (asset === null) return slot;
+    const record = this.recordAt(slot);
+    record.x = item.x;
+    record.y = item.y;
+    record.texture = asset.texture;
+    record.width = asset.width;
+    record.height = asset.height;
+    record.vMove = asset.vMove;
+    record.flashAge = NO_EVENT_AGE;
+    record.fieldFlashAge = NO_EVENT_AGE;
+    record.fieldDecayAge = undefined;
+    record.seat = NO_SEAT;
+    const line = item.z;
+    record.z = line === PROJECTILE_EYE_Z ? this.floorZ(item.x, item.y) : line - PROJECTILE_EYE_Z;
     this.spriteList[slot] = record;
     return slot + 1;
   }
