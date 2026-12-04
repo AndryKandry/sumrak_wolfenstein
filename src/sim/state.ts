@@ -658,6 +658,7 @@ function playerSnapshotOf(p: PlayerState, tick: number): PlayerSnapshot {
     x: p.x,
     y: p.y,
     angle: p.angle,
+    pitch: p.pitch, // Наклон взгляда (ADR-0010 §А): обязательное поле, старт 0
     classId: p.classId,
     hp: p.hp,
     maxHp: p.maxHp,

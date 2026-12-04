@@ -64,7 +64,7 @@ import { stateHashOf } from './hash';
 import { stepEnemy } from './ai';
 import { stepPuppets } from './boss';
 import { applySpecial, stepAbilities } from './abilities';
-import { checkEvacuation, collectItems, stepPlayer, unlockDroppedItems, useDoor, type PlayerState } from './player';
+import { checkEvacuation, clampPitch, collectItems, stepPlayer, unlockDroppedItems, useDoor, type PlayerState } from './player';
 import { applyFire, applyScheme, applySelect, applySwitch, applyTrigger, stepWeapons } from './weapons';
 import { stepProjectiles } from './perseus';
 import { createSimState, snapshotOf, syncOccupancy, type SimState } from './state';
@@ -214,6 +214,21 @@ function applyCommand(s: SimState, p: PlayerState, cmd: PlayerCommand): void {
       // Mouse-look складывается с поворотом клавишами на том же тике (player.ts).
       // Граница та же, что в кодировщике и декодере (≤, не <): ±100 проходит.
       if (Number.isFinite(cmd.delta) && Math.abs(cmd.delta) <= ANGLE_DELTA_MAX) p.angleDelta += cmd.delta;
+      break;
+    case 'pitchDelta':
+      // Наклон взгляда (ADR-0010 §Б.1): целые единицы 1/256. Нецелое, NaN,
+      // ±Infinity и не-число — отброс без исключения (шапка commands.ts);
+      // Number.isInteger покрывает все случаи. Фронт: сумма за тик копится в
+      // аккумуляторе и применяется шагом оперативника с зажимом ±192
+      // (player.ts, stepPlayer — [К] ПР-2).
+      if (Number.isInteger(cmd.delta)) p.pitchDelta += cmd.delta;
+      break;
+    case 'pitchSet':
+      // Абсолютная установка Наклона — сброс в нейтраль Home/LT (ADR-0010
+      // §Б.2). Валидация та же; sim зажимает значение в предел сразу
+      // (clampPitch/PITCH.maxUnits, player.ts) — команда абсолютная,
+      // аккумулятор не трогает.
+      if (Number.isInteger(cmd.pitch)) p.pitch = clampPitch(cmd.pitch);
       break;
     case 'special':
       // Способность класса — по classId (abilities.ts).
