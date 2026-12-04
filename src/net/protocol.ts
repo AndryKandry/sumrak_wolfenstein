@@ -69,7 +69,7 @@
  * старого клиента она чужая — гейт SUMWOLF-158).
  */
 import type { Command, PlayerCommand } from '../sim/commands';
-import { SQUAD_MAX, type PlayerId } from '../sim/types';
+import { isDifficultyId, SQUAD_MAX, type DifficultyId, type PlayerId } from '../sim/types';
 
 /**
  * Версия протокола комнаты: идёт в каждом управляющем сообщении (`v`) и в
@@ -78,6 +78,10 @@ import { SQUAD_MAX, type PlayerId } from '../sim/types';
  * декодер уже строгий. Релей сверяет `v` на handshake-кадрах с ЭТОЙ константой
  * (server/relay импортирует её отсюда): релей старой сборки закроет клиента
  * версии 4 (4002) — клиент и релей обновляются одним релизом.
+ * + SUMWOLF-300 (ADR-0010 §Д, внутри той же версии 4 — v4 в прод выходит
+ * одной сборкой с fx): `start` получает `difficulty` — выбор Хоста, данные
+ * сборки (`isDifficultyId`), не свободный текст; сетевой путь до этого всегда
+ * собирал DIFFICULTY_DEFAULT (разрыв 301).
  */
 export const PROTOCOL_VERSION = 4;
 
@@ -109,16 +113,26 @@ export const INPUT_DELAY_TICKS_MAX = 16;
  */
 export const ANGLE_DELTA_MAX = 100;
 
+/**
+ * |delta|/|pitch| команды Наклона взгляда, единиц 1/256 — граница net
+ * (codec.ts: isEncodableCommand и декодер; SUMWOLF-300, ADR-0010 §Б). Целые
+ * единицы i16-диапазона: нецелое/NaN/±Infinity codec отвергает (команда
+ * отбрасывается, lockstep не роняется); за пределом ±192 ([К] ПР-2) сим
+ * зажимает на своей стороне (player.ts, min/max) — детерминировано.
+ */
+export const PITCH_DELTA_MAX = 32767;
+
 /** Лимит управляющего сообщения в знаках: больше — null ДО JSON.parse (самое большое легитимное — start/welcome, ~300 Б). */
 export const CONTROL_TEXT_MAX = 4096;
 /**
  * Число ключей объекта управляющего сообщения: больше — null сразу после parse.
- * Максимум среди легитимных — 6: `start` (seed, raidId, squad, inputDelayTicks)
- * и `welcome` (to, seat, seats, token) вместе с `t` и `v`; `rejoin`, `hash` и
- * `replay` — по 5. Поле без нужды не добавлять: сообщение с седьмым ключом
- * декодер молча отвергнет — это и есть защита от 2 М лишних ключей (аудит 158, F4).
+ * Максимум среди легитимных — 7: `start` (seed, raidId, squad, inputDelayTicks,
+ * difficulty — SUMWOLF-300) и `welcome` (to, seat, seats, token) вместе с `t`
+ * и `v`; `rejoin`, `hash` и `replay` — по 5. Поле без нужды не добавлять:
+ * сообщение с восьмым ключом декодер молча отвергнет — это и есть защита от
+ * 2 М лишних ключей (аудит 158, F4).
  */
-export const CONTROL_KEYS_MAX = 6;
+export const CONTROL_KEYS_MAX = 7;
 /** Максимальная длина идентификатора узла (соединения): часть адресации, не данные. */
 export const NODE_ID_MAX = 64;
 /** Максимальная длина id Рейда — данные content, не свободный текст. */
@@ -168,6 +182,8 @@ export const COMMAND_KINDS = [
   'scheme',
   'select',
   'angleDelta',
+  'pitchDelta',
+  'pitchSet',
 ] as const satisfies ReadonlyArray<Command['kind']>;
 
 type Kind = Command['kind'];
@@ -224,7 +240,7 @@ export type Token = string;
 /** Причина отказа в комнате. `protocol|full|started` шлёт хост; `noRoom|noHost|rate` — relay (к хосту не дошло). */
 export type RejectReason = 'protocol' | 'full' | 'started' | 'noRoom' | 'noHost' | 'rate';
 
-/** Старт Рейда: сид, Рейд, состав Отряда и задержка ввода — одно сообщение, один раз за Рейд. */
+/** Старт Рейда: сид, Рейд, состав Отряда, сложность и задержка ввода — одно сообщение, один раз за Рейд. */
 export interface StartMsg {
   readonly t: 'start';
   readonly v: number;
@@ -238,6 +254,14 @@ export interface StartMsg {
    * тот же состав, что у хоста; класс места 0 тоже нужен, иначе Sim не собрать.
    */
   readonly squad: readonly string[];
+  /**
+   * Сложность Рейда (SUMWOLF-300/301, ADR-0010 §Д): выбор Хоста, применяют
+   * ВСЕ клиенты — своё сохранение Гость не читает (иначе разошлись бы уже на
+   * первом чекпоинте: Таймеры пресетов различны). Данные сборки
+   * (DIFFICULTY_ORDER), не свободный текст — `isDifficultyId`; без него
+   * сетевой путь собирал бы DIFFICULTY_DEFAULT вопреки выбору Хоста.
+   */
+  readonly difficulty: DifficultyId;
   /** Задержка ввода D гостя: целое 1..INPUT_DELAY_TICKS_MAX — та же граница, что в конструкторе драйвера. */
   readonly inputDelayTicks: number;
 }
@@ -475,15 +499,17 @@ export function decodeControl(text: string): ControlMsg | null {
       const raidId = rec['raidId'];
       const squad = rec['squad'];
       const inputDelayTicks = rec['inputDelayTicks'];
-      return shape === 'inputDelayTicks,raidId,seed,squad,t,v' &&
+      const difficulty = rec['difficulty'];
+      return shape === 'difficulty,inputDelayTicks,raidId,seed,squad,t,v' &&
         isSeed(seed) &&
         isBoundedString(raidId, RAID_ID_MAX) &&
         isSquadList(squad) &&
         typeof inputDelayTicks === 'number' &&
         Number.isInteger(inputDelayTicks) &&
         inputDelayTicks >= 1 &&
-        inputDelayTicks <= INPUT_DELAY_TICKS_MAX
-        ? { t: 'start', v, seed, raidId, squad: [...squad], inputDelayTicks }
+        inputDelayTicks <= INPUT_DELAY_TICKS_MAX &&
+        isDifficultyId(difficulty)
+        ? { t: 'start', v, seed, raidId, squad: [...squad], inputDelayTicks, difficulty }
         : null;
     }
     case 'seat': {

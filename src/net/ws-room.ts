@@ -64,7 +64,7 @@
  * исключения. Тик-пакет гостю — только с route 0 или его места.
  */
 import type { PlayerCommand } from '../sim/commands';
-import { SQUAD_MAX, type PlayerId } from '../sim/types';
+import { DIFFICULTY_DEFAULT, SQUAD_MAX, type DifficultyId, type PlayerId } from '../sim/types';
 import { HashLedger, isCheckpointTick } from './checkpoint';
 import { decodeInput, decodeTickPacket, encodeInput, encodeTickPacket } from './codec';
 import type { Clock } from './clock';
@@ -304,10 +304,14 @@ export class WsRoomHost {
    * D по умолчанию), затем hub.start() — расписание тиков идёт с этого момента.
    * Состав — классы по номерам мест (место 0 — хост), длиной ровно seats.
    */
-  startRaid(raid: { readonly seed: number; readonly raidId: string; readonly squad: readonly string[]; readonly inputDelayTicks?: number }): void {
+  startRaid(raid: { readonly seed: number; readonly raidId: string; readonly squad: readonly string[]; readonly inputDelayTicks?: number; readonly difficulty?: DifficultyId }): void {
     if (this.started || this.raid !== null) return;
     if (raid.squad.length !== this.seats) throw new Error(`WsRoomHost: состав — классы всех ${this.seats} мест, получено ${String(raid.squad.length)}`);
-    this.raid = { seed: raid.seed, raidId: raid.raidId, squad: [...raid.squad], inputDelayTicks: raid.inputDelayTicks ?? INPUT_DELAY_TICKS };
+    // Сложность — выбор Хоста (SUMWOLF-300/301, ADR-0010 §Д): применяется ВСЕМИ
+    // из `start` (Гость своё сохранение не читает). Пока точка сборки не
+    // передаёт селектор (Ф4 ui) — дефолт «Глубина»: инвариант 1:1, Рейд
+    // побайтно прежний.
+    this.raid = { seed: raid.seed, raidId: raid.raidId, squad: [...raid.squad], inputDelayTicks: raid.inputDelayTicks ?? INPUT_DELAY_TICKS, difficulty: raid.difficulty ?? DIFFICULTY_DEFAULT };
     this.started = true;
     this.sendAll({ t: 'start', v: PROTOCOL_VERSION, ...this.raid });
     this.hub.start();

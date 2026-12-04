@@ -10,7 +10,10 @@
  *  - команда: u8 playerId · u8 kind · payload
  *      move/turn — i8 dir (−1..1); trigger — u8 held (0|1); select — u8 slot (1..6);
  *      angleDelta — f64le delta (конечное, |delta| ≤ ANGLE_DELTA_MAX); use/fire/
- *      switch/special/scheme — 0 байт.
+ *      switch/special/scheme — 0 байт;
+ *      pitchDelta/pitchSet — i16le единицы 1/256 (целое, |v| ≤ PITCH_DELTA_MAX;
+ *      нецелое/неконечное — команда отбрасывается, ADR-0010 §Б; за ±192 сим
+ *      зажимает — [К] ПР-2).
  *
  * ИНВАРИАНТЫ (смоук C проверяет):
  *  - ВХОД НЕДОВЕРЕННЫЙ: ПАКЕТ ОТВЕРГНУТ ЦЕЛИКОМ, БЕЗ ИСКЛЮЧЕНИЯ. Любое нарушение —
@@ -33,7 +36,7 @@
 import type { Command, PlayerCommand } from '../sim/commands';
 import { SQUAD_MAX, type ArsenalSlot, type PlayerId } from '../sim/types';
 import type { TickPacket } from './transport';
-import { ANGLE_DELTA_MAX, COMMAND_KIND_BY_CODE, COMMAND_KIND_CODES, COMMANDS_PER_SEAT_MAX, MSG_INPUT, MSG_TICK, isSquadSize } from './protocol';
+import { ANGLE_DELTA_MAX, COMMAND_KIND_BY_CODE, COMMAND_KIND_CODES, COMMANDS_PER_SEAT_MAX, MSG_INPUT, MSG_TICK, PITCH_DELTA_MAX, isSquadSize } from './protocol';
 
 /** Заголовок тик-пакета: тип + тик + мест + число команд. */
 const TICK_HEADER = 1 + 4 + 1 + 4;
@@ -76,6 +79,15 @@ function isAngleDelta(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= ANGLE_DELTA_MAX;
 }
 
+/**
+ * Единицы Наклона взгляда (SUMWOLF-300, ADR-0010 §Б): целое в i16-диапазоне —
+ * одна проверка для кодировщика и декодера. Нецелое/NaN/±Infinity — false
+ * (команда отбрасывается без исключения, шапка commands.ts).
+ */
+function isPitchUnits(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && Math.abs(value) <= PITCH_DELTA_MAX;
+}
+
 /** Размер payload команды по её виду; неизвестный вид (из сети без типов) — null. */
 function payloadSize(kind: Command['kind']): number | null {
   switch (kind) {
@@ -86,6 +98,9 @@ function payloadSize(kind: Command['kind']): number | null {
       return 1;
     case 'angleDelta':
       return 8;
+    case 'pitchDelta':
+    case 'pitchSet':
+      return 2;
     case 'use':
     case 'fire':
     case 'switch':
@@ -120,6 +135,10 @@ export function isEncodableCommand(cmd: PlayerCommand, seats: number): boolean {
       return isArsenalSlot(cmd.slot);
     case 'angleDelta':
       return isAngleDelta(cmd.delta);
+    case 'pitchDelta':
+      return isPitchUnits(cmd.delta);
+    case 'pitchSet':
+      return isPitchUnits(cmd.pitch);
     case 'use':
     case 'fire':
     case 'switch':
@@ -174,6 +193,12 @@ function writeCommand(view: DataView, bytes: Uint8Array, offset: number, cmd: Pl
     case 'angleDelta':
       view.setFloat64(o, cmd.delta, true);
       return o + 8;
+    case 'pitchDelta':
+      view.setInt16(o, cmd.delta, true);
+      return o + 2;
+    case 'pitchSet':
+      view.setInt16(o, cmd.pitch, true);
+      return o + 2;
     default:
       return o;
   }
@@ -219,6 +244,15 @@ function readCommand(
       const delta = view.getFloat64(o, true);
       if (!isAngleDelta(delta)) return null; // не конечное или вне ±ANGLE_DELTA_MAX — пакет отвергнут
       return { cmd: { kind, delta, playerId }, next: o + 8 };
+    }
+    case 'pitchDelta':
+    case 'pitchSet': {
+      if (o + 2 > bytes.byteLength) return null;
+      const units = view.getInt16(o, true);
+      if (!isPitchUnits(units)) return null; // i16 не даёт нецелых — граница ±PITCH_DELTA_MAX
+      return kind === 'pitchDelta'
+        ? { cmd: { kind, delta: units, playerId }, next: o + 2 }
+        : { cmd: { kind, pitch: units, playerId }, next: o + 2 };
     }
     default:
       return { cmd: { kind, playerId }, next: o };
