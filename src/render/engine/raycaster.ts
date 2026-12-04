@@ -157,6 +157,12 @@ export class Raycaster {
   private readonly walls: WallRenderer;
   private readonly sprites: SpriteRenderer;
   /**
+   * Последний сдвиг горизонта Наклоном взгляда, px (ADR-0010 §Е.1): хранится
+   * фасадом, потому что PlaneRenderer пересобирается при смене стиля
+   * (applyStyle) — новый экземпляр получает сдвиг заново. 0 — нет Наклона.
+   */
+  private horizonShift = 0;
+  /**
    * Глубина по пикселям кадра (ADR-0008 п. 16), Float32Array width × height:
    * колонки пишут дистанцию граней и небазовых сегментов (walls.draw; строки
    * базового уровня фон оставляет в +Infinity — planes.ts), спрайты рисуют
@@ -218,7 +224,26 @@ export class Raycaster {
     this.styleValue = Object.freeze({ ...style });
     this.shadingValue = shading;
     this.planes = new PlaneRenderer(this.width, this.height, this.focal, this.viewport, this.styleValue, shading, this.zoneStyles);
+    // Свежий PlaneRenderer считает строки от середины вида: действующий сдвиг
+    // Наклона (setHorizonShift) переносится на него (ADR-0010 §Е).
+    this.planes.setHorizonShift(this.horizonShift);
     this.walls.setStyle(this.styleValue);
+  }
+
+  /**
+   * Сдвиг горизонта Наклоном взгляда, px (ADR-0010 §Е, y-shearing): сборщик
+   * кадра считает horizonShiftPx = focal · pitch / 256 (PITCH_UNITS_PER_SLOPE)
+   * и подаёт сюда на каждом кадре — стены, пол/потолок и спрайты рисуются от
+   * сдвинутого горизонта, одной координатой проекции. Тождество «крест в
+   * центре = луч с наклоном p̂» (§Е.2) держится по построению. Сдвиг 0 (нет
+   * Наклона) ничего не перестраивает: кадр бит в бит прежний. Разряды узлов
+   * (NodeDischarge) фасаду не подчинены — сборщик подаёт сдвиг им напрямую.
+   */
+  setHorizonShift(px: number): void {
+    this.horizonShift = px;
+    this.walls.setHorizonShift(px);
+    this.planes.setHorizonShift(px);
+    this.sprites.setHorizonShift(px);
   }
 
   /**

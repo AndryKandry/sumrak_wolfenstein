@@ -495,8 +495,14 @@ export class NodeDischarge {
   private readonly height: number;
   /** 3D-вид — окно кадра (ADR-0005): вне его разряд не пишет. */
   private readonly viewport: Viewport;
-  /** Строка уровня глаз, px кадра: середина вида (как у спрайтов). */
-  private readonly horizon: number;
+  /**
+   * Строка уровня глаз, px кадра: середина вида (как у спрайтов) плюс сдвиг
+   * Наклона взгляда (ADR-0010 §Е, setHorizonShift). Мутирует только
+   * setHorizonShift.
+   */
+  private horizon: number;
+  /** Последний применённый сдвиг горизонта, px (ADR-0010 §Е.1): 0 — нет Наклона. */
+  private horizonShift = 0;
   private readonly focal: number;
   /** Узел; null — эффект выключен. */
   private readonly node: ResolvedNode | null;
@@ -590,6 +596,19 @@ export class NodeDischarge {
     const variants: (readonly BakedStep[])[] = [];
     for (let v = 0; v < VARIANTS; v++) variants.push(bakeVariant(SEED_SHAPE ^ Math.imul(v + 1, 0x9e3779b1), resolved.stepPixels.length));
     this.variants = variants;
+  }
+
+  /**
+   * Сдвиг горизонта Наклоном взгляда, px (ADR-0010 §Е.1): сборщик кадра считает
+   * horizonShiftPx = focal · pitch / 256 (PITCH_UNITS_PER_SLOPE) и подаёт сюда
+   * на каждом кадре — разряд рисуется в том же сдвинутом мире, что стены и
+   * спрайты (событие самого 3D-вида, не слой поверх кадра). Горизонт — одна
+   * координата проекции. Сдвиг 0 с нулевым сдвигом ничего не меняет.
+   */
+  setHorizonShift(px: number): void {
+    if (px === this.horizonShift) return;
+    this.horizonShift = px;
+    this.horizon = this.viewport.y + this.viewport.height / 2 + px;
   }
 
   /**

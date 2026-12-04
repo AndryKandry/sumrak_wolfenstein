@@ -56,6 +56,13 @@
  * же пиксель как int32 — Smi; Uint32Array.fill принимает его теми же битами.
  * В обходе строки дробные величины (точка мира, шаг, дистанция до грани) не
  * покидают функцию, а zoneAt уходит с целыми координатами клетки.
+ *
+ * НАКЛОН ВЗГЛЯДА (ADR-0010 §Е, SUMWOLF-300 Ф3): сдвиг горизонта y-shearing —
+ * та же одна координата, что и для стен: setHorizonShift двигает поле horizon
+ * (середина вида + focal · pitch / 256), строки пересчитываются от нового
+ * горизонта той же buildRows, что и от высоты глаз. Сдвиг 0 — бит в бит
+ * прежний кадр: таблица строк, посчитанная от горизонта без сдвига, не
+ * пересобирается (проверка на draw — реальное изменение горизонта или глаза).
  */
 import type { Camera } from './camera';
 import type { FrameBuffer, Viewport } from './frame';
@@ -111,8 +118,16 @@ export class PlaneRenderer {
   private readonly rowDepthFloor: Float64Array;
   private readonly rowDepthCeil: Float64Array;
   /** Опоры пересчёта строк (draw, клетка камеры с другим просветом): геометрия вида, затемнение и пиксели пар. */
-  private readonly horizon: number;
+  private horizon: number;
   private readonly focal: number;
+  /**
+   * Последний применённый сдвиг горизонта, px (ADR-0010 §Е.1): 0 — нет
+   * Наклона. Горизонт — одна координата: setHorizonShift двигает поле horizon,
+   * draw пересобирает строки, когда горизонт реально изменился.
+   */
+  private horizonShift = 0;
+  /** Горизонт, от которого посчитаны текущие строки: сравнение на draw — без лишней пересборки. */
+  private builtHorizon = Number.NaN;
   private readonly shading: DistanceShading;
   private readonly floorPixels: Int32Array;
   private readonly ceilingPixels: Int32Array;
@@ -167,6 +182,20 @@ export class PlaneRenderer {
   }
 
   /**
+   * Сдвиг горизонта Наклоном взгляда, px (ADR-0010 §Е.1): сборщик кадра считает
+   * horizonShiftPx = focal · pitch / 256 (PITCH_UNITS_PER_SLOPE) и подаёт сюда
+   * на каждом кадре. Горизонт — одна координата: поле horizon получает
+   * середина вида + сдвиг; строки (цвета и дистанции) пересобираются на
+   * ближайшем draw() той же buildRows, что и от смены просвета клетки камеры.
+   * Сдвиг 0 с нулевым сдвигом ничего не пересобирает — кадр бит в бит прежний.
+   */
+  setHorizonShift(px: number): void {
+    if (px === this.horizonShift) return;
+    this.horizonShift = px;
+    this.horizon = this.viewport.y + this.viewport.height / 2 + px;
+  }
+
+  /**
    * Цвета и дистанции строк для высоты глаз `eyeToCeil` до потолка клетки
    * камеры (клетки; 0,5 — плоская карта и любая клетка с просветом 16).
    * Вызывается конструктором и — когда камера встала в клетку с другим
@@ -194,6 +223,7 @@ export class PlaneRenderer {
     const eyeCeil = eyeToCeil * focal;
     this.eyeToCeil = eyeToCeil;
     this.eyeToFloor = eyeToFloor;
+    this.builtHorizon = horizon;
     for (let y = this.viewport.y; y < this.viewport.y + this.viewport.height; y++) {
       const isCeiling = y + 0.5 < horizon;
       const shift = isCeiling ? horizon - (y + 0.5) : y + 0.5 - horizon;
@@ -246,9 +276,15 @@ export class PlaneRenderer {
       const camY = Math.floor(camera.y);
       const eyeToCeil = world.ceilAt(camX | 0, camY | 0) / HEIGHT_UNITS_PER_CELL - camera.z;
       const eyeToFloor = camera.z - world.floorAt(camX | 0, camY | 0) / HEIGHT_UNITS_PER_CELL;
-      if (eyeToCeil !== this.eyeToCeil || eyeToFloor !== this.eyeToFloor) {
+      // Строки пересобираются при реальном изменении: просвет клетки камеры
+      // (ADR-0008) или горизонт (Наклон взгляда, ADR-0010 §Е — setHorizonShift).
+      if (eyeToCeil !== this.eyeToCeil || eyeToFloor !== this.eyeToFloor || this.horizon !== this.builtHorizon) {
         this.buildRows(this.horizon, this.focal, this.shading, this.floorPixels, this.ceilingPixels, eyeToCeil, eyeToFloor);
       }
+    } else if (this.horizon !== this.builtHorizon) {
+      // Сдвиг горизонта без мира и камеры (фон без высот): строки — от нового
+      // горизонта, глаза прежние (0,5 / 0,5).
+      this.buildRows(this.horizon, this.focal, this.shading, this.floorPixels, this.ceilingPixels, this.eyeToCeil, this.eyeToFloor);
     }
     // Глубина строк базового уровня — только на картах с высотами: поэлементная
     // запись (fill боксил бы double дистанции в HeapNumber на каждой строке).

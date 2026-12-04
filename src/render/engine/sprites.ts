@@ -143,8 +143,14 @@ export class SpriteRenderer {
   private readonly focal: number;
   /** Прямоугольник кадра, в котором рисуются спрайты (ADR-0005). */
   private readonly viewport: Viewport;
-  /** Строка уровня глаз, px кадра: середина вида (ADR-0005). */
-  private readonly horizon: number;
+  /**
+   * Строка уровня глаз, px кадра: середина вида (ADR-0005) плюс сдвиг
+   * Наклона взгляда (ADR-0010 §Е, setHorizonShift). Мутирует только
+   * setHorizonShift: одна координата проекции, спрайт рисуется тем же кодом.
+   */
+  private horizon: number;
+  /** Последний применённый сдвиг горизонта, px (ADR-0010 §Е.1): 0 — нет Наклона. */
+  private horizonShift = 0;
   private readonly missing: Texture;
   private order = new Int32Array(0);
   /** Глубина спрайта — расстояние до плоскости камеры, ключ сортировки. */
@@ -179,6 +185,20 @@ export class SpriteRenderer {
     this.viewport = viewport;
     this.horizon = viewport.y + viewport.height / 2;
     this.missing = missing;
+  }
+
+  /**
+   * Сдвиг горизонта Наклоном взгляда, px (ADR-0010 §Е.1): сборщик кадра считает
+   * horizonShiftPx = focal · pitch / 256 (PITCH_UNITS_PER_SLOPE) и подаёт сюда
+   * на каждом кадре. Горизонт — одна координата проекции: низ/верх спрайта и
+   * вертикальный масштаб считаются тем же кодом от сдвинутого горизонта.
+   * Сдвиг 0 (нет Наклона) с нулевым сдвигом ничего не меняет — кадр бит в бит
+   * прежний.
+   */
+  setHorizonShift(px: number): void {
+    if (px === this.horizonShift) return;
+    this.horizonShift = px;
+    this.horizon = this.viewport.y + this.viewport.height / 2 + px;
   }
 
   /** Текстуры спрайтов по id; вместо отсутствующей — заглушка. Кадры вспышек пересобираются под новую таблицу. */

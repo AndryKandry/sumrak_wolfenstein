@@ -53,6 +53,15 @@
  *      в кадре не сбивает докат врага id 1 (тик в тик с чистым прогоном),
  *      сущность №5 после снаряда №5 стартует ровно со своего пола, оперативник
  *      места 1 и враг id 1 докатывают к своим целям независимо.
+ *  H16. Наклон взгляда — y-shearing горизонта (ADR-0010 §Е, SUMWOLF-300 Ф3):
+ *      лист-дубль PITCH_UNITS_PER_SLOPE 256 (sim === engine, как H0); сдвиг 0 —
+ *      бит в бит прежний кадр; полный Наклон ±192 смещает горизонт ровно
+ *      focal·192/256 ≈ 184,78 px (за край вида — §Е.3, Doom-порт-вид: цвет
+ *      строки фона кодирует дистанцию от сдвинутого горизонта); кромка стены
+ *      высокого зала на строке ceil(yScreen + сдвиг); «крест = луч» (§Е.2) —
+ *      тексел в строке прицела = точка z* = eye + p̂·d; точка сборки: поле без
+ *      поля — нейтраль, погибший Ведущий — от горизонта (§Е.4), живой с
+ *      Наклоном — кадр другой.
  * Дампы PNG — tmp/render-f1/heights-*.png.
  *
  * ПЕРЕДАЧА (ADR-0008 «План внедрения»: смоуки — test-devops): написан engine-dev
@@ -764,6 +773,107 @@ console.log('\n== H15. Неймспейсы ключей zGlide (SUMWOLF-311, HI
   const zMate = pair.find((s) => s.seat === 1).z;
   const zEnemy = pair.find((s) => s.seat !== 1).z;
   check(zEnemy === e.approachHeight(0, 6 / U, 2) && zMate === e.approachHeight(6 / U, 0, 2) && zMate !== zEnemy, 'H15 оперативник места 1 и враг id 1 — записи свои: два шага кривой к СВОИМ целям, без дележки', `враг ${zEnemy}, оперативник ${zMate}`);
+}
+
+console.log('\n== H16. Наклон взгляда: y-shearing горизонта (ADR-0010 §Е, SUMWOLF-300 Ф3) ==');
+{
+  // Сдвиг горизонта — одна координата проекции: horizonShiftPx = focal · pitch / 256.
+  // Предсказания — та же ассоциация операций, что в движке ((горизонт + сдвиг) +
+  // focal·(eye − z)/d), поэтому проверки на точное равенство double/строки.
+  const P256 = e.PITCH_UNITS_PER_SLOPE;
+  const sAt = (units) => (FOCAL * units) / P256;
+  const S_UP = sAt(192); // полный Наклон вверх: +focal·0,75 ≈ 184,78 px
+  const shading = new e.DistanceShading(STYLE.darkNear, STYLE.darkFar, STYLE.darkLevels, STYLE.darkSideFactor);
+  const planeColor = (token, dist) => rgb(e.shadePixel(e.toPixel(token), shading.factor(dist)));
+
+  // ── Лист-дубль: 256 у sim (types.ts), у блока [К] (stats.ts) и у движка (world.ts).
+  check(m.SIM_PITCH_UNITS_PER_SLOPE === P256 && m.PITCH.unitsPerSlope === P256 && P256 === 256, 'H16 лист-дубль: PITCH_UNITS_PER_SLOPE sim === engine === 256 ([К] ПР-1; равенство листов, как H0/Т-0)', `${m.SIM_PITCH_UNITS_PER_SLOPE}/${m.PITCH.unitsPerSlope}/${P256}`);
+
+  // ── pitch 0 — бит в бит прежний кадр: setHorizonShift(0) ничего не перестраивает.
+  const flatMap = heightMap(['#######', '#.....#', '#.....#', '#.....#', '#######'], [], [zoneRect(0, 0, 7, 5)]);
+  const never = rig(flatMap).render(1.5, 2.5, 0); // сдвиг не задавался вовсе
+  const zero = rig(flatMap);
+  zero.rc.setHorizonShift(0); // явный нейтральный сдвиг
+  const zeroed = zero.render(1.5, 2.5, 0);
+  const sameBytes = (a, b) => {
+    for (let i = 0; i < a.px.length; i++) if (a.px[i] !== b.px[i]) return false;
+    for (let i = 0; i < a.zb.length; i++) if (a.zb[i] !== b.zb[i]) return false;
+    return true;
+  };
+  check(sameBytes(never, zeroed), 'H16 сдвиг 0 — кадр и z-буфер бит в бит прежние (пересборок нет: строки и кеш сегментов от горизонта без сдвига)', '320×200 кадр + z-буфер равны');
+
+  // ── Полная амплитуда ±192: строка фона несёт дистанцию ОТ СДВИНУТОГО горизонта.
+  // Вид 320×160: сдвиг 184,78 px уводит горизонт за край (§Е.3, Doom-порт-вид) —
+  // вверх виден сплошной потолок, вниз сплошной пол; цвет строки кодирует
+  // дистанцию d = k / (строка − горизонт), по ней сдвиг виден точно.
+  const sDown = sAt(-192);
+  const upRig = rig(flatMap);
+  upRig.rc.setHorizonShift(S_UP);
+  const up = upRig.render(1.5, 2.5, 0);
+  const downRig = rig(flatMap);
+  downRig.rc.setHorizonShift(sDown);
+  const down = downRig.render(1.5, 2.5, 0);
+  const rowDistCeil = (row) => (0.5 * FOCAL) / (HORIZON + S_UP - (row + 0.5)); // глаз до потолка 16/16 — 0,5
+  const rowDistFloor = (row) => (0.5 * FOCAL) / (row + 0.5 - (HORIZON + sDown)); // глаз до пола — 0,5
+  const colUp = column(up.px, 160);
+  const colDown = column(down.px, 160);
+  check(rgb(colUp[40]) === planeColor(P.G1, rowDistCeil(40)) && rgb(colDown[40]) === planeColor(P.G2, rowDistFloor(40)), 'H16 полный Наклон ±192: горизонт сместился ровно focal·192/256 px (≈184,78) — строка 40 несёт дистанцию от (80 ± 184,78), цвет фона тот же бит в бит', `+192: d=${rowDistCeil(40).toFixed(3)}; −192: d=${rowDistFloor(40).toFixed(3)}`);
+
+  // ── Кромка стены в высоком зале (потолок 96 = 6 клеток) при Наклоне вверх:
+  // грань на дистанции 6,5 начинается строкой floor(yScreen + сдвиг) = 56
+  // (частичная верхняя строка — как до высот), выше неё — фон-потолок.
+  const hallMap = heightMap(['#########', '#.......#', '#.......#', '#.......#', '#########'], [{ floorH: 0, ceilH: 96, rects: [rect(1, 1, 7, 3)] }], [zoneRect(0, 0, 9, 5)]);
+  const hall = rig(hallMap);
+  hall.rc.setHorizonShift(S_UP);
+  const hallUp = hall.render(1.5, 2.5, 0);
+  const dWall = 6.5; // грань x = 8 с камеры x = 1.5
+  const yTop = (HORIZON + S_UP) + (FOCAL * (0.5 - 96 / U)) / dWall; // та же ассоциация, что у граней
+  const wallSet = texelSet(1, dWall, [32]); // along центра ≈ 0,51 → тексель-столбец 32
+  const hallCol = column(hallUp.px, 160);
+  const wallRows = rowsOf(hallCol, Math.floor(yTop), 160);
+  const above = planeColor(P.G1, ((6 - 0.5) * FOCAL) / (HORIZON + S_UP - (Math.floor(yTop) - 1 + 0.5))); // глаз до потолка зала — 5,5
+  check(Math.floor(yTop) === 56 && wallRows.length === 104 && wallRows.every((p) => inSet(p, wallSet)) && rgb(hallCol[55]) === above, 'H16 кромка стены при Наклоне вверх: грань (потолок 96/16, d 6,5) начинается ровно на строке 56 = floor(yScreen + сдвиг), строка 55 — фон-потолок той же дистанцией, что без Наклона', `верх ${Math.floor(yTop)}; текселей стены ${wallRows.filter((p) => inSet(p, wallSet)).length}/${wallRows.length}`);
+
+  // ── «Крест = луч» (§Е.2): в строке прицела (80) при Наклоне 192 — тексел стены
+  // на высоте z* = eye + p̂·d (наклонный луч), не на высоте глаз.
+  const lineHeight = (FOCAL * ((96 - 0) / U)) / dWall;
+  const texY = Math.min(63, Math.max(0, ((80 - yTop) * (64 / lineHeight)) | 0)); // шаг blitFace
+  const crossTexel = rgb(e.shadePixel(wallTex[1].pixels[texY * 64 + 32], shadingOf(dWall, 0)));
+  const eyeTexel = rgb(e.shadePixel(wallTex[1].pixels[58 * 64 + 32], shadingOf(dWall, 0))); // z = eye (0,5): texY 58,7
+  check(texY === 6 && rgb(hallCol[80]) === crossTexel && crossTexel !== eyeTexel, 'H16 крест = луч: пиксель в строке прицела (80) — тексел 6, то есть точка z* = 0,5 + 0,75·6,5 = 5,375 (= eye + p̂·d), а не тексел уровня глаз (58) — «видно» и «попадает» не расходятся', `texY ${texY} = ((1 − 5,375/6)·64)|0, цвет ${crossTexel} ≠ уровня глаз ${eyeTexel}`);
+
+  // ── Точка сборки (CanvasRenderer.draw): Наклон Ведущего идёт в сдвиг; смерть —
+  // без Наклона (§Е.4); поле без поля — нейтраль (снапшоты смоуков до Ф1).
+  const { canvas, state } = makeCanvas();
+  const game = new CanvasRenderer(canvas);
+  game.setOverlay(createHudOverlay(frameText));
+  const sim = new Sim(20261126, createRaidMap(), 'assault');
+  sim.update(DT);
+  const snap16 = sim.getSnapshot();
+  const lead16 = snap16.players[snap16.leadPlayerId];
+  const sha16 = (buf) => createHash('sha256').update(buf).digest('hex').slice(0, 16);
+  const frameSha = () => sha16(Buffer.from(state.image.data.buffer, state.image.byteOffset, W * H * 4));
+  const noPitch = { ...lead16 };
+  delete noPitch.pitch; // фиксстура смоука до Ф1: поля в записи нет
+  game.draw({ ...snap16, players: [noPitch], events: [], tick: 100 });
+  const fNoField = frameSha();
+  game.draw({ ...snap16, players: [{ ...lead16, pitch: 0 }], events: [], tick: 100 });
+  const fZero = frameSha();
+  check(fNoField === fZero, 'H16 pitch 0 и поле без поля (фикстуры до Ф1) — кадр бит в бит тот же: нейтраль читается как горизонт', `${fNoField} = ${fZero}`);
+  game.draw({ ...snap16, players: [{ ...lead16, pitch: 123, dead: true }], events: [], tick: 100 });
+  const fDeadPitch = frameSha();
+  game.draw({ ...snap16, players: [{ ...lead16, pitch: 0, dead: true }], events: [], tick: 100 });
+  const fDeadZero = frameSha();
+  check(fDeadPitch === fDeadZero, 'H16 смерть — без Наклона (§Е.4): кадр погибшего Ведущего с pitch 123 — те же байты, что с pitch 0 (pitch мёртвого игнорируется, исход идёт от горизонта)', `${fDeadPitch} = ${fDeadZero}`);
+  game.draw({ ...snap16, players: [{ ...lead16, pitch: 123 }], events: [], tick: 100 });
+  const fAlive = frameSha();
+  check(fAlive !== fZero && fAlive !== fDeadPitch, 'H16 живой Ведущий с pitch 123 — кадр другой: Наклон проходит точку сборки в сдвиг горизонта', fAlive);
+  dump('heights-pitch', [
+    { width: W, height: H, pixels: copy(zeroed.px) },
+    { width: W, height: H, pixels: copy(up.px) },
+    { width: W, height: H, pixels: copy(down.px) },
+    { width: W, height: H, pixels: copy(hallUp.px) },
+  ]);
 }
 
 console.log('\nДампы: tmp/render-f1/heights-*.png');

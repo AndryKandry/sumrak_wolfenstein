@@ -25,6 +25,17 @@ export const WALL_HEIGHT = 1;
  */
 export const HEIGHT_UNITS_PER_CELL = 16;
 
+/**
+ * Единиц Наклона взгляда на клетку дистанции — 256 (ADR-0010 §А.1, §Е;
+ * GLOSSARY «Наклон взгляда»): p̂ = pitch / 256 — наклон взгляда, клетки высоты
+ * на клетку дистанции; сдвиг горизонта y-shearing — focal · pitch / 256 px
+ * (§Е.1, canvas-renderer). ЛИСТОВАЯ константа движка: engine импортирует из sim
+ * только типы, поэтому это ДУБЛЬ PITCH_UNITS_PER_SLOPE (src/sim/types.ts) —
+ * равенство двух листов проверяет смоук (heights-smoke H16), прецедент
+ * HEIGHT_UNITS_PER_CELL выше. Степень двойки: перевод точен в binary64.
+ */
+export const PITCH_UNITS_PER_SLOPE = 256;
+
 /** Ось, перпендикулярная плоскости двери. */
 export type DoorAxis = 'x' | 'y';
 
