@@ -92,6 +92,7 @@ export { TEX_SIZE, createTexture } from './texture';
 export type { FullbrightMask, Texture, TexturePainter } from './texture';
 export { HEIGHT_UNITS_PER_CELL, WALL_HEIGHT, GridMap } from './world';
 export type { Door, DoorAxis, DoorState, EngineWorld } from './world';
+export { HEIGHT_APPROACH_PER_TICK, HEIGHT_SETTLE_CELLS, HEIGHT_WARP_TICKS, approachHeight } from './height-curve';
 export { PlaneRenderer } from './planes';
 export { WallRenderer } from './walls';
 export { Raycaster } from './raycaster';

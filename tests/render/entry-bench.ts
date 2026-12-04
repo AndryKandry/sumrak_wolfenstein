@@ -29,7 +29,7 @@ export { killEnemy } from '../../src/sim/combat';
 export { createRaidMap } from '../../src/sim/data/raid-map';
 export { HEIGHT_UNITS_PER_CELL as SIM_HEIGHT_UNITS_PER_CELL } from '../../src/sim/types';
 export { P } from '../../src/render/palette';
-export { COMBAT, HEIGHTS, PERSEUS, PERSEUS_SCHEMES, TIMER, WEAPONS, CLASSES } from '../../src/sim/data/stats';
+export { COMBAT, HEIGHTS, PERSEUS, PERSEUS_SCHEMES, TIMER, TICKS_PER_SEC, WEAPONS, CLASSES } from '../../src/sim/data/stats';
 export { createSpriteTable, createSpriteTextures } from '../../src/assets/sprites';
 // Живой мир (SUMWOLF-116 → SUMWOLF-137): стеновые текстуры и id пульсирующих
 // «Пелена»-стен для WallPulse.bake (living-world.mjs).
