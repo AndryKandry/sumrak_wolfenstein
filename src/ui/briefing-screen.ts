@@ -2,7 +2,9 @@
  * Брифинг Рейда (DESIGN §4.6): строки «Рейд» (дискриминатор старта, SUMWOLF-272:
  * имя выбранного Рейда справочным тегом — паттерн плашки «МИСП» §4.3),
  * «Класс», «Цель», «Маршрут Рейда», «Таймер необратимости», «Точка эвакуации»
- * (подпись mono 14 капс g5 — значение sans 16 g7), таблица управления
+ * (подпись mono 14 капс g5 — значение sans 16 g7; значение per-raid,
+ * SUMWOLF-310: «Открыта после гибели …» + имя босса из RAID_META.goal),
+ * таблица управления
  * клавишами (keycap + действие — controls.ts), кнопки. «Вход в пузырь» активен,
  * когда точка сборки подтвердила старт (setRaidAvailable); «К выбору» —
  * возврат к выбору класса, Esc — то же самое.
@@ -82,6 +84,23 @@ function routeNode(label: string, mark: string): HTMLElement {
 }
 
 /**
+ * Значение строки «Точка эвакуации» per-raid (SUMWOLF-310): «Открыта после
+ * гибели …» + имя босса в родительном. Формы не храним — берём из
+ * RAID_META.goal («Уничтожить Кукловода» / «Уничтожить Пламенного
+ * проповедника»): винительный одушевлённого совпадает с родительным, у обоих
+ * Рейдов форма в строке цели уже верная («после гибели Кукловода», «после
+ * гибели Пламенного проповедника») — отрезаем «Уничтожить ». Цель без этого
+ * префикса (пустая или не из реестра) — прежняя строка raid-1: умолчания
+ * брифинга стоят на дефолте Рейда, как и у оверлея HUD.
+ */
+function evacNote(goal: string): string {
+  const KILL_PREFIX = 'Уничтожить ';
+  return goal.startsWith(KILL_PREFIX)
+    ? `Открыта после гибели ${goal.slice(KILL_PREFIX.length)}`
+    : 'Открыта после гибели Кукловода';
+}
+
+/**
  * Схема маршрута (SUMWOLF-115): три узла линией. Знаки узлов — формы из
  * токенов строки «Точка входа / Точка эвакуации» §2.8 (шевроны входа misp2,
  * глаз Кукловода pelena4 на pelena3, стрела открытой Точки signal); линия —
@@ -141,7 +160,12 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
   // Таймер — крупным кеглем и amber: тот же «свет», что тревога Таймера в
   // HUD. Значение — пресета Сложности (СЛ-3), заполняется в onShow.
   const timerValue = rowValue('Таймер необратимости');
-  rowValue('Точка эвакуации').append(el('span', 'sw-row-main', 'Открыта после гибели Кукловода'));
+  // Точка эвакуации per-raid (SUMWOLF-310): значение — в onShow из deps.goal(),
+  // как goal/raidName (Рейд может смениться между посещениями); дефолт —
+  // прежняя строка raid-1: сборка экрана без Рейда не врёт.
+  const evacValue = rowValue('Точка эвакуации');
+  const evacMain = el('span', 'sw-row-main', 'Открыта после гибели Кукловода');
+  evacValue.append(evacMain);
 
   // Таблица управления — один источник с паузой (controls.ts, SUMWOLF-8).
   // В брифинге — компактно, 2 колонки (4+5): девять строк в одну колонку
@@ -211,6 +235,7 @@ export function buildBriefingScreen(deps: BriefingDeps): BriefingScreen {
     classValue.replaceChildren(el('span', 'sw-row-main', card.fullName));
     goalMain.replaceChildren(deps.goal());
     timerValue.replaceChildren(el('span', 'sw-nums sw-nums-lg sw-nums-warn', deps.timerText()));
+    evacMain.replaceChildren(evacNote(deps.goal()));
     // Центр не бывает пуст: фокус на доступном действии.
     (enterButton.disabled ? chooseButton : enterButton).focus({ preventScroll: true });
   }

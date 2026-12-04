@@ -3,7 +3,7 @@
  * полоса Кукловода, сообщения, направление урона. Всё — в пикселях кадра,
  * поверх 3D-вида (VIEW_3D), до эффектов кадра и Деградации.
  *
- * Блоки HUD (DESIGN.md §2.8 v1.4, SUMWOLF-85): «Цель», подпись «Кукловод»
+ * Блоки HUD (DESIGN.md §2.8 v1.4, SUMWOLF-85): «Цель», подпись босса
  * с полосой и плашки сообщений лежат в 3D-виде — там же, где кайма «Урона».
  * Кайма идёт после оверлея и не пишет блоки, НАРИСОВАННЫЕ В ЭТОМ КАДРЕ: под
  * дизером с темпом вражеской очереди не читаются первые буквы плашек и подпись.
@@ -221,14 +221,22 @@ export function drawTargetLine(
 }
 
 /**
- * Полоса Кукловода: под целью, когда он насторожен (§4.9.6). Блок для keep-out
- * каймы (§2.8) — подпись «Кукловод» вместе с полосой, одним прямоугольником:
- * у подписи нет подложки, и точки каймы между её глифами — тот же мигающий
- * текст, что и затёртые первые буквы плашек.
+ * Полоса босса: под целью, когда он насторожен (§4.9.6) — обоих видов,
+ * `puppeteer` raid-1 и `preacher` R1 (SUMWOLF-302). Подпись — по виду
+ * найденного босса (SUMWOLF-310, GLOSSARY): «Кукловод» / «Пламенный
+ * проповедник»; короткое «Проповедник» Avoid — так зовут подкласс Храмовника.
+ * Строки — литералы: конкатенации на кадре нет (аллокационный бюджет, A11).
+ * Блок для keep-out каймы (§2.8) — подпись вместе с полосой, одним
+ * прямоугольником: у подписи нет подложки, и точки каймы между её глифами —
+ * тот же мигающий текст, что и затёртые первые буквы плашек. Подпись шире
+ * полосы («Пламенный проповедник» > 96 px) — правый край блока уже считается
+ * по max(подпись, полоса), левый остаётся от полосы.
+ * Имя функции — прежнее: каркас полосы у обоих боссов общий (SUMWOLF-302).
  */
 export function drawPuppeteerBar(frame: FrameBuffer, ft: FrameText, snap: Snapshot, blocks: HudBlockSink): void {
   let bossHp = -1;
   let bossMaxHp = -1;
+  let bossLabel = 'Кукловод';
   const entities = snap.entities;
   for (let i = 0; i < entities.length; i++) {
     const e = entities[i]!;
@@ -238,6 +246,7 @@ export function drawPuppeteerBar(frame: FrameBuffer, ft: FrameText, snap: Snapsh
     ) {
       bossHp = e.hp;
       bossMaxHp = e.maxHp;
+      bossLabel = e.kind === 'preacher' ? 'Пламенный проповедник' : 'Кукловод';
       break;
     }
   }
@@ -249,7 +258,7 @@ export function drawPuppeteerBar(frame: FrameBuffer, ft: FrameText, snap: Snapsh
   // полоса y 26, сообщения y 36 — без наездов и прыжков.
   const labelY = VIEW_3D.y + 16;
   const barY = VIEW_3D.y + 26;
-  const labelWidth = ft.draw(frame, 'Кукловод', x, labelY, hudOpts(P.G5));
+  const labelWidth = ft.draw(frame, bossLabel, x, labelY, hudOpts(P.G5));
   const barX = x - 1; // рамка g4 на 1 px шире полосы с каждой стороны
   const barWidth = width + 2;
   fillRect(frame, P.G4, barX, barY - 1, barWidth, 8); // рамка g4
