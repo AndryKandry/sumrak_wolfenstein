@@ -1388,7 +1388,10 @@ export class CanvasRenderer implements Renderer {
     // Отряд — в том же вызове: длина списка меняется один раз за кадр (SUMWOLF-28).
     // Силовое поле (SUMWOLF-81): седьмой аргумент — возрасты fieldHit (вспышка
     // удара по спрайту поля) и fieldDecay (призраки распада после Отряда).
-    const sprites = this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits, phantom?.override, players, leadId, combat);
+    // Канал fx (SUMWOLF-308): восьмой аргумент — сегменты короткоживущих
+    // эффектов кадра (струя Проповедника); канал есть всегда, вне окна жизни
+    // луча пуст — список сегментов пуст, кадр прежний.
+    const sprites = this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits, phantom?.override, players, leadId, combat, snap.fx);
     // Время кадра — тик снапшота: пульсация обрастания стен выбирает кадр
     // материала по клетке и тику. Стиль — тот, что применён (в v1 один на Рейд).
     this.raycaster.render(this.frame, this.world, this.camera, sprites, this.raycaster.style, snap.tick);
