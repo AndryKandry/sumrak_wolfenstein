@@ -48,6 +48,11 @@
  *      от сборщика; без него адаптер прежний (z = пол клетки сразу). Тот же
  *      тик не двигает, откат и разрыв — варп; снаряд (z от sim, п. 9) — без
  *      доката; дубль TICKS_PER_SEC в HEIGHT_WARP_TICKS — как H0 (константы).
+ *  H15. Неймспейсы ключей zGlide (HIGH ревью 311): id снаряда и оперативника —
+ *      ЧУЖИЕ неймспейсы sim, тёзки-враги не делят запись доката. Снаряд id 1
+ *      в кадре не сбивает докат врага id 1 (тик в тик с чистым прогоном),
+ *      сущность №5 после снаряда №5 стартует ровно со своего пола, оперативник
+ *      места 1 и враг id 1 докатывают к своим целям независимо.
  * Дампы PNG — tmp/render-f1/heights-*.png.
  *
  * ПЕРЕДАЧА (ADR-0008 «План внедрения»: смоуки — test-devops): написан engine-dev
@@ -703,6 +708,66 @@ console.log('\n== H14. Плавная высота тел (SUMWOLF-311): z су�
   check(zGlide > 0 && zGlide < 6 / U, 'H14 риг: z врага в докате между этажами', String(zGlide));
   check(topLow > topMid && topMid > topHigh, 'H14 спрайт на интерп-полу: верх силуэта врага в середине доката МЕЖДУ строками полов обеих клеток — глаз и тело движутся одним кадром', `${topLow} > ${topMid} > ${topHigh}`);
 }
+
+console.log('\n== H15. Неймспейсы ключей zGlide (SUMWOLF-311, HIGH ревью): тёзки по числу не делят докат ==');
+{
+  // У sim ТРИ непересекающихся счётчика id: сущности 1..N, снаряды 1..M
+  // (nextProjectileId, «с id сущностей не сравнивается»), оперативники
+  // players[i].id === i. Голый числовой ключ zGlide связывал тёзок: снаряд
+  // сбивал докат врага с ратифицированной кривой (репро tmp/review-311).
+  const map15 = heightMap(['..'], [{ floorH: 6, ceilH: 22, rects: [rect(1, 0, 1, 1)] }]);
+  const enemy15 = { id: 1, x: 0.5, y: 0.5, spriteKey: 'raider', dead: false, anim: 'idle', animPhase: 0, hp: 100, maxHp: 100 };
+  const onStep15 = { ...enemy15, x: 1.5 }; // цель z = 6/16 = 0,375
+  // ЭТАЛОН: чистый докат врага (H14) — по тикам 101..103.
+  const clean = new e.SnapshotWorld(createSpriteTable());
+  clean.setMap(map15);
+  clean.setTick(100);
+  clean.sprites([enemy15]);
+  const cleanZ = [];
+  for (let t = 101; t <= 103; t++) {
+    clean.setTick(t);
+    cleanZ.push(clean.sprites([onStep15])[0].z);
+  }
+  // РЕАЛЬНОСТЬ: в кадре 102 рядом летит снаряд id 1 — тот же ЧИСЛОВОЙ id,
+  // другой неймспейс sim. Докат врага обязан совпасть с эталоном тик в тик.
+  const world15 = new e.SnapshotWorld(createSpriteTable());
+  world15.setMap(map15);
+  const shot15 = { id: 1, x: 0.5, y: 0.5, spriteKey: 'projectile:ball', vx: 0, vy: 0 };
+  world15.setTick(100);
+  world15.sprites([enemy15]);
+  world15.setTick(101);
+  world15.sprites([onStep15]);
+  world15.setTick(102);
+  world15.sprites([onStep15], [shot15]); // враг + снаряд-тёзка в одном кадре
+  world15.setTick(103);
+  const zAfterShot = world15.sprites([onStep15])[0].z;
+  check(cleanZ.every((v) => v > 0 && v < 6 / U) && zAfterShot === cleanZ[2], 'H15 снаряд с id тёзки-врага не сбивает докат: z врага в тике 103 — ровно чистый прогон (кривая не дёргается)', `${zAfterShot} против чистого ${cleanZ[2]} (${cleanZ.map((v) => v.toFixed(4)).join(' → ')})`);
+  // Снаряд №5 улетел, потом заспавнилась кукла №5 (сумки кукол растут среди
+  // Рейда, числа id тёзки): первый кадр куклы — ровно пол СВОЕЙ клетки.
+  const shot5 = { ...shot15, id: 5 };
+  world15.setTick(110);
+  world15.sprites([onStep15], [shot5]); // снаряд №5 летит НАД базовой клеткой (0,0)
+  const puppet5 = { ...enemy15, id: 5, x: 1.5 }; // кукла №5 — на ступени
+  world15.setTick(111);
+  check(world15.sprites([puppet5])[0].z === 6 / U, 'H15 сущность №5 после снаряда №5: первый кадр — пол своей клетки точно (записи снарядов в zGlide нет вовсе)', String(world15.sprites([puppet5])[0].z));
+  // Оперативник места 1 и враг №1 — тоже тёзки по числу: записи доката свои.
+  // Враг идёт НА ступень (докат вверх), оперативник со ступени НА базу (вниз):
+  // в тике 102 их z разные и равны ровно двум шагам кривой к СВОЕЙ цели.
+  const squad = new e.SnapshotWorld(createSpriteTable());
+  squad.setMap(map15);
+  const lead15 = { id: 0, x: 0.5, y: 0.5, angle: 0, classId: 'assault', dead: false, anim: 'idle', animPhase: 0, hp: 100, weaponId: 'rifle' };
+  const mate15 = { ...lead15, id: 1, x: 1.5 }; // оперативник места 1 — на ступени
+  squad.setTick(100);
+  squad.sprites([enemy15], [], undefined, undefined, [lead15, mate15], 0, undefined);
+  squad.setTick(102);
+  const pair = squad.sprites([onStep15], [], undefined, undefined, [lead15, { ...mate15, x: 0.5 }], 0, undefined);
+  const zMate = pair.find((s) => s.seat === 1).z;
+  const zEnemy = pair.find((s) => s.seat !== 1).z;
+  check(zEnemy === e.approachHeight(0, 6 / U, 2) && zMate === e.approachHeight(6 / U, 0, 2) && zMate !== zEnemy, 'H15 оперативник места 1 и враг id 1 — записи свои: два шага кривой к СВОИМ целям, без дележки', `враг ${zEnemy}, оперативник ${zMate}`);
+}
+
+console.log('\nДампы: tmp/render-f1/heights-*.png');
+finish();
 
 console.log('\nДампы: tmp/render-f1/heights-*.png');
 finish();
