@@ -25,7 +25,8 @@
  *  F. Снаряд: z в снапшоте, грань по z, тело цели по интервалу высоты, наклон
  *     к цели проносит «Шар» над гранью; окно — насквозь.
  *  G. Хеш: правило стабильности (плоские байты за отсутствие, z = 0,5 за
- *     отсутствие), высотная карта меняет хеш, тег state/2 без бампа.
+ *     отсутствие), высотная карта меняет хеш, тег в записи — state/3
+ *     (SUMWOLF-308: канал fx; слои высот вошли под state/2 без бампа).
  *  H. Детерминизм на высотной сцене: два прогона + minify-бандл, другой сид.
  *  I. Пол в логике 2D-областей: предметы и Точка эвакуации — правило одного
  *     интервала (пересечение [пол, пол + рост]): с балкона нет, с первой
@@ -591,7 +592,7 @@ R.section('G. Хеш состояния: правило стабильности
   const hb = snapshotHash(base, seed);
   R.ok('снаряд без z ≡ снаряд с z = 0,5 (высота глаз на плоской карте)', snapshotHash({ ...snapH, projectiles: [{ id: 999, x: 1.5, y: 1.5, z: 0.5, spriteKey: 'projectile:ball' }] }, seed) === hb);
   R.ok('снаряд с z = 0,75 — другой хеш; z = −0,5 (другой знак) — другой', snapshotHash({ ...snapH, projectiles: [{ id: 999, x: 1.5, y: 1.5, z: 0.75, spriteKey: 'projectile:ball' }] }, seed) !== hb && snapshotHash({ ...snapH, projectiles: [{ id: 999, x: 1.5, y: 1.5, z: -0.5, spriteKey: 'projectile:ball' }] }, seed) !== snapshotHash({ ...snapH, projectiles: [{ id: 999, x: 1.5, y: 1.5, z: 0.5, spriteKey: 'projectile:ball' }] }, seed));
-  R.ok('тег домена в записи — sumwolf/state/2, бампа нет (Ф0 и Ф2 одним релизом; ADR-0008 п. 10, «Передача» п. 6)', m.hash.snapshotHash.toString().includes('sumwolf/state/2') && !m.hash.snapshotHash.toString().includes('sumwolf/state/3'), m.hash.snapshotHash.toString().match(/sumwolf\/state\/\d+/)?.[0] ?? 'тег не найден в бандле');
+  R.ok('тег домена в записи — sumwolf/state/3, бамп SUMWOLF-308 (канал fx в хеше; тег и PROTOCOL_VERSION 4 — одним коммитом, санкция architect пост-фактум)', m.hash.snapshotHash.toString().includes('sumwolf/state/3') && !m.hash.snapshotHash.toString().includes('sumwolf/state/4'), m.hash.snapshotHash.toString().match(/sumwolf\/state\/\d+/)?.[0] ?? 'тег не найден в бандле');
 }
 
 // ---------- H. Детерминизм на высотной сцене ----------
@@ -647,7 +648,7 @@ R.section('H. Детерминизм на высотной сцене (ADR-0002)
   const firstDiff = d.snaps.findIndex((s, i) => s !== a.snaps[i]);
   R.ok('другой сид — другое состояние (снапшоты разошлись не позднее 900 тиков), хеши разошлись с того же тика', firstDiff >= 0 && d.hashes[firstDiff] !== a.hashes[firstDiff], `первое расхождение: контрольный тик ${(firstDiff + 1) * 30}`);
   R.ok('постановка: Оператор поднялся по лестнице на балкон (пол 16 к тику выстрела) и «Шары» летели с высоты 1,5 (z ≠ 0,5)', a.floorAtFire === 16 && a.zs.length > 0 && a.zs.some((z) => z !== 0.5), `пол в тик выстрела ${a.floorAtFire}, снапшотов снарядов ${a.zs.length}, z: ${[...new Set(a.zs.map((z) => z.toFixed(3)))].slice(0, 6).join(', ')}…`);
-  R.ok('minify-бандл: хеш тика 30 совпадает с обычным — тег state/2 один на обеих сборках', c.hashes[0] === a.hashes[0], `${a.hashes[0]} / ${c.hashes[0]}`);
+  R.ok('minify-бандл: хеш тика 30 совпадает с обычным — тег state/3 один на обеих сборках', c.hashes[0] === a.hashes[0], `${a.hashes[0]} / ${c.hashes[0]}`);
 }
 
 // ---------- I. Пол в 2D-областях ----------

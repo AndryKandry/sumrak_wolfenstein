@@ -21,8 +21,11 @@
  *     кукла и Кукловод — обычные показатели; дальний урон не растёт;
  *     композиция с Аурой Храмовника.
  *  D. Хеш: отсутствие слоя ≡ слой без огня (ноль байт), огонь и fireAura меняют
- *     хеш, тег state/2 без бампа — ПЛОСКАЯ РЕГРЕСС: 15 эталонов (хеш + sha256
- *     снапшота) сняты на develop 86db5b7 ДО правок sim; пересъём — `--golden`.
+ *     хеш — ПЛОСКАЯ РЕГРЕСС: 15 эталонов (хеш + sha256 снапшота); слои огня
+ *     вошли под state/2 без бампа (SUMWOLF-267, эталоны develop 86db5b7),
+ *     канал fx — под state/3 с бампом (SUMWOLF-308: поток байт хеша прежний,
+ *     изменила только строка тега; в JSON снапшота — постоянный пустой
+ *     fx:[], sha256 пересняты); пересъём — `--golden`.
  *  E. Детерминизм на огненной сцене: два прогона + minify-бандл — одинаковые
  *     хеши; другой сид — другой хеш; тело никого не входит в клетку огня.
  */
@@ -445,9 +448,13 @@ R.section('D. Хеш: слои огня и ПЛОСКАЯ РЕГРЕСС (hash.t
   R.ok('другая раскладка очагов — другой хеш', snapshotHash({ ...snap, map: withFireAura(other) }, SEED) !== base);
   R.ok('stateHashOf (метод Sim.stateHash) = snapshotHash(snapshotOf): сцена с огнём — то же значение', m.hash.stateHashOf(s) === base);
 
-  // ПЛОСКАЯ РЕГРЕСС. Эталоны сняты на develop 86db5b7 ДО правок sim (SUMWOLF-267):
-  // хеш состояния и sha256(JSON снапшота) на контрольных тиках — теми же сценарием
-  // и скриптами команд, что ниже; переснять — `node tests/sim/aura-smoke.mjs --golden`.
+  // ПЛОСКАЯ РЕГРЕСС. Эталоны сняты на develop 86db5b7 ДО правок sim (SUMWOLF-267)
+  // и пересняты на теге state/3 (SUMWOLF-308: канал fx в хеше). Поток байт хеша
+  // плоского Рейда прежний (пустой канал — ноль байт), поэтому хеши изменились
+  // только от смены строки тега; в JSON снапшота появился постоянный пустой
+  // ключ fx:[] — sha256 снапшота пересняты. Контрольные тики — теми же
+  // сценарием и скриптами команд, что ниже; переснять —
+  // `node tests/sim/aura-smoke.mjs --golden`.
   const script = (t) => {
     const c = [{ kind: 'move', dir: 1 }];
     if (t === 0) c.push({ kind: 'trigger', held: true });
@@ -465,13 +472,13 @@ R.section('D. Хеш: слои огня и ПЛОСКАЯ РЕГРЕСС (hash.t
   };
   const GOLDEN = [
     { id: 'stub-quiet', label: 'STUB_RAID, сид 7, без класса, 600 тиков без команд', make: () => createSimState(7, STUB_RAID), script: null, ticks: 600,
-      expect: { 0: ['3ed9740b', 'dc2d5159f2a50942'], 60: ['e29d098f', '011cf3a6e5f03b9d'], 300: ['9b2f2857', 'ece88a9359f7cb11'], 600: ['5e1d8c26', '5294503f6630c997'] } },
+      expect: { 0: ['5b1905c3', 'e8983a9a1ca8dea2'], 60: ['77ece4dd', 'e25a27378c1b69cd'], 300: ['963d6dcb', 'cbb03fcc7dc65852'], 600: ['6263aa84', '304ab7e227656523'] } },
     { id: 'stub-warrior', label: 'STUB_RAID, сид 20261125, Воин Ордена, 900 тиков с командами', make: () => createSimState(20261125, STUB_RAID, 'warrior'), script, ticks: 900,
-      expect: { 0: ['89faf8c4', '63d29cf1802c9cda'], 300: ['e3e621da', '3807e56e6052cf5b'], 600: ['3d72f3b3', '04e6ea4ad3b6d0e6'], 900: ['4a4d0906', '5878184aa8604ea7'] } },
+      expect: { 0: ['5e9a9c20', '8aa36d0f8e898b47'], 300: ['e521be82', '81f1a620af03672b'], 600: ['166e1d13', '3d1bd5be70040fa0'], 900: ['66cba293', '6bc42cdd5dc33913'] } },
     { id: 'raid1-scout', label: 'raid-1 (createRaidMap), сид 42, Разведчик, 900 тиков с командами', make: () => createSimState(42, createRaidMap(), 'scout'), script, ticks: 900,
-      expect: { 0: ['cce62f6a', '1d0818cba875cfd2'], 300: ['bb0df496', '3007ae0f76628ecf'], 600: ['d6fc978c', '34c671584e5d6844'], 900: ['8995ed7b', '16da5552ed7bf548'] } },
+      expect: { 0: ['b1170efd', 'af920785b3dbac6a'], 300: ['96240a55', '03f907b96e623aba'], 600: ['4b4b0d04', 'f165544a63e5753a'], 900: ['6103d1d6', 'a411912eb6209269'] } },
     { id: 'squad', label: 'STUB_RAID, отряд 3 (Штурмовик, Медик, Инженер), сид 3, 400 тиков', make: () => createSimState(3, STUB_RAID, 'assault', ['medic', 'engineer']), script: squadScript, ticks: 400,
-      expect: { 0: ['c796a07f', 'f854044fae50c10f'], 200: ['500ff716', '42873cd7d4da35ef'], 400: ['1718b1f2', 'f492d786af8c0133'] } },
+      expect: { 0: ['988bc022', '869ed5b99e2564d1'], 200: ['efba4cc2', 'e109eff9b3825d26'], 400: ['af94519d', '97f401a1427feaeb'] } },
   ];
   let checked = 0;
   let mismatches = 0;
@@ -501,7 +508,7 @@ R.section('D. Хеш: слои огня и ПЛОСКАЯ РЕГРЕСС (hash.t
     console.log('\n-- ЭТАЛОНЫ плоской регресс (перенести в GOLDEN.expect) --');
     for (const line of goldenLines) console.log(line);
   }
-  R.ok(`ПЛОСКАЯ РЕГРЕСС: Рейд без огня — хеш и снапшот (sha256 JSON) побайтно прежние, ${checked} контрольных точек (эталоны develop 86db5b7, до слоя огня)`, checked === 15 && mismatches === 0, `${checked - mismatches}/${checked}`);
+  R.ok(`ПЛОСКАЯ РЕГРЕСС: Рейд без огня — эталоны state/3 (SUMWOLF-308) на всех точках: хеш отличается от develop только строкой тега, в снапшоте — постоянный пустой канал fx:[], ${checked} контрольных точек`, checked === 15 && mismatches === 0, `${checked - mismatches}/${checked}`);
 }
 
 // ---------- E. Детерминизм на огненной сцене ----------

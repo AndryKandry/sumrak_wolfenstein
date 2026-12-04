@@ -70,7 +70,7 @@ const START = { t: 'start', v: V, seed: 7, raidId: 'raid-main', squad: ['assault
 // ============================================================================
 console.log('\n== P. Протокол v2: константы и декодер управляющих ==');
 {
-  equal('P0 PROTOCOL_VERSION = 3 (v3 — SUMWOLF-247/ADR-0008: тег хеша state/2; было 2 — SUMWOLF-160)', PROTOCOL_VERSION, 3);
+  equal('P0 PROTOCOL_VERSION = 4 (v4 — SUMWOLF-308: тег хеша state/3, канал fx; было 3 — SUMWOLF-247/ADR-0008)', PROTOCOL_VERSION, 4);
   equal('P0 …ROOM_CODE_LENGTH = 6, алфавит — 32 знака без 0/O/1/I', `${ROOM_CODE_LENGTH}/${ROOM_CODE_ALPHABET.length}/${/[OI01]/.test(ROOM_CODE_ALPHABET)}`, '6/32/false');
   equal('P0 …TOKEN_LENGTH = 16, HASH_EVERY_TICKS = 120, CONTROL_KEYS_MAX = 6', `${TOKEN_LENGTH}/${HASH_EVERY_TICKS}/${CONTROL_KEYS_MAX}`, '16/120/6');
   allOf('P0 …isRoomCode: ровно 6 знаков алфавита', [

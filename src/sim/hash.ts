@@ -12,8 +12,8 @@
  * высота, клетки, слои высот floorH / ceilH — байтами, как общие данные; за
  * отсутствие — те же плоские байты 0 / 16, правило стабильности ниже;
  * ADR-0008 п. 10; слои огня fire / fireAura — байтами, только когда огонь
- * есть, SUMWOLF-267). Корень: seed, tick, outcome, stage,
- * Ведущий, Таймер, секреты.
+ * есть, SUMWOLF-267; канал fx — только когда не пуст, SUMWOLF-308). Корень:
+ * seed, tick, outcome, stage, Ведущий, Таймер, секреты.
  * Числа — БИТЫ f64 (DataView, little-endian): равные значения с разными битами
  * (−0 и 0) различимы, NaN приводится к одному шаблону. Строки — кодовые единицы
  * UTF-16 с длиной, логические — байт, необязательные поля — тег «есть/нет» и
@@ -41,7 +41,14 @@
  *    сверяет тег с версией протокола при входе в комнату (PROTOCOL_VERSION).
  *    ЖУРНАЛ ТЕГА: state/1 — ADR-0007 п. 7 (SUMWOLF-159); state/2 — ADR-0008
  *    (SUMWOLF-247): в обход добавлены floorH / ceilH карты (после cells) и
- *    z снаряда; PROTOCOL_VERSION поднят 2 → 3 тем же коммитом. Слои огня
+ *    z снаряда; PROTOCOL_VERSION поднят 2 → 3 тем же коммитом. state/3 —
+ *    SUMWOLF-308: в обход добавлен канал fx (сегменты Огненной струи
+ *    Проповедника, условная секция после снарядов); PROTOCOL_VERSION поднят
+ *    3 → 4 тем же коммитом. Санкция architect — ПОСТ-ФАКТУМ (волна 307/308 без
+ *    architect-гейта): рейд R1 «Краков» обязаны считать обе сборки, а на тиках
+ *    струи поток байт меняется — случай «появится Рейд, который обязаны считать
+ *    обе сборки» из правила слоёв огня ниже, тег и версия подняты по нему.
+ *    Слои огня
  *    (SUMWOLF-267) вошли ПОД ТЕМ ЖЕ ТЕГОМ state/2: для Рейда без огня поток
  *    байт не изменился (hashFireLayer — тег «нет» = ноль байт), а Рейд с огнём
  *    сборка без слоя не собирает вовсе — сводить хеши такого Рейда не с чем.
@@ -77,6 +84,7 @@ import {
   HEIGHT_UNITS_PER_CELL,
   type DoorSnapshot,
   type EntitySnapshot,
+  type FxSnapshot,
   type MapSnapshot,
   type PlayerSnapshot,
   type ProjectileSnapshot,
@@ -282,6 +290,27 @@ function hashProjectile(p: ProjectileSnapshot): void {
   str(p.spriteKey);
 }
 
+/**
+ * Канал fx (SUMWOLF-308): сегменты Огненной струи Проповедника. Условная
+ * секция — как слои огня (hashFireLayer): пустой канал НЕ ПИШЕТ НИЧЕГО,
+ * поэтому поток байт Рейда без струи — прежний бит в бит (СЛ-0; raid-1
+ * Кукловода, все фикстуры смоуков). Наличие — тег секции, число записей и
+ * поля каждой: x, y, z, angle — биты f64, spriteKey — строкой. Идёт за
+ * снарядами, до Отряда.
+ */
+function hashFx(fx: readonly FxSnapshot[]): void {
+  if (fx.length === 0) return;
+  tag('fx');
+  word(fx.length);
+  for (const f of fx) {
+    num(f.x);
+    num(f.y);
+    num(f.z);
+    num(f.angle);
+    str(f.spriteKey);
+  }
+}
+
 /** fmix32 (MurmurHash3) — лавинное перемешивание финального слова. */
 function mix(): number {
   let x = h;
@@ -300,7 +329,7 @@ function mix(): number {
  */
 export function snapshotHash(snap: Snapshot, seed: number): string {
   h = FNV_OFFSET;
-  tag('sumwolf/state/2');
+  tag('sumwolf/state/3');
   word(seed >>> 0);
   tag('tick');
   num(snap.tick);
@@ -319,6 +348,8 @@ export function snapshotHash(snap: Snapshot, seed: number): string {
   for (const e of snap.entities) hashEntity(e);
   tag('projectiles');
   for (const p of snap.projectiles) hashProjectile(p);
+  // Канал fx (SUMWOLF-308): условно — кадр без струи в поток ничего не добавляет.
+  hashFx(snap.fx);
   tag('players');
   for (const p of snap.players) hashPlayer(p);
   tag('lead');

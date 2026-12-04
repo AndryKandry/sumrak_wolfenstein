@@ -144,7 +144,7 @@ import { TICK_SEC } from './tick';
 import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, FIRE, PLAYER, PREACHER, PUPPETEER, SOLDIER, type AttackBalance, type EnemyBalance } from './data/stats';
 import { STEP_NONE, stepDx, stepDy } from './path';
 import type { EntityState } from './entities';
-import { isBossKind } from './entities';
+import { isBossKind, JET_BEAM_LIFE_TICKS } from './entities';
 import { fireAttackDamage, sparkInFireAura } from './fire';
 
 /** Градус в радиан. */
@@ -1506,6 +1506,32 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
 }
 
 /**
+ * Записать геометрию Огненной струи на тике выстрела (SUMWOLF-308; только
+ * Проповедник — зовёт fireShot): из записи (JetBeamState, entities.ts) boss.ts
+ * строит сегменты канала fx в течение JET_BEAM_LIFE_TICKS тиков. `dz` — наклон
+ * луча урона (Δz на клетку пути к глазу цели, ВЫ-4), `len` — видимая длина:
+ * до центра цели (попал), до стены/поля (упёрся) или вся дальность (мимо).
+ * Детерминизм: все поля — производные позиций и карты на тике выстрела, rng
+ * не читается. Запись живёт до следующего выстрела: истёкшую читать бессмысленно
+ * (preacherFx смотрит untilTick), стирать её — лишняя ветка.
+ */
+function setJetBeam(e: EntityState, ctx: AiContext, angle: number, len: number, dz: number): void {
+  e.jetBeam = {
+    x: e.x,
+    y: e.y,
+    z: eyeAt(ctx.map, e.x, e.y),
+    dz,
+    angle,
+    len,
+    // untilTick считается по МЕТКАМ снапшота: stepSim шагает мир на ctx.tick
+    // и увеличивает счётчик в конце шага — снапшот с меткой T показывает мир
+    // шага T − 1. Выстрел виден с метки ctx.tick + 1; последний кадр пламени —
+    // метка ctx.tick + JET_BEAM_LIFE_TICKS: всего 8 кадров (выстрел + 7).
+    untilTick: ctx.tick + JET_BEAM_LIFE_TICKS,
+  };
+}
+
+/**
  * Выстрел врага по его цели: луч с разбросом, модель спеки §3.3.
  * С высотами (ADR-0008 п. 7–8) луч выходит из глаза врага и ведётся к глазу
  * цели — та же вертикальная автонаводка [К] ВЫ-4, что у оперативника. Промах
@@ -1550,6 +1576,11 @@ function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, target: Ai
     const slope = alongAim > 0 ? (zt - z0) / alongAim : 0;
     const obstacle = needsSight ? rayHitCell(ctx.map, ctx.blockers, e.x, e.y, dirX, dirY, atk.rangeCells, z0, slope) : null;
     if (obstacle !== null) ctx.absorbByFieldCell(obstacle.cx, obstacle.cy);
+    // Луч струи виден и в промахе: упёрся в стену или Силовое поле — пламя до
+    // него, мимо всего — на всю дальность (SUMWOLF-308).
+    if (e.kind === 'preacher') {
+      setJetBeam(e, ctx, base, obstacle !== null ? obstacle.dist : atk.rangeCells, slope);
+    }
     return;
   }
   // Атака босса — Аура Храмовника режет её отдельно (combat.ts, bossAttack):
@@ -1559,6 +1590,12 @@ function fireShot(e: EntityState, atk: AttackBalance, ctx: AiContext, target: Ai
   // (PREACHER.beamIgnoresArmor: false).
   const bossAttack = isBossKind(e.kind);
   const ignoresArmor = e.kind === 'puppeteer' && PUPPETEER.psychicIgnoresArmor;
+  // Струя Проповедника: пламя до центра цели тем же тиком, что и урон
+  // (наклон — тот же, что у луча урона; SUMWOLF-308). Психоудар Кукловода —
+  // не струя: канал fx не пишется.
+  if (e.kind === 'preacher') {
+    setJetBeam(e, ctx, base, along, along > 0 ? (zt - z0) / along : 0);
+  }
   // Аура огня дальний урон не растёт: [К] FIRE.rangedDamagePct = 100 — функция
   // возвращает то же число до всяких проверок (fire.ts); правилу одна точка входа.
   ctx.hitPlayer(target, fireAttackDamage(e, ctx.map, 'ranged', atk.damage), ignoresArmor, e.x, e.y, bossAttack);

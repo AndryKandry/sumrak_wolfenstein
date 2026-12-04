@@ -33,6 +33,10 @@
  *     открыта, охрана дерётся как обычные враги; «дождь» босса не убивает.
  *  F. Детерминизм: тот же сид — тот же хеш, другой сид — другой хеш;
  *     правило огня Проповедника не касается (FIRE.affects).
+ *  G. Телеграф замаха и fx-канал (SUMWOLF-308): ключи preacher:heat1..3 —
+ *     ровные трети [К] 48, покой до замаха и с тика выстрела; сегменты луча
+ *     в канале Snapshot.fx — 8 тиков от «рта» к цели, психоудар Кукловода
+ *     канал не пишет.
  */
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -378,6 +382,131 @@ R.section('F. Детерминизм и регресс raid-1');
   // не срабатывают. Полная проверка побайтности — determinism-smoke (264 ok) и
   // ai-smoke (Кукловод-блоки), они гоняются рядом с этим смоуком.
   R.ok('raid-1 не задет: регресс побайтности гоняет determinism-smoke 264 + ai-smoke 579 рядом', true);
+}
+
+// ---------- G. Телеграф замаха и fx-канал ----------
+R.section('G. Телеграф замаха preacher:heat1..3 и fx-канал струи (SUMWOLF-308; state.ts, boss.ts)');
+{
+  // Сцена C-2: босс-соло, оперативник на открытой арене в 5 кл — струя достаёт.
+  // Реакция Проповедника 0: замах начинается на первом же шаге после тревоги.
+  const s = make(SOLO);
+  const boss = bossOf(s);
+  const p = s.players[0];
+  const startSnap = snapshotOf(s);
+  R.ok('покой на старте: ключ спрайта — preacher, канала fx нет', startSnap.entities.find((e) => e.kind === 'preacher').spriteKey === 'preacher' && startSnap.fx.length === 0);
+  p.x = 15.5;
+  p.y = 6.5;
+  p.angle = Math.PI;
+  alertByPain(boss, boss.ai, s.tick, p.id, p.x, p.y);
+  // Тик за тиком до первого луча: ключ спрайта каждого тика — в карту.
+  const keyAt = new Map();
+  let shot = -1;
+  let shotFx = null;
+  for (let i = 0; i < 400 && shot < 0; i++) {
+    stepSim(s, []);
+    const snap = snapshotOf(s);
+    keyAt.set(s.tick, snap.entities.find((e) => e.kind === 'preacher').spriteKey);
+    if (snap.fx.length > 0) {
+      shot = s.tick;
+      shotFx = snap.fx;
+    }
+  }
+  const windupStart = boss.ai.attack !== null ? boss.ai.attack.startTick : -1;
+  // startTick — шаг мира; метка снимка на 1 больше шага, чей мир в ней показан
+  // (stepSim инкрементирует счётчик в конце шага). Замах [К] 48 миров: выстрел
+  // — на метке startTick + 49, миры замаха — метки startTick + 1..+48.
+  const firstWindupLabel = windupStart + 1;
+  R.ok('телеграф на всё замах: выстрел пришёл через [К] 48 миров после старта', shot > 0 && shot === windupStart + 49, `замах с шага ${windupStart} (метка ${firstWindupLabel}), выстрел — метка ${shot}`);
+  // Ровные трети ([К] 48 = 3 × 16): каждая стадия держит свои 16 меток.
+  const stageTicks = (from, name) => {
+    let n = 0;
+    for (let t = from; t < from + 16; t++) if (keyAt.get(t) === `preacher:${name}`) n++;
+    return n;
+  };
+  R.ok('трети замаха ровные: heat1 — 16 тиков, heat2 — 16, heat3 — 16', stageTicks(firstWindupLabel, 'heat1') === 16 && stageTicks(firstWindupLabel + 16, 'heat2') === 16 && stageTicks(firstWindupLabel + 32, 'heat3') === 16, Array.from(keyAt).filter(([t]) => t >= firstWindupLabel && t < shot).map(([, k]) => k.replace('preacher:', '')).join(' '));
+  let restOk = keyAt.get(shot) === 'preacher';
+  for (const [t, k] of keyAt) {
+    if ((t < firstWindupLabel || t >= shot) && k !== 'preacher') restOk = false;
+  }
+  R.ok('вне замаха — покой: до замаха и в тик выстрела ключ preacher (телеграф не переживает выстрел)', restOk);
+
+  // Геометрия луча в тик выстрела: босс в замахе стоит — центр тот же.
+  const beam = boss.jetBeam;
+  R.ok('луч записан из «рта» босса по лучу на цель (угол π, цель западнее)', shotFx !== null && shotFx.length > 0 && Math.abs(shotFx[0].x - (20.5 - 0.5)) < 1e-6 && Math.abs(shotFx[0].y - 6.5) < 1e-6, `первый сегмент (${shotFx ? shotFx[0].x.toFixed(6) : '—'}; ${shotFx ? shotFx[0].y.toFixed(6) : '—'})`);
+  const expectedCount = Math.floor((beam.len - 0.5) / 0.7) + 1;
+  R.ok(`сегментов ${expectedCount} (шаг 0,7 от «рта» к концу луча ${beam.len.toFixed(3)}), ключ fx:preacher-jet у всех`, shotFx.length === expectedCount && shotFx.every((f) => f.spriteKey === 'fx:preacher-jet'), `факт: ${shotFx.length}`);
+  let stepOk = true;
+  for (let i = 1; i < shotFx.length; i++) {
+    if (Math.abs(shotFx[i - 1].x - shotFx[i].x - 0.7) > 1e-6) stepOk = false;
+  }
+  const last = shotFx[shotFx.length - 1];
+  R.ok('шаг ровно 0,7; последний сегмент не дальше длины луча и дошёл до цели (радиус попадания 0,45)', stepOk && (20.5 - last.x) <= beam.len + 1e-6 && Math.abs(20.5 - last.x - beam.len) < 0.7 + 1e-6, `конец луча в ${(20.5 - last.x).toFixed(3)} кл от босса, цель в ${beam.len.toFixed(3)}`);
+  R.ok('угол каждого сегмента — направление луча; высота линии на плоской карте 0,5', shotFx.every((f) => Math.abs(f.angle - Math.PI) < 1e-6) && shotFx.every((f) => Math.abs(f.z - 0.5) < 1e-6));
+
+  // Окно жизни: тик выстрела уже показан, + 7 — и гаснет.
+  const life = new Set();
+  for (let i = 0; i < 12; i++) {
+    stepSim(s, []);
+    const snap = snapshotOf(s);
+    if (snap.fx.length > 0) life.add(s.tick);
+  }
+  const lastFx = life.size > 0 ? Math.max(...life) : shot;
+  R.ok('луч живёт 8 тиков (выстрел + 7 ≈ 0,13 с) и гаснет без остатка', life.size === 7 && lastFx === shot + 7, `последний тик луча ${lastFx}, выстрел ${shot}`);
+
+  // Убитый В ЗАМАХЕ босс — покой-ключ (контракт 307: кадры смерти требуют
+  // preacher): телеграф гаснет с тиком гибели, канала тоже нет.
+  const s5 = make(SOLO);
+  const boss5 = bossOf(s5);
+  const p5 = s5.players[0];
+  p5.x = 15.5;
+  p5.y = 6.5;
+  p5.angle = Math.PI;
+  alertByPain(boss5, boss5.ai, s5.tick, p5.id, p5.x, p5.y);
+  let midWindup = -1;
+  for (let i = 0; i < 40 && midWindup < 0; i++) {
+    stepSim(s5, []);
+    const a = bossOf(s5).ai.attack;
+    if (a !== null && a.phase === 'windup') midWindup = s5.tick;
+  }
+  kill(s5, bossOf(s5));
+  const deadMid = snapshotOf(s5);
+  R.ok('убитый в замахе: ключ сразу preacher (кадры смерти — покой-ключ), канала fx нет', midWindup > 0 && deadMid.entities.find((e) => e.kind === 'preacher').spriteKey === 'preacher' && deadMid.fx.length === 0, `замах на тике ${midWindup}, гибель ${s5.tick}`);
+
+  // Детерминизм канала: тот же сид и сцена — тот же список сегментов побайтно.
+  const s2 = make(SOLO);
+  const boss2 = bossOf(s2);
+  const p2 = s2.players[0];
+  p2.x = 15.5;
+  p2.y = 6.5;
+  p2.angle = Math.PI;
+  alertByPain(boss2, boss2.ai, s2.tick, p2.id, p2.x, p2.y);
+  let fx2 = null;
+  for (let i = 0; i < 400 && fx2 === null; i++) {
+    stepSim(s2, []);
+    const snap = snapshotOf(s2);
+    if (snap.fx.length > 0) fx2 = snap.fx;
+  }
+  R.ok('детерминизм канала: тот же сид — тот же список сегментов (rng не участвует)', fx2 !== null && JSON.stringify(fx2) === JSON.stringify(shotFx));
+
+  // Канал — только струя Проповедника: психоудар Кукловода сегментов не пишет.
+  const s3 = createSimState(SEED, raid([{ kind: 'puppeteer', x: 20.5, y: 6.5 }]));
+  const p3 = s3.players[0];
+  p3.x = 15.5;
+  p3.y = 6.5;
+  p3.angle = 0;
+  alertByPain(s3.boss, s3.boss.ai, s3.tick, p3.id, p3.x, p3.y);
+  let psy = -1;
+  for (let i = 0; i < 300 && psy < 0; i++) {
+    stepSim(s3, []);
+    if (hits(s3).length > 0) psy = s3.tick;
+  }
+  R.ok('психоудар Кукловода канал fx не пишет (струя — только Проповедник)', psy > 0 && snapshotOf(s3).fx.length === 0, `психоудар тик ${psy}`);
+
+  // Мёртвый босс пламени не дышит: ключ трупа — preacher, канала нет.
+  const s4 = make(SOLO);
+  kill(s4, bossOf(s4));
+  const dead = snapshotOf(s4);
+  R.ok('гибель босса: ключ трупа снова preacher, канала fx нет', dead.entities.find((e) => e.kind === 'preacher').spriteKey === 'preacher' && dead.fx.length === 0);
 }
 
 R.section('Пометка');
