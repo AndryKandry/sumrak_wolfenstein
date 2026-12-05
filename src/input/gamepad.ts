@@ -24,7 +24,13 @@
  *   Левый стик Y / D-крест ↑/↓   move ±1        уровень (цифровой, после зоны)
  *   Левый стик X / D-крест ←/→   turn ±1        уровень (аналог A/D клавиатуры)
  *   Правый стик X                angleDelta     фронт (ось × темп [К] × dt кадра)
+ *   Правый стик Y                pitchDelta     фронт (ось × темп [К] × dt кадра,
+ *                                               остаток — в аккумуляторе канала;
+ *                                               SUMWOLF-300, ADR-0010 §Ж.3)
  *   RT (7)                       trigger        уровень (курок)
+ *   LT (6)                       pitchSet 0     фронт (сброс Наклона в нейтраль;
+ *                                               ADR-0010 §Ж.3 — LT свободен
+ *                                               был, назначен решением 300)
  *   A (0)                        use            фронт
  *   B (1)                        switch         фронт
  *   X (2)                        scheme         фронт
@@ -36,8 +42,10 @@
  *    §7А.5 «RT или A → trigger» не действует — A занят привязкой и
  *    использованием, курок один на RT. Правка строки §7А.5 — game-designer,
  *    не здесь (SUMWOLF-150).
- *  - Y (3) и LT (6) свободны: команды перезарядки в контракте нет
- *    (sim/commands.ts — решает game-designer), второй курок не нужен.
+ *  - Y (3) свободна: команды перезарядки в контракте нет (sim/commands.ts —
+ *    решает game-designer). LT (6) занят Наклоном с SUMWOLF-300: строка
+ *    «LT свободен» §7А.5 не действует — правка строки §7А.5 — game-designer,
+ *    не здесь (прецедент A).
  *
  * ПРИВЯЗКА ПАДА К МЕСТУ — по нажатию A в лобби: первый свободный пад → первое
  * незанятое место 1..4. Привязка по `gamepad.id` + `index` (ADR-0007 п. 5):
@@ -64,10 +72,14 @@
  */
 import { seatSinkOf, type CommandSink } from '../net/sink';
 import type { IntentDir } from '../sim/commands';
-import { PLAYER } from '../sim/data/stats';
+import { PITCH, PLAYER } from '../sim/data/stats';
 import { SQUAD_MAX, type PlayerId } from '../sim/types';
 
-/** Числа [К] ввода пада — живут здесь (§7А.5), как SENS_RAD_PER_PX у мыши. */
+/**
+ * Числа [К] ввода пада — живут здесь (§7А.5), как SENS_RAD_PER_PX у мыши;
+ * исключение — Наклон (SUMWOLF-300): темп правого стика Y и единица — блок
+ * PITCH stats.ts (ADR-0010 §Ж.3: [К] — единый источник, input импортирует).
+ */
 export const GAMEPAD = {
   /**
    * [К] Мёртвая зона обоих стиков: браузер отдаёт оси сырыми, без зоны —
@@ -89,6 +101,7 @@ export const GAMEPAD = {
 const AXIS_LEFT_X = 0;
 const AXIS_LEFT_Y = 1;
 const AXIS_RIGHT_X = 2;
+const AXIS_RIGHT_Y = 3;
 
 /** Standard Gamepad: индексы кнопок. */
 const BTN_A = 0;
@@ -96,6 +109,7 @@ const BTN_B = 1;
 const BTN_X = 2;
 const BTN_LB = 4;
 const BTN_RB = 5;
+const BTN_LT = 6;
 const BTN_RT = 7;
 const BTN_START = 9;
 const BTN_PAD_UP = 12;
@@ -137,6 +151,13 @@ class SeatChannel {
   move: IntentDir = 0;
   turn: IntentDir = 0;
   trigger = false;
+  /**
+   * Аккумулятор остатка Наклона (ADR-0010 §Ж.3), единицы 1/256: ось × темп
+   * [К] × dt кадра редко даёт целое (1,25·256/60 ≈ 5,33 ед/тик) — дробь
+   * меньше единицы ждёт следующего опроса, в sim уходят целые. Как мышиный
+   * аккумулятор (mouse.ts), но на канал: у каждого места свой стик.
+   */
+  pitchAcc = 0;
 
   constructor(readonly sink: CommandSink) {}
 
@@ -158,11 +179,24 @@ class SeatChannel {
     this.sink.apply({ kind: 'trigger', held });
   }
 
+  /**
+   * Наклон за кадр от правого стика Y (ADR-0010 §Ж.3): темп [К]
+   * PITCH.padSlopePerSec (наклонов/с) × PITCH.unitsPerSlope → единицы/с,
+   * × dt кадра → приращение; целая часть — команда, остаток — здесь.
+   */
+  addPitch(axis: number, dtSec: number): void {
+    const acc = this.pitchAcc + axis * PITCH.padSlopePerSec * PITCH.unitsPerSlope * dtSec;
+    const units = Math.trunc(acc);
+    this.pitchAcc = acc - units;
+    if (units !== 0) this.sink.apply({ kind: 'pitchDelta', delta: units });
+  }
+
   /** Сброс всех уровней места (нейтрализация ADR-0007 п. 5). */
   neutralize(): void {
     this.setMove(0);
     this.setTurn(0);
     this.setTrigger(false);
+    this.pitchAcc = 0; // остаток Наклона — тоже проводка: на нейтрализации сбрасывается
   }
 
   /**
@@ -375,12 +409,22 @@ export class GamepadController {
       // Плюс оси (стик вправо) — по часовой, как рост угла оперативника.
       const look = deadzoned(axisValue(pad, AXIS_RIGHT_X)) * GAMEPAD.lookSpeedRadPerSec * dtSec;
       if (look !== 0) channel.sink.apply({ kind: 'angleDelta', delta: look });
+      // Правый стик Y — Наклон взгляда (SUMWOLF-300, ADR-0010 §Ж.3): ось ×
+      // темп [К] 1,25 наклонов/с × dt кадра, остаток — в аккумуляторе канала.
+      // Ось Y стика инвертирована, как у левого стика (вверх — −1), а «вверх»
+      // — наклон вверх (плюс): знак оси переворачивается. Темп вертикали —
+      // свой [К] (PITCH.padSlopePerSec), не PLAYER.turnSpeedRadPerSec:
+      // вертикальная наводка требует точности, а не скорости.
+      channel.addPitch(-deadzoned(axisValue(pad, AXIS_RIGHT_Y)), dtSec);
       channel.setTrigger(held(pad, BTN_RT));
       if (edge(current, previous, BTN_A)) channel.sink.apply({ kind: 'use' });
       if (edge(current, previous, BTN_B)) channel.sink.apply({ kind: 'switch' });
       if (edge(current, previous, BTN_X)) channel.sink.apply({ kind: 'scheme' });
       if (edge(current, previous, BTN_LB)) channel.sink.apply({ kind: 'special' });
       if (edge(current, previous, BTN_RB)) channel.sink.apply({ kind: 'select', slot: 2 });
+      // LT — сброс Наклона в нейтраль (SUMWOLF-300, ADR-0010 §Ж.3): фронт,
+      // абсолютная команда pitchSet 0 (канал stateless к состоянию sim).
+      if (edge(current, previous, BTN_LT)) channel.sink.apply({ kind: 'pitchSet', pitch: 0 });
       if (edge(current, previous, BTN_START)) this.deps.onPause?.();
     }
   }
@@ -509,8 +553,13 @@ function held(pad: Gamepad, button: number): boolean {
   const state = pad.buttons[button];
   if (state === undefined) return false;
   if (state.pressed) return true;
+  // Аналоговый ход за порогом курка — оба триггера: RT — курок огня (уровень),
+  // LT — сброс Наклона (фронт по edge() — снимок кнопок его же читает):
+  // полуход обоих считается зажатием, как у цифровых кнопок pressed.
   return (
-    button === BTN_RT && typeof state.value === 'number' && state.value >= GAMEPAD.triggerThreshold
+    (button === BTN_RT || button === BTN_LT) &&
+    typeof state.value === 'number' &&
+    state.value >= GAMEPAD.triggerThreshold
   );
 }
 

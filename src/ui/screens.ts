@@ -19,8 +19,9 @@
  *   // громкость (слайдер) — отдельный шаг после среза.
  *   screens.onStartRaid((classId) => { ...поднять Рейд с классом classId... });
  *   screens.selectedRaidId();         // Рейд, выбранный на raidSelect (ADR-0009 Е)
- *   screens.selectedDifficulty();     // Сложность, выбранная на difficulty (301) —
- *                                     // локальный старт; сеть значения не читает (v3)
+ *   screens.selectedDifficulty();     // Сложность «Одиночной игры» (301) — пятый
+ *                                     // аргумент new Sim; сеть читает свой выбор —
+ *                                     // screens.netLobby.difficultyId() (v4, 300)
  *   screens.setBriefingBusy(true);    // сборка карты в полёте: «Сборка Рейда…»
  *   screens.setBriefingError('...');  // ошибка сборки — строка брифинга (pelena4)
  *   screens.setRaidAvailable(true);   // после того как старт Рейда готов
@@ -139,6 +140,9 @@ const GAME_KEYS: ReadonlySet<string> = new Set([
   'KeyE', 'Space', 'KeyF', 'ControlLeft', 'ControlRight', 'KeyQ', 'Tab',
   'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6',
   'Numpad1', 'Numpad2', 'Numpad3', 'Numpad4', 'Numpad5', 'Numpad6',
+  // Шаги Наклона взгляда (SUMWOLF-300, ADR-0010 §Ж.2): PageUp/PageDown скроллят
+  // страницу, Home уводит в начало — за экраном глушатся, как прочие игровые.
+  'PageUp', 'PageDown', 'Home',
 ]);
 
 /** Экраны исхода Рейда: на них Esc — «назад» в меню (SUMWOLF-89). */
@@ -171,9 +175,8 @@ export interface ScreensHandle {
    * точкой сборки в момент локального старта — пятый аргумент new Sim. Дефолт
    * DIFFICULTY_DEFAULT; сохранённый в localStorage выбор переживает страницу
    * («мусор → дефолт» — readStoredDifficulty). СЕТЕВОЙ ПУТЬ ЗНАЧЕНИЕ НЕ ЧИТАЕТ:
-   * протокол v3 поля в `start` не несёт (types.ts, SUMWOLF-260) — сетевой Рейд
-   * собирается на дефолте у всех, иначе хост и гость разошлись бы на первом
-   * чекпоинте; выбор Хоста в лобби — отдельная задача после v4.
+   * сетевая сложность — выбор Хоста в лобби (netLobby.difficultyId, SUMWOLF-300
+   * Ф4, протокол v4 StartMsg.difficulty), свой localStorage у неё другой.
    */
   selectedDifficulty(): DifficultyId;
   /**
@@ -538,6 +541,17 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     },
     raidId(): string {
       return netLobbyScreen === null ? RAID1_ID : netLobbyScreen.raidId();
+    },
+    /**
+     * Сложность Хоста (SUMWOLF-300, протокол v4 StartMsg.difficulty): геттер
+     * экрана до сборки чанка отвечает дефолтом DIFFICULTY_DEFAULT («Глубина»)
+     * — по путям main.ts геттер читается на кнопке собранного экрана, дефолт
+     * нужен как ответ sync-обёртки. localStorage сетевая сложность НЕ читает:
+     * хост решает явно, его локальный выбор «Одиночной игры» — отдельная
+     * история (экран difficulty, STORAGE_DIFFICULTY).
+     */
+    difficultyId(): DifficultyId {
+      return netLobbyScreen === null ? DIFFICULTY_DEFAULT : netLobbyScreen.difficultyId();
     },
     roomCode(): string {
       return netLobbyScreen === null ? '' : netLobbyScreen.roomCode();

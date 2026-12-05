@@ -36,16 +36,9 @@
 import { el } from './dom';
 import { bustPreview } from './busts';
 import { attachHoverSounds, type UiSounds } from './sounds';
+import { DIFFICULTY_NAMES } from './types';
 import { DIFFICULTY } from '../sim/data/stats';
 import { DIFFICULTY_DEFAULT, DIFFICULTY_ORDER, type DifficultyId } from '../sim/types';
-
-/** Имена пресетов — имена собственные (types.ts, SUMWOLF-260; ui — строками). */
-const NAMES: Readonly<Record<DifficultyId, string>> = {
-  edge: 'Окраина',
-  depth: 'Глубина',
-  deep: 'Глубокая Пелена',
-  eclipse: 'Затмение',
-};
 
 /**
  * Канон-фразы панели (дизайн-документ 260 §3.5, канон-опора ст. 1607/1643/1788):
@@ -110,7 +103,7 @@ function buildEntries(): readonly DifficultyEntry[] {
     const timer = timerLabel(preset.raidSeconds);
     return {
       id,
-      name: NAMES[id]!,
+      name: DIFFICULTY_NAMES[id],
       brief: `Урон врагов ${damage}, Таймер ${timer}, Деградация ${degrade}`,
       desc: DESCRIPTIONS[id]!,
       timer,

@@ -8,6 +8,20 @@
  * несёт готовое приращение в радианах, sim не знает ни пикселей, ни настроек
  * (контракт AngleDeltaCmd).
  *
+ * НАКЛОН ВЗГЛЯДА по Y (SUMWOLF-300, ADR-0010 §Ж.1): движение по вертикали —
+ * PitchDeltaCmd ЦЕЛЫМИ единицами 1/256. Темп — [К] PITCH.mouseSlopePerPx
+ * (stats.ts, владелец game-designer; тот же численный коэффициент, что
+ * SENS_RAD_PER_PX, но домены rad/px и slope/px разные — отдельное поле).
+ * Знак — дефолт Doom: мышь вверх = наклон вверх (ось Y страницы против:
+ * движение вверх даёт movementY < 0, поэтому знак переворачивается, как ось
+ * Y стика в gamepad.ts). Отклонение от float-прецедента AngleDeltaCmd —
+ * сознательное (ADR-0010 §Б): приращение копится в АККУМУЛЯТОРЕ КАНАЛА —
+ * остаток меньше единицы ждёт следующего события (локальное состояние
+ * клиента, ADR-0002 разрешает презентацию ввода), в sim уходят целые
+ * единицы — одинаковый поток значений у всех клиентов и i16-хеш без f64-
+ * битов. Сброс аккумулятора — release() (потеря фокуса/активности), как у
+ * lastX/lastY.
+ *
  * Кнопки: ЛКМ — курок, ПКМ — особая способность класса (SpecialCmd, фронт;
  * клавиатурный fallback — G, keyboard.ts). Уровень ЛКМ сообщает в общий с
  * клавиатурой агрегат (trigger.ts, ревью SUMWOLF-8): TriggerCmd уходит один,
@@ -37,6 +51,7 @@
  * Потеря фокуса окна — курок отпускается, приращения сбрасываются.
  */
 import type { CommandSink } from '../net/sink';
+import { PITCH } from '../sim/data/stats';
 import { triggerAggregateOf, type TriggerAggregate } from './trigger';
 
 /**
@@ -71,6 +86,14 @@ export interface MouseControllerOptions {
 export class MouseController {
   /** Позиция последнего события без захвата: приращение — разница с предыдущим. */
   private lastX: number | null = null;
+  private lastY: number | null = null;
+  /**
+   * Аккумулятор остатка Наклона (ADR-0010 §Ж.1) в единицах 1/256: дробь,
+   * набранная проводкой по Y, но не дотянувшая до целой единицы, ждёт
+   * следующего события; в sim уходят только целые. < 1 по модулю — знака
+   * «перелив» нет: Math.trunc снимает целую часть, остаток снова в (−1, 1).
+   */
+  private pitchAcc = 0;
   private triggerHeld = false;
   /** Общий с клавиатурой агрегат курка (trigger.ts) — канал ввода точки сборки. */
   private readonly trigger: TriggerAggregate;
@@ -260,6 +283,7 @@ export class MouseController {
     const wasLocked = this.locked;
     this.locked = false;
     this.lastX = null;
+    this.lastY = null;
     const ownExit = this.exitPending;
     this.exitPending = false;
     if (this.relockAfterExit) {
@@ -281,32 +305,50 @@ export class MouseController {
   private onMouseMove = (e: MouseEvent): void => {
     if (!this.isActive()) {
       this.lastX = null; // вне Рейда накапливать проводку нельзя
+      this.lastY = null;
+      this.pitchAcc = 0;
       return;
     }
     let dx: number;
+    let dy: number;
     if (this.locked) {
       if (this.skipMoves > 0) {
         this.skipMoves--;
         return;
       }
-      dx = e.movementX; // приращение события: курсора нет, lastX не участвует
+      dx = e.movementX; // приращение события: курсора нет, lastX/lastY не участвуют
+      dy = e.movementY;
     } else {
-      // Без захвата — разница clientX с прошлым событием; первое событие
-      // проводки (после паузы, потери фокуса) команды не даёт.
-      if (!Number.isFinite(e.clientX)) {
+      // Без захвата — разница clientX/clientY с прошлым событием; первое
+      // событие проводки (после паузы, потери фокуса) команды не даёт.
+      if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) {
         this.lastX = null;
+        this.lastY = null;
         return;
       }
-      if (this.lastX === null) {
+      if (this.lastX === null || this.lastY === null) {
         this.lastX = e.clientX;
+        this.lastY = e.clientY;
         return;
       }
       dx = e.clientX - this.lastX;
+      dy = e.clientY - this.lastY;
       this.lastX = e.clientX;
+      this.lastY = e.clientY;
     }
     const delta = dx * SENS_RAD_PER_PX;
     // Нулевое приращение — команды нет: sim хранит только конечные значения.
     if (delta !== 0 && Number.isFinite(delta)) this.sink.apply({ kind: 'angleDelta', delta });
+    // Наклон взгляда (ADR-0010 §Ж.1): темп [К] slope/px → единицы 1/256
+    // (×PITCH.unitsPerSlope); знак — дефолт Doom (мышь вверх = наклон вверх,
+    // ось Y страницы против — переворачивается, как ось Y стика). Остаток <
+    // 1 единицы ждёт в аккумуляторе, sim уходит целое.
+    this.pitchAcc += -dy * PITCH.mouseSlopePerPx * PITCH.unitsPerSlope;
+    const pitchUnits = Math.trunc(this.pitchAcc);
+    if (pitchUnits !== 0) {
+      this.pitchAcc -= pitchUnits;
+      this.sink.apply({ kind: 'pitchDelta', delta: pitchUnits });
+    }
   };
 
   private onMouseDown = (e: MouseEvent): void => {
@@ -344,6 +386,8 @@ export class MouseController {
   /** Отпустить курок, если зажат (blur и снятие активности). */
   release(): void {
     this.lastX = null;
+    this.lastY = null;
+    this.pitchAcc = 0; // остаток Наклона — тоже проводка: на потере фокуса сбрасывается
     this.skipMoves = 1; // первое событие после потери фокуса команды не даёт
     if (this.triggerHeld) {
       this.triggerHeld = false;

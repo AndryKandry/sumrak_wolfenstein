@@ -27,6 +27,19 @@
  * заблокирован, как класс. Гость видит справку «Рейд выбирает хост» —
  * неизвестное не выдаётся за известное (§4.13.2).
  *
+ * СЛОЖНОСТЬ (SUMWOLF-300 Ф4, протокол v4 StartMsg.difficulty; дизайн 268 —
+ * «выбор Хоста в лобби»): селектор — ТОЛЬКО У ХОСТА, сразу под селектором
+ * Рейда, тот же сегментированный вид §4.13.1 (строки-кнопки с aria-pressed).
+ * Данные — DIFFICULTY_ORDER (sim/types) и имена пресетов (ui/types.ts,
+ * SUMWOLF-260: «в UI — только ими»), порядок — sync данных, экран порядок не
+ * пересобирает; умолчание DIFFICULTY_DEFAULT («Глубина», инвариант 1:1).
+ * localStorage НЕ читается: сетевую сложность хост решает явно, его выбор
+ * «Одиночной игры» (screens.selectedDifficulty) — отдельная история и в лобби
+ * не переносится (как Рейд, ADR-0009 п. Е.6). После create/join заблокирован
+ * «как класс», у гостя селектора нет — справка «Сложность выбирает хост».
+ * Выбор уходит точке сборки геттером difficultyId() в момент «Начать Рейд»
+ * (StartMsg.difficulty v4) — гость собирает тот же пресет.
+ *
  * СОСТОЯНИЯ (§4.13.2): idle — форма редактируется; connecting/reconnecting —
  * режим, класс, параметры и основное действие заблокированы, «Назад» доступен,
  * состав и код не очищаются; комната хоста — строки мест и «Начать Рейд»
@@ -38,7 +51,9 @@
  *
  * КОНТРАКТ (NetLobbyScreen) стабильный с волны 5 (SUMWOLF-160) — точка сборки
  * (main.ts) зовёт setRelayUrl/setRoom/setStatus/setBusy/setStartEnabled и
- * читает relayUrl/seats/classId/roomCode. Добавлены ДОБАВИТЕЛЬНЫЕ сеттеры
+ * читает relayUrl/seats/classId/roomCode, старт Рейда — raidId (ADR-0009 п.
+ * Е.5, SUMWOLF-272) и difficultyId (SUMWOLF-300 Ф4, v4 StartMsg.difficulty).
+ * Добавлены ДОБАВИТЕЛЬНЫЕ сеттеры
  * канона: setRole (хост/гость), setOwnSeat (место гостя из welcome) и
  * setPhase (состояние §4.13.2). Без них экран работает: комната setRoom
  * показывается как комната хоста (роль по умолчанию), тон статуса — по busy.
@@ -48,9 +63,10 @@ import type { ClassCard } from './class-cards';
 import { bustCanvas, busts } from './busts';
 import { el } from './dom';
 import { attachHoverSounds, type UiSounds } from './sounds';
+import { DIFFICULTY_NAMES } from './types';
 import type { NetRoomView } from './types';
 import { RAID1_ID, RAID_META, type RaidMeta } from '../sim/data/raids';
-import { SQUAD_MAX } from '../sim/types';
+import { DIFFICULTY_DEFAULT, DIFFICULTY_ORDER, type DifficultyId, SQUAD_MAX } from '../sim/types';
 
 /**
  * Рейды этой сборки по возрастанию order (ADR-0009 п. Е.5): только метаданные
@@ -132,6 +148,14 @@ export interface NetLobbyScreen {
    * (п. Е.6 — Рейд и состав подтверждает одно «Начать Рейд»).
    */
   raidId(): string;
+  /**
+   * Сложность Хоста (SUMWOLF-300 Ф4, v4 StartMsg.difficulty): id пресета
+   * DIFFICULTY_ORDER — уходит точке сборки в момент «Начать Рейд» (пятое
+   * поле `start`). Умолчание DIFFICULTY_DEFAULT («Глубина»); выбор живёт до
+   * старта и не переносится из сингл-пути — localStorage сетевая сложность
+   * не читает (шапка файла).
+   */
+  difficultyId(): DifficultyId;
   /** Код комнаты из поля (гость), как введено — нормализует точка сборки. */
   roomCode(): string;
   /** Комната: код и классы мест (null — место свободно); null — комнаты нет. */
@@ -182,6 +206,12 @@ export function buildNetLobbyScreen(deps: NetLobbyDeps): NetLobbyScreen {
     RAIDS.findIndex((meta) => meta.id === RAID1_ID),
     0,
   );
+  /**
+   * Сложность Хоста (SUMWOLF-300 Ф4): умолчание DIFFICULTY_DEFAULT («Глубина»)
+   * — осознанный выбор хоста, localStorage сетевая сложность не читает
+   * (шапка файла); порядок — DIFFICULTY_ORDER (sync данных sim/types).
+   */
+  let diffIndex = Math.max(DIFFICULTY_ORDER.indexOf(DIFFICULTY_DEFAULT), 0);
   let classIndex = 0;
   let room: NetRoomView | null = null;
   let role: NetLobbyRole | null = null;
@@ -322,6 +352,34 @@ export function buildNetLobbyScreen(deps: NetLobbyDeps): NetLobbyScreen {
   raidField.append(raidLabel, raidGroup);
   panelBody.append(raidField);
 
+  // Селектор Сложности (SUMWOLF-300 Ф4, v4 StartMsg.difficulty) — только у
+  // Хоста, под Рейдом, тот же сегментированный вид §4.13.1. Данные —
+  // DIFFICULTY_ORDER (sim/types) и DIFFICULTY_NAMES (ui/types.ts): экран
+  // порядок и имена не пересобирает. Подтверждается тем же «Начать Рейд»,
+  // поэтому выбор живёт до старта; после create/join заблокирован, как класс
+  // и Рейд; гость видит справку «Сложность выбирает хост» (§4.13.2).
+  const diffField = el('div', 'sw-net-field');
+  const diffLabel = el('span', 'sw-label', 'Сложность');
+  const diffGroup = el('div', 'sw-net-diffs');
+  diffGroup.setAttribute('role', 'group');
+  diffGroup.setAttribute('aria-label', 'Сложность Рейда');
+  const diffButtons: HTMLButtonElement[] = [];
+  DIFFICULTY_ORDER.forEach((id, index) => {
+    const diffButton = el('button', 'sw-btn sw-btn-secondary sw-net-diff', DIFFICULTY_NAMES[id]);
+    diffButton.type = 'button';
+    diffButton.setAttribute('aria-label', `Сложность: ${DIFFICULTY_NAMES[id]}`);
+    diffButton.addEventListener('click', () => {
+      if (inRoom() || inFlight()) return; // как класс и Рейд: после create/join выбор заблокирован
+      diffIndex = index;
+      deps.sounds.click();
+      sync();
+    });
+    diffButtons.push(diffButton);
+    diffGroup.append(diffButton);
+  });
+  diffField.append(diffLabel, diffGroup);
+  panelBody.append(diffField);
+
   const seatsField = el('div', 'sw-net-field');
   const seatsLabel = el('span', 'sw-label', 'Мест в Отряде');
   const seatsGroup = el('div', 'sw-net-segs');
@@ -385,6 +443,10 @@ export function buildNetLobbyScreen(deps: NetLobbyDeps): NetLobbyScreen {
   // известное). Свой выбор гость видит по факту start — кадром Рейда.
   const raidGuestNote = el('span', 'sw-help sw-net-raid-note', 'Рейд выбирает хост');
   roomBlock.append(raidGuestNote);
+  // Справка гостя о Сложности (SUMWOLF-300 Ф4): тот же нейтральный тон, что у
+  // «Рейд выбирает хост» — неизвестное не выдаётся за известное (§4.13.2).
+  const diffGuestNote = el('span', 'sw-help sw-net-diff-note', 'Сложность выбирает хост');
+  roomBlock.append(diffGuestNote);
   panelBody.append(formCreate, formJoin, roomBlock);
 
   /** Строка копирования: «Скопировано» на --t-msg, затем подпись возвращается. */
@@ -599,6 +661,15 @@ export function buildNetLobbyScreen(deps: NetLobbyDeps): NetLobbyScreen {
       raidButton.setAttribute('aria-pressed', index === raidIndex ? 'true' : 'false');
     }
     raidGuestNote.hidden = !asGuest;
+    // Селектор Сложности — только у Хоста (SUMWOLF-300 Ф4): блокировки — как у
+    // Рейда и числа мест (соединение в полёте, комната после create/join).
+    diffField.hidden = asGuest || (!shownRoom && mode === 'join');
+    for (let index = 0; index < diffButtons.length; index += 1) {
+      const diffButton = diffButtons[index]!;
+      diffButton.disabled = flight || (room !== null && roomRole() === 'host');
+      diffButton.setAttribute('aria-pressed', index === diffIndex ? 'true' : 'false');
+    }
+    diffGuestNote.hidden = !asGuest;
     for (const button of seatButtons) {
       const seats = Number(button.textContent);
       button.disabled = flight || (room !== null && roomRole() === 'host');
@@ -693,6 +764,9 @@ export function buildNetLobbyScreen(deps: NetLobbyDeps): NetLobbyScreen {
     },
     raidId(): string {
       return RAIDS[raidIndex]!.id;
+    },
+    difficultyId(): DifficultyId {
+      return DIFFICULTY_ORDER[diffIndex]!;
     },
     roomCode(): string {
       return codeInput.value;

@@ -643,6 +643,22 @@ const CSS = `
   color: var(--accent);
   box-shadow: inset 4px 0 0 var(--accent);
 }
+/* Селектор Сложности Хоста (SUMWOLF-300 Ф4, v4 StartMsg.difficulty): тот же
+   сегментированный вид §4.13.1, что у Рейда и числа мест, — кнопки-строки с
+   именами пресетов, перенос набора по ширине; выбранная — лицо g3, планка
+   4 px amber слева, текст amber. Токены те же, новых нет. */
+.sw-net-diffs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sw-net-diff { min-width: 0; }
+.sw-net-diff[aria-pressed='true'],
+.sw-net-diff[aria-pressed='true']:hover {
+  background: var(--panel-head);
+  color: var(--accent);
+  box-shadow: inset 4px 0 0 var(--accent);
+}
 
 /* Код в комнате (§4.13.1): углубление, mono 32/36 700 капс g8, разрядка
    +0.08em, user-select: text; рядом — малая вторичная кнопка 32 px. */
@@ -718,6 +734,9 @@ const CSS = `
 /* Справка гостя о Рейде (ADR-0009 п. Д.3): «Рейд выбирает хост» — тот же
    нейтральный тон, что у «Состав подтверждает хост» (§4.13.2). */
 .sw-net-raid-note { padding: 0 2px; }
+/* Справка гостя о Сложности (SUMWOLF-300 Ф4): «Сложность выбирает хост» —
+   тот же нейтральный тон, что у двух справок выше (§4.13.2). */
+.sw-net-diff-note { padding: 0 2px; }
 
 /* Строка состояния лобби (§4.13.2): sans 13/18, максимум две строки; текст
    важнее цвета — обычное g5, ожидание amber, терминальный отказ pelena4
@@ -1097,8 +1116,10 @@ const CSS = `
 /* Компактная таблица брифинга (§4.6): 10 строк в 2 колонки (5+5), чтобы панель
    влезала в кадр 600 px целиком, без скролла (SUMWOLF-99, V — SUMWOLF-120).
    Колонки заданы явно — авто-плейсмент с одним якорем не справится. col 1 —
-   движение/поворот/огонь/действие/Esc (строки 1–5), col 2 — ствол/способность/
-   Схема/слоты/V (строки 6–10). Пауза использует .sw-controls без модификатора.
+   движение/поворот/Наклон/огонь/действие (строки 1–5), col 2 — пауза и
+   экран/ствол/способность/Схема/слоты (строки 6–10; Наклон взгляда —
+   SUMWOLF-300, «во весь экран» переехала в строку Esc — controls.ts).
+   Пауза использует .sw-controls без модификатора.
    Самая широкая строка 311 px < трека 328 px — подписи в одну строку. */
 .sw-controls--cols {
   display: grid;
@@ -1111,6 +1132,11 @@ const CSS = `
 .sw-controls--cols .sw-controls-row:nth-child(n + 6) { grid-column: 2; }
 .sw-controls--cols .sw-controls-row { gap: 8px; }
 .sw-controls--cols .sw-controls-row .sw-keys { width: 112px; }
+/* Строка Наклона взгляда (SUMWOLF-300): «PgUp PgDn Home» шире стандарта —
+   ключник 176 px (как в полноширинной таблице паузы; без него флекс сжимает
+   кейкапы, глифы вылезают за кромки). Подпись остаётся в треке:
+   176 + 8 + «— наклон взгляда» ≈ 291 px < 328 px. */
+.sw-controls--cols .sw-controls-row .sw-keys--wide { width: 176px; }
 /* Плашка-заглушка: полоса g1, маркер ▪ формой, не цветом (§4.8). */
 .sw-notice {
   display: flex;
@@ -1608,6 +1634,15 @@ const CSS = `
 .sumwolf-ui--compact .sw-key { height: 18px; min-width: 18px; padding: 0 4px; }
 .sumwolf-ui--compact .sw-controls--cols { column-gap: 8px; }
 .sumwolf-ui--compact .sw-controls--cols .sw-controls-row .sw-keys { width: 96px; }
+/* Строка Наклона (SUMWOLF-300) в компакт: ключник 136 px — «PgUp PgDn Home»
+   кейкапов 18 px (41 px × 3 + шаг 8 ≈ 132); подпись остаётся одной строкой:
+   136 + 8 + 107 ≈ 251 px < трека 284 px. */
+.sumwolf-ui--compact .sw-controls--cols .sw-controls-row .sw-keys--wide { width: 136px; }
+/* Строка Esc+V (SUMWOLF-300: «во весь экран» переехала в строку паузы) в
+   компакт: ключник 72 px — иначе подпись «— пауза, назад; во весь экран»
+   (190 px) переносится и роняет панель за кадр 400 px; 72 + 8 + 190 = 270
+   < 284 px — одна строка. Кейкапы «Esc V» — 41 + 18 + шаг 4 = 63 ≤ 72. */
+.sumwolf-ui--compact .sw-controls--cols .sw-controls-row .sw-keys--tight { width: 72px; }
 .sumwolf-ui--compact .sw-brief-foot { padding: 0 16px 4px; }
 .sumwolf-ui--compact .sw-notice { padding: 4px 8px; font-size: 13px; line-height: 18px; }
 /* Схема маршрута компакт: знаки 18 px, подписи 13/16 (§3.2 минимум), линия
@@ -1644,6 +1679,11 @@ const CSS = `
 }
 .sumwolf-ui--compact .sw-pause-controls .sw-controls-row { gap: 8px; }
 .sumwolf-ui--compact .sw-pause-controls .sw-controls-row .sw-keys { width: 96px; }
+/* Строка Наклона (SUMWOLF-300) в компакт-паузе — тот же ключник 136 px, что
+   в компакт-брифинге: «PgUp PgDn Home» в 96 px сжимается флексом. Строка
+   Esc+V — тесный 72 px по той же причине, что в компакт-брифинге. */
+.sumwolf-ui--compact .sw-pause-controls .sw-controls-row .sw-keys--wide { width: 136px; }
+.sumwolf-ui--compact .sw-pause-controls .sw-controls-row .sw-keys--tight { width: 72px; }
 
 /* Исходы: колонка 16, цифры итогов 24/28 (канон 32/36 — по месту k = 3).
    Провал: причина и объяснение — колонкой, телеметрия без подписи и без
