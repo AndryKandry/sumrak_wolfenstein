@@ -991,15 +991,19 @@ const CSS = `
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 24px;
+  /* 16 px (§4.1): строка «Рейд» (SUMWOLF-272) сделала шесть строк — с полями
+     24 панель перерастала кадр 600 px на 23 px (замер SUMWOLF-300, бисекция —
+     6a7fb3a); 16 держит панель в кадре 962×602 целиком. */
+  padding: 16px;
 }
 .sw-row {
   display: flex;
   align-items: baseline;
   gap: 16px;
-  /* 3px: панель с пятью строками, схемой и таблицей управления должна
-     помещаться в кадр 600 px целиком (SUMWOLF-99/115). */
-  padding: 3px 0;
+  /* 2px: шесть строк брифинга + таблица управления + кнопки в кадре 600 px
+     целиком (SUMWOLF-99/115; шестая строка «Рейд» — SUMWOLF-272, пересжатие —
+     SUMWOLF-300). */
+  padding: 2px 0;
 }
 .sw-row-center { align-items: center; }
 .sw-row + .sw-row {
@@ -1160,7 +1164,9 @@ const CSS = `
   display: flex;
   justify-content: flex-end;
   gap: 12px;
-  padding: 0 24px 24px;
+  /* Нижнее поле 16 (было 24): строка «Рейд» (SUMWOLF-272) перелила панель за
+     кадр 600 px — кнопки уезжали за кромку (замер SUMWOLF-300). */
+  padding: 0 24px 16px;
 }
 /* Строка сборки Рейда на брифинге (ADR-0009 п. Е.3, SUMWOLF-272): слева в
    подвале (остаток ширины), тон — как строка состояния лобби §4.13.2:
@@ -1624,8 +1630,11 @@ const CSS = `
    маршрута (SUMWOLF-115) плотнее: 5 строк + схема + 5×2 управления должны
    помещаться в 400 px — панель 442 px без ужатия. */
 .sumwolf-ui--compact .sw-briefing-panel { width: 608px; }
-.sumwolf-ui--compact .sw-brief-body { padding: 4px 16px; gap: 2px; }
-.sumwolf-ui--compact .sw-row { gap: 12px; padding: 1px 0; }
+/* Компакт-брифинг: поля 2, шаг строк 1, строки без вертикальных полей —
+   шесть строк (строка «Рейд», SUMWOLF-272) + схема + таблица 5×2 в кадре
+   400 px (замер SUMWOLF-300: с прежними 4/2/1 панель переливала на 20 px). */
+.sumwolf-ui--compact .sw-brief-body { padding: 2px 16px; gap: 1px; }
+.sumwolf-ui--compact .sw-row { gap: 12px; padding: 0; }
 .sumwolf-ui--compact .sw-row-label { width: 192px; }
 .sumwolf-ui--compact .sw-row-value,
 .sumwolf-ui--compact .sw-row-main { font-size: 13px; line-height: 18px; }
@@ -1643,7 +1652,7 @@ const CSS = `
    (190 px) переносится и роняет панель за кадр 400 px; 72 + 8 + 190 = 270
    < 284 px — одна строка. Кейкапы «Esc V» — 41 + 18 + шаг 4 = 63 ≤ 72. */
 .sumwolf-ui--compact .sw-controls--cols .sw-controls-row .sw-keys--tight { width: 72px; }
-.sumwolf-ui--compact .sw-brief-foot { padding: 0 16px 4px; }
+.sumwolf-ui--compact .sw-brief-foot { padding: 0 16px 2px; }
 .sumwolf-ui--compact .sw-notice { padding: 4px 8px; font-size: 13px; line-height: 18px; }
 /* Схема маршрута компакт: знаки 18 px, подписи 13/16 (§3.2 минимум), линия
    по центру знака. */
