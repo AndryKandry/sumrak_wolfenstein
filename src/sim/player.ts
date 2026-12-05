@@ -145,6 +145,12 @@ export interface PlayerState extends Body, AnimCore {
    */
   pitch: number;
   moveIntent: IntentDir;
+  /**
+   * Движение в стороны (SUMWOLF-312, StrafeCmd): −1 влево, 0 — нет, 1 вправо —
+   * уровень, как moveIntent. Скорость та же [К] speedPerSec; диагональ
+   * «вперёд + в стороны» нормализуется в stepPlayer — по диагонали не быстрее.
+   */
+  strafeIntent: IntentDir;
   turnIntent: IntentDir;
   /** Сумма приращений AngleDeltaCmd за тик (mouse-look): входит в угол шагом и обнуляется. */
   angleDelta: number;
@@ -217,6 +223,7 @@ export function createPlayer(id: PlayerId, spawn: RaidPlayerSpawn, classId: stri
     angle: spawn.angle,
     pitch: 0,
     moveIntent: 0,
+    strafeIntent: 0,
     turnIntent: 0,
     angleDelta: 0,
     pitchDelta: 0,
@@ -289,11 +296,23 @@ export function stepPlayer(s: SimState, p: PlayerState): void {
   p.pitch = clampPitch(p.pitch + p.pitchDelta);
   p.pitchDelta = 0;
   let moved = false;
-  if (p.moveIntent !== 0) {
+  if (p.moveIntent !== 0 || p.strafeIntent !== 0) {
     // Всплеск Адреналина: скорость ×4/3 (+1 Действие из 3, спека §3.3).
     const rate = adrenalineBurstActive(p, s.tick) ? COMBAT.adrenalineRateNum / COMBAT.adrenalineRateDen : 1;
-    const dist = p.moveIntent * p.speedPerSec * rate * TICK_SEC;
-    moved = slide(p, cos(p.angle) * dist, sin(p.angle) * dist, s.map, s.enemies, s.doors) !== MOVED_NONE;
+    const dist = p.speedPerSec * rate * TICK_SEC;
+    // Вектор шага — сумма «вперёд» и «в стороны» (SUMWOLF-312, StrafeCmd):
+    // вперёд — взгляд (cos, sin), в стороны — перпендикуляр (−sin, cos), как
+    // правый вектор камеры (render/engine/camera.ts: поворот на 90° по
+    // часовой). Темп один и тот же [К] speedPerSec на обе оси. Диагональ
+    // (вперёд + в стороны сразу) — сумма ортогональных единичных векторов
+    // длиннее в √2: множитель 1/√2 держит длину шага равной шагу по одной
+    // оси — по диагонали не быстрее. Math.SQRT1_2 — константа IEEE,
+    // детерминирована; для чистого «вперёд» или «в стороны» множитель 1
+    // сохраняет прежний поток байт шага (ADR-0004).
+    const diag = p.moveIntent !== 0 && p.strafeIntent !== 0 ? Math.SQRT1_2 : 1;
+    const stepX = (cos(p.angle) * p.moveIntent - sin(p.angle) * p.strafeIntent) * dist * diag;
+    const stepY = (sin(p.angle) * p.moveIntent + cos(p.angle) * p.strafeIntent) * dist * diag;
+    moved = slide(p, stepX, stepY, s.map, s.enemies, s.doors) !== MOVED_NONE;
   }
   startAnim(p, moved ? 'walk' : 'idle', s.tick);
 }

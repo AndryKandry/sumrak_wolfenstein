@@ -3,10 +3,16 @@
  * ввод НИКОГДА не трогает симуляцию напрямую — только отправляет команды в
  * CommandSink (v1 — LoopbackSink, будущий кооп — сетевой транспорт).
  *
- * Непрерывные действия (движение/поворот) эмитятся как намерения: нажатие —
- * dir ±1, отпускание — dir 0; состояние клавиш агрегируется, поэтому зажатые
- * W+S дают 0, а отпускание одной из двух не «залипает». Одноразовые
- * (использовать/смена ствола/выбор слота) — на keydown.
+ * Непрерывные действия (движение/движение в стороны/поворот) эмитятся как
+ * намерения: нажатие — dir ±1, отпускание — dir 0; состояние клавиш
+ * агрегируется, поэтому зажатые W+S дают 0, а отпускание одной из двух не
+ * «залипает». Одноразовые (использовать/смена ствола/выбор слота) — на keydown.
+ *
+ * СТРЕЙФ (SUMWOLF-312, решение владельца): A/D — ДВИЖЕНИЕ В СТОРОНЫ
+ * (StrafeCmd, уровень), поворот клавишами не нужен — с ним справляется мышь.
+ * Doom-традиция сохранена на стрелках: ←/→ — поворот (TurnCmd), ↑/↓ —
+ * вперёд/назад. Диагональ W+A/W+D нормализует сим (player.ts): по диагонали
+ * не быстрее.
  *
  * ТРИГГЕР — УРОВЕНЬ (SUMWOLF-8, commands.ts TriggerCmd): клавиши огня шлют
  * пару «зажат на keydown / отпущен на keyup». Темп автоматического огня
@@ -46,7 +52,7 @@ import type { Command, IntentDir } from '../sim/commands';
 import { PITCH } from '../sim/data/stats';
 import { triggerAggregateOf, type TriggerAggregate } from './trigger';
 
-type ContinuousAction = 'forward' | 'back' | 'turnLeft' | 'turnRight';
+type ContinuousAction = 'forward' | 'back' | 'strafeLeft' | 'strafeRight' | 'turnLeft' | 'turnRight';
 type EdgeAction = 'use' | 'switch' | 'trigger' | 'special' | 'scheme';
 /** Шаг Наклона взгляда (ADR-0010 §Ж.2): литерал не совпадает с видом команды —
  *  команда параметризована, маппинг литерала в неё — ниже (PITCH_STEP_CMD). */
@@ -63,9 +69,9 @@ const KEY_MAP: Record<string, Binding> = {
   ArrowUp: { continuous: 'forward' },
   KeyS: { continuous: 'back' },
   ArrowDown: { continuous: 'back' },
-  KeyA: { continuous: 'turnLeft' },
+  KeyA: { continuous: 'strafeLeft' },
   ArrowLeft: { continuous: 'turnLeft' },
-  KeyD: { continuous: 'turnRight' },
+  KeyD: { continuous: 'strafeRight' },
   ArrowRight: { continuous: 'turnRight' },
   KeyE: { edge: 'use' },
   Space: { edge: 'use' },
@@ -195,8 +201,12 @@ export class KeyboardController {
 
   private emitIntents(): void {
     const move = intent((this.held.has('forward') ? 1 : 0) - (this.held.has('back') ? 1 : 0));
+    // Движение в стороны (SUMWOLF-312): −1 влево, +1 вправо — порядок уровня
+    // в сообщении: движение (вперёд, в стороны), поворот, курок.
+    const strafe = intent((this.held.has('strafeRight') ? 1 : 0) - (this.held.has('strafeLeft') ? 1 : 0));
     const turn = intent((this.held.has('turnRight') ? 1 : 0) - (this.held.has('turnLeft') ? 1 : 0));
     this.sink.apply({ kind: 'move', dir: move });
+    this.sink.apply({ kind: 'strafe', dir: strafe });
     this.sink.apply({ kind: 'turn', dir: turn });
   }
 }

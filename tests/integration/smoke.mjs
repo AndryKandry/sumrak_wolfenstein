@@ -317,16 +317,18 @@ const samePose = (index, before) => {
   return p.x === before.x && p.y === before.y && p.angle === before.angle;
 };
 const showPose = ({ x, y, angle }) => `${x.toFixed(4)};${y.toFixed(4)};${angle.toFixed(4)}`;
-/** Тройка нейтрализации оперативника 0 (commands.ts: move 0, turn 0, курок отпущен) — команды без номера. */
+/** Четвёрка нейтрализации оперативника 0 (commands.ts: move 0, strafe 0, turn 0, курок отпущен) — команды без номера. */
 const neutral = [
   { kind: 'move', dir: 0 },
+  { kind: 'strafe', dir: 0 },
   { kind: 'turn', dir: 0 },
   { kind: 'trigger', held: false },
 ];
-/** Нейтрализация оперативников с номерами: та же тройка с playerId на каждого (SUMWOLF-155, gate.ts). */
+/** Нейтрализация оперативников с номерами: та же четвёрка с playerId на каждого (SUMWOLF-155, gate.ts). */
 const neutralOf = (playerIds) =>
   playerIds.flatMap((playerId) => [
     { kind: 'move', dir: 0, playerId },
+    { kind: 'strafe', dir: 0, playerId },
     { kind: 'turn', dir: 0, playerId },
     { kind: 'trigger', held: false, playerId },
   ]);
@@ -691,9 +693,9 @@ console.log('\n== RG. Реестр Рейдов: точка сборки бер�
   const r1 = built.find((b) => b.id === RAID1_ID);
   const k1 = built.find((b) => b.id === KRAKOW_RAID_ID);
   check(
-    'RG6 обе карты реестра собираются и проходят валидацию: raid-1 32×32 плоская, зоны A/B/C, без секторов и огня; R1 40×40, 960 свободных, 13 секторов высот, 8 очагов / 19 клеток огня, зоны D/E/F',
-    built.length === 2 && r1.w === 32 && r1.h === 32 && r1.flat && r1.letters === 'ABC' && r1.heights === 0 && r1.fireSectors === 0 && r1.fire === 0 &&
-      k1.w === 40 && k1.h === 40 && k1.free === 960 && k1.heights === 13 && k1.fireSectors === 8 && k1.fire === 19 && k1.letters === 'DEF',
+    'RG6 обе карты реестра собираются и проходят валидацию: raid-1 32×32 плоская, 622 свободных, зоны A/B/C, без секторов и огня; R1 40×40, 960 свободных, 20 секторов высот (Ступень 3, пересчёт SUMWOLF-313), 8 очагов / 19 клеток огня, зоны D/E/F',
+    built.length === 2 && r1.w === 32 && r1.h === 32 && r1.flat && r1.letters === 'ABC' && r1.heights === 0 && r1.fireSectors === 0 && r1.fire === 0 && r1.free === 622 &&
+      k1.w === 40 && k1.h === 40 && k1.free === 960 && k1.heights === 20 && k1.fireSectors === 8 && k1.fire === 19 && k1.letters === 'DEF',
     built.map((b) => `${b.id}: ${b.w}×${b.h}, свободных ${b.free}, зоны ${b.letters}, секторов ${b.heights}, огонь ${b.fireSectors}/${b.fire}, плоская ${b.flat}`).join(' | '),
   );
   check('RG7 прогрев и метаданные (ADR-0009 п. А.3/Г): preloadRaids() — Promise без отказа; RAID_META — синхронный список без фабрик по возрастанию order',
@@ -708,17 +710,92 @@ const moves = () => commands().filter((c) => c.kind === 'move');
 const turn0 = () => commands().filter((c) => c.kind === 'turn');
 let mark = log.commands.length;
 keydown(document.body, 'KeyW');
-check('I1 W → в транспорт ушло move 1 + turn 0', JSON.stringify(commands().slice(mark)) === JSON.stringify([{ kind: 'move', dir: 1 }, { kind: 'turn', dir: 0 }]), commands().slice(mark).map(brief).join(' '));
+check('I1 W → в транспорт ушло move 1 + strafe 0 + turn 0 (SUMWOLF-312: уровень стрейфа в каждом сообщении намерений)', JSON.stringify(commands().slice(mark)) === JSON.stringify([{ kind: 'move', dir: 1 }, { kind: 'strafe', dir: 0 }, { kind: 'turn', dir: 0 }]), commands().slice(mark).map(brief).join(' '));
 const beforeMove = pose(0);
 step(30);
 check('I2 оперативник сдвинулся', !samePose(0, beforeMove), `${showPose(beforeMove)} → ${showPose(pose(0))}`);
 mark = log.commands.length;
 keyup(document.body, 'KeyW');
-check('I3 отпускание W → move 0 + turn 0', JSON.stringify(commands().slice(mark)) === JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'turn', dir: 0 }]));
+check('I3 отпускание W → move 0 + strafe 0 + turn 0', JSON.stringify(commands().slice(mark)) === JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'strafe', dir: 0 }, { kind: 'turn', dir: 0 }]));
 step(10);
 const stopped = pose(0);
 step(30);
 check('I4 после отпускания оперативник стоит', samePose(0, stopped));
+
+// ============================================================================
+// SUMWOLF-312. Стрейф: A/D — движение в стороны (StrafeCmd, уровень),
+// стрелки ←/→ — поворот (Doom-традиция, TurnCmd). Поворот клавишами A/D
+// убран решением владельца: с ним справляется мышь. Геометрия шага — сим
+// (player.ts): в стороны — перпендикуляр взгляда (−sin, cos), диагональ
+// W+A нормализована (1/√2) — по диагонали не быстрее. Замеры — ОДИН тик
+// (step(1), 3 кл/с [К] → 0,05 кл): карман Точки входа 5×3 (x9..13, y2..4)
+// свободен, стеной задеть нельзя.
+// ============================================================================
+console.log('\n== IA. Движение в стороны: A/D — стрейф, ←/→ — поворот (SUMWOLF-312) ==');
+mark = log.commands.length;
+keydown(document.body, 'KeyA');
+check('IA1 A → move 0 + strafe −1 + turn 0 (влево — уровень)', JSON.stringify(commands().slice(mark)) === JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'strafe', dir: -1 }, { kind: 'turn', dir: 0 }]), commands().slice(mark).map(brief).join(' '));
+const sideBefore = pose(0);
+step(1);
+const sideAfter = pose(0);
+const a0 = sideBefore.angle;
+const sideDx = sideAfter.x - sideBefore.x;
+const sideDy = sideAfter.y - sideBefore.y;
+const sideLen = Math.hypot(sideDx, sideDy);
+// Проекция шага на взгляд: перпендикуляр даёт ноль с точностью плавающей
+// точки (ошибка cos/sin ~1e-16 на длину шага).
+check(
+  'IA2 шаг в стороны перпендикулярен взгляду: |шаг| > 0, сдвиг вдоль взгляда ~0',
+  sideLen > 0.01 && Math.abs(sideDx * Math.cos(a0) + sideDy * Math.sin(a0)) <= sideLen * 1e-6,
+  `шаг ${sideLen.toFixed(4)} кл за тик, проекция на взгляд ${Math.abs(sideDx * Math.cos(a0) + sideDy * Math.sin(a0)).toExponential(2)}`,
+);
+keyup(document.body, 'KeyA');
+check('IA3 отпускание A → strafe 0 в том же сообщении намерений', JSON.stringify(commands().slice(mark + 3)) === JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'strafe', dir: 0 }, { kind: 'turn', dir: 0 }]));
+step(10);
+const stoppedSide = pose(0);
+step(30);
+check('IA4 после отпускания A оперативник стоит', samePose(0, stoppedSide));
+
+mark = log.commands.length;
+keydown(document.body, 'KeyD');
+check('IA5 D → move 0 + strafe 1 + turn 0 (вправо — уровень)', JSON.stringify(commands().slice(mark)) === JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'strafe', dir: 1 }, { kind: 'turn', dir: 0 }]));
+keyup(document.body, 'KeyD');
+mark = log.commands.length;
+keydown(document.body, 'ArrowRight');
+check('IA6 → (стрелка) осталась поворотом: move 0 + strafe 0 + turn 1', JSON.stringify(commands().slice(mark)) === JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'strafe', dir: 0 }, { kind: 'turn', dir: 1 }]));
+const angleBeforeArrow = pose(0).angle;
+step(2);
+check('IA7 сим повернул оперативника стрелкой', pose(0).angle !== angleBeforeArrow, `${angleBeforeArrow.toFixed(4)} → ${pose(0).angle.toFixed(4)}`);
+keyup(document.body, 'ArrowRight');
+step(1);
+
+mark = log.commands.length;
+// Диагональ: W+A — сумма ортогональных единичных векторов × 1/√2. Длины
+// шага за тик по прямой и по диагонали равны с точностью плавающей точки
+// (без нормализации было бы √2 ≈ +41%).
+keydown(document.body, 'KeyW');
+step(1);
+const diagStraight = pose(0);
+step(1);
+const diagStraight2 = pose(0);
+const straightLen = Math.hypot(diagStraight2.x - diagStraight.x, diagStraight2.y - diagStraight.y);
+keydown(document.body, 'KeyA');
+step(1);
+const diagBoth = pose(0);
+step(1);
+const diagBoth2 = pose(0);
+const diagLen = Math.hypot(diagBoth2.x - diagBoth.x, diagBoth2.y - diagBoth.y);
+check(
+  'IA8 диагональ W+A не быстрее прямой: |шаг(W+A)| = |шаг(W)| с точностью fp',
+  Math.abs(diagLen - straightLen) <= straightLen * 1e-9,
+  `прямая ${straightLen.toFixed(6)} кл/тик, диагональ ${diagLen.toFixed(6)} (отношение ${(diagLen / straightLen).toFixed(9)})`,
+);
+keyup(document.body, 'KeyA');
+keyup(document.body, 'KeyW');
+step(10);
+const stoppedDiag = pose(0);
+step(30);
+check('IA9 после диагонали оперативник стоит', samePose(0, stoppedDiag));
 
 const shots = (fromTick) => snap(0).events.filter((e) => e.kind === 'playerShot' && e.tick > fromTick);
 let tickA = snap(0).tick;
@@ -809,9 +886,9 @@ eq('G1 Esc в Рейде → пауза', state(), 'sw-screen sw-pause');
 step(1); // вентиль закрывается на первом же кадре вне 'game'
 const neutralizeIndex = log.commands.findIndex(({ cmd }, i) => i > mark && cmd.kind === 'move' && cmd.dir === 0);
 check(
-  'G2 в транспорт ушла нейтрализация move 0 / turn 0 / курок отпущен',
-  JSON.stringify(commands().slice(neutralizeIndex, neutralizeIndex + 3)) === JSON.stringify(neutral),
-  commands().slice(neutralizeIndex, neutralizeIndex + 3).map(brief).join(' '),
+  'G2 в транспорт ушла нейтрализация move 0 / strafe 0 / turn 0 / курок отпущен',
+  JSON.stringify(commands().slice(neutralizeIndex, neutralizeIndex + 4)) === JSON.stringify(neutral),
+  commands().slice(neutralizeIndex, neutralizeIndex + 4).map(brief).join(' '),
 );
 const frozenTick = snap(0).tick;
 const frozenPuts = canvas.puts;
@@ -835,12 +912,12 @@ check('C3 Рейд снова идёт: тики пошли', snap(0).tick > fro
 check('C4 W, зажатая до паузы, не движет после «Продолжить» (нейтрализация применена)', samePose(0, pausedPose), showPose(pausedPose) + ' → ' + showPose(pose(0)));
 mark = log.commands.length;
 keyup(document.body, 'KeyW');
-eq('C5 ввод снова доходит до транспорта', JSON.stringify(commands().slice(mark)), JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'turn', dir: 0 }]));
+eq('C5 ввод снова доходит до транспорта', JSON.stringify(commands().slice(mark)), JSON.stringify([{ kind: 'move', dir: 0 }, { kind: 'strafe', dir: 0 }, { kind: 'turn', dir: 0 }]));
 const angleC = pose(0).angle;
-keydown(document.body, 'KeyD');
+keydown(document.body, 'ArrowRight');
 step(30);
-keyup(document.body, 'KeyD');
-check('C6 оперативник поворачивается клавишей после «Продолжить»', pose(0).angle !== angleC, `${angleC.toFixed(4)} → ${pose(0).angle.toFixed(4)}`);
+keyup(document.body, 'ArrowRight');
+check('C6 оперативник поворачивается стрелкой после «Продолжить» (A/D — стрейф, SUMWOLF-312)', pose(0).angle !== angleC, `${angleC.toFixed(4)} → ${pose(0).angle.toFixed(4)}`);
 keydown(document.body, 'Escape');
 keyup(document.body, 'Escape');
 eq('C7 Esc в Рейде → пауза', state(), 'sw-screen sw-pause');
@@ -1358,9 +1435,9 @@ const transport = () => {
   check('V2 открытый вентиль пропускает команду как есть', t.got.length === 1 && t.got[0] === cmd);
   gate.close();
   gate.close();
-  check('V3 close: нейтрализация ровно один раз (идемпотентно)', JSON.stringify(t.got.slice(1)) === JSON.stringify(neutral) && t.got.length === 4, JSON.stringify(t.got.slice(1)));
+  check('V3 close: нейтрализация ровно один раз (идемпотентно)', JSON.stringify(t.got.slice(1)) === JSON.stringify(neutral) && t.got.length === 5, JSON.stringify(t.got.slice(1)));
   gate.apply(cmd);
-  eq('V4 после close команды не доходят', t.got.length, 4);
+  eq('V4 после close команды не доходят', t.got.length, 5);
 }
 {
   const t = transport();
@@ -1370,16 +1447,16 @@ const transport = () => {
   gate.apply({ kind: 'use' });
   eq('V5 вентиль открыт, но Рейд не идёт: команда отброшена, транспорт получил только нейтрализацию', JSON.stringify(t.got), JSON.stringify(neutral));
   gate.apply({ kind: 'use' });
-  eq('V6 …и вентиль отсоединился: вторая команда не дошла и нейтрализации нет', t.got.length, 3);
+  eq('V6 …и вентиль отсоединился: вторая команда не дошла и нейтрализации нет', t.got.length, 4);
   running = true;
   gate.open(t);
   gate.apply({ kind: 'use' });
-  eq('V7 повторный open тем же транспортом (возврат в game) пропускает команды', t.got.length, 4);
+  eq('V7 повторный open тем же транспортом (возврат в game) пропускает команды', t.got.length, 5);
   const next = transport();
   gate.open(next);
-  check('V8 open нового транспорта закрывает прежний (нейтрализация ушла в него)', JSON.stringify(t.got.slice(4)) === JSON.stringify(neutral) && next.got.length === 0, JSON.stringify(t.got.slice(4)));
+  check('V8 open нового транспорта закрывает прежний (нейтрализация ушла в него)', JSON.stringify(t.got.slice(5)) === JSON.stringify(neutral) && next.got.length === 0, JSON.stringify(t.got.slice(5)));
   gate.apply({ kind: 'switch' });
-  eq('V9 команды идут только в новый транспорт', `${t.got.length}/${next.got.length}`, '7/1');
+  eq('V9 команды идут только в новый транспорт', `${t.got.length}/${next.got.length}`, '9/1');
 }
 {
   // SUMWOLF-155: вентиль помнит говорившие места и закрытие гасит каждое.
@@ -1390,16 +1467,16 @@ const transport = () => {
   gate.apply({ kind: 'move', dir: 1, playerId: 1 }); // порядок закрытия — по номеру
   gate.close();
   check(
-    'V10 close нейтрализует каждое говорившее место (тройка на место, по возрастанию) + место 0 всегда',
+    'V10 close нейтрализует каждое говорившее место (четвёрка на место, по возрастанию) + место 0 всегда',
     JSON.stringify(t.got.slice(2)) === JSON.stringify([...neutral, ...neutralOf([1, 2])]),
     JSON.stringify(t.got.slice(2)),
   );
   gate.open(t);
   gate.close();
   check(
-    'V11 память мест очищена закрытием: повторный open/close без команд — только тройка места 0',
-    t.got.length === 14 && JSON.stringify(t.got.slice(11)) === JSON.stringify(neutral),
-    JSON.stringify(t.got.slice(11)),
+    'V11 память мест очищена закрытием: повторный open/close без команд — только четвёрка места 0',
+    t.got.length === 18 && JSON.stringify(t.got.slice(14)) === JSON.stringify(neutral),
+    JSON.stringify(t.got.slice(14)),
   );
 }
 {
@@ -1418,15 +1495,15 @@ const transport = () => {
 }
 {
   // Явный playerId 0 — тот же оперативник 0, что команда без номера: в набор
-  // говоривших не идёт, закрытие подаёт ему ОДНУ тройку (без номера).
+  // говоривших не идёт, закрытие подаёт ему ОДНУ четвёрку (без номера).
   const t = transport();
   const gate = new InputGate(() => true);
   gate.open(t);
   gate.apply({ kind: 'move', dir: 1, playerId: 0 });
   gate.close();
   check(
-    'V13 явный playerId 0 не удваивает тройку оперативника 0: close — ровно три команды',
-    JSON.stringify(t.got.slice(1)) === JSON.stringify(neutral) && t.got.length === 4,
+    'V13 явный playerId 0 не удваивает четвёрку оперативника 0: close — ровно четыре команды',
+    JSON.stringify(t.got.slice(1)) === JSON.stringify(neutral) && t.got.length === 5,
     JSON.stringify(t.got.slice(1)),
   );
 }

@@ -8,7 +8,7 @@
  *  - сообщение ввода (место → хост), MSG_INPUT:
  *      u8 тип · u32le тик · u32le число команд · команды
  *  - команда: u8 playerId · u8 kind · payload
- *      move/turn — i8 dir (−1..1); trigger — u8 held (0|1); select — u8 slot (1..6);
+ *      move/strafe/turn — i8 dir (−1..1); trigger — u8 held (0|1); select — u8 slot (1..6);
  *      angleDelta — f64le delta (конечное, |delta| ≤ ANGLE_DELTA_MAX); use/fire/
  *      switch/special/scheme — 0 байт;
  *      pitchDelta/pitchSet — i16le единицы 1/256 (целое, |v| ≤ PITCH_DELTA_MAX;
@@ -92,6 +92,7 @@ function isPitchUnits(value: unknown): value is number {
 function payloadSize(kind: Command['kind']): number | null {
   switch (kind) {
     case 'move':
+    case 'strafe':
     case 'turn':
     case 'trigger':
     case 'select':
@@ -127,6 +128,7 @@ export function isEncodableCommand(cmd: PlayerCommand, seats: number): boolean {
   if (!isSeat(cmd.playerId ?? 0, seats)) return false;
   switch (cmd.kind) {
     case 'move':
+    case 'strafe':
     case 'turn':
       return isIntentDir(cmd.dir);
     case 'trigger':
@@ -181,6 +183,7 @@ function writeCommand(view: DataView, bytes: Uint8Array, offset: number, cmd: Pl
   let o = offset + COMMAND_HEADER;
   switch (cmd.kind) {
     case 'move':
+    case 'strafe':
     case 'turn':
       view.setInt8(o, cmd.dir);
       return o + 1;
@@ -221,6 +224,7 @@ function readCommand(
   let o = offset + COMMAND_HEADER;
   switch (kind) {
     case 'move':
+    case 'strafe':
     case 'turn': {
       if (o + 1 > bytes.byteLength) return null;
       const dir = view.getInt8(o);
