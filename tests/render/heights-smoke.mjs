@@ -109,7 +109,7 @@ const rgb = (px) => e.pixelToRgb(px);
 
 console.log('\n== H0. Контракты: константы, адаптер высот, низ спрайта ==');
 check(SIM_HEIGHT_UNITS_PER_CELL === U, 'H0 HEIGHT_UNITS_PER_CELL sim === engine', `${SIM_HEIGHT_UNITS_PER_CELL} / ${U}`);
-check(HEIGHTS.eyeHeightUnits === 8 && HEIGHTS.stepHeightUnits === 6 && HEIGHTS.minClearanceUnits === 16 && HEIGHTS.aimSlopeMax === 0.5, 'H0 HEIGHTS: ВЫ-1..4 = 6 / 8 / 16 / 0,5', `${HEIGHTS.stepHeightUnits}/${HEIGHTS.eyeHeightUnits}/${HEIGHTS.minClearanceUnits}/${HEIGHTS.aimSlopeMax}`);
+check(HEIGHTS.eyeHeightUnits === 8 && HEIGHTS.stepHeightUnits === 3 && HEIGHTS.minClearanceUnits === 16 && HEIGHTS.aimSlopeMax === 0.5, 'H0 HEIGHTS: ВЫ-1..4 = 3 / 8 / 16 / 0,5 (SUMWOLF-313)', `${HEIGHTS.stepHeightUnits}/${HEIGHTS.eyeHeightUnits}/${HEIGHTS.minClearanceUnits}/${HEIGHTS.aimSlopeMax}`);
 
 /**
  * Карта высот для смоука: клетки ASCII + сектора (floorH, ceilH, rects) →
@@ -628,7 +628,7 @@ console.log('\n== H13. Плавная высота глаз на ступени 
       break;
     }
   }
-  check(settle === 107, 'H13 докат: ступень 6 (0,375 кл) — точно на цели за 7 тиков (117 мс; остаток 0,7^7 = 8,2 % < пол-Единицы от ступени 8,33 %)', String(settle));
+  check(settle === 107, 'H13 докат: перепад 6 (0,375 кл; две ступени 3+3) — точно на цели за 7 тиков (117 мс; остаток 0,7^7 = 8,2 % < пол-Единицы 8,33 %)', String(settle));
   // Смена Ведущего (место 0 погибло — кадр перешёл месту 1 на базовом полу):
   // глаз встаёт на цель нового Ведущего ТЕМ ЖЕ кадром, не летит через карту.
   const alt = { ...lead, x: 5.5, y: 5.5, angle: Math.PI };
