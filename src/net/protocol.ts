@@ -4,6 +4,10 @@
  * управляющие сообщения комнаты. Модуль без DOM и без времени — чистые данные
  * и две функции; ничего не знает ни о транспорте, ни о sim.
  *
+ * ВЕРСИЯ 5 (SUMWOLF-312): новый вид команды `strafe` (движение в стороны,
+ * уровень) — код 12, в конец COMMAND_KINDS и объединения Command; прежние
+ * коды не сдвигаются. Тег хеша состояния не тронут (намерения — проводка
+ * тика, в снапшот и хеш не входят); wire-формат прежних команд не менялся.
  * ВЕРСИЯ 4 (SUMWOLF-308): смена ТЕГА ХЕША СОСТОЯНИЯ `sumwolf/state/2 →
  * state/3` (в обход хеша добавлен канал fx — сегменты Огненной струи
  * Проповедника, src/sim/hash.ts hashFx; условная секция — Рейд без струи
@@ -73,17 +77,22 @@ import { isDifficultyId, SQUAD_MAX, type DifficultyId, type PlayerId } from '../
 
 /**
  * Версия протокола комнаты: идёт в каждом управляющем сообщении (`v`) и в
- * relay-кадрах. 4 — SUMWOLF-308: тег хеша state/3, канал fx (струя
- * Проповедника) в хеше; wire-формат управляющих и потоковых не менялся,
- * декодер уже строгий. Релей сверяет `v` на handshake-кадрах с ЭТОЙ константой
- * (server/relay импортирует её отсюда): релей старой сборки закроет клиента
- * версии 4 (4002) — клиент и релей обновляются одним релизом.
+ * relay-кадрах. 5 — SUMWOLF-312: новый вид команды `strafe` (движение в
+ * стороны, уровень) — код 12 в конце COMMAND_KINDS, прежние коды не
+ * сдвигаются. Схема потока расширена (клиент v5 шлёт вид, которого декодер
+ * v4 не знает: пакет отвергается целиком — место зависло бы), поэтому
+ * смешение версий в комнате запрещено версийным гейтом. Релей сверяет `v` на
+ * handshake-кадрах с ЭТОЙ константой (server/relay импортирует её отсюда):
+ * клиент и релей обновляются одним релизом. Тег хеша состояния НЕ тронут:
+ * намерения движения — проводка тика, в снапшот и хеш не входят.
+ * 4 — SUMWOLF-308: тег хеша state/3, канал fx (струя Проповедника) в хеше;
+ * wire-формат управляющих и потоковых не менялся, декодер уже строгий.
  * + SUMWOLF-300 (ADR-0010 §Д, внутри той же версии 4 — v4 в прод выходит
  * одной сборкой с fx): `start` получает `difficulty` — выбор Хоста, данные
  * сборки (`isDifficultyId`), не свободный текст; сетевой путь до этого всегда
  * собирал DIFFICULTY_DEFAULT (разрыв 301).
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 /** Тип потокового сообщения: ввод мест → хост. */
 export const MSG_INPUT = 1;
@@ -184,6 +193,7 @@ export const COMMAND_KINDS = [
   'angleDelta',
   'pitchDelta',
   'pitchSet',
+  'strafe',
 ] as const satisfies ReadonlyArray<Command['kind']>;
 
 type Kind = Command['kind'];
@@ -207,16 +217,19 @@ export const COMMAND_KIND_CODES: Readonly<KindCodes> = Object.freeze(
   Object.fromEntries(COMMAND_KINDS.map((kind, code) => [kind, code])) as KindCodes,
 );
 
-/** Вид по коду: код вне 0..9 — undefined (декодер отвергает пакет). */
+/** Вид по коду: код вне 0..12 — undefined (декодер отвергает пакет). */
 export const COMMAND_KIND_BY_CODE: readonly Kind[] = Object.freeze([...COMMAND_KINDS]);
 
 /**
  * Нейтрализация (transport.ts, «отсутствующее место не молчит»): move 0,
- * turn 0, trigger false — хост подставляет месту без ввода. Адресат ставит
- * хост (playerId места); сами команды адресата не имеют.
+ * strafe 0, turn 0, trigger false — хост подставляет месту без ввода. Адресат
+ * ставит хост (playerId места); сами команды адресата не имеют. Порядок —
+ * уровни движения (вперёд, в стороны), поворот, курок — тот же, что в
+ * сообщении ввода драйвера (driver.ts sendInput).
  */
 export const NEUTRALIZATION: readonly PlayerCommand[] = Object.freeze([
   Object.freeze({ kind: 'move', dir: 0 }),
+  Object.freeze({ kind: 'strafe', dir: 0 }),
   Object.freeze({ kind: 'turn', dir: 0 }),
   Object.freeze({ kind: 'trigger', held: false }),
 ]);

@@ -199,6 +199,22 @@ export interface PitchSetCmd {
   readonly pitch: number;
 }
 
+/**
+ * Движение в стороны — стрейф (SUMWOLF-312, уровень). Аналог MoveCmd
+ * перпендикулярно взгляду: `dir` −1 — влево, 0 — нет, 1 — вправо. Нажатие
+ * задаёт dir, отпускание — 0; зажатые A+D (или стик в мёртвой зоне) дают 0.
+ *
+ * Скорость — та же [К] speedPerSec оперативника (player.ts): направление не
+ * меняет темп; диагональ «вперёд + в стороны» нормализуется симом до той же
+ * длины шага (по диагонали не быстрее). Вид добавлен в КОНЕЦ объединения
+ * Command: код в потоке — следующий номер, прежние не сдвигаются (ADR-0007
+ * п. 7, protocol.ts COMMAND_KINDS).
+ */
+export interface StrafeCmd {
+  readonly kind: 'strafe';
+  readonly dir: IntentDir;
+}
+
 export type Command =
   | MoveCmd
   | TurnCmd
@@ -211,7 +227,8 @@ export type Command =
   | SelectCmd
   | AngleDeltaCmd
   | PitchDeltaCmd
-  | PitchSetCmd;
+  | PitchSetCmd
+  | StrafeCmd;
 
 /**
  * Команда с адресатом — единица обмена «ввод / транспорт → sim» в отряде

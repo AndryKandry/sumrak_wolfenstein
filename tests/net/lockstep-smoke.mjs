@@ -6,7 +6,7 @@
  * настоящий Sim, карта Рейда) в tmp/net-smoke, смоук сам её собирает и грузит.
  *
  * Разделы (по коммитам задачи; каждый добавлялся вместе со своим поведением):
- *  - C — кодек: round-trip всех 12 видов, золотые байты (LE, f64le/i16le), пустой
+ *  - C — кодек: round-trip всех 13 видов, золотые байты (LE, f64le/i16le), пустой
  *    пакет, все отвержения → null без исключений, фазз 2 000 мутаций LCG —
  *    ни одного throw, encode(decode(x)) стабилен; управляющие JSON.
  *  - H — концентратор хоста (ManualClock).
@@ -95,7 +95,7 @@ const shape = (commands) =>
     .join(' ');
 const TICK = 1000 / 60;
 
-/** Все 12 видов команд, адресат — место 1; порядок — как в commands.ts. */
+/** Все 13 видов команд, адресат — место 1; порядок — как в commands.ts. */
 const ALL_KINDS = [
   { kind: 'move', dir: 1, playerId: 1 },
   { kind: 'turn', dir: -1, playerId: 1 },
@@ -109,14 +109,15 @@ const ALL_KINDS = [
   { kind: 'angleDelta', delta: 0.125, playerId: 1 },
   { kind: 'pitchDelta', delta: 37, playerId: 1 },
   { kind: 'pitchSet', pitch: -192, playerId: 1 },
+  { kind: 'strafe', dir: -1, playerId: 1 },
 ];
 
 // ============================================================================
 console.log('\n== C. Кодек: protocol + codec ==');
 {
-  equal('C0 COMMAND_KINDS — порядок объединения Command (commands.ts)', COMMAND_KINDS.join(','), 'move,turn,use,fire,switch,trigger,special,scheme,select,angleDelta,pitchDelta,pitchSet');
-  equal('C0 …коды = индексы (move 0, trigger 5, angleDelta 9; pitch — SUMWOLF-300: 10/11, коды прежних видов не сдвигаются)', Object.entries(COMMAND_KIND_CODES).map(([k, v]) => `${k}=${v}`).join(','), 'move=0,turn=1,use=2,fire=3,switch=4,trigger=5,special=6,scheme=7,select=8,angleDelta=9,pitchDelta=10,pitchSet=11');
-  equal('C0 …версия протокола и лимит (v4 — SUMWOLF-308: тег хеша state/3, канал fx; v3 — SUMWOLF-247/ADR-0008: слои высот; v2 — SUMWOLF-160: токен, pick, пауза, hash, rejoin)', `${PROTOCOL_VERSION}/${COMMANDS_PER_SEAT_MAX}`, '4/64');
+  equal('C0 COMMAND_KINDS — порядок объединения Command (commands.ts)', COMMAND_KINDS.join(','), 'move,turn,use,fire,switch,trigger,special,scheme,select,angleDelta,pitchDelta,pitchSet,strafe');
+  equal('C0 …коды = индексы (move 0, trigger 5, angleDelta 9; pitch — SUMWOLF-300: 10/11; strafe — SUMWOLF-312: 12, коды прежних видов не сдвигаются)', Object.entries(COMMAND_KIND_CODES).map(([k, v]) => `${k}=${v}`).join(','), 'move=0,turn=1,use=2,fire=3,switch=4,trigger=5,special=6,scheme=7,select=8,angleDelta=9,pitchDelta=10,pitchSet=11,strafe=12');
+  equal('C0 …версия протокола и лимит (v5 — SUMWOLF-312: вид strafe; v4 — SUMWOLF-308: тег хеша state/3, канал fx; v3 — SUMWOLF-247/ADR-0008: слои высот; v2 — SUMWOLF-160: токен, pick, пауза, hash, rejoin)', `${PROTOCOL_VERSION}/${COMMANDS_PER_SEAT_MAX}`, '5/64');
 
   // Золотые байты — посчитаны руками по схеме (codec.ts, шапка).
   // Золотой пакет: тик 0x01020304, 3 места, 3 команды — move(место 1, dir 1),
@@ -134,10 +135,10 @@ console.log('\n== C. Кодек: protocol + codec ==');
   // Round-trip всех видов, три места, адресат у каждой команды.
   const bytes = encodeTickPacket({ tick: 4294967295, commands: ALL_KINDS }, 3);
   const back = bytes && decodeTickPacket(bytes, 3);
-  isTrue('C2 round-trip тик-пакета: все 12 видов, u32-тик max, адресаты сохранены', back !== null && back.tick === 4294967295 && deepEqual(back.commands, ALL_KINDS), back ? `${bytes.length} байт` : 'null');
+  isTrue('C2 round-trip тик-пакета: все 13 видов, u32-тик max, адресаты сохранены', back !== null && back.tick === 4294967295 && deepEqual(back.commands, ALL_KINDS), back ? `${bytes.length} байт` : 'null');
   const inBytes = encodeInput(123, ALL_KINDS, 3);
   const inBack = inBytes && decodeInput(inBytes, 3);
-  isTrue('C2 round-trip сообщения ввода: все 12 видов', inBack !== null && inBack.tick === 123 && deepEqual(inBack.commands, ALL_KINDS));
+  isTrue('C2 round-trip сообщения ввода: все 13 видов', inBack !== null && inBack.tick === 123 && deepEqual(inBack.commands, ALL_KINDS));
   allOf('C2 …pitch (SUMWOLF-300, i16le единиц 1/256): целое в i16 — как есть; 0.5 и вне ±PITCH_DELTA_MAX — null', [
     ['pitchDelta 192 — принят', decodeTickPacket(encodeTickPacket({ tick: 1, commands: [{ kind: 'pitchDelta', delta: 192, playerId: 0 }] }, 1), 1) !== null],
     ['pitchDelta −32767 (край i16) — принят', decodeTickPacket(encodeTickPacket({ tick: 1, commands: [{ kind: 'pitchDelta', delta: -32767, playerId: 0 }] }, 1), 1) !== null],
@@ -334,7 +335,7 @@ console.log('\n== C. Кодек: protocol + codec ==');
   ];
   const checks = msgs.map((m) => [m.t, deepEqual(decodeControl(encodeControl(m)), m) && encodeControl(decodeControl(encodeControl(m))) === encodeControl(m)]);
   allOf('C7 encodeControl/decodeControl: round-trip шести типов (объект и текст)', checks);
-  equal('C7 …ключи в тексте: t, v (4 — SUMWOLF-308), затем поля', encodeControl(msgs[0]), '{"t":"join","v":4,"from":"node-guest-7"}');
+  equal('C7 …ключи в тексте: t, v (5 — SUMWOLF-312), затем поля', encodeControl(msgs[0]), '{"t":"join","v":5,"from":"node-guest-7"}');
   equal('C7 …start с squad из одного класса (Отряд из одного) декодится', decodeControl(encodeControl({ ...msgs[3], squad: ['scout'] }))?.squad.length, 1);
   isTrue('C7 …join с чужой версией декодится (политика версий — у комнаты)', decodeControl('{"t":"join","v":7,"from":"x"}') !== null);
   const bad = [
@@ -463,7 +464,7 @@ console.log('\n== H. Концентратор хоста (ManualClock) ==');
   };
   /** Команда места — для читаемости потока. */
   const cmd = (playerId, kind, extra = {}) => ({ kind, playerId, ...extra });
-  const NEUTRAL = (seat) => [cmd(seat, 'move', { dir: 0 }), cmd(seat, 'turn', { dir: 0 }), cmd(seat, 'trigger', { held: false })];
+  const NEUTRAL = (seat) => [cmd(seat, 'move', { dir: 0 }), cmd(seat, 'strafe', { dir: 0 }), cmd(seat, 'turn', { dir: 0 }), cmd(seat, 'trigger', { held: false })];
   clock.set(1000);
   hub.connect(1, [1]);
   hub.connect(2, [2]);
@@ -642,7 +643,7 @@ console.log('\n== H. Концентратор хоста (ManualClock) ==');
   // ввод принимается по своим местам, disconnect освобождает ВСЕ места, re-join
   // другим подключением переводит владельца.
   const cmd = (playerId, kind, extra = {}) => ({ kind, playerId, ...extra });
-  const NEUTRAL = (seat) => [cmd(seat, 'move', { dir: 0 }), cmd(seat, 'turn', { dir: 0 }), cmd(seat, 'trigger', { held: false })];
+  const NEUTRAL = (seat) => [cmd(seat, 'move', { dir: 0 }), cmd(seat, 'strafe', { dir: 0 }), cmd(seat, 'turn', { dir: 0 }), cmd(seat, 'trigger', { held: false })];
   const clock = new ManualClock();
   const hub = new HostHub({ seats: 3, clock });
   const packets = [];
@@ -682,16 +683,16 @@ console.log('\n== D. Драйвер тик-пакетов (фейк-sim) ==');
   equal('D1 …пакет до start отброшен и посчитан (ошибка порядка сборки видна в счётчике, не зависанием)', `${sim.updates}/${driver.stats.droppedLocal}`, '0/1');
   driver.start();
   equal('D2 start шлёт D = 2 сообщений: тики 0 и 1', t.sent.map((m) => m.tick).join(','), '0,1');
-  equal('D2 …сообщение 0: уровни ВПЕРЕДИ, затем очередь (граница move 1)', shape(t.sent[0].commands), '0:move:1 0:turn:0 0:trigger:false 0:move:1');
-  equal('D2 …сообщение 1: только уровни (очередь пуста)', shape(t.sent[1].commands), '0:move:1 0:turn:0 0:trigger:false');
+  equal('D2 …сообщение 0: уровни ВПЕРЕДИ, затем очередь (граница move 1)', shape(t.sent[0].commands), '0:move:1 0:strafe:0 0:turn:0 0:trigger:false 0:move:1');
+  equal('D2 …сообщение 1: только уровни (очередь пуста)', shape(t.sent[1].commands), '0:move:1 0:strafe:0 0:turn:0 0:trigger:false');
   driver.start();
   equal('D2 …повторный start — ничего не шлёт', t.sent.length, 2);
-  equal('D2 …без ввода уровни на старте 0 / 0 / курок отпущен', (() => { const t0 = fakeTransport(); new LockstepDriver({ transport: t0, sim: fakeSim() }).start(); return shape(t0.sent[0].commands); })(), '0:move:0 0:turn:0 0:trigger:false');
+  equal('D2 …без ввода уровни на старте 0 / 0 / курок отпущен', (() => { const t0 = fakeTransport(); new LockstepDriver({ transport: t0, sim: fakeSim() }).start(); return shape(t0.sent[0].commands); })(), '0:move:0 0:strafe:0 0:turn:0 0:trigger:false');
 
   t.deliver(0, [{ kind: 'use', playerId: 0 }, { kind: 'move', dir: 1, playerId: 1 }]);
   equal('D3 пакет 0: команды применены по порядку, ровно один update, appliedTick 0', `${shape(sim.applied)}/${sim.updates}/${driver.appliedTick}`, '0:use 1:move:1/1/0');
   equal('D3 …сразу отправлен ввод тика 0 + D = 2', t.sent.at(-1).tick, 2);
-  equal('D3 …ввод тика 2 — только уровни', shape(t.sent.at(-1).commands), '0:move:1 0:turn:0 0:trigger:false');
+  equal('D3 …ввод тика 2 — только уровни', shape(t.sent.at(-1).commands), '0:move:1 0:strafe:0 0:turn:0 0:trigger:false');
   t.deliver(1, []);
   equal('D3 пакет 1: ещё один update (ровно один на пакет), ввод тика 3', `${sim.updates}/${t.sent.at(-1).tick}`, '2/3');
   t.deliver(1, []);
@@ -726,20 +727,20 @@ console.log('\n== D. Драйвер тик-пакетов (фейк-sim) ==');
   equal('D8 «W один раз»: move 1 в каждом сообщении — 2 на старте + 5 по пакетам', `${t.sent.length}/${withMove}`, '7/7');
   driver.apply({ kind: 'move', dir: 0 }); // отпустил
   t.deliver(5, []);
-  equal('D8 …отпускание: граница move 0 в следующем сообщении; до того — уровень 1', `${shape(t.sent.at(-1).commands)} / ${shape(t.sent.at(-2).commands)}`, '0:move:0 0:turn:0 0:trigger:false 0:move:0 / 0:move:1 0:turn:0 0:trigger:false');
+  equal('D8 …отпускание: граница move 0 в следующем сообщении; до того — уровень 1', `${shape(t.sent.at(-1).commands)} / ${shape(t.sent.at(-2).commands)}`, '0:move:0 0:strafe:0 0:turn:0 0:trigger:false 0:move:0 / 0:move:1 0:strafe:0 0:turn:0 0:trigger:false');
   driver.apply({ kind: 'trigger', held: true });
   driver.apply({ kind: 'trigger', held: false });
   t.deliver(6, []);
-  equal('D9 клик курка за тик: уровень (false) + обе границы (true, false) в одном сообщении', shape(t.sent.at(-1).commands), '0:move:0 0:turn:0 0:trigger:false 0:trigger:true 0:trigger:false');
+  equal('D9 клик курка за тик: уровень (false) + обе границы (true, false) в одном сообщении', shape(t.sent.at(-1).commands), '0:move:0 0:strafe:0 0:turn:0 0:trigger:false 0:trigger:true 0:trigger:false');
   t.deliver(7, []);
-  equal('D9 …следующее сообщение — только уровни (клик не повторяется)', shape(t.sent.at(-1).commands), '0:move:0 0:turn:0 0:trigger:false');
+  equal('D9 …следующее сообщение — только уровни (клик не повторяется)', shape(t.sent.at(-1).commands), '0:move:0 0:strafe:0 0:turn:0 0:trigger:false');
   driver.apply({ kind: 'move', dir: 7 }); // грязный уровень — отброшен, уровень не тронут
   for (let i = 0; i < 100; i++) driver.apply({ kind: 'use' });
   t.deliver(8, []);
   const message = t.sent.at(-1).commands;
-  equal('D10 100 фронтов за тик: сообщение = 3 уровня + 61 фронт (лимит 64), хвост отброшен и посчитан', `${message.length}/${message.slice(0, 3).map((c) => c.kind).join(',')}/${message.filter((c) => c.kind === 'use').length}/${driver.stats.droppedLocal}`, '64/move,turn,trigger/61/40');
+  equal('D10 100 фронтов за тик: сообщение = 4 уровня + 60 фронтов (лимит 64), хвост отброшен и посчитан', `${message.length}/${message.slice(0, 4).map((c) => c.kind).join(',')}/${message.filter((c) => c.kind === 'use').length}/${driver.stats.droppedLocal}`, '64/move,strafe,turn,trigger/60/41');
   t.deliver(9, []);
-  equal('D10 …очередь опустела: следующее сообщение — только уровни (отброшенное не копится)', shape(t.sent.at(-1).commands), '0:move:0 0:turn:0 0:trigger:false');
+  equal('D10 …очередь опустела: следующее сообщение — только уровни (отброшенное не копится)', shape(t.sent.at(-1).commands), '0:move:0 0:strafe:0 0:turn:0 0:trigger:false');
 }
 {
   const t = fakeTransport();
@@ -750,7 +751,7 @@ console.log('\n== D. Драйвер тик-пакетов (фейк-sim) ==');
   driver.apply({ kind: 'turn', dir: -1, playerId: 1 });
   driver.apply({ kind: 'fire' });
   driver.start();
-  equal('D11 клиент ведёт места [0, 1]: уровни обоих по возрастанию, затем очередь в порядке прихода', shape(t.sent[0].commands), '0:move:0 0:turn:0 0:trigger:false 1:move:0 1:turn:-1 1:trigger:false 1:use 1:turn:-1 0:fire');
+  equal('D11 клиент ведёт места [0, 1]: уровни обоих по возрастанию, затем очередь в порядке прихода', shape(t.sent[0].commands), '0:move:0 0:strafe:0 0:turn:0 0:trigger:false 1:move:0 1:strafe:0 1:turn:-1 1:trigger:false 1:use 1:turn:-1 0:fire');
   equal('D11 …чужое место (2) отброшено и посчитано — ошибка проводки, не ввод', driver.stats.droppedLocal, 1);
   equal('D11 …D = 3: на старте три сообщения (тики 0, 1, 2)', t.sent.map((m) => m.tick).join(','), '0,1,2');
   t.deliver(0, []);
@@ -759,7 +760,8 @@ console.log('\n== D. Драйвер тик-пакетов (фейк-sim) ==');
     ['inputDelayTicks 0', throws(() => new LockstepDriver({ transport: t, sim, inputDelayTicks: 0 })) instanceof Error],
     ['inputDelayTicks 1.5', throws(() => new LockstepDriver({ transport: t, sim, inputDelayTicks: 1.5 })) instanceof Error],
     ['inputDelayTicks 99', throws(() => new LockstepDriver({ transport: t, sim, inputDelayTicks: 99 })) instanceof Error],
-    ['commandsPerSeatMax 2 (меньше трёх уровней)', throws(() => new LockstepDriver({ transport: t, sim, commandsPerSeatMax: 2 })) instanceof Error],
+    ['commandsPerSeatMax 2 (меньше уровней)', throws(() => new LockstepDriver({ transport: t, sim, commandsPerSeatMax: 2 })) instanceof Error],
+    ['commandsPerSeatMax 3 (меньше четырёх уровней — strafe вошёл, SUMWOLF-312)', throws(() => new LockstepDriver({ transport: t, sim, commandsPerSeatMax: 3 })) instanceof Error],
     ['commandsPerSeatMax 65', throws(() => new LockstepDriver({ transport: t, sim, commandsPerSeatMax: 65 })) instanceof Error],
     ['seats []', throws(() => new LockstepDriver({ transport: t, sim, seats: [] })) instanceof Error],
     ['seats [5]', throws(() => new LockstepDriver({ transport: t, sim, seats: [5] })) instanceof Error],
@@ -804,17 +806,23 @@ console.log('\n== D. Драйвер тик-пакетов (фейк-sim) ==');
   equal('D14 некодируемые фронты (NaN, +Inf, slot 0, slot 7, чужой вид) в apply → отброшены в droppedLocal', driver.stats.droppedLocal, 5);
   equal('D14 …оба сообщения старта ушли и кодируются (encodeInput ≠ null), в первом — уровни, граница move и фронт use',
     `${t.sent.length}/${encodeInput(t.sent[0].tick, t.sent[0].commands, 5) !== null}/${encodeInput(t.sent[1].tick, t.sent[1].commands, 5) !== null}/${shape(t.sent[0].commands)}`,
-    '2/true/true/0:move:1 0:turn:0 0:trigger:false 0:move:1 0:use');
+    '2/true/true/0:move:1 0:strafe:0 0:turn:0 0:trigger:false 0:move:1 0:use');
   driver.apply({ kind: 'turn', dir: -1 });
   driver.apply({ kind: 'angleDelta', delta: Number.NaN });
   t.deliver(0, []);
   equal('D14 …после пакета: ввод тика 2 кодируется, уровень turn −1 и граница в нём, NaN отброшен и посчитан (6)',
     `${driver.stats.droppedLocal}/${encodeInput(t.sent.at(-1).tick, t.sent.at(-1).commands, 5) !== null}/${shape(t.sent.at(-1).commands)}`,
-    '6/true/0:move:1 0:turn:-1 0:trigger:false 0:turn:-1');
+    '6/true/0:move:1 0:strafe:0 0:turn:-1 0:trigger:false 0:turn:-1');
   // Грязный УРОВЕНЬ по-прежнему отбрасывается в apply, уровень не тронут (D9/D10).
   driver.apply({ kind: 'move', dir: 7 });
   t.deliver(1, []);
-  equal('D14 …грязный уровень (move 7) отброшен в apply, уровень места не тронут', `${driver.stats.droppedLocal}/${shape(t.sent.at(-1).commands.slice(0, 3))}`, '7/0:move:1 0:turn:-1 0:trigger:false');
+  equal('D14 …грязный уровень (move 7) отброшен в apply, уровень места не тронут', `${driver.stats.droppedLocal}/${shape(t.sent.at(-1).commands.slice(0, 4))}`, '7/0:move:1 0:strafe:0 0:turn:-1 0:trigger:false');
+  // Стрейф — уровень наравне с move (SUMWOLF-312): граница уходит в очередь,
+  // грязное значение отброшено и посчитано до неё.
+  driver.apply({ kind: 'strafe', dir: -1 });
+  driver.apply({ kind: 'strafe', dir: 7 });
+  t.deliver(2, []);
+  equal('D14 …грязный стрейф (strafe 7) — то же правило: уровень strafe −1 в сообщении, мусор посчитан', `${driver.stats.droppedLocal}/${shape(t.sent.at(-1).commands)}`, '8/0:move:1 0:strafe:-1 0:turn:-1 0:trigger:false 0:strafe:-1');
 }
 {
   // Security-аудит 158 (A): angleDelta был безграничен — delta = MAX_VALUE дважды
@@ -828,7 +836,7 @@ console.log('\n== D. Драйвер тик-пакетов (фейк-sim) ==');
   driver.apply({ kind: 'angleDelta', delta: -101 });
   driver.apply({ kind: 'angleDelta', delta: 0.05 }); // в границах
   driver.start();
-  equal('D15 angleDelta вне границы (NaN, 1e300, MAX_VALUE, −101) → droppedLocal 4; 0.05 — в очереди', `${driver.stats.droppedLocal}/${shape(t.sent[0].commands)}`, '4/0:move:0 0:turn:0 0:trigger:false 0:angleDelta');
+  equal('D15 angleDelta вне границы (NaN, 1e300, MAX_VALUE, −101) → droppedLocal 4; 0.05 — в очереди', `${driver.stats.droppedLocal}/${shape(t.sent[0].commands)}`, '4/0:move:0 0:strafe:0 0:turn:0 0:trigger:false 0:angleDelta');
   isTrue('D15 …сообщение кодируется и уходит (encodeInput ≠ null), в нём только валидная delta 0.05', encodeInput(0, t.sent[0].commands, 5) !== null && t.sent[0].commands.at(-1).delta === 0.05);
 }
 

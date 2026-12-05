@@ -9,13 +9,13 @@
  *       один sim.update(1000 / TICK_HZ) → отправка ввода для тика N + D
  *
  * УРОВНИ УХОДЯТ КАЖДЫМ ТИКОМ (дизайн §1.1). Сообщение ввода места k самодостаточно:
- * [move m, turn t, trigger h] — текущие уровни — ВПЕРЕДИ всех команд места,
+ * [move m, strafe s, turn t, trigger h] — текущие уровни — ВПЕРЕДИ всех команд места,
  * пришедших после предыдущей отправки, в порядке прихода (фронты и границы
  * уровней). В loopback уровень идёт фронтом («нажал — держится»), поэтому
  * «место молчит» для хоста неотличимо от «место отключилось»; с самодостаточным
  * сообщением правило хоста «нет сообщения → нейтрализация» — частный случай, а
  * восстановление после нейтрализованного тика автоматическое. Sim повтора
- * уровня не замечает: move/turn — присваивание, applyTrigger — состояние
+ * уровня не замечает: move/strafe/turn — присваивание, applyTrigger — состояние
  * (weapons.ts); пара «зажат, отпущен» в очереди тика — то же нажатие (commands.ts),
  * поэтому клик курка за тик доходит двумя границами.
  *
@@ -60,8 +60,8 @@ import { COMMANDS_PER_SEAT_MAX, INPUT_DELAY_TICKS, INPUT_DELAY_TICKS_MAX } from 
 
 /** Длительность тика, мс — та же единица, что TICK_MS в sim.ts (из листового tick.ts). */
 const TICK_MS = 1000 / TICK_HZ;
-/** Уровней на место в каждом сообщении: move, turn, trigger. */
-const LEVELS_PER_SEAT = 3;
+/** Уровней на место в каждом сообщении: move, strafe, turn, trigger (SUMWOLF-312 — +strafe). */
+const LEVELS_PER_SEAT = 4;
 
 /** Sim с точки зрения драйвера: применить команду, продвинуть время. Настоящий Sim подходит. */
 export interface TickableSim {
@@ -93,6 +93,7 @@ export interface LockstepDriverStats {
 /** Уровни места: то, что ввод держит, пока не сменит. */
 interface Levels {
   move: -1 | 0 | 1;
+  strafe: -1 | 0 | 1;
   turn: -1 | 0 | 1;
   trigger: boolean;
 }
@@ -159,6 +160,15 @@ export class LockstepDriver implements CommandSink {
           return;
         }
         this.levelsOf(seat).move = cmd.dir;
+        break;
+      case 'strafe':
+        // Движение в стороны (SUMWOLF-312) — уровень наравне с move: уходит
+        // каждым тиком, нейтрализация и переэмиссия — как у прочих уровней.
+        if (cmd.dir !== -1 && cmd.dir !== 0 && cmd.dir !== 1) {
+          this.counters.droppedLocal++;
+          return;
+        }
+        this.levelsOf(seat).strafe = cmd.dir;
         break;
       case 'turn':
         if (cmd.dir !== -1 && cmd.dir !== 0 && cmd.dir !== 1) {
@@ -262,11 +272,11 @@ export class LockstepDriver implements CommandSink {
     this.sendInput(packet.tick + this.delay);
   }
 
-  /** Уровни места (старт: 0, 0, курок отпущен); массив — по номеру места. */
+  /** Уровни места (старт: движение и поворот в нейтрали, курок отпущен); массив — по номеру места. */
   private levelsOf(seat: number): Levels {
     let level = this.levels[seat];
     if (level === undefined) {
-      level = { move: 0, turn: 0, trigger: false };
+      level = { move: 0, strafe: 0, turn: 0, trigger: false };
       this.levels[seat] = level;
     }
     return level;
@@ -285,6 +295,7 @@ export class LockstepDriver implements CommandSink {
     for (const seat of this.seats) {
       const level = this.levelsOf(seat);
       message.push({ kind: 'move', dir: level.move, playerId: seat });
+      message.push({ kind: 'strafe', dir: level.strafe, playerId: seat });
       message.push({ kind: 'turn', dir: level.turn, playerId: seat });
       message.push({ kind: 'trigger', held: level.trigger, playerId: seat });
       counts[seat] = LEVELS_PER_SEAT;

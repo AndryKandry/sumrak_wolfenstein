@@ -189,6 +189,11 @@ function applyCommand(s: SimState, p: PlayerState, cmd: PlayerCommand): void {
     case 'move':
       p.moveIntent = cmd.dir;
       break;
+    case 'strafe':
+      // Движение в стороны (SUMWOLF-312): уровень, как move — присваивание,
+      // повтор уровня сим не замечает (шапка commands.ts).
+      p.strafeIntent = cmd.dir;
+      break;
     case 'turn':
       p.turnIntent = cmd.dir;
       break;

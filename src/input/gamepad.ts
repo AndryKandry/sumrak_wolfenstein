@@ -19,10 +19,12 @@
  * Каждое место шлёт через свой приёмник места — `seatSinkOf` (net/sink.ts)
  * ставит `playerId` на каждую команду.
  *
- * МАППИНГ (Standard Gamepad; ратификация — SUMWOLF-157 §7А.5 + SUMWOLF-150):
+ * МАППИНГ (Standard Gamepad; ратификация — SUMWOLF-157 §7А.5 + SUMWOLF-150;
+ * SUMWOLF-312 — левый стик X и D-крест ←/→ ведут движение в стороны, как A/D
+ * клавиатуры — стандарт двойного стика: левый стик движение, правый камера):
  *
  *   Левый стик Y / D-крест ↑/↓   move ±1        уровень (цифровой, после зоны)
- *   Левый стик X / D-крест ←/→   turn ±1        уровень (аналог A/D клавиатуры)
+ *   Левый стик X / D-крест ←/→   strafe ±1      уровень (−1 влево, +1 вправо)
  *   Правый стик X                angleDelta     фронт (ось × темп [К] × dt кадра)
  *   Правый стик Y                pitchDelta     фронт (ось × темп [К] × dt кадра,
  *                                               остаток — в аккумуляторе канала;
@@ -146,9 +148,10 @@ export interface GamepadControllerDeps {
   readonly onSeatBack?: (seat: number) => void;
 }
 
-/** Канал одного места: уровни движения/поворота/курка и фронты изменений. */
+/** Канал одного места: уровни движения (вперёд/в стороны)/поворота/курка и фронты изменений. */
 class SeatChannel {
   move: IntentDir = 0;
+  strafe: IntentDir = 0;
   turn: IntentDir = 0;
   trigger = false;
   /**
@@ -165,6 +168,13 @@ class SeatChannel {
     if (dir === this.move) return;
     this.move = dir;
     this.sink.apply({ kind: 'move', dir });
+  }
+
+  /** Движение в стороны (SUMWOLF-312): −1 влево, +1 вправо — уровень. */
+  setStrafe(dir: IntentDir): void {
+    if (dir === this.strafe) return;
+    this.strafe = dir;
+    this.sink.apply({ kind: 'strafe', dir });
   }
 
   setTurn(dir: IntentDir): void {
@@ -194,6 +204,7 @@ class SeatChannel {
   /** Сброс всех уровней места (нейтрализация ADR-0007 п. 5). */
   neutralize(): void {
     this.setMove(0);
+    this.setStrafe(0);
     this.setTurn(0);
     this.setTrigger(false);
     this.pitchAcc = 0; // остаток Наклона — тоже проводка: на нейтрализации сбрасывается
@@ -206,6 +217,7 @@ class SeatChannel {
    */
   reemit(): void {
     this.sink.apply({ kind: 'move', dir: this.move });
+    this.sink.apply({ kind: 'strafe', dir: this.strafe });
     this.sink.apply({ kind: 'turn', dir: this.turn });
     this.sink.apply({ kind: 'trigger', held: this.trigger });
   }
@@ -404,7 +416,10 @@ export class GamepadController {
       // скорость задаёт sim, как клавишам (§7А.5). Ось Y у стика инвертирована
       // (вперёд — −1), поэтому знак оси переворачивается: вперёд — +1.
       channel.setMove(dir(-axisValue(pad, AXIS_LEFT_Y), BTN_PAD_UP, BTN_PAD_DOWN, current));
-      channel.setTurn(dir(axisValue(pad, AXIS_LEFT_X), BTN_PAD_LEFT, BTN_PAD_RIGHT, current));
+      // Левый стик X и D-крест ←/→ — движение в стороны (SUMWOLF-312): плюс
+      // оси (стик вправо) — вправо, как A/D клавиатуры; поворот — только
+      // правый стик. D-крест ←/→ ведёт ту же ось, знаки — по кнопкам.
+      channel.setStrafe(dir(axisValue(pad, AXIS_LEFT_X), BTN_PAD_RIGHT, BTN_PAD_LEFT, current));
       // Правый стик — приращение угла: ось × темп [К] × dt кадра (§7А.5).
       // Плюс оси (стик вправо) — по часовой, как рост угла оперативника.
       const look = deadzoned(axisValue(pad, AXIS_RIGHT_X)) * GAMEPAD.lookSpeedRadPerSec * dtSec;
