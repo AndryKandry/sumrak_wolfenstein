@@ -308,9 +308,9 @@ export class WsRoomHost {
     if (this.started || this.raid !== null) return;
     if (raid.squad.length !== this.seats) throw new Error(`WsRoomHost: состав — классы всех ${this.seats} мест, получено ${String(raid.squad.length)}`);
     // Сложность — выбор Хоста (SUMWOLF-300/301, ADR-0010 §Д): применяется ВСЕМИ
-    // из `start` (Гость своё сохранение не читает). Пока точка сборки не
-    // передаёт селектор (Ф4 ui) — дефолт «Глубина»: инвариант 1:1, Рейд
-    // побайтно прежний.
+    // из `start` (Гость своё сохранение не читает). Умолчание при не-передаче —
+    // «Глубина» (DIFFICULTY_DEFAULT): инвариант 1:1, Рейд побайтно прежний;
+    // Ф4 передаёт селектор Хоста из сетевого лобби.
     this.raid = { seed: raid.seed, raidId: raid.raidId, squad: [...raid.squad], inputDelayTicks: raid.inputDelayTicks ?? INPUT_DELAY_TICKS, difficulty: raid.difficulty ?? DIFFICULTY_DEFAULT };
     this.started = true;
     this.sendAll({ t: 'start', v: PROTOCOL_VERSION, ...this.raid });
