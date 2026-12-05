@@ -102,8 +102,11 @@ export function isEnemyTarget(e: EntityState): boolean {
  * применён вызывающим кодом).
  *
  * Высота: (x, y) — позиция стрелка, луч выходит из его глаза и ведётся к глазу
- * каждой цели (rays.ts,defaults eyeAt): цель на другом полу — за пределами
- * наклона [К] ВЫ-4 или за гранью — луч не берёт.
+ * каждой цели (rays.ts, defaults eyeAt): цель на другом полу — за пределами
+ * наклона [К] ВЫ-4 или за гранью — луч не берёт. `centerSlope` — Наклон взгляда
+ * стрелка p̂ = pitch / PITCH_UNITS_PER_SLOPE (ADR-0010 §В; оперативник —
+ * weapons.ts/perseus.ts): конус ВЫ-4 центрируется наклонным лучом. Умолчание
+ * 0 — конус от глаза к глазу цели (прежнее правило, путь врагов побитно тот же).
  */
 export function targetsAlongRay(
   s: SimState,
@@ -112,18 +115,23 @@ export function targetsAlongRay(
   dx: number,
   dy: number,
   range: number,
+  centerSlope: number = 0,
 ): EntityState[] {
   const hits: { readonly target: EntityState; readonly along: number }[] = [];
   for (const e of s.entities) {
     if (!isEnemyTarget(e)) continue;
-    const along = rayHitsCircle(s.map, s.doors, x, y, dx, dy, range, e.x, e.y, e.hitRadius);
+    const along = rayHitsCircle(s.map, s.doors, x, y, dx, dy, range, e.x, e.y, e.hitRadius, undefined, undefined, centerSlope);
     if (along >= 0) hits.push({ target: e, along });
   }
   hits.sort((a, b) => a.along - b.along);
   return hits.map((hit) => hit.target);
 }
 
-/** Ближайшая по лучу цель до первой стены (спека §3.3, п. 2); null — луч никого не задел. */
+/**
+ * Ближайшая по лучу цель до первой стены (спека §3.3, п. 2); null — луч никого
+ * не задел. `centerSlope` — Наклон взгляда стрелка (targetsAlongRay выше;
+ * ADR-0010 §В), умолчание 0 — прежнее правило.
+ */
 export function firstTargetAlongRay(
   s: SimState,
   x: number,
@@ -131,12 +139,13 @@ export function firstTargetAlongRay(
   dx: number,
   dy: number,
   range: number,
+  centerSlope: number = 0,
 ): EntityState | null {
   let best: EntityState | null = null;
   let bestAlong = Infinity;
   for (const e of s.entities) {
     if (!isEnemyTarget(e)) continue;
-    const along = rayHitsCircle(s.map, s.doors, x, y, dx, dy, range, e.x, e.y, e.hitRadius);
+    const along = rayHitsCircle(s.map, s.doors, x, y, dx, dy, range, e.x, e.y, e.hitRadius, undefined, undefined, centerSlope);
     if (along >= 0 && along < bestAlong) {
       best = e;
       bestAlong = along;

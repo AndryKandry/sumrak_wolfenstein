@@ -64,6 +64,16 @@
  * входа); подступёнок и низ перемычки закрывают только свои строки — через
  * по-пиксельную глубину, столбец они не закрывают.
  *
+ * НАКЛОН ВЗГЛЯДА (ADR-0010 §Е, SUMWOLF-300 Ф3): y-shearing — сборщик кадра
+ * считает сдвиг горизонта horizonShiftPx = focal · pitch / 256 и подаёт его
+ * setHorizonShift; здесь он одной координатой входит в поле horizon (все
+ * проекции читают его — yScreen(z, d) = (горизонт + сдвиг) + …), никакая
+ * строка отдельно не сдвигается. Тождество «крест = луч» (§Е.2) держится
+ * по построению: центр вида отвечает z = eyeZ + p̂ · d. Сдвиг 0 — бит в бит
+ * прежний кадр: setHorizonShift(0) при нулевом сдвиге не перестраивает
+ * ничего (таблицы строк и кеш цветов сегментов пересобираются только при
+ * реальном изменении).
+ *
  * Без аллокаций в цикле (SUMWOLF-28). Правило: через границу вызова не проходит
  * ни одно число вне Smi — V8 боксит такое в HeapNumber, если вызов не инлайнен
  * (Maglev не инлайнит большие функции; Uint32 пикселя и double этому правилу
@@ -127,8 +137,14 @@ export class WallRenderer {
   private readonly focal: number;
   /** Прямоугольник кадра, в котором рисуются стены (ADR-0005). */
   private readonly viewport: Viewport;
-  /** Строка уровня глаз, px кадра: середина вида (ADR-0005). */
-  private readonly horizon: number;
+  /**
+   * Строка уровня глаз, px кадра: середина вида (ADR-0005) плюс сдвиг
+   * Наклона взгляда (ADR-0010 §Е, setHorizonShift). Мутирует только
+   * setHorizonShift: одна координата проекции, не построчный сдвиг.
+   */
+  private horizon: number;
+  /** Последний применённый сдвиг горизонта, px (ADR-0010 §Е.1): 0 — нет Наклона. */
+  private horizonShift = 0;
   /** Перпендикулярная дистанция до стены по столбцам. */
   private readonly depth: Float32Array;
   /** cameraX столбца: -1 — левый край, +1 — правый. Считается один раз. */
@@ -228,13 +244,7 @@ export class WallRenderer {
     const rows = viewport.y + viewport.height;
     this.invCenter = new Float64Array(rows);
     this.invFar = new Float64Array(rows);
-    for (let y = viewport.y; y < rows; y++) {
-      const isCeiling = y + 0.5 < this.horizon;
-      const center = Math.abs(y + 0.5 - this.horizon);
-      const far = isCeiling ? this.horizon - (y + 1) : y - this.horizon;
-      this.invCenter[y] = center > 0 ? 1 / center : Number.POSITIVE_INFINITY;
-      this.invFar[y] = far > 0 ? 1 / far : Number.POSITIVE_INFINITY;
-    }
+    this.rebuildInvRows();
     this.depthTouched = new Uint8Array(width);
     this.zones = {
       floor: new Int32Array(1),
@@ -242,6 +252,38 @@ export class WallRenderer {
       riser: new Int32Array(1).fill(NO_FACE_TEXTURE),
       soffit: new Int32Array(1).fill(NO_FACE_TEXTURE),
     };
+  }
+
+  /**
+   * Сдвиг горизонта Наклоном взгляда, px (ADR-0010 §Е.1): сборщик кадра считает
+   * horizonShiftPx = focal · pitch / 256 (PITCH_UNITS_PER_SLOPE) и подаёт сюда
+   * на каждом кадре. Горизонт — одна координата: поле horizon получает
+   * середина вида + сдвиг, все проекции читают его без отдельного слагаемого;
+   * построчные таблицы invCenter / invFar (дистанции строк сегментов) и кеш
+   * цветов строк сегментов пересобираются только при реальном изменении.
+   * Сдвиг 0 (нет Наклона) с нулевым сдвигом ничего не перестраивает — кадр
+   * бит в бит прежний.
+   */
+  setHorizonShift(px: number): void {
+    if (px === this.horizonShift) return;
+    this.horizonShift = px;
+    this.horizon = this.viewport.y + this.viewport.height / 2 + px;
+    this.rebuildInvRows();
+    this.segmentColors.clear();
+    this.segmentDepths.clear();
+  }
+
+  /** Обратные сдвиги строк от (сдвинутого) горизонта — конструктор и setHorizonShift. */
+  private rebuildInvRows(): void {
+    const horizon = this.horizon;
+    const rows = this.viewport.y + this.viewport.height;
+    for (let y = this.viewport.y; y < rows; y++) {
+      const isCeiling = y + 0.5 < horizon;
+      const center = Math.abs(y + 0.5 - horizon);
+      const far = isCeiling ? horizon - (y + 1) : y - horizon;
+      this.invCenter[y] = center > 0 ? 1 / center : Number.POSITIVE_INFINITY;
+      this.invFar[y] = far > 0 ? 1 / far : Number.POSITIVE_INFINITY;
+    }
   }
 
   /**

@@ -3057,11 +3057,13 @@ export class CanvasRenderer extends Base {
     for (let y = ROW220_Y + 18; y <= ROW220_Y + 25; y++) for (let x = x0; x <= x0 + 7; x++) if (buf[y * W + x] === toPixel(P.AMBER)) n++;
     return n;
   };
-  /** Вторая сторона напрямую: комната + Sim + драйвер (как tests/net/ws-room-smoke). */
-  const rawHost = (seats, squad) => {
+  /** Вторая сторона напрямую: комната + Sim + драйвер (как tests/net/ws-room-smoke).
+   *  difficulty — пресет Сложности Хоста (SUMWOLF-300 Ф2, v4): Sim второй
+   *  стороны строится с тем же, что уйдёт в `start`, иначе хеши разошлись бы. */
+  const rawHost = (seats, squad, difficulty = 'depth') => {
     const h = { pauseReqs: [], leaves: [], joins: [] };
     h.hub = new HostHub({ seats, clock: wallClock });
-    h.sim = new Sim(20261126, createRaidMap(), squad[0], squad.slice(1));
+    h.sim = new Sim(20261126, createRaidMap(), squad[0], squad.slice(1), difficulty);
     h.driver = new LockstepDriver({ transport: h.hub, sim: h.sim, seats: [0] });
     h.link = new WsLink({ url: relay.url, clock: wallClock });
     // clock — debounce pauseReq (security-аудит 160, MEDIUM-6); isKnownClass — как в main.ts, pick здесь не шлётся.
@@ -3075,7 +3077,9 @@ export class CanvasRenderer extends Base {
   };
   const rawGuest = (code, classId) => {
     const g = { token: null, control: [], states: [], sim: null, driver: null, start: null };
-    const build = (start) => new Sim(start.seed, createRaidMap(), start.squad[0], start.squad.slice(1));
+    // Сложность — из `start` (v4 StartMsg.difficulty), как у гостя main.ts:
+    // сборка второго экземпляра по одному и тому же пресету Хоста.
+    const build = (start) => new Sim(start.seed, createRaidMap(), start.squad[0], start.squad.slice(1), start.difficulty);
     g.link = new WsLink({ url: relay.url, clock: wallClock });
     g.room = new WsRoomGuest({ link: g.link, clock: wallClock, roomCode: code, stateHash: () => g.sim?.stateHash() ?? '' });
     g.room.onToken((t) => (g.token = t));
@@ -3217,12 +3221,21 @@ export class CanvasRenderer extends Base {
   equal('N1 «Сетевой Рейд» → сетевое лобби', A.state(), 'sw-screen sw-netlobby');
   equal('N1 дефолт «Адрес релея» — relay-url по странице http://localhost:5173/ (ЛВС: hostname + :8099/relay)', A.input('Адрес релея').value, 'ws://localhost:8099/relay');
   A.input('Адрес релея').value = relay.url; // поле редактируемое; здесь — релей смоука
+  // Селектор Сложности Хоста (SUMWOLF-300 Ф4, v4 StartMsg.difficulty): по
+  // образцу селектора Рейда 272 — сегменты aria-pressed, дефолт «Глубина»
+  // (DIFFICULTY_DEFAULT; localStorage сетевой выбор не читает), порядок — sync
+  // DIFFICULTY_ORDER. Хост выбирает «Затмение» — пресет уйдёт в `start`.
+  const diffButtons = () => A.dom.created.filter((el) => el.classList.contains('sw-net-diff'));
+  equal('N1 селектор Сложности Хоста: четыре пресета по DIFFICULTY_ORDER, дефолт «Глубина»', `${diffButtons().length}/${diffButtons().find((el) => el.getAttribute('aria-pressed') === 'true')?.textContent}`, '4/Глубина');
+  diffButtons().find((el) => el.textContent === 'Затмение')?.click();
+  equal('N1 выбор «Затмение»: aria-pressed переехал, выбор живёт до старта', diffButtons().find((el) => el.getAttribute('aria-pressed') === 'true')?.textContent, 'Затмение');
   A.button('Создать комнату').click();
   await until(A, () => probe.hosts.length > 0 && probe.hosts[0].inst.room !== null, 200);
   const hostRoom = probe.hosts[0].inst;
   const hostHub = probe.hubs[0].inst;
   const hostDriver = probe.drivers[0].inst;
   const code = hostRoom.room.code;
+  isTrue('N1 после create Сложность заблокирована «как класс» и Рейд (§4.13.2), выбор сохранён', diffButtons().every((el) => el.disabled === true) && diffButtons().find((el) => el.textContent === 'Затмение')?.getAttribute('aria-pressed') === 'true');
   equal('N1 «Создать комнату»: комната на 2 места, концентратор и драйвер места 0 созданы', `${hostHub.seats}/${probe.hubs.length}/${probe.drivers.length}/${probe.hosts.length}`, '2/1/1/1');
   isTrue('N1 драйвер места 0 подписан на концентратор РАНЬШЕ комнаты (порядок создания) — хеш чекпоинта пишется после тика хоста', probe.drivers[0].seq < probe.hosts[0].seq, `driver #${probe.drivers[0].seq}, room #${probe.hosts[0].seq}`);
   // Код в углублении с экранной группировкой «ABC-DEF» (DESIGN §4.13.1): H2 —
@@ -3236,11 +3249,17 @@ export class CanvasRenderer extends Base {
   equal('N1 до сетевого старта нового Sim нет (только брошенный локальный)', probe.raids.length - localRaids, 0);
   A.button('Начать Рейд').click();
   await until(A, () => g1.driver !== null, 200, g1.poll);
-  equal('N1 «Начать Рейд» хоста: машина в game, Sim собран по составу комнаты (класс места 0 + pick гостя), start ушёл гостю с Рейдом реестра', `${A.state()}/${probe.raids.length}/${probe.raids.at(-1)?.classId}/${probe.raids.at(-1)?.squad?.join('+')}/${g1.start?.squad.join('+')}/${g1.start?.raidId}/${g1.start?.seed}`, 'game/' + (localRaids + 1) + '/warrior/scout/warrior+scout/sumwolf-raid-1/20261126');
-  // Сеть (SUMWOLF-260/301): в протоколе v3 поля сложности в `start` нет —
-  // сетевой Sim собирается на дефолте у всех (buildRaidSim БЕЗ пятого
-  // аргумента), сохранение ui хоста ('deep' с S7) значение не читает.
-  equal('N1b сетевой Sim — 4 аргумента: сложность не уходит по v3, выбор ui не читается', probe.raids.at(-1)?.args?.length, 4);
+  equal('N1 «Начать Рейд» хоста: машина в game, Sim собран по составу комнаты (класс места 0 + pick гостя), start ушёл гостю с Рейдом реестра и Сложностью Хоста («Затмение» с селектора)', `${A.state()}/${probe.raids.length}/${probe.raids.at(-1)?.classId}/${probe.raids.at(-1)?.squad?.join('+')}/${g1.start?.squad.join('+')}/${g1.start?.raidId}/${g1.start?.seed}/${g1.start?.difficulty}`, 'game/' + (localRaids + 1) + '/warrior/scout/warrior+scout/sumwolf-raid-1/20261126/eclipse');
+  // Сеть (SUMWOLF-300 Ф4): протокол v4 несёт StartMsg.difficulty — сетевой Sim
+  // собирается с пресетом Хоста (селектор лобби выше) у ОБЕИХ сторон; выбор ui
+  // «Одиночной игры» хоста ('deep' с S7) значение не читает, у сетевого
+  // селектора свой дефолт и свой выбор.
+  equal('N1b сетевой Sim — 5 аргументов: пресет Хоста собран у гостя (гость — Sim, построенный последним)', `${probe.raids.at(-1)?.args?.length}/${probe.raids.at(-1)?.args?.[4]}`, '5/eclipse');
+  // Пресет в САМОМ симе (Snapshot.difficulty, [К] СЛ): обе стороны играют
+  // «Затмение» — хеш чекпоинта ниже сходится только при равных пресетах.
+  // probe.raids пишет только Sims main.ts (raw-сторона — простой Sim): хост —
+  // at(-1) здесь, пресет гостя — с его Sim напрямую.
+  equal('N1b пресет в симе: хост и гость собрали «Затмение» (Snapshot.difficulty)', `${probe.raids.at(-1).sim.getSnapshot().difficulty}/${g1.sim.getSnapshot().difficulty}`, 'eclipse/eclipse');
   await until(A, () => hostHub.emittedTick >= 125, 2000, g1.poll); // по тикам, не по кадрам: под нагрузкой хост чаще ждёт дедлайна
   await settleUntil(() => g1.driver.appliedTick === hostDriver.appliedTick, 25, g1.poll);
   const hostSha = sha(probe.raids.at(-1).sim.getSnapshot());
@@ -3318,7 +3337,10 @@ export class CanvasRenderer extends Base {
   const B = await browser('http://192.168.1.10:5173/', 'main-b');
   await abandonedLocalRaid(B, 'N2');
   const raidsBeforeNet2 = probe.raids.length;
-  const h2 = rawHost(3, ['assault', 'warrior', 'engineer']);
+  // Пресет Хоста — «Глубокая Пелена» (SUMWOLF-300 Ф2): rawHost строит свой Sim
+  // с ним же и кладёт в `start` — гость main.ts обязан собрать ПОСЫЛКУ Хоста,
+  // не дефолт и не свой локальный выбор (ключевая проверка v4).
+  const h2 = rawHost(3, ['assault', 'warrior', 'engineer'], 'deep');
   await until(B, () => h2.room.room !== null, 200);
   const code2 = h2.room.room.code;
   B.button('Сетевой Рейд').click();
@@ -3343,10 +3365,10 @@ export class CanvasRenderer extends Base {
   equal('N2 «Войти по коду» с дефисом и строчными → код нормализован, место 1, Отряд из 3, pick (Воин Ордена — первая карточка рейла) дошёл хосту', `${guestRoom.seat}/${guestRoom.seats}/${h2.room.classOf(1)}/${h2.room.classOf(2)}`, '1/3/warrior/engineer');
   isTrue('N2 …строка состояния: место и ожидание хоста; Sim нет', B.text().includes('Игрок 2') && B.text().includes('Ожидание хоста') && probe.raids.length === raidsBeforeNet2, B.text().slice(0, 160));
   const raidsBefore = probe.raids.length;
-  h2.room.startRaid({ seed: 20261126, raidId: 'sumwolf-raid-1', squad: ['assault', 'warrior', 'engineer'] });
+  h2.room.startRaid({ seed: 20261126, raidId: 'sumwolf-raid-1', squad: ['assault', 'warrior', 'engineer'], difficulty: 'deep' });
   h2.driver.start();
   await until(B, () => probe.raids.length > raidsBefore && B.state() === 'game', 200, pollAll2);
-  equal('N2 start хоста: гость собрал Sim по start (сид, Рейд реестра, состав: место 0 + места 1..N−1) и вошёл в game', `${B.state()}/${probe.raids.length}/${probe.raids.at(-1).seed}/${probe.raids.at(-1).classId}/${probe.raids.at(-1).squad.join('+')}`, 'game/' + (raidsBeforeNet2 + 1) + '/20261126/assault/warrior+engineer');
+  equal('N2 start хоста: гость собрал Sim по start (сид, Рейд реестра, состав: место 0 + места 1..N−1, Сложность Хоста «Глубокая Пелена» из start — v4) и вошёл в game', `${B.state()}/${probe.raids.length}/${probe.raids.at(-1).seed}/${probe.raids.at(-1).classId}/${probe.raids.at(-1).squad.join('+')}/${probe.raids.at(-1).args?.[4]}`, 'game/' + (raidsBeforeNet2 + 1) + '/20261126/assault/warrior+engineer/deep');
   const guestDriver = probe.drivers.at(-1).inst;
   const guestSim = () => probe.raids.at(-1).sim;
   await until(B, () => h2.hub.emittedTick >= 125, 2500, pollAll2);
@@ -3377,6 +3399,7 @@ export class CanvasRenderer extends Base {
   await until(B, () => guestDriver.appliedTick === h2.hub.emittedTick && h2.driver.appliedTick === h2.hub.emittedTick && sha(guestSim().getSnapshot()) === sha(h2.sim.getSnapshot()), 20, pollAll2);
   await turn(B, pollAll2);
   equal('N2 расхождение на чекпоинте → desync → гость пересобрал Sim по журналу (новый Sim), догнал, равен хосту, камера снова своя', `${guestRoom.stats.desyncs}/${probe.raids.length - raidsBefore}/${sha(guestSim().getSnapshot()) === sha(h2.sim.getSnapshot())}/${probe.lastFrame.leadPlayerId}/${guestDriver.appliedTick}/${h2.hub.emittedTick}/${guestSim().stateHash() === h2.sim.stateHash()}`, '1/2/true/1/' + `${h2.hub.emittedTick}/${h2.hub.emittedTick}/true`);
+  equal('N2 …пересборка — с тем же пресетом Хоста (rebuild несёт тот же start, иначе журнал разошёлся бы с новым Sim)', probe.raids.at(-1).args?.[4], 'deep');
   // Плашки сети (§4.12.2) — производители в main.ts: реплей → «Реплей» на время догона,
   // по догона — хвост и «Расхождение — Рейд пересобран» (не в момент диагностики).
   const guestHud = probe.huds.at(-1);

@@ -105,11 +105,10 @@ import { InputGate } from './net/gate';
 import { LoopbackSink, seatSinkOf, type CommandSink } from './net/sink';
 import { CanvasRenderer, frameText } from './render/canvas-renderer';
 import { VIEW_3D } from './render/renderer';
-import { Sim } from './sim/sim';
 import type { RaidMapData } from './sim/data/raid-map';
 import { RAID_MAPS, RAID_META, preloadRaids } from './sim/data/raids';
 import { CLASSES, type ClassId } from './sim/data/stats';
-import { SQUAD_MAX, leadOf, type PlayerId, type RaidOutcome, type Snapshot } from './sim/types';
+import { SQUAD_MAX, isDifficultyId, leadOf, type DifficultyId, type PlayerId, type RaidOutcome, type Snapshot } from './sim/types';
 import { createHudOverlay, type HudOverlay } from './ui/hud/overlay';
 import { SQUAD_ROW_H } from './ui/hud/squad-row';
 import { mountScreens } from './ui/screens';
@@ -300,6 +299,17 @@ type Raid = LocalRaid | NetRaid;
  * модули прогреты на show('menu') (preloadRaids, п. Г) — await разрешается
  * микрозадачами, сетевого запроса чанка после `start` нет.
  */
+import type { Sim } from './sim/sim';
+
+/**
+ * Граф симуляции — лениво (ADR-0009 п. Е.12, гейт 300): бой/ИИ/мир нужны
+ * только ко входу в Рейд, меню и экраны работают без них. Тип `Sim` — import
+ * type (стирается, рантайм-ребра нет). Модуль кэшируется рантаймом;
+ * отдельного прогрева нет — загрузка совпадает с первым стартом Рейда (оба
+ * пути уже асинхронные, SUMWOLF-272).
+ */
+const loadSim = async (): Promise<typeof import('./sim/sim')> => import('./sim/sim');
+
 async function raidMapOf(raidId: string): Promise<RaidMapData> {
   // Object.hasOwn: обычный объект отдаёт и прототип (security-аудит 160, LOW-7:
   // 'constructor'/'toString' проходили реестр как «Рейд»).
@@ -312,23 +322,30 @@ async function raidMapOf(raidId: string): Promise<RaidMapData> {
 
 /**
  * Собрать Sim Рейда по данным сети (security-аудит 158, требование 6): вход
- * недоверенный — Рейд, состав и классы сверяются с данными сборки ДО await
- * (fail-fast, ADR-0009 п. В.2: недоверенный вход отвергается без загрузки
- * чанка), ошибка — исключение с именем поля, его ловит вызывающий (room.leave
- * + плашка), а не обрыв кадра. Тот же сборщик — у хоста: состав комнаты набран
- * из pick гостей, но проверяется одинаково.
+ * недоверенный — Рейд, состав, классы и Сложность сверяются с данными сборки
+ * ДО await (fail-fast, ADR-0009 п. В.2: недоверенный вход отвергается без
+ * загрузки чанка), ошибка — исключение с именем поля, его ловит вызывающий
+ * (room.leave + плашка), а не обрыв кадра. Тот же сборщик — у хоста: состав
+ * комнаты набран из pick гостей, но проверяется одинаково.
+ *
+ * Сложность — 5-й аргумент Sim (SUMWOLF-300 Ф2, протокол v4
+ * StartMsg.difficulty): выбор Хоста уходит всем в `start`, каждый собирает
+ * пресет `DIFFICULTY[d]` (ADR-0009 п. В.5 — сборка недоверенного входа с
+ * той же проверкой isDifficultyId, что у классов).
  */
-async function buildRaidSim(seed: number, raidId: string, squad: readonly string[]): Promise<Sim> {
+async function buildRaidSim(seed: number, raidId: string, squad: readonly string[], difficulty: DifficultyId): Promise<Sim> {
   if (!Object.hasOwn(RAID_MAPS, raidId)) throw new Error(`Рейд «${String(raidId)}» этой сборке неизвестен`);
   if (!Array.isArray(squad) || squad.length < 1 || squad.length > SQUAD_MAX) {
     throw new Error(`Состав Отряда — ${String(squad?.length)} мест, допустимо 1..${SQUAD_MAX}`);
   }
+  if (!isDifficultyId(difficulty)) throw new Error(`Сложность «${String(difficulty)}» этой сборке неизвестна`);
   const classes = squad.map((id) => {
     if (typeof id !== 'string' || !Object.hasOwn(CLASSES, id)) throw new Error(`Класс «${String(id)}» этой сборке неизвестен`);
     return id as ClassId;
   });
   const [lead, ...mates] = classes;
-  return new Sim(seed, await raidMapOf(raidId), lead ?? '', mates);
+  const { Sim } = await loadSim();
+  return new Sim(seed, await raidMapOf(raidId), lead ?? '', mates, difficulty);
 }
 
 /**
@@ -779,13 +796,14 @@ function main(): void {
       // читается до await, чтобы карта строилась ровно для названного id.
       const raidId = screens.selectedRaidId();
       // Сложность — выбор экрана «Сложность» (SUMWOLF-301, РВ-3), тоже до
-      // await. Сетевой путь значения не читает: в протоколе v3 поля в `start`
-      // нет — Сетевой Рейд собирается на дефолте у всех (buildRaidSim без
-      // пятого аргумента), выбор Хоста в лобби — после v4 (types.ts, 260).
+      // await. Сетевой путь значения не читает: у сети свой выбор Хоста в
+      // лобби (SUMWOLF-300 Ф4, протокол v4 StartMsg.difficulty —
+      // netLobby.difficultyId()), общий localStorage у них другой.
       const difficulty = screens.selectedDifficulty();
       // Класс, состав Отряда и сложность входят в sim один раз — здесь
       // (ADR-0006 п. 4, ADR-0007 п. 3). Ошибка данных Рейда не глотается: до
       // show('game') дело не доходит, UI остаётся на брифинге со строкой отказа.
+      const { Sim } = await loadSim();
       const sim = new Sim(
         RAID_SEED,
         await raidMapOf(raidId), // карта — из реестра данных, как и в сети
@@ -1042,7 +1060,9 @@ function main(): void {
     session.building = true;
     let sim: Sim;
     try {
-      sim = await buildRaidSim(start.seed, start.raidId, start.squad);
+      // Сложность — из `start` (SUMWOLF-300 Ф2, v4 StartMsg.difficulty):
+      // гость собирает пресет Хоста, недоверенный вход сборщик проверяет сам.
+      sim = await buildRaidSim(start.seed, start.raidId, start.squad, start.difficulty);
     } catch (error) {
       session.building = false;
       if (net === session) failGuestRaid(session, error); // сессию закрыли в окне await — её состояние не трогаем
@@ -1084,7 +1104,10 @@ function main(): void {
     session.building = true;
     let sim: Sim;
     try {
-      sim = await buildRaidSim(start.seed, start.raidId, start.squad);
+      // Тот же `start`, что и первый сбор — Сложность Хоста в нём тоже
+      // (SUMWOLF-300 Ф2): пересборка обязана дать побайтно тот же пресет,
+      // иначе журнал реплея разошёлся бы с новым Sim.
+      sim = await buildRaidSim(start.seed, start.raidId, start.squad, start.difficulty);
     } catch (error) {
       session.building = false;
       if (net === session) failGuestRaid(session, error);
@@ -1292,15 +1315,18 @@ function main(): void {
       }
       squad.push(classId);
     }
-    // Рейд — выбор Хоста в лобби (ADR-0009 п. Е.5, умолчание RAID1_ID); читается
-    // до await: Sim собирается ровно для того id, что уйдёт в `start` (протокол
-    // v3 не меняется — поле уже было).
+    // Рейд — выбор Хоста в лобби (ADR-0009 п. Е.5, умолчание RAID1_ID);
+    // Сложность — выбор Хоста там же (SUMWOLF-300 Ф4, v4 StartMsg.difficulty,
+    // умолчание «Глубина»; localStorage у сетевого выбора другой). Оба
+    // читаются до await: Sim собирается ровно для тех id и пресета, что уйдут
+    // в `start` всем — гость собирает те же.
     const raidId = screens.netLobby.raidId();
+    const difficulty = screens.netLobby.difficultyId();
     hostStartInFlight = true;
     screens.netLobby.setStartEnabled(false); // «Начать Рейд» блокируется на время сборки (ADR-0009 п. В.4)
     let sim: Sim;
     try {
-      sim = await buildRaidSim(RAID_SEED, raidId, squad);
+      sim = await buildRaidSim(RAID_SEED, raidId, squad, difficulty);
     } catch (error) {
       hostStartInFlight = false;
       if (net !== session) return; // сессию закрыли в окне await — её состояние не трогаем
@@ -1312,7 +1338,10 @@ function main(): void {
     if (net !== session || session.terminal || room.inRaid) return; // комнату закрыли/потеряли, пока карта собиралась
     raid = { kind: 'net', role: 'host', sim, session, driver, input: driver, seat: 0 };
     driver.reset(sim); // Sim места 0 подключается к драйверу, подписка жива с комнатой
-    room.startRaid({ seed: RAID_SEED, raidId, squad }); // start всем, hub.start — расписание с этого момента
+    // start всем — с Сложностью Хоста (SUMWOLF-300 Ф2, v4): без поля комната
+    // собрала бы DIFFICULTY_DEFAULT, и гость разошёлся бы с хостом на первом
+    // чекпоинте при не-дефолтном пресете.
+    room.startRaid({ seed: RAID_SEED, raidId, squad, difficulty }); // start всем, hub.start — расписание с этого момента
     driver.start(); // ввод тиков 0..D−1 уходит сразу
     beginRaid(driver, netMateSeats(squad.length, 0), [], true, goalOf(raidId));
     syncHostLobby(session);

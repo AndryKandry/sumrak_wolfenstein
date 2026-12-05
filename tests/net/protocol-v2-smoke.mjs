@@ -8,6 +8,12 @@
  * действуют как есть; обновлён только пин версии (P0). Имя файла и раздел
  * «v2» оставлены: это смоук СХЕМЫ, рождённой в версии 2.
  *
+ * ВЕРСИЯ 4 (SUMWOLF-308 fx + SUMWOLF-300, ADR-0010 §Д): бамп дал fx-канал;
+ * `start` дополнился `difficulty` (выбор Хоста, isDifficultyId) внутри той же
+ * версии — v4 в прод выходит одной сборкой. CONTROL_KEYS_MAX 6 → 7 (difficulty
+ * — седьмой ключ start); фиксстара START несёт difficulty, пины границ ключей
+ * сдвинуты на +1.
+ *
  * Схема сборки — tests/net/lib.mjs (бандл net) и tests/net/relay-lib.mjs (бандл
  * relay тем же конфигом, что build:relay); оба в tmp/ (gitignore).
  *
@@ -65,14 +71,14 @@ const SQUAD_MAX = 5;
 const TOKEN = '0123456789abcdef';
 /** 6 знаков алфавита кода комнаты. */
 const ROOM = 'ABCDEF';
-const START = { t: 'start', v: V, seed: 7, raidId: 'raid-main', squad: ['assault', 'scout', 'order'], inputDelayTicks: 2 };
+const START = { t: 'start', v: V, seed: 7, raidId: 'raid-main', squad: ['assault', 'scout', 'order'], inputDelayTicks: 2, difficulty: 'depth' };
 
 // ============================================================================
 console.log('\n== P. Протокол v2: константы и декодер управляющих ==');
 {
   equal('P0 PROTOCOL_VERSION = 4 (v4 — SUMWOLF-308: тег хеша state/3, канал fx; было 3 — SUMWOLF-247/ADR-0008)', PROTOCOL_VERSION, 4);
   equal('P0 …ROOM_CODE_LENGTH = 6, алфавит — 32 знака без 0/O/1/I', `${ROOM_CODE_LENGTH}/${ROOM_CODE_ALPHABET.length}/${/[OI01]/.test(ROOM_CODE_ALPHABET)}`, '6/32/false');
-  equal('P0 …TOKEN_LENGTH = 16, HASH_EVERY_TICKS = 120, CONTROL_KEYS_MAX = 6', `${TOKEN_LENGTH}/${HASH_EVERY_TICKS}/${CONTROL_KEYS_MAX}`, '16/120/6');
+  equal('P0 …TOKEN_LENGTH = 16, HASH_EVERY_TICKS = 120, CONTROL_KEYS_MAX = 7 (difficulty — седьмой ключ start, SUMWOLF-300)', `${TOKEN_LENGTH}/${HASH_EVERY_TICKS}/${CONTROL_KEYS_MAX}`, '16/120/7');
   allOf('P0 …isRoomCode: ровно 6 знаков алфавита', [
     ['ABCDEF', isRoomCode('ABCDEF')],
     ['ABCDE', !isRoomCode('ABCDE')],
@@ -121,7 +127,7 @@ console.log('\n== P. Протокол v2: константы и декодер �
     { t: 'desync', v: V, to: 'c7' },
     { t: 'kick', v: V, seat: 1 },
   ];
-  equal('P1 все 15 типов: encode → decode побайтно (deepEqual), ключей ≤ 6', samples.filter((m) => deepEqual(decodeControl(encodeControl(m)), m)).length, 15);
+  equal('P1 все 15 типов: encode → decode побайтно (deepEqual), ключей ≤ 7', samples.filter((m) => deepEqual(decodeControl(encodeControl(m)), m)).length, 15);
   isTrue('P1 …ключей у самого большого (welcome, start) ровно CONTROL_KEYS_MAX', Math.max(...samples.map((m) => Object.keys(m).length)) === CONTROL_KEYS_MAX);
 
   // Строгая форма.
@@ -174,11 +180,19 @@ console.log('\n== P. Протокол v2: константы и декодер �
     ['start: squad с заглавной', decodeControl(JSON.stringify({ ...START, squad: ['Assault', 'scout'] })) === null],
     ['isClassId', isClassId('assault') && !isClassId('Assault') && !isClassId('a b')],
   ]);
-  allOf('P3 лимиты декодера: текст ≤ 4096 ДО parse, ключей ≤ 6 сразу после', [
+  allOf('P2 …difficulty (SUMWOLF-300): данные сборки (isDifficultyId), не свободный текст — «deap» обязана упасть, не сыграть «Глубину»', [
+    ['start: difficulty «eclipse» — разбирается', decodeControl(JSON.stringify({ ...START, difficulty: 'eclipse' })) !== null],
+    ['start: difficulty «deap» (опечатка) → null', decodeControl(JSON.stringify({ ...START, difficulty: 'deap' })) === null],
+    ['start: difficulty «Depth» (заглавная) → null', decodeControl(JSON.stringify({ ...START, difficulty: 'Depth' })) === null],
+    ['start: difficulty числом → null', decodeControl(JSON.stringify({ ...START, difficulty: 3 })) === null],
+    ['start: difficulty «Глубина» по-русски → null', decodeControl(JSON.stringify({ ...START, difficulty: 'Глубина' })) === null],
+    ['start без difficulty (v3-форма) → null', decodeControl(JSON.stringify({ t: 'start', v: V, seed: 7, raidId: 'raid-main', squad: ['assault'], inputDelayTicks: 2 })) === null],
+  ]);
+  allOf('P3 лимиты декодера: текст ≤ 4096 ДО parse, ключей ≤ 7 сразу после', [
     ['длиннее 4096 знаков → null (до parse)', decodeControl(JSON.stringify(START) + ' '.repeat(CONTROL_TEXT_MAX)) === null],
-    ['7 ключей → null', decodeControl(JSON.stringify({ t: 'pause', v: V, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 })) === null],
-    ['6 ключей (start) → разбирается', decodeControl(JSON.stringify(START)) !== null],
-    ['7 ключей у start → null', decodeControl(JSON.stringify({ ...START, extra: 1 })) === null],
+    ['8 ключей → null', decodeControl(JSON.stringify({ t: 'pause', v: V, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 })) === null],
+    ['7 ключей (start с difficulty) → разбирается', decodeControl(JSON.stringify(START)) !== null],
+    ['8 ключей у start → null', decodeControl(JSON.stringify({ ...START, extra: 1 })) === null],
   ]);
 }
 

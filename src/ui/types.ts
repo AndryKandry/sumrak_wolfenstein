@@ -1,4 +1,19 @@
-import type { PlayerId } from '../sim/types';
+import type { DifficultyId, PlayerId } from '../sim/types';
+
+/**
+ * Имена пресетов Сложности Рейда — имена собственные (types.ts sim,
+ * SUMWOLF-260: «в UI — только ими»): «Окраина», «Глубина», «Глубокая
+ * Пелена», «Затмение». Одна запись на сборку — их читают и экран
+ * «Сложность» сингл-пути (SUMWOLF-301), и селектор Хоста сетевого лобби
+ * (SUMWOLF-300 Ф4); синхронность ключей с DIFFICULTY_ORDER держит тип
+ * Record<DifficultyId, string>.
+ */
+export const DIFFICULTY_NAMES: Readonly<Record<DifficultyId, string>> = {
+  edge: 'Окраина',
+  depth: 'Глубина',
+  deep: 'Глубокая Пелена',
+  eclipse: 'Затмение',
+};
 
 /**
  * Состояния экранной машины UI (SUMWOLF-7/8, DESIGN §4.1, §4.10).
@@ -11,8 +26,9 @@ import type { PlayerId } from '../sim/types';
  * владельца 2026-12-01); кооп — только Сетевой Рейд.
  * 'difficulty' — выбор Сложности Рейда (SUMWOLF-301, дизайн 260 §3.6 РВ-3):
  * отдельный шаг сингл-маршрута classSelect → difficulty → briefing; список —
- * четыре пресета DIFFICULTY (data/stats.ts), строки-имена — в ui. Выбор Хоста
- * в сетевом лобби — не эта волна (сеть — протокол v4).
+ * четыре пресета DIFFICULTY (data/stats.ts), строки-имена — в ui. У Сетевого
+ * Рейда свой выбор Хоста в лобби (SUMWOLF-300 Ф4, v4 StartMsg.difficulty) —
+ * netLobby.difficultyId, общий localStorage у них другой.
  * 'netlobby' — сетевое лобби (SUMWOLF-160): комната по коду, релей, состав
  * удалённых мест; из него точка сборки переводит в 'game' по старту Рейда.
  * 'game' — оверлей скрыт: кадр и HUD в работе, ввод идёт в CommandSink.

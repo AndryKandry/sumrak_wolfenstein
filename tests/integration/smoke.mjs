@@ -239,7 +239,7 @@ const storage = (() => {
 Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true });
 await load('main'); // main() исполняется при импорте — сборка игры
 const { InputGate } = await load('gate');
-const { CLASSES, TIMER } = await load('stats');
+const { CLASSES, TIMER, PITCH } = await load('stats');
 const { buildClassCards } = await load('classCards');
 const { buildDeathScreen, buildFailScreen, buildSummaryScreen } = await load('outcome');
 const { buildNetLobbyScreen } = await load('netlobby');
@@ -732,8 +732,10 @@ eq('I7 F (keyup) → курок отпущен: trigger held=false', brief(comma
 
 const angleBefore = lead(0).angle;
 mark = log.commands.length;
-mouse('mousemove', { clientX: 100 });
-mouse('mousemove', { clientX: 140 });
+// clientY — у реального mousemove есть всегда (MouseEvent); мини-DOM событие
+// подаёт оба, как браузер. Первое событие — baseline по обеим осям.
+mouse('mousemove', { clientX: 100, clientY: 200 });
+mouse('mousemove', { clientX: 140, clientY: 200 });
 eq('I8 проводка мыши на 40 px → angleDelta 0.068 рад', brief(commands()[mark]), 'angleDelta 0.0680');
 step(2);
 check('I9 оперативник повернулся мышью', Math.abs(lead(0).angle - angleBefore - 0.068) < 1e-9, `${angleBefore.toFixed(4)} → ${lead(0).angle.toFixed(4)}`);
@@ -749,6 +751,55 @@ keyup(document.body, 'Digit4');
 eq('I12 клавиша «4» → выбор слота 4 без пересчёта', brief(commands()[mark]), '{"kind":"select","slot":4}');
 step(180);
 eq('I13 в руках — ствол слота 4', lead(0).weaponId, 'marseleza');
+
+// ============================================================================
+// SUMWOLF-300 Ф4 (ADR-0010 §Ж). Каналы Наклона взгляда: клавиши-шаги (§Ж.2)
+// и мышь по Y (§Ж.1). Термин — GLOSSARY «Наклон взгляда»; числа — блок [К]
+// PITCH stats.ts (ПР-4 мышь 0,0017 slope/px, ПР-5 шаг 16 ед). Команды —
+// PitchDeltaCmd/PitchSetCmd целыми единицами 1/256 (ADR-0010 §Б).
+// ============================================================================
+console.log('\n== IP. Наклон взгляда: клавиши-шаги и мышь по Y (SUMWOLF-300 Ф4) ==');
+const pitchOf = () => lead(0).pitch;
+mark = log.commands.length;
+keydown(document.body, 'PageUp');
+eq('IP1 PageUp → шаг вверх [К] +16 ед (PITCH.keyStepUnits)', brief(commands()[mark]), '{"kind":"pitchDelta","delta":16}');
+keyup(document.body, 'PageUp');
+keydown(document.body, 'PageDown');
+eq('IP2 PageDown → шаг вниз [К] −16 ед', brief(commands()[mark + 1]), '{"kind":"pitchDelta","delta":-16}');
+keyup(document.body, 'PageDown');
+keydown(document.body, 'Home');
+eq('IP3 Home → сброс в нейтраль: pitchSet 0', brief(commands()[mark + 2]), '{"kind":"pitchSet","pitch":0}');
+keyup(document.body, 'Home');
+const repeatMark = log.commands.length;
+document.body.dispatchEvent(key('keydown', 'PageUp', { repeat: true }));
+keyup(document.body, 'PageUp');
+eq('IP4 автоповтор ОС (repeat=true) фронт не повторяет — правила команд', log.commands.length, repeatMark);
+keydown(document.body, 'PageUp');
+keyup(document.body, 'PageUp');
+keydown(document.body, 'PageUp');
+keyup(document.body, 'PageUp');
+keydown(document.body, 'PageUp');
+keyup(document.body, 'PageUp');
+step(2);
+eq('IP5 сим применил три шага: Наклон 3 × 16 = 48 ед (GLOSSARY «Наклон взгляда» — состояние оперативника)', pitchOf(), 48);
+// Мышь по Y [К] ПР-4: целые единицы, остаток < 1 ждёт в аккумуляторе канала;
+// дефолт Doom — мышь ВВЕРХ = наклон вверх. Здесь без захвата (мини-DOM):
+// разница clientY с прошлым событием, как по X в I8. Потеря фокуса окна
+// (blur → release) сбрасывает проводку и аккумулятор — с него и начинаем.
+window.dispatchEvent(new FakeEvent('blur'));
+mark = log.commands.length;
+mouse('mousemove', { clientX: 140, clientY: 250 });
+eq('IP6 после blur первое событие проводки по Y — baseline clientY, команды нет', commands().slice(mark).length, 0);
+mouse('mousemove', { clientX: 140, clientY: 234 });
+eq(`IP7 мышь вверх 16 px → pitchDelta 6 ед (16 × ${PITCH.mouseSlopePerPx} × ${PITCH.unitsPerSlope} = 6,9632 → целое)`, brief(commands()[mark]), '{"kind":"pitchDelta","delta":6}');
+mouse('mousemove', { clientX: 140, clientY: 218 });
+eq('IP8 остаток 0,9632 копился: второй ход 16 px → 7 ед (13,9264 всего → 13)', brief(commands()[mark + 1]), '{"kind":"pitchDelta","delta":7}');
+step(2);
+eq('IP9 сим применил проводку мыши: Наклон 48 + 13 = 61 ед', pitchOf(), 61);
+keydown(document.body, 'Home');
+keyup(document.body, 'Home');
+step(2);
+eq('IP10 Home → нейтраль в симе: Наклон 0 (автовозврата нет, только команда)', pitchOf(), 0);
 
 console.log('\n== G. Вентиль: уход из Рейда с зажатой клавишей ==');
 keydown(document.body, 'KeyW'); // держим движение…
@@ -1583,6 +1634,23 @@ console.log('\n== NB. Сетевое лобби по канону §4.13 и пл
       of((el) => el.classList.contains('sw-net-modes'))[0]?.hidden === false,
     `места ${seatNums.map((b) => b.textContent).join('/')}`,
   );
+  // Селектор Сложности Хоста (SUMWOLF-300 Ф4, v4 StartMsg.difficulty) — тот же
+  // сегментированный вид §4.13.1, что у Рейда и числа мест: данные — sync
+  // DIFFICULTY_ORDER с именами ui/types.ts, дефолт DIFFICULTY_DEFAULT
+  // («Глубина»); localStorage сетевой выбор НЕ читает (хост решает явно).
+  const diffNums = of((el) => el.classList.contains('sw-net-diff'));
+  check(
+    'NB2b idle: селектор Сложности — 4 пресета по DIFFICULTY_ORDER с aria-label, дефолт «Глубина» нажата, геттер — depth',
+    diffNums.map((b) => b.textContent).join('|') === 'Окраина|Глубина|Глубокая Пелена|Затмение' &&
+      diffNums.every((b, i) => b.getAttribute('aria-pressed') === (i === 1 ? 'true' : 'false')) &&
+      diffNums.every((b) => b.getAttribute('aria-label')?.startsWith('Сложность:') === true) &&
+      screen.difficultyId() === 'depth',
+    `${diffNums.map((b) => b.textContent).join('/')}, pressed ${diffNums.findIndex((b) => b.getAttribute('aria-pressed') === 'true')}`,
+  );
+  diffNums[3]?.click(); // «Затмение»
+  eq('NB2c выбор «Затмение»: aria-pressed переехал, геттер отдаёт id пресета', `${diffNums[3]?.getAttribute('aria-pressed')}/${screen.difficultyId()}`, 'true/eclipse');
+  diffNums[1]?.click(); // хост смоука играет по дефолту — вернулись к «Глубине»
+  eq('NB2d возврат к «Глубине»: геттер — depth', screen.difficultyId(), 'depth');
   check(
     'NB3 idle (production-бандл): поле релея скрыто целиком (блок), значение в модели, вместо поля — справка',
     field('Адрес релея') !== undefined &&
@@ -1696,6 +1764,11 @@ console.log('\n== NB. Сетевое лобби по канону §4.13 и пл
     `статус «${statusNode.textContent}»`,
   );
   check('NB15 размер комнаты нельзя менять после create: число мест заблокировано', seatNums.every((b) => b.disabled === true), seatNums.map((b) => String(b.disabled)).join(''));
+  check(
+    'NB15b комната хоста: Сложность заблокирована «как класс» и Рейд (§4.13.2), выбор сохранён',
+    diffNums.every((b) => b.disabled === true) && diffNums[1]?.getAttribute('aria-pressed') === 'true',
+    diffNums.map((b) => String(b.disabled)).join(''),
+  );
   dump('nb3-host-room-waiting');
 
   // NB16 состав полон (§4.13.2): «Отряд собран — можно начинать».
@@ -1745,6 +1818,13 @@ console.log('\n== NB. Сетевое лобби по канону §4.13 и пл
     `строк ${of((el) => el.classList.contains('sw-net-seat')).length}`,
   );
   eq('NB21 статус гостя: место и ожидание хоста', statusNode.textContent, 'Вы в комнате — Игрок 2. Ожидание хоста');
+  check(
+    'NB21b гость: селектора Сложности нет — справка «Сложность выбирает хост» (как «Рейд выбирает хост», §4.13.2)',
+    diffNums[0]?._parent?._parent?.hidden === true &&
+      of((el) => el.classList.contains('sw-net-diff-note'))[0]?.hidden === false &&
+      of((el) => el.classList.contains('sw-net-diff-note'))[0]?.textContent === 'Сложность выбирает хост',
+    `поле hidden ${diffNums[0]?._parent?._parent?.hidden}, справка «${of((el) => el.classList.contains('sw-net-diff-note'))[0]?.textContent}»`,
+  );
   dump('nb5-guest-room');
 
   // NB22 терминальный отказ (§4.13.2): причина role=alert pelena4, ввод снова редактируется.

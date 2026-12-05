@@ -349,7 +349,7 @@ let g1b;
   const hostOnly0 = counter(relay, 'hostOnly');
   g1.sendMsg(ROUTE_CONN, { t: 'welcome', v: PROTOCOL_VERSION, to: g3.id, seat: 3, seats: 5, token: TOKEN });
   g1.send(tickFrame);
-  g1.sendMsg(ROUTE_ALL, { t: 'start', v: PROTOCOL_VERSION, seed: 1, raidId: 'r', squad: ['a', 'b'], inputDelayTicks: 2 });
+  g1.sendMsg(ROUTE_ALL, { t: 'start', v: PROTOCOL_VERSION, seed: 1, raidId: 'r', squad: ['a', 'b'], inputDelayTicks: 2, difficulty: 'depth' });
   await pause();
   equal('C4 host-only от гостя (welcome, тик-пакет, start) → drop hostOnly ×3, никто не получил, место 3 не занято', `${counter(relay, 'hostOnly') - hostOnly0}/${g3.frames.length - b3}/${g3.msgs.some((m) => m?.t === 'start')}/${relay.stats().seated}`, '3/0/false/3');
 

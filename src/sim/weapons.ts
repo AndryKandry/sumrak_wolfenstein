@@ -93,6 +93,7 @@ import type { PlayerState } from './player';
 import { lineClear } from './rays';
 import { coolPerseus, nextScheme, stepPerseus } from './perseus';
 import type { SimState } from './state';
+import { PITCH_UNITS_PER_SLOPE } from './types';
 import { floorUnder } from './world';
 
 /** Градус в радиан. */
@@ -245,17 +246,24 @@ function tryFire(s: SimState, p: PlayerState, a: ArsenalState, w: WeaponState): 
  * Выстрел дальнего ствола: по снаряду — свой бросок разброса и своя первая цель по лучу.
  * Луч — от глаза оперативника к глазу цели с вертикальной автонаводкой [К] ВЫ-4
  * (ADR-0008 п. 7–8; rays.ts): балкон поражает пол с дистанции, у парапета — нет.
+ * Автонаводка — ассист вокруг НАКЛОННОГО луча (ADR-0010 §В): центр конуса —
+ * Наклон взгляда p̂ = pitch / PITCH_UNITS_PER_SLOPE того же тика (шаг
+ * оперативника шёл раньше оружия — sim.ts), при pitch 0 — прежнее правило
+ * бит в бит (ПР-7).
  */
 function fireHitscan(s: SimState, p: PlayerState, weaponId: WeaponId, w: WeaponBalance): void {
   // Дальность — [К] rangeCells; «до стены» (null) бывает только у ближнего боя.
   const range = w.rangeCells ?? Math.sqrt(s.map.width * s.map.width + s.map.height * s.map.height);
+  // Центр вертикального конуса — Наклон взгляда тика выстрела. Деление на 256
+  // (степень двойки) точное; одно на выстрел, на дробину не пересчитывается.
+  const centerSlope = p.pitch / PITCH_UNITS_PER_SLOPE;
   for (let pellet = 0; pellet < w.pellets; pellet++) {
     const u = s.rng();
     const theta = (u - 0.5) * 2 * w.spreadDeg * DEG_TO_RAD;
     const dirX = cos(p.angle + theta);
     const dirY = sin(p.angle + theta);
     const crit = weaponId === 'judge' && Math.abs(u - 0.5) * 200 <= COMBAT.judgeCritPct;
-    const target = firstTargetAlongRay(s, p.x, p.y, dirX, dirY, range);
+    const target = firstTargetAlongRay(s, p.x, p.y, dirX, dirY, range, centerSlope);
     if (target !== null) damageEnemy(s, p, target, crit ? w.damage * COMBAT.critMult : w.damage, hitOf(w));
   }
 }

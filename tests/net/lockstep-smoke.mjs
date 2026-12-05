@@ -6,7 +6,7 @@
  * настоящий Sim, карта Рейда) в tmp/net-smoke, смоук сам её собирает и грузит.
  *
  * Разделы (по коммитам задачи; каждый добавлялся вместе со своим поведением):
- *  - C — кодек: round-trip всех 10 видов, золотые байты (LE, f64le), пустой
+ *  - C — кодек: round-trip всех 12 видов, золотые байты (LE, f64le/i16le), пустой
  *    пакет, все отвержения → null без исключений, фазз 2 000 мутаций LCG —
  *    ни одного throw, encode(decode(x)) стабилен; управляющие JSON.
  *  - H — концентратор хоста (ManualClock).
@@ -95,7 +95,7 @@ const shape = (commands) =>
     .join(' ');
 const TICK = 1000 / 60;
 
-/** Все 10 видов команд, адресат — место 1; порядок — как в commands.ts. */
+/** Все 12 видов команд, адресат — место 1; порядок — как в commands.ts. */
 const ALL_KINDS = [
   { kind: 'move', dir: 1, playerId: 1 },
   { kind: 'turn', dir: -1, playerId: 1 },
@@ -107,13 +107,15 @@ const ALL_KINDS = [
   { kind: 'scheme', playerId: 1 },
   { kind: 'select', slot: 6, playerId: 1 },
   { kind: 'angleDelta', delta: 0.125, playerId: 1 },
+  { kind: 'pitchDelta', delta: 37, playerId: 1 },
+  { kind: 'pitchSet', pitch: -192, playerId: 1 },
 ];
 
 // ============================================================================
 console.log('\n== C. Кодек: protocol + codec ==');
 {
-  equal('C0 COMMAND_KINDS — порядок объединения Command (commands.ts)', COMMAND_KINDS.join(','), 'move,turn,use,fire,switch,trigger,special,scheme,select,angleDelta');
-  equal('C0 …коды = индексы (move 0, trigger 5, angleDelta 9)', Object.entries(COMMAND_KIND_CODES).map(([k, v]) => `${k}=${v}`).join(','), 'move=0,turn=1,use=2,fire=3,switch=4,trigger=5,special=6,scheme=7,select=8,angleDelta=9');
+  equal('C0 COMMAND_KINDS — порядок объединения Command (commands.ts)', COMMAND_KINDS.join(','), 'move,turn,use,fire,switch,trigger,special,scheme,select,angleDelta,pitchDelta,pitchSet');
+  equal('C0 …коды = индексы (move 0, trigger 5, angleDelta 9; pitch — SUMWOLF-300: 10/11, коды прежних видов не сдвигаются)', Object.entries(COMMAND_KIND_CODES).map(([k, v]) => `${k}=${v}`).join(','), 'move=0,turn=1,use=2,fire=3,switch=4,trigger=5,special=6,scheme=7,select=8,angleDelta=9,pitchDelta=10,pitchSet=11');
   equal('C0 …версия протокола и лимит (v4 — SUMWOLF-308: тег хеша state/3, канал fx; v3 — SUMWOLF-247/ADR-0008: слои высот; v2 — SUMWOLF-160: токен, pick, пауза, hash, rejoin)', `${PROTOCOL_VERSION}/${COMMANDS_PER_SEAT_MAX}`, '4/64');
 
   // Золотые байты — посчитаны руками по схеме (codec.ts, шапка).
@@ -132,10 +134,18 @@ console.log('\n== C. Кодек: protocol + codec ==');
   // Round-trip всех видов, три места, адресат у каждой команды.
   const bytes = encodeTickPacket({ tick: 4294967295, commands: ALL_KINDS }, 3);
   const back = bytes && decodeTickPacket(bytes, 3);
-  isTrue('C2 round-trip тик-пакета: все 10 видов, u32-тик max, адресаты сохранены', back !== null && back.tick === 4294967295 && deepEqual(back.commands, ALL_KINDS), back ? `${bytes.length} байт` : 'null');
+  isTrue('C2 round-trip тик-пакета: все 12 видов, u32-тик max, адресаты сохранены', back !== null && back.tick === 4294967295 && deepEqual(back.commands, ALL_KINDS), back ? `${bytes.length} байт` : 'null');
   const inBytes = encodeInput(123, ALL_KINDS, 3);
   const inBack = inBytes && decodeInput(inBytes, 3);
-  isTrue('C2 round-trip сообщения ввода: все 10 видов', inBack !== null && inBack.tick === 123 && deepEqual(inBack.commands, ALL_KINDS));
+  isTrue('C2 round-trip сообщения ввода: все 12 видов', inBack !== null && inBack.tick === 123 && deepEqual(inBack.commands, ALL_KINDS));
+  allOf('C2 …pitch (SUMWOLF-300, i16le единиц 1/256): целое в i16 — как есть; 0.5 и вне ±PITCH_DELTA_MAX — null', [
+    ['pitchDelta 192 — принят', decodeTickPacket(encodeTickPacket({ tick: 1, commands: [{ kind: 'pitchDelta', delta: 192, playerId: 0 }] }, 1), 1) !== null],
+    ['pitchDelta −32767 (край i16) — принят', decodeTickPacket(encodeTickPacket({ tick: 1, commands: [{ kind: 'pitchDelta', delta: -32767, playerId: 0 }] }, 1), 1) !== null],
+    ['pitchDelta 32768 (вне i16) → null', decodeTickPacket(encodeTickPacket({ tick: 1, commands: [{ kind: 'pitchDelta', delta: 32768, playerId: 0 }] }, 1), 1) === null],
+    ['pitchDelta 0.5 (нецелое) → null', decodeTickPacket(encodeTickPacket({ tick: 1, commands: [{ kind: 'pitchDelta', delta: 0.5, playerId: 0 }] }, 1), 1) === null],
+    ['pitchSet 0 (нейтраль) — принят', decodeInput(encodeInput(1, [{ kind: 'pitchSet', pitch: 0, playerId: 0 }], 1), 1) !== null],
+    ['pitchSet NaN → null', decodeInput(encodeInput(1, [{ kind: 'pitchSet', pitch: Number.NaN, playerId: 0 }], 1), 1) === null],
+  ]);
   const noSeat = decodeTickPacket(encodeTickPacket({ tick: 1, commands: [{ kind: 'use' }] }, 2), 2);
   equal('C2 …команда без адресата кодируется местом 0 (playerId ?? 0)', noSeat && noSeat.commands[0].playerId, 0);
   // View-безопасность: пакет в середине большего буфера.
@@ -318,7 +328,7 @@ console.log('\n== C. Кодек: protocol + codec ==');
     { t: 'join', v: PROTOCOL_VERSION, from: 'node-guest-7' },
     { t: 'welcome', v: PROTOCOL_VERSION, to: 'node-guest-7', seat: 2, seats: 3, token: '0123456789abcdef' },
     { t: 'reject', v: PROTOCOL_VERSION, to: 'node-guest-7', reason: 'full' },
-    { t: 'start', v: PROTOCOL_VERSION, seed: 20261126, raidId: 'raid-main', squad: ['scout', 'soldier'], inputDelayTicks: 2 },
+    { t: 'start', v: PROTOCOL_VERSION, seed: 20261126, raidId: 'raid-main', squad: ['scout', 'soldier'], inputDelayTicks: 2, difficulty: 'depth' },
     { t: 'seat', v: PROTOCOL_VERSION, seat: 1, state: 'lagging' },
     { t: 'leave', v: PROTOCOL_VERSION, from: 'node-guest-7' },
   ];
@@ -363,7 +373,7 @@ console.log('\n== C. Кодек: protocol + codec ==');
   // Гейт 158 (LOW-1): границы inputDelayTicks в декодере = границы драйвера, одна
   // константа INPUT_DELAY_TICKS_MAX (protocol.ts). Раньше декодер пускал 0, а
   // конструктор драйвера гостя бросал внутри onmessage.
-  const start = (d) => `{"t":"start","v":1,"seed":1,"raidId":"r","squad":["a"],"inputDelayTicks":${d}}`;
+  const start = (d) => `{"t":"start","v":1,"seed":1,"raidId":"r","squad":["a"],"inputDelayTicks":${d},"difficulty":"depth"}`;
   equal('C8 …граница D одна для декодера и драйвера: INPUT_DELAY_TICKS_MAX из protocol.ts', INPUT_DELAY_TICKS_MAX, 16);
   allOf('C8 …start.inputDelayTicks: 0 и 17 отвергнуты, 1 и 16 приняты', [
     ['0 → null', decodeControl(start(0)) === null],
@@ -384,20 +394,20 @@ console.log('\n== C. Кодек: protocol + codec ==');
   // 26 мс main thread, 2 М лишних ключей — 1.1 с (Object.keys + sort). Лимиты:
   // текст ≤ CONTROL_TEXT_MAX ДО parse; ≤ CONTROL_KEYS_MAX ключей сразу после;
   // raidId ≤ RAID_ID_MAX; seed — u32 (makeRng делает >>> 0).
-  const startObj = (over = {}) => ({ t: 'start', v: 1, seed: 1, raidId: 'r', squad: ['a'], inputDelayTicks: 2, ...over });
+  const startObj = (over = {}) => ({ t: 'start', v: 1, seed: 1, raidId: 'r', squad: ['a'], inputDelayTicks: 2, difficulty: 'depth', ...over });
   const joinText = encodeControl({ t: 'join', v: 1, from: 'x' });
   /** Валидный join, добитый пробелами внутри объекта до длины total знаков. */
   const padded = (total) => `${joinText.slice(0, -1)}${' '.repeat(total - joinText.length)}}`;
   const msOf = (fn) => { const t0 = process.hrtime.bigint(); const r = fn(); return [r, Number(process.hrtime.bigint() - t0) / 1e6]; };
-  equal('C9 …константы лимитов control-сообщений: текст 4096, ключи 6, raidId 64, seed u32, nodeId 64, angleDelta 100',
-    `${CONTROL_TEXT_MAX}/${CONTROL_KEYS_MAX}/${RAID_ID_MAX}/${SEED_MAX}/${NODE_ID_MAX}/${ANGLE_DELTA_MAX}`, '4096/6/64/4294967295/64/100');
+  equal('C9 …константы лимитов control-сообщений: текст 4096, ключи 7 (difficulty — седьмой ключ start, SUMWOLF-300), raidId 64, seed u32, nodeId 64, angleDelta 100',
+    `${CONTROL_TEXT_MAX}/${CONTROL_KEYS_MAX}/${RAID_ID_MAX}/${SEED_MAX}/${NODE_ID_MAX}/${ANGLE_DELTA_MAX}`, '4096/7/64/4294967295/64/100');
   equal('C9 …текст ровно CONTROL_TEXT_MAX знаков (join, добит пробелами в JSON) — принят', decodeControl(padded(CONTROL_TEXT_MAX))?.t, 'join');
   const big = msOf(() => decodeControl('x'.repeat(8 * 1024 * 1024)));
   allOf('C9 …текст длиннее CONTROL_TEXT_MAX → null ДО JSON.parse (8 МБ мусора не парсится)', [
     ['4097 знаков (добито пробелами)', decodeControl(padded(CONTROL_TEXT_MAX + 1)) === null],
     [`8 МБ мусора — null без исключения за ${big[1].toFixed(3)} мс (до правки JSON.parse брал ~26 мс)`, big[0] === null && big[1] < 50],
   ]);
-  isTrue('C9 …7 ключей → null сразу после parse (до sort), 6 — норма', decodeControl('{"t":"join","v":1,"from":"x","a":1,"b":2,"c":3}') === null && decodeControl(encodeControl(startObj())) !== null);
+  isTrue('C9 …8 ключей → null сразу после parse (до sort), 7 (start с difficulty) — норма', decodeControl('{"t":"join","v":1,"from":"x","a":1,"b":2,"c":3,"d":4}') === null && decodeControl(encodeControl(startObj())) !== null);
   const manyKeys = `{"t":"join","v":1,"from":"x",${Array.from({ length: 200_000 }, (_, i) => `"k${i}":1`).join(',')}}`;
   const many = msOf(() => decodeControl(manyKeys));
   isTrue(`C9 …200k лишних ключей (2.4 МБ) — null за ${many[1].toFixed(3)} мс: лимит текста/ключей до Object.keys + sort`, many[0] === null && many[1] < 50);
@@ -889,7 +899,7 @@ console.log('\n== L. Контур: две вкладки на настоящем
   clock.set(5000);
   hub.start();
   hostDriver.start();
-  room.sendControl({ t: 'start', v: PROTOCOL_VERSION, seed: SEED, raidId: 'raid-main', squad: SQUAD, inputDelayTicks: 2 });
+  room.sendControl({ t: 'start', v: PROTOCOL_VERSION, seed: SEED, raidId: 'raid-main', squad: SQUAD, inputDelayTicks: 2, difficulty: 'depth' });
   await flush();
   await flush();
   const startMsg = guestControl.find((m) => m.t === 'start');
@@ -1041,7 +1051,7 @@ console.log('\n== L. Контур: две вкладки на настоящем
   host.postMessage(welcome(0, 5)); // поддельный или повторный
   await flush();
   equal('L9 двойной welcome: второй (seat 0, seats 5) проигнорирован — место и состав не изменились, слушателю не ушёл', `${guest.seat}/${guest.seats}/${control.filter((m) => m.t === 'welcome').length}`, '1/2/1');
-  const start = JSON.stringify({ t: 'start', v: PROTOCOL_VERSION, seed: 7, raidId: 'r', squad: ['a', 'b'], inputDelayTicks: 2 });
+  const start = JSON.stringify({ t: 'start', v: PROTOCOL_VERSION, seed: 7, raidId: 'r', squad: ['a', 'b'], inputDelayTicks: 2, difficulty: 'depth' });
   host.postMessage(start);
   await flush();
   host.postMessage(start);

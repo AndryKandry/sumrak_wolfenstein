@@ -19,6 +19,14 @@
  * продублированный нумпад) → SelectCmd { slot: N } без пересчёта — клавиша «1»
  * выбирает слот 1 (ADR-0004 п. 16).
  *
+ * НАКЛОН ВЗГЛЯДА (SUMWOLF-300, ADR-0010 §Ж.2) — клавиши-шаги, ФРОНТ: одно
+ * нажатие — один шаг [К] PITCH.keyStepUnits (16 ед = 1/16 наклона ≈ 3,6°,
+ * stats.ts — владелец game-designer). Биндинг Doom-традиции (look
+ * up/down/center): PageUp — шаг вверх, PageDown — вниз, Home — сброс в
+ * нейтраль (PitchSetCmd 0). Автоповтор ОС не нужен и запрещён правилами
+ * команд (шапка файла) — как у прочих фронтов; клавиатурный канал
+ * вторичный (мышь — основной), шаг даёт воспроизводимость смоук-сценариев.
+ *
  * Курок — АГРЕГАТ (trigger.ts, ревью SUMWOLF-8): клавиатура сообщает в него
  * уровень своего множества зажатых клавиш (F, Ctrl — курок отпущен, когда
  * отпущены все), мышь — уровень ЛКМ; TriggerCmd уходит один, на фронте суммы
@@ -34,15 +42,20 @@
  */
 import type { CommandSink } from '../net/sink';
 import type { ArsenalSlot } from '../sim/types';
-import type { IntentDir } from '../sim/commands';
+import type { Command, IntentDir } from '../sim/commands';
+import { PITCH } from '../sim/data/stats';
 import { triggerAggregateOf, type TriggerAggregate } from './trigger';
 
 type ContinuousAction = 'forward' | 'back' | 'turnLeft' | 'turnRight';
 type EdgeAction = 'use' | 'switch' | 'trigger' | 'special' | 'scheme';
+/** Шаг Наклона взгляда (ADR-0010 §Ж.2): литерал не совпадает с видом команды —
+ *  команда параметризована, маппинг литерала в неё — ниже (PITCH_STEP_CMD). */
+type PitchStepAction = 'pitchUp' | 'pitchDown' | 'pitchCenter';
 
 interface Binding {
   continuous?: ContinuousAction;
   edge?: EdgeAction;
+  pitch?: PitchStepAction;
 }
 
 const KEY_MAP: Record<string, Binding> = {
@@ -63,6 +76,20 @@ const KEY_MAP: Record<string, Binding> = {
   Tab: { edge: 'switch' },
   KeyG: { edge: 'special' },
   KeyR: { edge: 'scheme' },
+  PageUp: { pitch: 'pitchUp' },
+  PageDown: { pitch: 'pitchDown' },
+  Home: { pitch: 'pitchCenter' },
+};
+
+/**
+ * Шаги Наклона → готовые команды (ADR-0010 §Б/Ж.2): темп шага — [К]
+ * PITCH.keyStepUnits (stats.ts, владелец game-designer), сброс — абсолютный
+ * PitchSetCmd 0 (канал input stateless к состоянию sim, «Альтернативы» п. 6).
+ */
+const PITCH_STEP_CMD: Readonly<Record<PitchStepAction, Command>> = {
+  pitchUp: { kind: 'pitchDelta', delta: PITCH.keyStepUnits },
+  pitchDown: { kind: 'pitchDelta', delta: -PITCH.keyStepUnits },
+  pitchCenter: { kind: 'pitchSet', pitch: 0 },
 };
 
 /** Прямой выбор слота Арсенала: клавиши 1–6 (§ «Арсенал», ADR-0004 п. 16). */
@@ -136,6 +163,10 @@ export class KeyboardController {
       }
     } else if (binding!.edge) {
       this.sink.apply({ kind: binding!.edge });
+    } else if (binding!.pitch) {
+      // Шаг Наклона (ADR-0010 §Ж.2): фронт, одно нажатие — один шаг [К];
+      // автоповтор отсечён выше, как у прочих фронтов.
+      this.sink.apply(PITCH_STEP_CMD[binding!.pitch]);
     }
   };
 

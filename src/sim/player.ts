@@ -63,7 +63,7 @@ import type { IntentDir } from './commands';
 import type { Body } from './collision';
 import { BODY_RADIUS, MOVED_NONE, bodiesOverlapZ, slide } from './collision';
 import { healPlayer } from './combat';
-import { CLASSES, COMBAT, INJECTORS, PICKUPS, PLAYER, SCOUT, type ClassBalance, type ResourceKind } from './data/stats';
+import { CLASSES, COMBAT, INJECTORS, PICKUPS, PITCH, PLAYER, SCOUT, type ClassBalance, type ResourceKind } from './data/stats';
 import type { RaidPlayerSpawn } from './data/raid-map';
 import { ITEM_KEY_PREFIX, type EntityState } from './entities';
 import { cos, sin } from './math';
@@ -137,10 +137,19 @@ export interface PlayerState extends Body, AnimCore {
   /** Номер в Отряде (ADR-0007): место 0..SQUAD_MAX−1, он же playerId событий. */
   readonly id: PlayerId;
   angle: number;
+  /**
+   * Наклон взгляда (GLOSSARY; ADR-0010 §А), целые единицы 1/256
+   * (PITCH_UNITS_PER_SLOPE): старт 0 — нейтраль, предел ±192 зажимает
+   * stepPlayer ([К] ПР-2). Автовозврата нет; читают бой (weapons.ts,
+   * perseus.ts) и кадр (снапшот, PlayerSnapshot.pitch).
+   */
+  pitch: number;
   moveIntent: IntentDir;
   turnIntent: IntentDir;
   /** Сумма приращений AngleDeltaCmd за тик (mouse-look): входит в угол шагом и обнуляется. */
   angleDelta: number;
+  /** Сумма приращений PitchDeltaCmd за тик: входит в Наклон шагом и обнуляется тем же шагом. */
+  pitchDelta: number;
   readonly classId: string;
   hp: number;
   readonly maxHp: number;
@@ -206,9 +215,11 @@ export function createPlayer(id: PlayerId, spawn: RaidPlayerSpawn, classId: stri
     y: spawn.y,
     radius: BODY_RADIUS,
     angle: spawn.angle,
+    pitch: 0,
     moveIntent: 0,
     turnIntent: 0,
     angleDelta: 0,
+    pitchDelta: 0,
     classId,
     hp: maxHp,
     maxHp,
@@ -233,6 +244,23 @@ export function createPlayer(id: PlayerId, spawn: RaidPlayerSpawn, classId: stri
 }
 
 /**
+ * Предел Наклона взгляда, целых единиц 1/256 — [К] PITCH.maxUnits
+ * (data/stats.ts, ПР-2 спеки 300; ADR-0010 §А.2): 192 = ±0,75 наклона
+ * (≈ ±36,9°). Геометрия постов R1 закрыта с запасом (кран-балка 24 — с 1,2 кл,
+ * вышка 32 — с 1,6 кл — при полном Наклоне плюс конус ВЫ-4). Единственный
+ * источник числа — блок баланса; здесь оно читается, не дублируется
+ * (прецедент CLASSES/COMBAT). Равенство с лист-константой PITCH_UNITS_PER_
+ * SLOPE (types.ts) и её движковым дублем держит смоук (pitch-smoke A),
+ * как Т-0 (balance-smoke).
+ */
+export const PITCH_MAX_UNITS = PITCH.maxUnits;
+
+/** Зажим Наклона в предел ±PITCH_MAX_UNITS: min/max — детерминировано (ADR-0010 §А.4). */
+export function clampPitch(units: number): number {
+  return units > PITCH_MAX_UNITS ? PITCH_MAX_UNITS : units < -PITCH_MAX_UNITS ? -PITCH_MAX_UNITS : units;
+}
+
+/**
  * Тик оперативника: поворот (клавиши и mouse-look одним шагом) и движение.
  * Скорость шага за тик меньше радиуса тела (И-3b) — и на Адреналине, —
  * поэтому slide() проверяет только цель шага. Возвращает, сдвинулся ли.
@@ -252,6 +280,14 @@ export function createPlayer(id: PlayerId, spawn: RaidPlayerSpawn, classId: stri
 export function stepPlayer(s: SimState, p: PlayerState): void {
   p.angle += p.turnIntent * PLAYER.turnSpeedRadPerSec * TICK_SEC + p.angleDelta;
   p.angleDelta = 0;
+  // Наклон взгляда — тем же шагом, что угол (ADR-0010 §А.4): сумма фронта
+  // тика прибавляется и зажимается пределом ±192 ([К] ПР-2, min/max —
+  // детерминировано), аккумулятор обнуляется тем же шагом. Сглаживания нет
+  // (ретро, ноль состояния); автовозврата нет — нейтраль только командой
+  // pitchSet; потеря фокуса окна Наклон НЕ сбрасывает — это взгляд, как angle
+  // (сбрасываются намерения и курок, не angle/pitch).
+  p.pitch = clampPitch(p.pitch + p.pitchDelta);
+  p.pitchDelta = 0;
   let moved = false;
   if (p.moveIntent !== 0) {
     // Всплеск Адреналина: скорость ×4/3 (+1 Действие из 3, спека §3.3).

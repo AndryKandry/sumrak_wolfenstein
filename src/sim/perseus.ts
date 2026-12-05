@@ -35,8 +35,10 @@
  *    стену, а снаряд на грани летел сквозь (SUMWOLF-58, stepProjectiles).
  *    С ВЫСОТОЙ (ADR-0008 п. 8–9): снаряд выходит на высоте глаз стрелка и
  *    получает наклон к глазу первой цели по лучу (та же геометрия, что у
- *    хитскана, — вертикальная автонаводка [К] ВЫ-4); без цели летит
- *    горизонтально. Высота — состояние снаряда (ProjectileState.z, в снапшот
+ *    хитскана, — вертикальная автонаводка [К] ВЫ-4 вокруг Наклона взгляда,
+ *    ADR-0010 §В); без цели летит ПО ВЗГЛЯДУ — slope = p̂ (прежде —
+ *    горизонтально; pitch 0 даёт прежнее). Высота — состояние снаряда
+ *    (ProjectileState.z, в снапшот
  *    единственным новым полем — ProjectileSnapshot.z). Грань — клетка,
  *    непрозрачная для его z (z ≤ пола или ≥ потолка, rays.ts): взрыв у грани.
  *    Тело цели — интервал [пол цели, пол цели + высота тела] (collision.ts).
@@ -66,7 +68,7 @@ import { cellExit, cellOpaqueAt, cellOpaqueSpan, circleAlongRay, lineClear, rayH
 import type { SimState } from './state';
 import { TICK_SEC } from './tick';
 import { eyeAt, floorHAt, isBlockedCell } from './world';
-import { HEIGHT_UNITS_PER_CELL, type PlayerId, type ProjectileSnapshot } from './types';
+import { HEIGHT_UNITS_PER_CELL, PITCH_UNITS_PER_SLOPE, type PlayerId, type ProjectileSnapshot } from './types';
 import { COMBAT, PERSEUS, PERSEUS_SCHEMES, PREACHER, PUPPETEER, type SchemeBalance, type SchemeId } from './data/stats';
 
 /** Градус в радиан. */
@@ -331,6 +333,10 @@ function fireScheme(s: SimState, p: PlayerState, scheme: SchemeId, balance: Sche
   const theta = (u - 0.5) * 2 * balance.spreadDeg * DEG_TO_RAD;
   const dirX = cos(p.angle + theta);
   const dirY = sin(p.angle + theta);
+  // Центр вертикального конуса — Наклон взгляда тика выстрела (ADR-0010 §В):
+  // ассист ВЫ-4 вокруг наклонного луча; деление на 256 точное, pitch 0 —
+  // прежнее правило бит в бит (ПР-7).
+  const centerSlope = p.pitch / PITCH_UNITS_PER_SLOPE;
   if (scheme === 'ball') {
     // «Шар» — обязательно снаряд (канон): медленный, взрывается при встрече.
     // Старт — из позиции стрелка: снапшот её не покажет, тот же тик его проводит
@@ -338,11 +344,13 @@ function fireScheme(s: SimState, p: PlayerState, scheme: SchemeId, balance: Sche
     const speed = balance.projectileSpeedPerSec * TICK_SEC;
     // Высота глаз стрелка и наклон к цели (ADR-0008 п. 8–9): цель — первая по
     // лучу полёта той же геометрией, что у хитскана (до стены, в досягаемости
-    // уклона [К] ВЫ-4); наклон — к её глазу. Цели нет — горизонтально.
+    // уклона [К] ВЫ-4 вокруг Наклона взгляда); наклон — к её глазу. Цели нет —
+    // «Шар» летит ПО ВЗГЛЯДУ: slope = p̂ (ADR-0010 §В; прежде — горизонтально,
+    // pitch 0 даёт прежнее).
     const reach = Math.sqrt(s.map.width * s.map.width + s.map.height * s.map.height);
     const z0 = eyeAt(s.map, p.x, p.y);
-    const aim = firstTargetAlongRay(s, p.x, p.y, dirX, dirY, reach);
-    let slope = 0;
+    const aim = firstTargetAlongRay(s, p.x, p.y, dirX, dirY, reach, centerSlope);
+    let slope = centerSlope;
     if (aim !== null) {
       const along = circleAlongRay(p.x, p.y, dirX, dirY, reach, aim.x, aim.y, aim.hitRadius);
       if (along > 0) slope = (eyeAt(s.map, aim.x, aim.y) - z0) / along;
@@ -369,12 +377,12 @@ function fireScheme(s: SimState, p: PlayerState, scheme: SchemeId, balance: Sche
   // любой карты среза, отдельного [К] нет.
   const range = Math.sqrt(s.map.width * s.map.width + s.map.height * s.map.height);
   if (scheme === 'bolt') {
-    for (const target of targetsAlongRay(s, p.x, p.y, dirX, dirY, range)) {
+    for (const target of targetsAlongRay(s, p.x, p.y, dirX, dirY, range, centerSlope)) {
       damageEnemy(s, p, target, damage, PERSEUS_HIT);
     }
     return;
   }
-  const first = firstTargetAlongRay(s, p.x, p.y, dirX, dirY, range);
+  const first = firstTargetAlongRay(s, p.x, p.y, dirX, dirY, range, centerSlope);
   if (first !== null) damageEnemy(s, p, first, damage, PERSEUS_HIT);
 }
 
@@ -387,12 +395,16 @@ function fireScheme(s: SimState, p: PlayerState, scheme: SchemeId, balance: Sche
  * Высота (ADR-0008 п. 7–8): видимость каждого звена — луч от глаза стрелка
  * (звена) к глазу цели по z. Первое звено — прицельное, как хитскан: цель
  * вне досягаемости вертикальной автонаводки [К] ВЫ-4 не берётся (с балкона
- * не бить вниз в упор). Звенья цепочки — только видимость: разряд идёт от
- * цели к цели, его не «целят».
+ * не бить вниз в упор); центр конуса первого звена — Наклон взгляда p̂
+ * (ADR-0010 §В, «прицельное звено „Дуги“» — в списке хитскана). Звенья
+ * цепочки — только видимость: разряд идёт от цели к цели, его не «целят»,
+ * и они остаются лучами «от глаза к глазу» (ADR-0010 §В).
  */
 function fireArc(s: SimState, p: PlayerState, balance: SchemeBalance): void {
   const half = balance.spreadDeg * DEG_TO_RAD;
   const reach = Math.sqrt(s.map.width * s.map.width + s.map.height * s.map.height);
+  // Наклон взгляда тика выстрела — центр конуса ПЕРВОГО (прицельного) звена.
+  const centerSlope = p.pitch / PITCH_UNITS_PER_SLOPE;
   const struck: EntityState[] = [];
   let fromX = p.x;
   let fromY = p.y;
@@ -412,7 +424,7 @@ function fireArc(s: SimState, p: PlayerState, balance: SchemeBalance): void {
         const diff = atan2(vy, vx) - p.angle;
         const turned = atan2(sin(diff), cos(diff));
         if (Math.abs(turned) > half) continue;
-        if (!withinAimSlope(eyeAt(s.map, e.x, e.y) - fromZ, dist)) continue;
+        if (!withinAimSlope(eyeAt(s.map, e.x, e.y) - fromZ, dist, centerSlope)) continue;
       }
       if (!lineClear(s.map, s.doors, fromX, fromY, e.x, e.y, fromZ)) continue;
       target = e;
