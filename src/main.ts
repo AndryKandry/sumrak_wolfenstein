@@ -105,7 +105,6 @@ import { InputGate } from './net/gate';
 import { LoopbackSink, seatSinkOf, type CommandSink } from './net/sink';
 import { CanvasRenderer, frameText } from './render/canvas-renderer';
 import { VIEW_3D } from './render/renderer';
-import { Sim } from './sim/sim';
 import type { RaidMapData } from './sim/data/raid-map';
 import { RAID_MAPS, RAID_META, preloadRaids } from './sim/data/raids';
 import { CLASSES, type ClassId } from './sim/data/stats';
@@ -300,6 +299,17 @@ type Raid = LocalRaid | NetRaid;
  * модули прогреты на show('menu') (preloadRaids, п. Г) — await разрешается
  * микрозадачами, сетевого запроса чанка после `start` нет.
  */
+import type { Sim } from './sim/sim';
+
+/**
+ * Граф симуляции — лениво (ADR-0009 п. Е.12, гейт 300): бой/ИИ/мир нужны
+ * только ко входу в Рейд, меню и экраны работают без них. Тип `Sim` — import
+ * type (стирается, рантайм-ребра нет). Модуль кэшируется рантаймом;
+ * отдельного прогрева нет — загрузка совпадает с первым стартом Рейда (оба
+ * пути уже асинхронные, SUMWOLF-272).
+ */
+const loadSim = async (): Promise<typeof import('./sim/sim')> => import('./sim/sim');
+
 async function raidMapOf(raidId: string): Promise<RaidMapData> {
   // Object.hasOwn: обычный объект отдаёт и прототип (security-аудит 160, LOW-7:
   // 'constructor'/'toString' проходили реестр как «Рейд»).
@@ -334,6 +344,7 @@ async function buildRaidSim(seed: number, raidId: string, squad: readonly string
     return id as ClassId;
   });
   const [lead, ...mates] = classes;
+  const { Sim } = await loadSim();
   return new Sim(seed, await raidMapOf(raidId), lead ?? '', mates, difficulty);
 }
 
@@ -792,6 +803,7 @@ function main(): void {
       // Класс, состав Отряда и сложность входят в sim один раз — здесь
       // (ADR-0006 п. 4, ADR-0007 п. 3). Ошибка данных Рейда не глотается: до
       // show('game') дело не доходит, UI остаётся на брифинге со строкой отказа.
+      const { Sim } = await loadSim();
       const sim = new Sim(
         RAID_SEED,
         await raidMapOf(raidId), // карта — из реестра данных, как и в сети
