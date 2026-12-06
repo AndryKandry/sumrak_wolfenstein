@@ -77,7 +77,7 @@
  * фокуса — пауза. Отказ захвата — состояние среды, не ошибка: Рейд идёт
  * с видимым курсором. Сим не знает о захвате: команда ввода та же.
  */
-import type { AudioHandle } from './audio/api';
+import { readAudioSettings, type AudioHandle } from './audio/api';
 import { GamepadController } from './input/gamepad';
 import { KeyboardController } from './input/keyboard';
 import { MouseController } from './input/mouse';
@@ -560,26 +560,45 @@ function main(): void {
     raidView = { createHudOverlay: hud.createHudOverlay, frameText: cr.frameText };
     renderer = new cr.CanvasRenderer(canvas); // буфер 320×200, вид — сингл 160 до первого Рейда
   });
-  // Аудио — AudioHandle-фасад над ленивым движком: mute/volume зеркалятся
-  // локально до загрузки и применяются движку после (позднее намерение игрока
-  // старше storage); прочее — fire-and-forget через загрузку. Жест автоплея:
-  // одноразовый слушатель страницы грузит движок и зовёт unlock — конструктор
-  // движка вешает свой слушатель позже и этот жест уже не увидит.
+  // Аудио — AudioHandle-фасад над ленивым движком (ADR-0009 п. Е.13; фиксы
+  // ревью 321 — персистентность/шторм/ленивость):
+  //  - персистентность НЕ зависит от чанка: зеркала сеются из storage при
+  //    маунте (readAudioSettings — те же ключи, что читает конструктор
+  //    движка); интегратор-репро «preset → reload» — затирания нет;
+  //  - намерение ЖИВОЙ сессии старше storage: touched-флаги применяются
+  //    движку после загрузки, нетронутые зеркала storage не переписывают;
+  //  - шторм ретраймов (RAF зовёт whenAudio каждый кадр): ретрай недоступного
+  //    чанка не чаще AUDIO_RETRY_BACKOFF_MS, отказ глотается — намерение
+  //    живёт в зеркалах и применит успешный loadAudio;
+  //  - жест автоплея: одноразовый слушатель страницы грузит движок и зовёт
+  //    unlock (свой bindGesture движка вешается позже и этот жест не увидит).
   let audioEngine: AudioHandle | null = null;
-  let audioMuted = false;
-  let audioVolume = 0.8; // DEFAULT_VOLUME движка (engine.ts не экспортирует)
+  const bootAudio = readAudioSettings();
+  let audioMuted = bootAudio.muted;
+  let audioVolume = bootAudio.volume;
+  let audioMutedTouched = false;
+  let audioVolumeTouched = false;
+  let audioRetryAt = 0; // performance.now(), мс: в недоступный чанк — не чаще backoff
+  const AUDIO_RETRY_BACKOFF_MS = 5000;
   const loadAudio = onceLoader(async () => {
     const { AudioEngine } = await import('./audio');
     const engine = new AudioEngine();
-    if (engine.isMuted !== audioMuted) engine.setMuted(audioMuted);
-    if (engine.volume !== audioVolume) engine.setVolume(audioVolume);
+    if (audioMutedTouched && engine.isMuted !== audioMuted) engine.setMuted(audioMuted);
+    if (audioVolumeTouched && engine.volume !== audioVolume) engine.setVolume(audioVolume);
     audioEngine = engine;
     return engine;
   });
   const whenAudio = (fn: (a: AudioHandle) => void): void => {
     const engine = audioEngine;
-    if (engine !== null) fn(engine);
-    else void loadAudio().then(fn);
+    if (engine !== null) {
+      fn(engine);
+      return;
+    }
+    if (performance.now() < audioRetryAt) return; // backoff: намерение живёт в зеркалах
+    audioRetryAt = performance.now() + AUDIO_RETRY_BACKOFF_MS;
+    void loadAudio()
+      .then(fn)
+      .catch(() => undefined);
   };
   window.addEventListener(
     'pointerdown',
@@ -600,10 +619,12 @@ function main(): void {
     },
     setMuted(muted) {
       audioMuted = muted;
+      audioMutedTouched = true;
       whenAudio((a) => a.setMuted(muted));
     },
     setVolume(volume) {
       audioVolume = volume;
+      audioVolumeTouched = true;
       whenAudio((a) => a.setVolume(volume));
     },
     toggleMuted() {
@@ -1557,6 +1578,14 @@ function main(): void {
   let raidWarmupRetried = false;
 
   let last = performance.now();
+  // Рейд-звук подаётся движку ТОЛЬКО по смене состояния (фикс шторма 321:
+  // RAF-кадр сам по себе — не триггер загрузки аудио-чанка, Е.13 ленивость).
+  let raidAudioShown = false;
+  const setRaidAudioShown = (active: boolean): void => {
+    if (raidAudioShown === active) return;
+    raidAudioShown = active;
+    audio.setRaidAudioActive(active);
+  };
   const frame = (now: number): void => {
     const dtMs = Math.min(Math.max(now - last, 0), MAX_FRAME_MS);
     last = now;
@@ -1580,7 +1609,7 @@ function main(): void {
       const snap = raid.sim.getSnapshot(); // один снапшот на кадр: рендеру, звуку и маршруту
       const view = viewOf(raid, snap); // в сети — глаза своего оперативника
       // Возврат из паузы: эмбиент и тик Таймера снова слышны — до разбора кадра.
-      audio.setRaidAudioActive(true);
+      setRaidAudioShown(true);
       audio.onSnapshot(view);
       renderer?.draw(view); // 3D-вид → HUD (слот) → кадр; renderer ленивый (Е.13) — в Рейде уже собран
       // Маршрут исхода. Поле финальное и липкое, событие не нужно: «появилось
@@ -1598,7 +1627,7 @@ function main(): void {
       // уход из 'game' инициируют и main.ts, и ui.
       mouse.releaseLock();
       // Рейд молчит (пауза, меню, экран исхода); звуки интерфейса остаются.
-      audio.setRaidAudioActive(false);
+      setRaidAudioShown(false);
       const state = screens.state;
       if (raid !== null && raid.kind === 'net') netRaidOutsideGame(raid, state);
       else if (net !== null && state === 'menu') disposeNet(); // «Назад» из лобби уже закрыл; это — страховка
