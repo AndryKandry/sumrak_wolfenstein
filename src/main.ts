@@ -77,7 +77,7 @@
  * фокуса — пауза. Отказ захвата — состояние среды, не ошибка: Рейд идёт
  * с видимым курсором. Сим не знает о захвате: команда ввода та же.
  */
-import { AudioEngine, type AudioHandle } from './audio';
+import type { AudioHandle } from './audio/api';
 import { GamepadController } from './input/gamepad';
 import { KeyboardController } from './input/keyboard';
 import { MouseController } from './input/mouse';
@@ -103,13 +103,13 @@ import {
 } from './net';
 import { InputGate } from './net/gate';
 import { LoopbackSink, seatSinkOf, type CommandSink } from './net/sink';
-import { CanvasRenderer, frameText } from './render/canvas-renderer';
+import type { CanvasRenderer } from './render/canvas-renderer';
 import { VIEW_3D } from './render/renderer';
 import type { RaidMapData } from './sim/data/raid-map';
 import { RAID_MAPS, RAID_META, preloadRaids } from './sim/data/raids';
 import { CLASSES, type ClassId } from './sim/data/stats';
 import { SQUAD_MAX, isDifficultyId, leadOf, type DifficultyId, type PlayerId, type RaidOutcome, type Snapshot } from './sim/types';
-import { createHudOverlay, type HudOverlay } from './ui/hud/overlay';
+import type { HudOverlay } from './ui/hud/overlay';
 import { SQUAD_ROW_H } from './ui/hud/squad-row';
 import { mountScreens } from './ui/screens';
 import type { OutcomeData, ScreenState, SquadEntry } from './ui/types';
@@ -300,6 +300,24 @@ type Raid = LocalRaid | NetRaid;
  * микрозадачами, сетевого запроса чанка после `start` нет.
  */
 import type { Sim } from './sim/sim';
+import type { FrameText } from './render/canvas-renderer';
+
+/**
+ * Once-загрузчик raid-стека (ADR-0009 п. Е.13): первый вызов стартует сборку,
+ * остальные ждут её же промис; отказ сбрасывает кэш — следующий вызов
+ * повторяет (динамический import() сам кэширует модуль, here кэш —
+ * конструкция и состояние).
+ */
+function onceLoader<T>(load: () => Promise<T>): () => Promise<T> {
+  let promise: Promise<T> | null = null;
+  return () => {
+    promise ??= load().catch((error: unknown) => {
+      promise = null;
+      throw error;
+    });
+    return promise;
+  };
+}
 
 /**
  * Граф симуляции — лениво (ADR-0009 п. Е.12, гейт 300): бой/ИИ/мир нужны
@@ -522,9 +540,107 @@ function main(): void {
   // Порядок не значим: рендер держит элемент, экранная машина — место в DOM.
   // Тип — конкретный: высоту вида на Рейд называет startRaid (setViewHeight),
   // в контракте Renderer этого слота нет (SUMWOLF-229 — решение за architect).
-  const renderer = new CanvasRenderer(canvas); // буфер 320×200, вид — сингл 160 до первого Рейда
-  // Слушатель жеста автоплея движок вешает сам; до первого жеста — тишина.
-  const audio: AudioHandle = new AudioEngine();
+  // Рейд-стек — лениво (ADR-0009 п. Е.13): renderer/HUD-модули вне boot-графа,
+  // собираются первым Рейдом (ensureRaidView в beginRaid); меню и экраны
+  // работают без них. Тип держателя — конкретный: высоту вида на Рейд называет
+  // startRaid (setViewHeight), в контракте Renderer этого слота нет (SUMWOLF-229).
+  let renderer: CanvasRenderer | null = null;
+  // Модули HUD и шрифт кадра («М-8») — тот же чанк, что renderer: beginRaid
+  // собирает оверлей из них на каждый Рейд (ADR-0006 п. 3 — ui не собирает
+  // точку сборки, получает инструмент).
+  let raidView: {
+    createHudOverlay: typeof import('./ui/hud/overlay').createHudOverlay;
+    frameText: FrameText;
+  } | null = null;
+  const ensureRaidView = onceLoader(async () => {
+    const [cr, hud] = await Promise.all([
+      import('./render/canvas-renderer'),
+      import('./ui/hud/overlay'),
+    ]);
+    raidView = { createHudOverlay: hud.createHudOverlay, frameText: cr.frameText };
+    renderer = new cr.CanvasRenderer(canvas); // буфер 320×200, вид — сингл 160 до первого Рейда
+  });
+  // Аудио — AudioHandle-фасад над ленивым движком: mute/volume зеркалятся
+  // локально до загрузки и применяются движку после (позднее намерение игрока
+  // старше storage); прочее — fire-and-forget через загрузку. Жест автоплея:
+  // одноразовый слушатель страницы грузит движок и зовёт unlock — конструктор
+  // движка вешает свой слушатель позже и этот жест уже не увидит.
+  let audioEngine: AudioHandle | null = null;
+  let audioMuted = false;
+  let audioVolume = 0.8; // DEFAULT_VOLUME движка (engine.ts не экспортирует)
+  const loadAudio = onceLoader(async () => {
+    const { AudioEngine } = await import('./audio');
+    const engine = new AudioEngine();
+    if (engine.isMuted !== audioMuted) engine.setMuted(audioMuted);
+    if (engine.volume !== audioVolume) engine.setVolume(audioVolume);
+    audioEngine = engine;
+    return engine;
+  });
+  const whenAudio = (fn: (a: AudioHandle) => void): void => {
+    const engine = audioEngine;
+    if (engine !== null) fn(engine);
+    else void loadAudio().then(fn);
+  };
+  window.addEventListener(
+    'pointerdown',
+    () => { void loadAudio().then((a) => a.unlock()); },
+    { once: true },
+  );
+  window.addEventListener(
+    'keydown',
+    () => { void loadAudio().then((a) => a.unlock()); },
+    { once: true },
+  );
+  const audio: AudioHandle = {
+    get isMuted() {
+      return audioEngine !== null ? audioEngine.isMuted : audioMuted;
+    },
+    get volume() {
+      return audioEngine !== null ? audioEngine.volume : audioVolume;
+    },
+    setMuted(muted) {
+      audioMuted = muted;
+      whenAudio((a) => a.setMuted(muted));
+    },
+    setVolume(volume) {
+      audioVolume = volume;
+      whenAudio((a) => a.setVolume(volume));
+    },
+    toggleMuted() {
+      this.setMuted(!this.isMuted);
+      return this.isMuted;
+    },
+    uiClick() {
+      whenAudio((a) => a.uiClick());
+    },
+    uiHover() {
+      whenAudio((a) => a.uiHover());
+    },
+    uiConfirm() {
+      whenAudio((a) => a.uiConfirm());
+    },
+    uiDeny() {
+      whenAudio((a) => a.uiDeny());
+    },
+    init() {
+      void loadAudio();
+    },
+    unlock() {
+      whenAudio((a) => a.unlock());
+    },
+    onSnapshot(snap) {
+      whenAudio((a) => a.onSnapshot(snap));
+    },
+    setRaidAudioActive(active) {
+      whenAudio((a) => a.setRaidAudioActive(active));
+    },
+    beginRaid() {
+      whenAudio((a) => a.beginRaid());
+    },
+    dispose() {
+      whenAudio((a) => a.dispose());
+    },
+  };
   // Экраны получают движок как UiAudio: звук кнопок с первого клика, mute.
   const screens = mountScreens(canvas, audio); // DOM вокруг кадра
   // Дефолт поля «Адрес релея» (relay-url): вшитый в сборку адрес, иначе — по
@@ -726,7 +842,21 @@ function main(): void {
    * @param mateSeats — места союзников по возрастанию (локально — места лобби с уплотнением, в сети — 1..N−1).
    * @param lostSeats — места, потерянные до старта (пад, не вернувшийся с прошлого Рейда); в сети пусто.
    */
-  const beginRaid = (transport: CommandSink, mateSeats: readonly number[], lostSeats: readonly number[], gesture: boolean, goal: string): void => {
+  const beginRaid = async (
+    transport: CommandSink,
+    mateSeats: readonly number[],
+    lostSeats: readonly number[],
+    gesture: boolean,
+    goal: string,
+  ): Promise<void> => {
+    // Рейд-стек — до первого касания renderer/оверлея: пути старта уже
+    // асинхронные (SUMWOLF-272), меню загрузку не ждёт (ADR-0009 п. Е.13).
+    await ensureRaidView();
+    const view3d = renderer;
+    const view = raidView;
+    if (view3d === null || view === null) {
+      throw new Error('Рейд-стек не собран: старт обязан прогреть ensureRaidView');
+    }
     // Отряд стартует плотно: союзники по порядку становятся оперативниками 1..N−1.
     // Таблица адресации ввода падов и пула мест — из того же порядка.
     operativeOfSeat.clear();
@@ -744,7 +874,7 @@ function main(): void {
     // («М-8») и пул потерянных мест вводятся здесь — ui не собирает точку
     // сборки, только получает инструмент (ADR-0006 п. 3). Цель Рейда — данные
     // реестра по id (SUMWOLF-302/306, RAID_META.goal): HUD-строка «Цель: …».
-    const overlay = createHudOverlay(frameText, () => seatsLost, goal);
+    const overlay = view.createHudOverlay(view.frameText, () => seatsLost, goal);
     hud = overlay;
     // Высота 3D-вида — на Рейд по составу Отряда (DESIGN §4.1, ADR-0005 п. 1–2;
     // SUMWOLF-229): в коопе под вид встаёт HUD-ряд Отряда (строки 132–159,
@@ -754,8 +884,8 @@ function main(): void {
     // пересоздают (§4.1; состав фиксирован, ADR-0007 п. 11). Ряд и указатели
     // HUD считают ту же высоту (squadViewHeight, src/ui/hud/squad-row.ts).
     // Кооп — Отряд из двух и больше.
-    renderer.setViewHeight(mateSeats.length > 0 ? VIEW_3D.height - SQUAD_ROW_H : VIEW_3D.height);
-    renderer.setOverlay(overlay, seatsLost); // тот же пул — канон §4.12.2
+    view3d.setViewHeight(mateSeats.length > 0 ? VIEW_3D.height - SQUAD_ROW_H : VIEW_3D.height);
+    view3d.setOverlay(overlay, seatsLost); // тот же пул — канон §4.12.2
     // Новый Рейд для звука: курсор событий с нуля — история не проигрывается.
     audio.beginRaid();
     // Пауза сети — с нового Рейда: ни этого клиента, ни хоста.
@@ -814,7 +944,7 @@ function main(): void {
       if (screens.state !== fromState) return; // игрок ушёл, пока карта собиралась — Рейд без жеста не поднимаем
       const transport = new LoopbackSink(sim);
       raid = { kind: 'local', sim, classId, transport };
-      beginRaid(transport, mates.map((entry) => entry.seat), gamepads.lostSeats(), true, goalOf(raidId));
+      await beginRaid(transport, mates.map((entry) => entry.seat), gamepads.lostSeats(), true, goalOf(raidId));
     } catch (error) {
       // Ошибка данных — строка состояния брифинга (ADR-0009 п. Е.3, pelena4)
       // плюс консоль для разработчика: молчаливого проглатывания нет.
@@ -1084,7 +1214,7 @@ function main(): void {
     // точка сборки закрывает его на старт-пути; flush отдаёт queued-пакеты
     // (реплей 0..emitted) свежему Sim в порядке прихода. Вне окна — no-op.
     room.rebuildApplied();
-    beginRaid(input, netMateSeats(start.squad.length, seat), [], false, goalOf(start.raidId));
+    await beginRaid(input, netMateSeats(start.squad.length, seat), [], false, goalOf(start.raidId));
   };
 
   /**
@@ -1343,7 +1473,7 @@ function main(): void {
     // чекпоинте при не-дефолтном пресете.
     room.startRaid({ seed: RAID_SEED, raidId, squad, difficulty }); // start всем, hub.start — расписание с этого момента
     driver.start(); // ввод тиков 0..D−1 уходит сразу
-    beginRaid(driver, netMateSeats(squad.length, 0), [], true, goalOf(raidId));
+    await beginRaid(driver, netMateSeats(squad.length, 0), [], true, goalOf(raidId));
     syncHostLobby(session);
   };
 
@@ -1452,7 +1582,7 @@ function main(): void {
       // Возврат из паузы: эмбиент и тик Таймера снова слышны — до разбора кадра.
       audio.setRaidAudioActive(true);
       audio.onSnapshot(view);
-      renderer.draw(view); // 3D-вид → HUD (слот) → кадр
+      renderer?.draw(view); // 3D-вид → HUD (слот) → кадр; renderer ленивый (Е.13) — в Рейде уже собран
       // Маршрут исхода. Поле финальное и липкое, событие не нужно: «появилось
       // и ещё не показано» — это «Рейд ещё в 'game'»: показанный исход уже увёл
       // экраны из 'game'. Финальный кадр нарисован строкой выше.
