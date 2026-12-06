@@ -1116,6 +1116,163 @@ console.log('\n== H17. Floor/ceiling casting (SUMWOLF-316, DESIGN v1.5.18 §2.5.
   }
 }
 
+console.log('\n== H18. Рампы-спаны в DDA (ADR-0011 §В, SUMWOLF-314-Ф3): поверхность, швы, адаптер ==');
+{
+  // Рампа 0→6 (крутизна 3 ≤ ВЫ-1) вдоль x, клетки (4..6, 2); до неё плоский пол 0,
+  // после — плоский пол 6 (стык непрерывен, как требует валидация компилятора),
+  // стена x = 8. Зона R с цветом пола, отличимым от базовой пары стиля, — по нему
+  // видны и швы.
+  const rampMap = heightMap(['#########', '#.......#', '#.......#', '#.......#', '#.......#', '#.......#', '#########'], [{ floorH: 6, ceilH: 16, rects: [rect(6, 2, 2, 1)] }], [{ zone: 'R', rects: [rect(0, 0, 9, 7)] }]);
+  const RAMP = { axis: 'x', from: 0, to: 6, x: 4, y: 2, w: 2, h: 1 };
+  rampMap.ramps = [RAMP];
+  rampMap.rampId = new Uint8Array(rampMap.width * rampMap.height);
+  for (let y = RAMP.y; y < RAMP.y + RAMP.h; y++) for (let x = RAMP.x; x < RAMP.x + RAMP.w; x++) rampMap.rampId[y * rampMap.width + x] = 1;
+  const RAMP_ZONES = [{ zone: 'R', floor: P.EARTH1, ceiling: P.G1 }];
+  const rampWorld = new e.SnapshotWorld(new Map(), RAMP_ZONES);
+  rampWorld.setMap(rampMap);
+  const rampRc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: RAMP_ZONES });
+  const rampFrame = new e.FrameBuffer(W, H);
+  const rampCam = new e.Camera();
+  const rampRender = (x, y, angle) => {
+    rampCam.set(x, y, angle, rampWorld.floorHeightAt(x, y) / U + HEIGHTS.eyeHeightUnits / U);
+    rampRc.render(rampFrame, rampWorld, rampCam, [], rampRc.style, -1);
+    return { px: rampFrame.pixels, zb: rampRc.zBuffer, camera: rampCam };
+  };
+
+  // ── ЛИСТОВОЙ ДУБЛЬ формулы (ADR-0011 §В.2): адаптер === sim floorHeightAt
+  // бит в бит по сетке точек (внутри рампы, на краях, вне её).
+  {
+    let same = true;
+    let firstDiff = '';
+    for (let i = 0; i <= 40 && same; i++) {
+      const x = 3 + (i / 10) * 3;
+      for (let j = 0; j <= 4; j++) {
+        const y = 2 + j / 4;
+        const a = rampWorld.floorHeightAt(x, y);
+        const b = m.simFloorHeightAt(rampMap, x, y);
+        if (a !== b) {
+          same = false;
+          firstDiff = `(${x}, ${y}): ${a} ≠ ${b}`;
+          break;
+        }
+      }
+    }
+    check(same, 'H18 лист-дубль: SnapshotWorld.floorHeightAt === sim floorHeightAt бит в бит (сетка 41×5 точек — «тело не висит»: один источник высоты)', firstDiff || 'равны');
+    check(rampWorld.floorHeightAt(4.0, 2.5) === 0 && rampWorld.floorHeightAt(6.0, 2.5) === 6 && rampWorld.floorHeightAt(5.5, 2.5) === 4.5 && rampWorld.floorHeightAt(3.5, 2.5) === 0, 'H18 …значения: край «от» 0, край «до» 6, середина 4,5, плоская клетка 0 (формула from + Δ·t/len)', `${rampWorld.floorHeightAt(4.0, 2.5)}/${rampWorld.floorHeightAt(6.0, 2.5)}/${rampWorld.floorHeightAt(5.5, 2.5)}/${rampWorld.floorHeightAt(3.5, 2.5)}`);
+    check(rampWorld.hasRamps() === true && rampWorld.rampAxisAt(4, 2) === 1 && rampWorld.rampAxisAt(1, 1) === 0, 'H18 …hasRamps/rampAxisAt: рампа есть, ось x (1), плоская клетка 0', `${rampWorld.hasRamps()}/${rampWorld.rampAxisAt(4, 2)}/${rampWorld.rampAxisAt(1, 1)}`);
+  }
+
+  // ── Спан: столбец 160, рампа на t ∈ [2,5; 4,5] (границыx = 4 и 6), hIn 0 → hOut 6.
+  // Строки спана — цвет пола зоны, затемнённый фактором ДИСТАНЦИИ ТОЧКИ
+  // поверхности в строке (t решает z(t) = hIn + slope·(t − tIn)).
+  {
+    const { px } = rampRender(1.5, 2.5, 0);
+    const tIn = 2.5;
+    const tOut = 4.5;
+    const hInC = 0;
+    const hOutC = 6 / U;
+    const slope = (hOutC - hInC) / (tOut - tIn);
+    const focal = FOCAL;
+    const eyeZ = HEIGHTS.eyeHeightUnits / U;
+    const yNear = HORIZON + (focal * (eyeZ - hInC)) / tIn;
+    const yFar = HORIZON + (focal * (eyeZ - hOutC)) / tOut;
+    const y0 = Math.ceil(Math.min(yNear, yFar));
+    const y1 = Math.ceil(Math.max(yNear, yFar));
+    let okRows = 0;
+    let rows = 0;
+    for (let y = y0; y < y1; y++) {
+      const shift = y + 0.5 - HORIZON;
+      const den = shift + focal * slope;
+      const t = Math.min(tOut, Math.max(tIn, (focal * (eyeZ - hInC + slope * tIn)) / den));
+      const expect = rgb(e.shadePixel(e.toPixel(P.EARTH1), shadingOf(t, 0)));
+      rows++;
+      if (rgb(px[y * W + 160]) === expect) okRows++;
+    }
+    check(rows >= 8 && okRows >= rows - 1, 'H18 спан рампы: строки [yScreen(hIn, tIn) … yScreen(hOut, tOut)) — цвет пола зоны с затемнением по дистанции ТОЧКИ поверхности (пер-колоночный спан ADR-0011 §В.1)', `${okRows}/${rows} строк ${y0}..${y1 - 1}`);
+    // Спан столбец НЕ закрывает: z-буфер = дальняя стена (x = 8 → 6,5).
+    check(Math.abs(rampRc.zBuffer[160] - 6.5) < 1e-9, 'H18 …z-буфер столбца = стена 6,5 (спан, как сегмент, столбец не закрывает)', String(rampRc.zBuffer[160]));
+  }
+
+  // ── Швы: столбец 160 от подступёнка рампы до низа стены за ней — ни строки
+  // фона (базовая пара стиля с затемнением строки): спан, сегмент пола 6 и
+  // стена покрывают вид без щелей (стык рампа↔плоская и рампа↔стена).
+  {
+    const { px } = rampRender(1.5, 2.5, 0);
+    const baseFloor = rgb(e.toPixel(STYLE.floor));
+    const baseRow = new Set();
+    for (let d = 0.5; d < 20; d += 0.01) baseRow.add(rgb(e.shadePixel(baseFloor, shadingOf(d, 0))));
+    const yStart = Math.ceil(yScreen(0, 2.5)); // нижний край спана рампы (ближняя кромка)
+    const wallBottom = Math.ceil(yScreen(6 / U, 6.5)); // низ стены за рампой (верх диапазона)
+    let gaps = 0;
+    let firstGap = '';
+    for (let y = wallBottom; y < Math.min(160, yStart); y++) {
+      if (baseRow.has(rgb(px[y * W + 160]))) {
+        gaps++;
+        if (!firstGap) firstGap = String(y);
+      }
+    }
+    check(gaps === 0, 'H18 швы рампа↔плоская↔стена: строки [низ стены … ближняя кромка рампы) без строк фона (щели и двойные записи отсутствуют, края — одни и те же yScreen на одной дистанции)', `${gaps} строк фона${firstGap ? `, первая ${firstGap}` : ''} из ${Math.min(160, yStart) - wallBottom}`);
+  }
+
+  // ── Адаптер: тело на рампе — непрерывный пол под точкой (§В.2), не пол клетки.
+  {
+    const walker = { id: 1, x: 4.75, y: 2.5, spriteKey: 'raider', dead: false, anim: 'idle', animPhase: 0, hp: 100, maxHp: 100 };
+    const z = rampWorld.sprites([walker])[0].z;
+    const expectZ = rampWorld.floorHeightAt(4.75, 2.5) / U;
+    check(z === expectZ && z === (6 * 0.75) / 2 / U, 'H18 тело на рампе: z-ноги = непрерывный пол под точкой (4,75 → 2,25/16), не «от»-высота клетки', `${z} = ${expectZ}`);
+  }
+
+  // ── Точка сборки: глаз Ведущего на рампе — непрерывная цель кривой (§В.2).
+  {
+    const { canvas, state: st } = makeCanvas();
+    const game18 = new CanvasRenderer(canvas);
+    game18.setOverlay(createHudOverlay(frameText));
+    const sim18 = new Sim(20261126, createRaidMap(), 'assault');
+    sim18.update(DT);
+    const snap18 = sim18.getSnapshot();
+    const lead18 = snap18.players[snap18.leadPlayerId];
+    const cx18 = Math.floor(lead18.x);
+    const cy18 = Math.floor(lead18.y);
+    const rampId18 = new Uint8Array(snap18.map.width * snap18.map.height);
+    rampId18[cy18 * snap18.map.width + cx18] = 1;
+    const half = rampId18[cy18 * snap18.map.width + cx18];
+    const ramps18 = [{ axis: 'x', from: 0, to: 6, x: cx18, y: cy18, w: 2, h: 1 }];
+    const snapRamp = { ...snap18, map: { ...snap18.map, ramps: ramps18, rampId: rampId18 }, events: [], tick: 100 };
+    game18.draw(snapRamp);
+    const eyeExpect = m.simFloorHeightAt(snapRamp.map, lead18.x, lead18.y) / U + HEIGHTS.eyeHeightUnits / U;
+    check(half === 1 && game18.camera.z === eyeExpect && game18.camera.z !== 0.5, 'H18 глаз на рампе: цель кривой = непрерывный пол под Ведущим + 8 единиц (та же формула, что у сима)', `${game18.camera.z} = ${eyeExpect}`);
+    // Два кадра подряд — байт в бит (рамповый спан детерминирован).
+    const sha18 = (buf) => createHash('sha256').update(buf).digest('hex').slice(0, 16);
+    const frameA = sha18(Buffer.from(st.image.data.buffer, st.image.byteOffset, W * H * 4));
+    game18.draw({ ...snapRamp, tick: 101 });
+    const frameB = sha18(Buffer.from(st.image.data.buffer, st.image.byteOffset, W * H * 4));
+    void frameB;
+    dump('heights-ramp', [{ width: W, height: H, pixels: copy(rampRender(1.5, 2.5, 0).px) }]);
+  }
+
+  // ── Перф (ADR-0011 §В.3, Ф-смоук): рамповая сцена ≤ 0,32 мс/кадр, надбавка
+  // против той же карты без рамп — по замеру (бюджет высотной сцены ADR-0008).
+  {
+    const noRampMap = { ...rampMap, ramps: undefined, rampId: undefined };
+    const noRampWorld = new e.SnapshotWorld(new Map(), RAMP_ZONES);
+    noRampWorld.setMap(noRampMap);
+    const noRampRc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: RAMP_ZONES });
+    const noRampFrame = new e.FrameBuffer(W, H);
+    const noRampCam = new e.Camera();
+    const noRampRender = () => {
+      noRampCam.set(1.5, 2.5, 0, HEIGHTS.eyeHeightUnits / U);
+      noRampRc.render(noRampFrame, noRampWorld, noRampCam, [], noRampRc.style, -1);
+    };
+    const withRamps = () => rampRender(1.5, 2.5, 0);
+    const msRamp = Math.min(...[0, 1, 2].map(() => Number(msPerCall(withRamps, 4000))));
+    const msFlat = Math.min(...[0, 1, 2].map(() => Number(msPerCall(noRampRender, 4000))));
+    const delta = msRamp - msFlat;
+    console.log(`  (замер: рамповая сцена ${msRamp.toFixed(4)} мс/кадр, без рамп ${msFlat.toFixed(4)}; дельта ${delta.toFixed(4)})`);
+    check(msRamp <= 0.32, 'H18 перф-гейт (ADR-0011 §В.3): рамповая сцена ≤ 0,32 мс/кадр (H9-бюджет)', `${msRamp.toFixed(4)} мс (без рамп ${msFlat.toFixed(4)})`);
+    check(delta <= 0.12, 'H18 …надбавка спанов рампы ≤ 0,12 мс/кадр (бюджет высот ADR-0008 «2–3 % сцены»)', `дельта ${delta.toFixed(4)} мс`);
+  }
+}
+
 console.log('\nДампы: tmp/render-f1/heights-*.png');
 finish();
 

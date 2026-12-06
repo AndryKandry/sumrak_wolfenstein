@@ -330,7 +330,15 @@ export class PlaneRenderer {
       const camX = Math.floor(camera.x);
       const camY = Math.floor(camera.y);
       const eyeToCeil = world.ceilAt(camX | 0, camY | 0) / HEIGHT_UNITS_PER_CELL - camera.z;
-      const eyeToFloor = camera.z - world.floorAt(camX | 0, camY | 0) / HEIGHT_UNITS_PER_CELL;
+      // Пол под камерой — НЕПРЕРЫВНО на рампах (ADR-0011 §В.2): строки базовой
+      // плоскости считаются от пола ПОД ТОЧКОЙ камеры (глаз стоит на нём), не от
+      // «от»-высоты клетки. Без рамп floorHeightAt отвечает тем же числом, что
+      // floorAt клетки, — бит в бит прежнее значение.
+      const floorUnderCam =
+        typeof world.floorHeightAt === 'function'
+          ? world.floorHeightAt(camera.x, camera.y)
+          : world.floorAt(camX | 0, camY | 0);
+      const eyeToFloor = camera.z - floorUnderCam / HEIGHT_UNITS_PER_CELL;
       // Строки пересобираются при реальном изменении: просвет клетки камеры
       // (ADR-0008) или горизонт (Наклон взгляда, ADR-0010 §Е — setHorizonShift).
       if (eyeToCeil !== this.eyeToCeil || eyeToFloor !== this.eyeToFloor || this.horizon !== this.builtHorizon) {

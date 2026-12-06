@@ -1389,8 +1389,11 @@ export class CanvasRenderer implements Renderer {
     // наибольшего перепада проходимой ступени 6 (ВЫ-1), поэтому в середине
     // перехода до пола остаётся не меньше 2 единиц (дистанции строк planes.ts
     // и края столбцов walls.ts отрицательными не бывают).
+    // Пол под Ведущим — НЕПРЕРЫВНО на рампах (ADR-0011 §В.2): глаз «едет» по
+    // наклонной без скачков кромки, та же функция, что у сима и спрайтов.
+    // Без рамп floorHeightAt отвечает полу клетки, бит в бит прежнее число.
     const eyeTargetZ =
-      this.world.floorAt(Math.floor(lead.x) | 0, Math.floor(lead.y) | 0) / HEIGHT_UNITS_PER_CELL +
+      this.world.floorHeightAt(lead.x, lead.y) / HEIGHT_UNITS_PER_CELL +
       HEIGHTS.eyeHeightUnits / HEIGHT_UNITS_PER_CELL;
     {
       const eyeSteps = snap.tick - this.eyeZTick;

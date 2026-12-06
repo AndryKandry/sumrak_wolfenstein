@@ -427,7 +427,17 @@ export class WallRenderer {
     const camCellY = Math.floor(camera.y) | 0;
     const hasHeights = typeof world.floorAt === 'function' && typeof world.ceilAt === 'function';
     const hasZones = typeof world.zoneAt === 'function';
-    const camFloor = hasHeights ? world.floorAt(camCellX, camCellY) : 0;
+    // РАМПЫ (ADR-0011 §В, SUMWOLF-314-Ф3): флаг один раз на кадр — карта без
+    // рамп идёт прежним горячим путём побайтно (каждая клетка не платит вопрос
+    // непрерывной высоты). Базовая плоскость вида — пол ПОД КАМЕРОЙ (глаз стоит
+    // на непрерывном поле, сборщик), не «от»-высота клетки: на рампе это разные
+    // числа, и строки фона считаются от непрерывного пола.
+    const hasRamps = hasHeights && typeof world.hasRamps === 'function' && world.hasRamps() === true;
+    const camFloor = hasRamps
+      ? (world.floorHeightAt?.(camera.x, camera.y) ?? (hasHeights ? world.floorAt(camCellX, camCellY) : 0))
+      : hasHeights
+        ? world.floorAt(camCellX, camCellY)
+        : 0;
     const camCeil = hasHeights ? world.ceilAt(camCellX, camCellY) : HEIGHT_UNITS_PER_CELL;
     const pdepth = pixelDepth ?? null;
     this.shadingValue = shading;
@@ -447,7 +457,7 @@ export class WallRenderer {
       // боксирование на каждом столбце (SUMWOLF-28); столбец всегда внутри вида.
       this.columnX = cameraX[col]!;
       this.columnCol = col;
-      this.traceColumn(world, frame, camera, shading, pulse, tick, pdepth, camFloor, camCeil, hasHeights, hasZones);
+      this.traceColumn(world, frame, camera, shading, pulse, tick, pdepth, camFloor, camCeil, hasHeights, hasZones, hasRamps);
       depth[col] = this.columnDepth;
     }
   }
@@ -475,6 +485,7 @@ export class WallRenderer {
     camCeil: number,
     hasHeights: boolean,
     hasZones: boolean,
+    hasRamps: boolean,
   ): void {
     const ray = this.ray;
     const walk = this.walk;
@@ -519,9 +530,17 @@ export class WallRenderer {
       const texture = first ? 0 : world.cellAt(cellX, cellY);
       let draws = texture !== 0 || seg.doorPlane !== undefined;
       if (!draws && hasHeights) {
-        const floorH = world.floorAt(cellX, cellY);
+        // Пол клетки: с рампами — непрерывная высота на ВХОДЕ и ВЫХОДЕ сегмента
+        // (рамповая клетка с hOut ≠ hIn рисует спан, даже если оба конца на
+        // базовой высоте); без рамп — прежнее чтение floorAt, бит в бит.
+        let floorH = world.floorAt(cellX, cellY);
+        let hOut = floorH;
+        if (hasRamps) {
+          floorH = world.floorHeightAt?.(ray.x + seg.enter * ray.dx, ray.y + seg.enter * ray.dy) ?? floorH;
+          hOut = world.floorHeightAt?.(ray.x + seg.exit * ray.dx, ray.y + seg.exit * ray.dy) ?? floorH;
+        }
         const ceilH = world.ceilAt(cellX, cellY);
-        draws = floorH !== camFloor || ceilH !== camCeil || (!first && (floorH > prevFloor || ceilH < prevCeil));
+        draws = floorH !== camFloor || ceilH !== camCeil || hOut !== floorH || (!first && (floorH > prevFloor || ceilH < prevCeil));
         if (!draws) {
           prevFloor = floorH;
           prevCeil = ceilH;
@@ -555,7 +574,7 @@ export class WallRenderer {
       this.prevFloor = prevFloor;
       this.prevCeil = prevCeil;
       this.cellFirst = first;
-      if (this.cell(cellX, cellY, seg.side, world, frame, camera, shading, pulse, tick, pdepth, camFloor, camCeil, hasHeights, hasZones)) break;
+      if (this.cell(cellX, cellY, seg.side, world, frame, camera, shading, pulse, tick, pdepth, camFloor, camCeil, hasHeights, hasZones, hasRamps)) break;
       prevFloor = this.prevFloor;
       prevCeil = this.prevCeil;
       first = this.cellFirst;
@@ -614,6 +633,7 @@ export class WallRenderer {
     camCeil: number,
     hasHeights: boolean,
     hasZones: boolean,
+    hasRamps: boolean,
   ): boolean {
     // Только то, что нужно пустой базовой клетке (плоская карта — тот же путь,
     // что до высот); таблицы сегментов читаются в самих сегментах.
@@ -633,7 +653,20 @@ export class WallRenderer {
     const dist = Math.max(tIn, MIN_WALL_DIST);
     // Высоты клетки (стена — всегда 0/16; у стартовой клетки луч начинается
     // внутри, стену в ней не проверяем — как прежний traceRay).
-    const floorH = hasHeights ? world.floorAt(cellX, cellY) : 0;
+    // РАМПА (ADR-0011 §В.1, SUMWOLF-314-Ф3): пол клетки — непрерывная высота
+    // НА ВХОДЕ (floorHeightAt в точке входа луча; без рамп — то же floorAt бит
+    // в бит); hOut — высота на ВЫХОДЕ: рамповая клетка (hOut ≠ floorH) рисует
+    // пер-колоночный СПАН поверхности вместо плоского сегмента. Все решения
+    // клетки (подступёнок, «не базовый», открытый вид) — от высоты ВХОДА:
+    // перепад внутри клетки несёт сам спан.
+    let floorH = hasHeights ? world.floorAt(cellX, cellY) : 0;
+    let hOut = floorH;
+    let rampAxis = 0;
+    if (hasRamps) {
+      floorH = world.floorHeightAt?.(ray.x + tIn * ray.dx, ray.y + tIn * ray.dy) ?? floorH;
+      hOut = world.floorHeightAt?.(ray.x + this.cellExit * ray.dx, ray.y + this.cellExit * ray.dy) ?? floorH;
+      rampAxis = world.rampAxisAt?.(cellX, cellY) ?? 0;
+    }
     const ceilH = hasHeights ? world.ceilAt(cellX, cellY) : HEIGHT_UNITS_PER_CELL;
     // Стена: любая непустая ячейка — луч вошёл в неё через грань (стартовую
     // не проверяем). Id текстуры может быть негодным: стена от этого не
@@ -645,7 +678,7 @@ export class WallRenderer {
     // двери. Пустая базовая клетка не считает ни одного double (SUMWOLF-28).
     let topEdge = 0;
     let bottomEdge = 0;
-    if (texture !== 0 || tPlane !== undefined || floorH !== camFloor || ceilH !== camCeil || (!this.cellFirst && (floorH > this.prevFloor || ceilH < this.prevCeil))) {
+    if (texture !== 0 || tPlane !== undefined || floorH !== camFloor || ceilH !== camCeil || hOut !== floorH || (!this.cellFirst && (floorH > this.prevFloor || ceilH < this.prevCeil))) {
       topEdge = horizon + (focal * (eyeZ - this.prevCeil / HEIGHT_UNITS_PER_CELL)) / dist;
       bottomEdge = horizon + (focal * (eyeZ - this.prevFloor / HEIGHT_UNITS_PER_CELL)) / dist;
       // Края открытого вида монотонны: граница клетки входа — тоже грань,
@@ -722,8 +755,9 @@ export class WallRenderer {
 
       // Клетка с гранью или небазовой плоскостью — только тогда считает
       // открытый вид на входе (общий для грани и сегментов клетки); пустая
-      // базовая клетка ничего не рисует и ничего не спрашивает.
-      const draws = floorH > this.prevFloor || ceilH < this.prevCeil || floorH !== camFloor || ceilH !== camCeil;
+      // базовая клетка ничего не рисует и ничего не спрашивает. Рамповая клетка
+      // (hOut ≠ floorH) рисует спан даже между концами базовой высоты.
+      const draws = floorH > this.prevFloor || ceilH < this.prevCeil || floorH !== camFloor || ceilH !== camCeil || hOut !== floorH;
       let pair = 0;
       let ceilNow = rowStart;
       let floorNow = rowEnd;
@@ -820,17 +854,67 @@ export class WallRenderer {
         if (this.ceilClip >= this.floorClip) return true;
       }
 
-      if (floorH !== camFloor || ceilH !== camCeil) {
+      if (floorH !== camFloor || ceilH !== camCeil || hOut !== floorH) {
         // Пол и потолок клетки, если они не базовые: сегмент от края
         // предыдущей плоскости до дальней границы клетки, цветом зоны
         // построчно (ADR-0008 п. 14). Края дальней границы — общие: на них
         // решается, закрылся ли столбец (пол сошёлся с потолком открытого вида).
+        // Дальняя граница пола — hOut: у рампы это высота на выходе (спан
+        // ниже), у плоской клетки — та же floorH бит в бит.
         const tOut = this.cellExit;
-        const yFFar = horizon + (focal * (eyeZ - floorH / HEIGHT_UNITS_PER_CELL)) / tOut;
+        const yFFar = horizon + (focal * (eyeZ - hOut / HEIGHT_UNITS_PER_CELL)) / tOut;
         const yCFar = horizon + (focal * (eyeZ - ceilH / HEIGHT_UNITS_PER_CELL)) / tOut;
         const floorTop = Math.ceil(yFFar) | 0;
         const ceilBottom = Math.ceil(yCFar) | 0;
-        if (floorH !== camFloor) {
+        if (hOut !== floorH) {
+          // РАМПА: пер-колоночный СПАН поверхности (ADR-0011 §В.1) — проекция
+          // входа/выхода клетки через yScreen, поверхность между ними листом
+          // зоны (uv §В.4: u вдоль оси рампы, v по высоте) или цветом зоны.
+          // Плоский путь не тронут; столбец спан не закрывает (как сегмент).
+          const hInC = floorH / HEIGHT_UNITS_PER_CELL;
+          const hOutC = hOut / HEIGHT_UNITS_PER_CELL;
+          const slope = (hOutC - hInC) / (tOut - tIn);
+          const yNear = horizon + (focal * (eyeZ - hInC)) / dist;
+          const yTop = Math.ceil(Math.min(yNear, yFFar)) | 0;
+          const yBottom = Math.ceil(Math.max(yNear, yFFar)) | 0;
+          const y0 = yTop > ceilNow ? yTop : ceilNow;
+          const y1 = yBottom < floorNow ? yBottom : floorNow;
+          if (y0 < y1) {
+            const sheet = this.zones.floorSheet[pair] ?? null;
+            const flatColor = this.zones.floor[pair] ?? 0;
+            const denom = focal * slope;
+            const numer = focal * (eyeZ - hInC + slope * tIn);
+            const sample = this.sample;
+            this.depthTouched[this.columnCol] = 1;
+            let offset = y0 * width + this.columnCol;
+            for (let y = y0; y < y1; y++) {
+              // Параметр точки поверхности в строке: z(t) = hInC + slope·(t − tIn)
+              // и y = horizon + focal·(eyeZ − z(t))/t ⇒ t линеен по строке.
+              const shift = y + 0.5 - horizon;
+              const den = shift + denom;
+              let t = den !== 0 ? numer / den : Number.POSITIVE_INFINITY;
+              if (t < tIn) t = tIn;
+              else if (t > tOut) t = tOut;
+              sample.dist = t;
+              const factor = shading.factorAt(sample) | 0;
+              if (sheet !== null) {
+                // uv §В.4: u — осевая координата рампы (мировая вдоль оси),
+                // v — высота мира (тексел = 1/4 Единицы, как у торца 313).
+                const wx = ray.x + t * ray.dx;
+                const wy = ray.y + t * ray.dy;
+                const axial = rampAxis === 2 ? wy : wx;
+                const zUnits = (hInC + slope * (t - tIn)) * HEIGHT_UNITS_PER_CELL;
+                const texU = ((axial * TEX_SIZE) | 0) & (TEX_SIZE - 1);
+                const texV = (TEX_SIZE - (Math.floor(zUnits * 4) & (TEX_SIZE - 1))) & (TEX_SIZE - 1);
+                buf[offset] = shadeInt32((sheet.pixels[texV * TEX_SIZE + texU] ?? 0) | 0, factor);
+              } else {
+                buf[offset] = shadeInt32(flatColor, factor);
+              }
+              if (pdepth !== null) pdepth[offset] = t;
+              offset += width;
+            }
+          }
+        } else if (floorH !== camFloor) {
           const y0 = floorTop > ceilNow ? floorTop : ceilNow;
           if (y0 < floorNow) {
             const colors = this.segmentColor(pair, floorH, false);
@@ -891,7 +975,8 @@ export class WallRenderer {
         // нижние полы уже не видны — окно: подоконник срезает низ стены),
         // потолок ниже базового — всё, что выше его края. Базовые клетки края
         // не пишут: для них работает ленивый кандидат (край предыдущей клетки).
-        if (floorH !== camFloor) {
+        // Рампа закрывает тем же дальним краем (hOut), что и плоский сегмент.
+        if (floorH !== camFloor || hOut !== floorH) {
           if (yFFar < this.clipBottom) this.clipBottom = yFFar;
           const clip = floorTop > ceilNow ? floorTop : ceilNow;
           this.floorClip = clip;
@@ -961,7 +1046,10 @@ export class WallRenderer {
         }
       }
     }
-    this.prevFloor = floorH;
+    // Пол на выходе клетки — вход следующей: у рампы это непрерывная высота
+    // дальнего края (подступёнок следующей клетки считается от неё), у плоской
+    // клетки — та же floorH бит в бит.
+    this.prevFloor = hOut;
     this.prevCeil = ceilH;
     this.cellFirst = false;
     return false;
