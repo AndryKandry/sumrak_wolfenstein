@@ -28,6 +28,50 @@ export interface AudioControl {
   toggleMuted(): boolean;
 }
 
+/** Дефолт громкости (до настройки) — движок и фасад main.ts сеются им. */
+export const AUDIO_DEFAULT_VOLUME = 0.8;
+
+const STORAGE_MUTED = 'sumwolf:audio:muted';
+const STORAGE_VOLUME = 'sumwolf:audio:volume';
+
+/** localStorage без исключений: приватный режим, недоступное хранилище, node-смоуки. */
+function readStorage(key: string): string | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(key, value);
+  } catch {
+    // хранилище недоступно — состояние живёт до перезагрузки, не ошибка
+  }
+}
+
+/**
+ * Настройки звука из storage (переживают страницу; хранилище недоступно —
+ * дефолты): muted — только '1'; volume — конечное число в границах 0..1,
+ * иное — дефолт. Читают движок (конструктор) и фасад main.ts (сеет зеркала
+ * до загрузки чанка — персистентность не зависит от того, успел ли собраться
+ * движок; ADR-0009 п. Е.13, фикс шторма/персистентности SUMWOLF-321).
+ */
+export function readAudioSettings(): { readonly muted: boolean; readonly volume: number } {
+  const muted = readStorage(STORAGE_MUTED) === '1';
+  const raw = readStorage(STORAGE_VOLUME);
+  const parsed = raw === null ? Number.NaN : Number(raw);
+  const volume = Number.isFinite(parsed) ? Math.min(1, Math.max(0, parsed)) : AUDIO_DEFAULT_VOLUME;
+  return { muted, volume };
+}
+
+/** Персистентность настроек (setMuted/setVolume движка): частичная запись. */
+export function writeAudioSettings(settings: { readonly muted?: boolean; readonly volume?: number }): void {
+  if (settings.muted !== undefined) writeStorage(STORAGE_MUTED, settings.muted ? '1' : '0');
+  if (settings.volume !== undefined) writeStorage(STORAGE_VOLUME, String(settings.volume));
+}
+
 /** Звуки интерфейса + управление громкостью: то, что нужно ui. */
 export interface UiAudio extends AudioControl {
   /** Кнопка нажата. */

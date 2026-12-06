@@ -759,6 +759,13 @@ export interface FxSnapshot {
   readonly x: number;
   readonly y: number;
   readonly z: number;
+  /**
+   * Резерв: текущий рендер — билборд, angle НЕ читает (snapshot-world
+   * placeFx, SUMWOLF-308 рисует сегмент лицом к камере). Срезать поле =
+   * подъём тега `sumwolf/state/N` + версии протокола + переснятие золотых
+   * ради 8 байт потока на живой сегмент — не делать, пока не появился
+   * ориентируемый эффект (свотч 321, ADR-0009 Е).
+   */
   readonly angle: number;
   readonly spriteKey: string;
 }

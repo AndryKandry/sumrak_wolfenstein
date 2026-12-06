@@ -32,7 +32,7 @@
  *    таймеров и слушателей, таблицы наблюдения чистятся за тот же проход.
  */
 
-import type { AudioHandle } from './api';
+import { AUDIO_DEFAULT_VOLUME, readAudioSettings, writeAudioSettings, type AudioHandle } from './api';
 import { PelenaAmbient } from './ambient';
 import {
   DOOR_OPENING,
@@ -64,7 +64,6 @@ import {
 import { leadOf, type EntitySnapshot, type PlayerId, type PlayerSnapshot, type RaidOutcome, type SimEvent, type Snapshot } from '../sim/types';
 
 /** Общая громкость до mute: по умолчанию, ui меняет ползунком. */
-const DEFAULT_VOLUME = 0.8;
 /** Предел одновременных голосов: лишние слои молча пропадают. */
 const MAX_VOICES = 24;
 /** Доля Таймера, ниже которой тикаем и включаем тревогу (DESIGN §4.9.6). */
@@ -80,9 +79,6 @@ const STEP_MIN_SEC = 0.26;
 const NOISE_SECONDS = 2;
 
 /** Ключи localStorage: mute и громкость переживают страницу (контракт с ui). */
-const STORAGE_MUTED = 'sumwolf:audio:muted';
-const STORAGE_VOLUME = 'sumwolf:audio:volume';
-
 /** Запись наблюдения за сущностью — обновляется на месте, без аллокаций. */
 interface WatchEntry {
   /** Номер снапшота, где сущность была в последний раз: по нему чистится таблица. */
@@ -137,7 +133,7 @@ export class AudioEngine implements AudioHandle {
 
   private muted = false;
   /** Общая громкость до mute; читается ui через геттер `volume`. */
-  private volumeValue = DEFAULT_VOLUME;
+  private volumeValue = AUDIO_DEFAULT_VOLUME;
   /** Эмбиент и тики Таймера — только пока Рейд идёт (пауза, экран исхода). */
   private raidAudioActive = false;
 
@@ -221,13 +217,9 @@ export class AudioEngine implements AudioHandle {
   private gestureBound = false;
 
   constructor() {
-    const storedMuted = readStorage(STORAGE_MUTED);
-    if (storedMuted === '1') this.muted = true;
-    const storedVolume = readStorage(STORAGE_VOLUME);
-    if (storedVolume !== null) {
-      const parsed = Number(storedVolume);
-      if (Number.isFinite(parsed)) this.volumeValue = clampVolume(parsed);
-    }
+    const stored = readAudioSettings();
+    this.muted = stored.muted;
+    this.volumeValue = stored.volume;
     this.bindGesture();
   }
 
@@ -318,7 +310,7 @@ export class AudioEngine implements AudioHandle {
 
   setMuted(muted: boolean): void {
     this.muted = muted;
-    writeStorage(STORAGE_MUTED, muted ? '1' : '0');
+    writeAudioSettings({ muted });
     this.applyMasterGain();
   }
 
@@ -330,7 +322,7 @@ export class AudioEngine implements AudioHandle {
 
   setVolume(volume: number): void {
     this.volumeValue = clampVolume(volume);
-    writeStorage(STORAGE_VOLUME, String(this.volumeValue));
+    writeAudioSettings({ volume: this.volumeValue });
     this.applyMasterGain();
   }
 
@@ -1014,23 +1006,8 @@ function findEntity(snap: Snapshot, id: number): EntitySnapshot | undefined {
 
 /** Громкость в границах контракта AudioControl. */
 function clampVolume(volume: number): number {
-  if (Number.isNaN(volume)) return DEFAULT_VOLUME;
+  if (Number.isNaN(volume)) return AUDIO_DEFAULT_VOLUME;
   return Math.min(1, Math.max(0, volume));
 }
 
-/** localStorage без исключений: приватный режим, недоступное хранилище. */
-function readStorage(key: string): string | null {
-  try {
-    return typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
 
-function writeStorage(key: string, value: string): void {
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(key, value);
-  } catch {
-    // хранилище недоступно — состояние живёт до перезагрузки, не ошибка
-  }
-}

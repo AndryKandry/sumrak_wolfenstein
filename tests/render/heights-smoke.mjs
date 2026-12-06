@@ -1316,6 +1316,3 @@ console.log('\n== H18. Рампы-спаны в DDA (ADR-0011 §В, SUMWOLF-314-
 
 console.log('\nДампы: tmp/render-f1/heights-*.png');
 finish();
-
-console.log('\nДампы: tmp/render-f1/heights-*.png');
-finish();
