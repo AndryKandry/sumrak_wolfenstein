@@ -23,7 +23,7 @@
  */
 import { WALL_STONE } from '../assets/texture-ids';
 import { HEIGHTS } from './data/stats';
-import { HEIGHT_UNITS_PER_CELL, type MapSnapshot } from './types';
+import { HEIGHT_UNITS_PER_CELL, type MapSnapshot, type RampDef } from './types';
 import type { EntitySpawn } from './entities';
 import type { RaidMapData, RaidPlayerSpawn } from './data/raid-map';
 
@@ -140,21 +140,108 @@ export function ceilHAt(map: MapSnapshot, cx: number, cy: number): number {
   return ceils[cy * map.width + cx] ?? HEIGHT_UNITS_PER_CELL;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Рампы (GLOSSARY «Рампа»; ADR-0011 §А, SUMWOLF-314-Ф1) — читатели слоя
+// наклонных полов. Пол рампы линеен по оси и НЕПРЕРЫВЕН: значения — binary64,
+// дробные Единицы высоты законны (IEEE-754 — результат бит в бит на всех
+// машинах, ADR-0007 п. 7). Без слоя рамп (rampId отсутствует) все функции
+// возвращают то же, что читатели плоских клеток, — Рейды без рамп побайтно
+// прежние.
+// ─────────────────────────────────────────────────────────────────────────────
+
 /**
- * Пол под точкой (x, y), Единицы высоты — клетка точки по floor. Для тела это
- * его z: тело стоит на полу своей клетки, z — производная позиции и карты и в
- * снапшот не идёт (ADR-0008 п. 6). Единственный способ узнать высоту тела —
- * спросить карту в его позиции; второго источника нет.
+ * Id рампы клетки (cx, cy): 0 — плоская клетка (пол из floorH), иначе
+ * 1 + индекс в MapSnapshot.ramps. Без слоя и вне карты — 0.
  */
-export function floorUnder(map: MapSnapshot, x: number, y: number): number {
-  return floorHAt(map, Math.floor(x), Math.floor(y));
+function rampIdAt(map: MapSnapshot, cx: number, cy: number): number {
+  const ids = map.rampId;
+  if (ids === undefined || cx < 0 || cy < 0 || cx >= map.width || cy >= map.height) return 0;
+  return ids[cy * map.width + cx] ?? 0;
+}
+
+/** Запись рампы по id слоя rampId (1+); null — плоская клетка или дыра в данных. */
+function rampOf(map: MapSnapshot, id: number): RampDef | null {
+  return map.ramps?.[id - 1] ?? null;
 }
 
 /**
- * Глаз тела в точке (x, y), КЛЕТКИ (float): пол его клетки + [К] ВЫ-2
- * eyeHeightUnits. Высота, на которой тело видит и стреляет (ADR-0008 п. 7–8).
- * В клетках, а не в единицах: так её интерполирует луч (z = z0 + Δz · t) и так
- * она выходит в ProjectileSnapshot.z — одного перевода на луч, а не на клетку.
+ * НЕПРЕРЫВНАЯ высота пола в точке (x, y), Единицы высоты (binary64, может быть
+ * дробной) — ADR-0011 §А.1. Рамповая клетка: линейная формула
+ * from + (to − from)·t/len, t — осевая координата точки внутри рампы, зажатая
+ * в [0, len] (гвард float-края; внутри прямоугольника зажим не срабатывает).
+ * Плоская клетка — то же, что floorHAt: целые Единицы, бит в бит прежнее.
+ *
+ * ГОРЯЧИЙ ПУТЬ: карта без слоя рамп отвечает прежним чтением floorHAt (один
+ * лишний «слой есть?» — остальная форма вызова прежняя).
+ */
+export function floorHeightAt(map: MapSnapshot, x: number, y: number): number {
+  const ids = map.rampId;
+  if (ids === undefined) return floorHAt(map, Math.floor(x), Math.floor(y));
+  const cx = Math.floor(x);
+  const cy = Math.floor(y);
+  const id = ids[cy * map.width + cx] ?? 0;
+  if (id === 0) return floorHAt(map, cx, cy);
+  const ramp = map.ramps?.[id - 1];
+  if (ramp === undefined) return floorHAt(map, cx, cy);
+  const axial = ramp.axis === 'x' ? x : y;
+  const base = ramp.axis === 'x' ? ramp.x : ramp.y;
+  const len = ramp.axis === 'x' ? ramp.w : ramp.h;
+  const t = axial - base;
+  const span = t < 0 ? 0 : t > len ? len : t;
+  return ramp.from + ((ramp.to - ramp.from) * span) / len;
+}
+
+/**
+ * Низший пол клетки (cx, cy), Единицы высоты — для рампы высота на её низшем
+ * осевом крае (конец отрезка клетки вдоль оси наклона, ниже из двух концов);
+ * для плоской клетки — floorHAt. Вместе с floorHighAt даёт ИНТЕРВАЛ пола клетки:
+ * правило Ступени для рампы сравнивает тело с краем клетки, а не со серединой
+ * (тело вступает на низкий край и едет по рампе, а не перепрыгивает её центр).
+ */
+export function floorLowAt(map: MapSnapshot, cx: number, cy: number): number {
+  const id = rampIdAt(map, cx, cy);
+  if (id === 0) return floorHAt(map, cx, cy);
+  const ramp = rampOf(map, id);
+  if (ramp === null) return floorHAt(map, cx, cy);
+  const tLo = Math.max((ramp.axis === 'x' ? cx : cy) - (ramp.axis === 'x' ? ramp.x : ramp.y), 0);
+  const tHi = Math.min((ramp.axis === 'x' ? cx : cy) + 1 - (ramp.axis === 'x' ? ramp.x : ramp.y), ramp.axis === 'x' ? ramp.w : ramp.h);
+  const fLo = ramp.from + ((ramp.to - ramp.from) * tLo) / (ramp.axis === 'x' ? ramp.w : ramp.h);
+  const fHi = ramp.from + ((ramp.to - ramp.from) * tHi) / (ramp.axis === 'x' ? ramp.w : ramp.h);
+  return fLo < fHi ? fLo : fHi;
+}
+
+/** Высший пол клетки (cx, cy), Единицы высоты — пара к floorLowAt (верх рампового края клетки). */
+export function floorHighAt(map: MapSnapshot, cx: number, cy: number): number {
+  const id = rampIdAt(map, cx, cy);
+  if (id === 0) return floorHAt(map, cx, cy);
+  const ramp = rampOf(map, id);
+  if (ramp === null) return floorHAt(map, cx, cy);
+  const tLo = Math.max((ramp.axis === 'x' ? cx : cy) - (ramp.axis === 'x' ? ramp.x : ramp.y), 0);
+  const tHi = Math.min((ramp.axis === 'x' ? cx : cy) + 1 - (ramp.axis === 'x' ? ramp.x : ramp.y), ramp.axis === 'x' ? ramp.w : ramp.h);
+  const fLo = ramp.from + ((ramp.to - ramp.from) * tLo) / (ramp.axis === 'x' ? ramp.w : ramp.h);
+  const fHi = ramp.from + ((ramp.to - ramp.from) * tHi) / (ramp.axis === 'x' ? ramp.w : ramp.h);
+  return fLo < fHi ? fHi : fLo;
+}
+
+/**
+ * Пол под точкой (x, y), Единицы высоты — НЕПРЕРЫВНО (floorHeightAt): на рампе
+ * z-ноги тела едут по наклонной без скачков (ADR-0011 §Б.1/§Б.3). Для тела это
+ * его z: тело стоит на полу карты в его позиции, z — производная позиции и
+ * карты и в снапшот не идёт (ADR-0008 п. 6). Единственный способ узнать высоту
+ * тела — спросить карту в его позиции; второго источника нет. Без рамп — пол
+ * клетки точки, бит в бит прежнее.
+ */
+export function floorUnder(map: MapSnapshot, x: number, y: number): number {
+  return floorHeightAt(map, x, y);
+}
+
+/**
+ * Глаз тела в точке (x, y), КЛЕТКИ (float): непрерывный пол под точкой
+ * (floorUnder — на рампе глаз «едет» по наклонной без скачков, ADR-0011 §Б.1)
+ * + [К] ВЫ-2 eyeHeightUnits. Высота, на которой тело видит и стреляет
+ * (ADR-0008 п. 7–8). В клетках, а не в единицах: так её интерполирует луч
+ * (z = z0 + Δz · t) и так она выходит в ProjectileSnapshot.z — одного перевода
+ * на луч, а не на клетку.
  */
 export function eyeAt(map: MapSnapshot, x: number, y: number): number {
   return (floorUnder(map, x, y) + HEIGHTS.eyeHeightUnits) / HEIGHT_UNITS_PER_CELL;
@@ -174,11 +261,25 @@ export function isFireCell(map: MapSnapshot, cx: number, cy: number): boolean {
 
 /**
  * Проходима ли клетка (cx, cy) для тела, стоящего на полу `floorBody` (Единицы
- * высоты) — правило Ступени (ADR-0008 п. 6, [К] ВЫ-1, ВЫ-3): не стена и не
- * закрытая дверь; |пол клетки − пол тела| ≤ stepHeightUnits; просвет клетки
- * (потолок − пол) ≥ minClearanceUnits. СИММЕТРИЧНО: спуск больше Ступени —
- * тоже стена, падений нет. Отсюда же — «парапет» и «окно» непроходимы, как
- * стены (перепад или просвет), и граф пути (path.ts) остаётся ненаправленным.
+ * высоты) — правило Ступени (ADR-0008 п. 6, [К] ВЫ-1, ВЫ-3; SUMWOLF-315 FALL):
+ * не стена и не закрытая дверь; пол клетки в пределах Ступени от пола тела;
+ * просвет клетки (потолок − пол) ≥ minClearanceUnits.
+ *
+ * ПОЛ КЛЕТКИ — ИНТЕРВАЛОМ (ADR-0011 §Б.2: рампа проходима геометрией, а не
+ * исключением): у рамповой клетки пол занимает отрезок [floorLow, floorHigh]
+ * вдоль оси наклона, поэтому подъём сравнивается с НИЗШИМ краем клетки
+ * (floorLow − floorBody ≤ Ступени — тело вступает на низкий край и едет по
+ * рампе), спуск — с ВЫСШИМ (floorBody − floorHigh ≤ Ступени). Плоская клетка —
+ * оба края равны floorHAt: правило бит в бит прежнее. Подъём больше Ступени —
+ * стена для всех (Восхождение без изменений).
+ *
+ * СПУСК БОЛЬШЕ СТУПЕНИ — КРОМКА ПАДЕНИЯ (FALL, SUMWOLF-315): не барьер, а
+ * сход с высоты — но только телу, которому падение разрешено
+ * (`allowFall` — оперативник всегда; враг — спрыгиванием к цели, ai.ts, [К]
+ * ПАД-4). По умолчанию (false) спуск больше Ступени — стена: граф пути
+ * (path.ts), выборка прямых ИИ и проверки спавнов ведут себя по-прежнему, и
+ * «парапет»/«окно» непроходимы, как стены. Отсюда же — правило симметричное
+ * для графа пути: ребро вниз больше Ступени не существует (ADR-0011 §Б.2).
  *
  * КЛЕТКА ОГНЯ (SUMWOLF-267) непроходима для всех тел тем же правилом — «огонь
  * жжёт всех» (спека §7Б.4): без системы периодического урона честнее стена для
@@ -186,13 +287,29 @@ export function isFireCell(map: MapSnapshot, cx: number, cy: number): boolean {
  * проверки спавнов; лучи (rays.ts) — нет. Рейд без слоя огня — прежние
  * результаты бит в бит.
  */
-export function isPassableCell(map: MapSnapshot, cx: number, cy: number, floorBody: number, doors: CellBlocks | null): boolean {
+export function isPassableCell(
+  map: MapSnapshot,
+  cx: number,
+  cy: number,
+  floorBody: number,
+  doors: CellBlocks | null,
+  allowFall = false,
+): boolean {
   if (isBlockedCell(map, cx, cy, doors)) return false;
   if (isFireCell(map, cx, cy)) return false;
-  const floor = floorHAt(map, cx, cy);
-  const diff = floor - floorBody;
-  if (diff > HEIGHTS.stepHeightUnits || diff < -HEIGHTS.stepHeightUnits) return false;
-  return ceilHAt(map, cx, cy) - floor >= HEIGHTS.minClearanceUnits;
+  const step = HEIGHTS.stepHeightUnits;
+  if ((map.rampId?.[cy * map.width + cx] ?? 0) === 0) {
+    // Плоская клетка — прежняя формула бит в бит (горячий путь коллизий).
+    const floor = floorHAt(map, cx, cy);
+    const diff = floor - floorBody;
+    if (diff > step || (!allowFall && diff < -step)) return false;
+    return ceilHAt(map, cx, cy) - floor >= HEIGHTS.minClearanceUnits;
+  }
+  // Рамповая клетка — правило интервала пола (края клетки выше).
+  if (floorLowAt(map, cx, cy) - floorBody > step) return false;
+  const high = floorHighAt(map, cx, cy);
+  if (!allowFall && floorBody - high > step) return false;
+  return ceilHAt(map, cx, cy) - high >= HEIGHTS.minClearanceUnits;
 }
 
 /** Точка входа оперативника МИСП в пузырь Пелены (GLOSSARY «Точка входа») — фикстуры. */

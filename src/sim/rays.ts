@@ -48,7 +48,7 @@
  */
 import { HEIGHTS } from './data/stats';
 import { HEIGHT_UNITS_PER_CELL, type MapSnapshot } from './types';
-import { ceilHAt, eyeAt, floorHAt, isBlockedCell, type CellBlocks } from './world';
+import { ceilHAt, eyeAt, floorHeightAt, floorHAt, isBlockedCell, type CellBlocks } from './world';
 
 /** Лимит шагов DDA: карта замкнута стенами, луч дальше не уходит. */
 const MAX_DDA_STEPS = 512;
@@ -73,31 +73,83 @@ function initSide(p: number, cell: number, inv: number, negative: boolean): numb
  * иначе — СТРОГОЕ правило п. 7: прозрачна, только если нижняя точка выше пола
  * и верхняя ниже потолка. Касание — блок. Высоты клетки — целые единицы, z
  * переводится в единицы умножением на 16 (точно), сравнение — целое с float.
+ *
+ * РАМПА (ADR-0011 §Б.3): пол рамповой клетки линеен вдоль оси наклона, z луча
+ * линеен вдоль отрезка — разность линейна, поэтому отрезок выше пола всюду
+ * ⇔ КОНЦЫ отрезка выше своих точек пола. Концы считаются из луча
+ * (rx, ry) + направление (ux, uy) · t на входе/выходе клетки и ТОЛЬКО для
+ * рамповой клетки: плоский путь — прежняя формула min/max без вычисления
+ * точек, Рейд без рамп побайтно прежний и без надбавки.
  */
-function cellOpaque(map: MapSnapshot, doors: CellBlocks | null, cx: number, cy: number, zLo: number, zHi: number): boolean {
+function cellOpaque(
+  map: MapSnapshot,
+  doors: CellBlocks | null,
+  cx: number,
+  cy: number,
+  zLo: number,
+  zHi: number,
+  rx: number,
+  ry: number,
+  ux: number,
+  uy: number,
+  tA: number,
+  tB: number,
+): boolean {
   if (isBlockedCell(map, cx, cy, doors)) return true;
-  const lo = zLo < zHi ? zLo : zHi;
   const hi = zLo < zHi ? zHi : zLo;
-  return !(lo * HEIGHT_UNITS_PER_CELL > floorHAt(map, cx, cy) && hi * HEIGHT_UNITS_PER_CELL < ceilHAt(map, cx, cy));
+  const ceil = ceilHAt(map, cx, cy);
+  if ((map.rampId?.[cy * map.width + cx] ?? 0) === 0) {
+    const lo = zLo < zHi ? zLo : zHi;
+    return !(lo * HEIGHT_UNITS_PER_CELL > floorHAt(map, cx, cy) && hi * HEIGHT_UNITS_PER_CELL < ceil);
+  }
+  // Пол по концам отрезка клетки (пары точка/высота — одинаковые концы).
+  // Пол — уже в Единицах высоты (floorHeightAt, дробный законно); z луча —
+  // в клетках, перевод в единицы умножением на 16 (точно).
+  const floorA = floorHeightAt(map, rx + ux * tA, ry + uy * tA);
+  const floorB = floorHeightAt(map, rx + ux * tB, ry + uy * tB);
+  return !((zLo * HEIGHT_UNITS_PER_CELL > floorA && zHi * HEIGHT_UNITS_PER_CELL > floorB) && hi * HEIGHT_UNITS_PER_CELL < ceil);
 }
 
 /**
  * Непрозрачна ли клетка (cx, cy) для ОТРЕЗКА высот zLo..zHi (клетки) — то же
  * правило, что у луча в DDA (стена/дверь всегда; пол и потолок — строго).
- * Читает perseus.ts: стартовая клетка снаряда, которую луч не проверяет.
+ * `x0/y0 → x1/y1` — концы отрезка ВНУТРИ клетки, те же концы, что zLo/zHi:
+ * для рамповой клетки пол сравнивается по концам (cellOpaque выше). Читает
+ * perseus.ts: стартовая клетка снаряда, которую луч не проверяет.
  */
-export function cellOpaqueSpan(map: MapSnapshot, doors: CellBlocks | null, cx: number, cy: number, zLo: number, zHi: number): boolean {
-  return cellOpaque(map, doors, cx, cy, zLo, zHi);
+export function cellOpaqueSpan(
+  map: MapSnapshot,
+  doors: CellBlocks | null,
+  cx: number,
+  cy: number,
+  zLo: number,
+  zHi: number,
+  x0 = cx + 0.5,
+  y0 = cy + 0.5,
+  x1 = cx + 0.5,
+  y1 = cy + 0.5,
+): boolean {
+  return cellOpaque(map, doors, cx, cy, zLo, zHi, x0, y0, x1 - x0, y1 - y0, 0, 1);
 }
 
 /**
  * Непрозрачна ли клетка (cx, cy) В ТОЧКЕ z (клетки) — граница правила п. 7:
  * z ≤ пол или z ≥ потолка (ADR-0008 п. 9 — условие взрыва снаряда о грань).
- * Стена, дверь и поле — непрозрачны на любой высоте. Читает perseus.ts:
- * эпицентр взрыва, оказавшийся в непрозрачной для снаряда клетке, отступает.
+ * `x/y` — сама точка (для рамповой клетки пол считается в ней; по умолчанию —
+ * центр клетки). Стена, дверь и поле — непрозрачны на любой высоте. Читает
+ * perseus.ts: эпицентр взрыва, оказавшийся в непрозрачной для снаряда клетке,
+ * отступает.
  */
-export function cellOpaqueAt(map: MapSnapshot, doors: CellBlocks | null, cx: number, cy: number, z: number): boolean {
-  return cellOpaque(map, doors, cx, cy, z, z);
+export function cellOpaqueAt(
+  map: MapSnapshot,
+  doors: CellBlocks | null,
+  cx: number,
+  cy: number,
+  z: number,
+  x = cx + 0.5,
+  y = cy + 0.5,
+): boolean {
+  return cellOpaque(map, doors, cx, cy, z, z, x, y, 0, 0, 0, 0);
 }
 
 /**
@@ -156,6 +208,10 @@ export function lineClear(
   // Смещение на весь отрезок здесь единицей длины не является.
   const invX = len / Math.abs(dx);
   const invY = len / Math.abs(dy);
+  // Единичный луч — концы отрезков клеток для рампового пола (ADR-0011 §Б.3):
+  // точка на дистанции t = старт + направление · t.
+  const ux = dx / len;
+  const uy = dy / len;
   let mapX = Math.floor(x0);
   let mapY = Math.floor(y0);
   const stepX = dx < 0 ? -1 : 1;
@@ -169,7 +225,10 @@ export function lineClear(
     // проверяется на ПРОЙДЕННОМ по ней участке: выход обрезан концом отрезка —
     // экстраполированный за цель z не должен закрывать клетку, где цель стоит.
     const exit = sideX < sideY ? sideX : sideY;
-    if (steps > 0 && cellOpaque(map, doors, mapX, mapY, z0 + slope * enter, z0 + slope * Math.min(exit, len))) return false;
+    const exitCut = exit < len ? exit : len;
+    if (steps > 0 && cellOpaque(map, doors, mapX, mapY, z0 + slope * enter, z0 + slope * exitCut, x0, y0, ux, uy, enter, exitCut)) {
+      return false;
+    }
     if (exit >= len) return true;
     if (sideX < sideY - CORNER_EPS) {
       mapX += stepX;
@@ -183,8 +242,8 @@ export function lineClear(
       // Точно в угол: обе смежные по стороне клетки закрыты для луча — строго.
       // z в угле — точка: обе проверяются в ней.
       const zCorner = z0 + slope * sideX;
-      if (cellOpaque(map, doors, mapX + stepX, mapY, zCorner, zCorner)) return false;
-      if (cellOpaque(map, doors, mapX, mapY + stepY, zCorner, zCorner)) return false;
+      if (cellOpaque(map, doors, mapX + stepX, mapY, zCorner, zCorner, x0, y0, ux, uy, sideX, sideX)) return false;
+      if (cellOpaque(map, doors, mapX, mapY + stepY, zCorner, zCorner, x0, y0, ux, uy, sideX, sideX)) return false;
       mapX += stepX;
       mapY += stepY;
       enter = sideX;
@@ -241,7 +300,8 @@ export function rayHitCell(
     // Клетка проверяется на пройденном по ней участке до maxDist (выход
     // обрезан дальностью луча): z за пределами дальности луча не касается.
     const exit = sideX < sideY ? sideX : sideY;
-    if (steps > 0 && cellOpaque(map, doors, mapX, mapY, z0 + zSlope * enter, z0 + zSlope * Math.min(exit, maxDist))) {
+    const exitCut = exit < maxDist ? exit : maxDist;
+    if (steps > 0 && cellOpaque(map, doors, mapX, mapY, z0 + zSlope * enter, z0 + zSlope * exitCut, x, y, dx, dy, enter, exitCut)) {
       return { dist: enter, cx: mapX, cy: mapY };
     }
     if (sideX < sideY - CORNER_EPS) {
@@ -256,8 +316,12 @@ export function rayHitCell(
       // Угол решётки: боковая клетка закрыта — луч падает в угол. Иначе обе
       // боковые клетки прозрачны, и луч идёт в диагональную. z в угле — точка.
       const zCorner = z0 + zSlope * sideX;
-      if (cellOpaque(map, doors, mapX + stepX, mapY, zCorner, zCorner)) return { dist: sideX, cx: mapX + stepX, cy: mapY };
-      if (cellOpaque(map, doors, mapX, mapY + stepY, zCorner, zCorner)) return { dist: sideY, cx: mapX, cy: mapY + stepY };
+      if (cellOpaque(map, doors, mapX + stepX, mapY, zCorner, zCorner, x, y, dx, dy, sideX, sideX)) {
+        return { dist: sideX, cx: mapX + stepX, cy: mapY };
+      }
+      if (cellOpaque(map, doors, mapX, mapY + stepY, zCorner, zCorner, x, y, dx, dy, sideX, sideX)) {
+        return { dist: sideY, cx: mapX, cy: mapY + stepY };
+      }
       mapX += stepX;
       mapY += stepY;
       enter = sideX;

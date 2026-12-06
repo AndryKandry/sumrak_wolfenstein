@@ -53,6 +53,11 @@
  *    ноль байт при 0, поэтому Рейд без Наклона-ввода побайтно прежний и
  *    дополнительного подъёма тега не требуется (санкция architect — ADR-0010
  *    §Г.3, пост-фактум снятия v4 в 308).
+ *    state/3 — SUMWOLF-314 (ADR-0011 §А.4): параметры рамп карты
+ *    (MapSnapshot.ramps, hashRamps после слоёв высот) — УСЛОВНОЙ секцией:
+ *    «нет рамп ≡ нет байт», поэтому Рейды без рамп побайтно прежние и подъёма
+ *    тега и PROTOCOL_VERSION не требуется (прецеденты fire/fx/pitch —
+ *    рампы достижимы только новой сборкой, версия-гейт протокола).
  *    Слои огня
  *    (SUMWOLF-267) вошли ПОД ТЕМ ЖЕ ТЕГОМ state/2: для Рейда без огня поток
  *    байт не изменился (hashFireLayer — тег «нет» = ноль байт), а Рейд с огнём
@@ -93,6 +98,7 @@ import {
   type MapSnapshot,
   type PlayerSnapshot,
   type ProjectileSnapshot,
+  type RampDef,
   type Snapshot,
   type WeaponSnapshot,
 } from './types';
@@ -226,6 +232,34 @@ function hashFireLayer(name: string, layer: Uint8Array | undefined): void {
   tag(name);
   byte(1);
   for (let i = 0; i < layer.length; i++) byte(layer[i] ?? 0);
+}
+
+/**
+ * Параметры рамп карты (ADR-0011 §А.4, SUMWOLF-314-Ф1): УСЛОВНАЯ СЕКЦИЯ —
+ * «нет рамп ≡ нет байт», как каналы fx (hashFx) и Наклон (hashPitch):
+ * MapSnapshot без рамп (или с пустым списком) НЕ ПИШЕТ НИЧЕГО, поэтому поток
+ * байт Рейда без рамп — прежний бит в бит (raid-1, R1 до волны content) и тег
+ * домена остаётся `sumwolf/state/3` (прецеденты fire/fx/pitch — подъёма тега
+ * и PROTOCOL_VERSION не требуется: рампы достижимы только новой сборкой,
+ * версия-гейт протокола). Хешируются ПАРАМЕТРЫ рамп, не производные значения:
+ * floorHeightAt — функция параметров, двойной записи нет (ADR-0011 §А.4).
+ * Секция идёт сразу за слоями высот (ceilH), до слоёв огня. Прямоугольник и
+ * ось — числа и строка той же записи, что у прочих секций; from/to — биты f64
+ * (дробные Единицы высоты законны, ADR-0011 §А.1).
+ */
+function hashRamps(ramps: readonly RampDef[] | undefined): void {
+  if (ramps === undefined || ramps.length === 0) return;
+  tag('ramps');
+  word(ramps.length);
+  for (const r of ramps) {
+    str(r.axis);
+    num(r.x);
+    num(r.y);
+    num(r.w);
+    num(r.h);
+    num(r.from);
+    num(r.to);
+  }
 }
 
 function hashWeapon(w: WeaponSnapshot): void {
@@ -364,6 +398,8 @@ export function snapshotHash(snap: Snapshot, seed: number): string {
   for (const c of snap.map.cells) num(c);
   hashHeights('floorH', snap.map, 0, snap.map.floorH);
   hashHeights('ceilH', snap.map, HEIGHT_UNITS_PER_CELL, snap.map.ceilH);
+  // Параметры рамп (ADR-0011 §А.4): условно — Рейд без рамп ничего не добавляет.
+  hashRamps(snap.map.ramps);
   // Слои огня (SUMWOLF-267): условно — Рейд без огня в поток ничего не добавляет.
   hashFireLayer('fire', snap.map.fire);
   hashFireLayer('fireAura', snap.map.fireAura);
