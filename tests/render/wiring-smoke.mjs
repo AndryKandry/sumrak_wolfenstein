@@ -3394,10 +3394,13 @@ export class CanvasRenderer extends Base {
   await turn(B, pollAll2);
   equal('N2 свой оперативник погиб → кадр Ведущего (ADR-0007 п. 8 «Погиб, отряд жив — смотрит кадр Ведущего»)', probe.lastFrame.leadPlayerId, 0);
   await until(B, () => guestRoom.stats.desyncs === 1 && probe.raids.length > raidsBefore + 1, 2500, pollAll2); // чекпоинт 240 — по тикам
-  await turn(B, pollAll2); // кадр после пересборки: снимок кадра — новый Sim
-  await settle(pollAll2);
-  await until(B, () => guestDriver.appliedTick === h2.hub.emittedTick && h2.driver.appliedTick === h2.hub.emittedTick && sha(guestSim().getSnapshot()) === sha(h2.sim.getSnapshot()), 20, pollAll2);
-  await turn(B, pollAll2);
+  await turn(B, pollAll2); // кадр после пересборки: снимок кадра — новый Sim (последний кадр until мог выйти ДО пересборки)
+  // Догон хвостом доставки при замороженных часах (SUMWOLF-294): прежний финальный turn
+  // выпускал 1–2 тика ПОСЛЕ предиката until, и их WS-доставка соревновалась с оборотом
+  // событий смоука — applied = emitted − 1..2 (высоты v2 утяжелили кадр → дрожание →
+  // красное серийно). Без кадров хост не выпускает тиков — догонять не за чем
+  // (прецедент N1, SUMWOLF-259).
+  await settleUntil(() => guestDriver.appliedTick === h2.hub.emittedTick && h2.driver.appliedTick === h2.hub.emittedTick && sha(guestSim().getSnapshot()) === sha(h2.sim.getSnapshot()), 25, pollAll2);
   equal('N2 расхождение на чекпоинте → desync → гость пересобрал Sim по журналу (новый Sim), догнал, равен хосту, камера снова своя', `${guestRoom.stats.desyncs}/${probe.raids.length - raidsBefore}/${sha(guestSim().getSnapshot()) === sha(h2.sim.getSnapshot())}/${probe.lastFrame.leadPlayerId}/${guestDriver.appliedTick}/${h2.hub.emittedTick}/${guestSim().stateHash() === h2.sim.stateHash()}`, '1/2/true/1/' + `${h2.hub.emittedTick}/${h2.hub.emittedTick}/true`);
   equal('N2 …пересборка — с тем же пресетом Хоста (rebuild несёт тот же start, иначе журнал разошёлся бы с новым Sim)', probe.raids.at(-1).args?.[4], 'deep');
   // Плашки сети (§4.12.2) — производители в main.ts: реплей → «Реплей» на время догона,
