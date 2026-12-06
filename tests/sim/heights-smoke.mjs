@@ -98,7 +98,7 @@ const { createSimState, snapshotOf } = m.state;
 const { slide, isFree, isWalkableLine, BODY_RADIUS, BODY_HEIGHT_UNITS, bodiesOverlapZ, MOVED_NONE } = m.collision;
 const { lineClear, rayHitCell, rayHitsCircle, cellOpaqueAt, withinAimSlope } = m.rays;
 const { PathFields, STEP_NONE } = m.path;
-const { floorHAt, ceilHAt, floorUnder, eyeAt, isPassableCell } = m.world;
+const { floorHAt, ceilHAt, floorUnder, eyeAt, floorHeightAt, floorLowAt, floorHighAt, isPassableCell } = m.world;
 const { stepProjectiles, toProjectileSnapshots } = m.perseus;
 const { firstTargetAlongRay } = m.combat;
 const { snapshotHash, stateHashOf } = m.hash;
@@ -975,6 +975,65 @@ R.section('K. Компилятор Секторов высот и валидац
     balconyOk = false;
   }
   R.ok('балкон (пол 16, потолок 32) без спавнов — законные данные: подъём 16 > STEP делает его стеной', balconyOk);
+
+  // ── Рампы (ADR-0011 §А.3, SUMWOLF-314-Ф2): развёртка HeightSector.ramp →
+  // RampDef + rampId; [К] РАМП-1 крутизна, РАМП-2 стыки, одна рампа на клетку,
+  // рампа не на стене, вне Ауры огня, BFS через рампу без порога. Дубли [К]
+  // RAMPS (RAMP_* в raid-map.ts) держит поведением ниже (прецедент STEP_UNITS):
+  // полоса-рампа 3 ед/кл проходима насквозь, 4 ед/кл и стык-разрыв 4 — отказы.
+  const rampLayer = run(perimeter(), {
+    sectors: [{ floorH: 12, ceilH: 32, ramp: { axis: 'y', to: 0 }, rects: [rect(14, 1, 1, 4)] }],
+    spawns: [{ kind: 'raider', x: 14.5, y: 1.5 }],
+  });
+  R.ok(
+    'рампа 3 ед/кл: BFS ведёт через неё насквозь (спавн у её верха достижим от Точки входа), слой несёт ramps + rampId, байты — «от» клетки 12, 9, 6, 3',
+    rampLayer.ramps?.length === 1 && rampLayer.rampId instanceof Uint8Array &&
+      rampLayer.rampId[1 * GRID + 14] === 1 && rampLayer.rampId[4 * GRID + 14] === 1 && rampLayer.rampId[2 * GRID + 15] === 0 &&
+      [12, 9, 6, 3].every((v, k) => rampLayer.floorH[(1 + k) * GRID + 14] === v),
+    `рамп ${rampLayer.ramps?.length}, rampId(14,1) = ${rampLayer.rampId?.[1 * GRID + 14]}`,
+  );
+  throws(
+    '[К] РАМП-1: рампа с подъёмом 8 на 2 кл (4 ед/кл) — круче ВЫ-1, ошибка данных',
+    () => run(perimeter(), { sectors: [{ floorH: 8, ceilH: 32, ramp: { axis: 'x', to: 0 }, rects: [rect(14, 1, 2, 1)] }] }),
+    'круче [К] РАМП-1',
+  );
+  throws(
+    'пересечение рамп: две рампы спорят за клетку (15,1) — одна рампа на клетку, ошибка данных',
+    () =>
+      run(perimeter(), {
+        sectors: [
+          { floorH: 6, ceilH: 32, ramp: { axis: 'x', to: 0 }, rects: [rect(14, 1, 2, 1)] },
+          { floorH: 6, ceilH: 32, ramp: { axis: 'x', to: 0 }, rects: [rect(15, 1, 2, 1)] },
+        ],
+      }),
+    'одна рампа на клетку',
+  );
+  throws(
+    'рампа на клетке стены (14,0) — ошибка данных: рампа непрерывная поверхность пола',
+    () => run(perimeter(), { sectors: [{ floorH: 6, ceilH: 32, ramp: { axis: 'x', to: 0 }, rects: [rect(14, 0, 2, 1)] }] }),
+    'рампа накрывает стену',
+  );
+  throws(
+    '[К] РАМП-2: торец рампы 6 против плоской клетки 0 — разрыв 6 больше Ступени (обрыв, не стык)',
+    () => run(perimeter(), { sectors: [{ floorH: 6, ceilH: 32, ramp: { axis: 'x', to: 0 }, rects: [rect(14, 1, 2, 1)] }] }),
+    'РАМП-2',
+  );
+  throws(
+    'рампа в Ауре огня (клетка (14,1) в 2 кл от очага (12,1), радиус 2) — рампы вне Ауры огня (ADR-0011 §Г)',
+    () =>
+      validateRaidData(
+        rowsOf([]),
+        perimeter(),
+        [],
+        [],
+        { x: 2.5, y: 2.5 },
+        squad(1.5, 1.5),
+        zonesA,
+        [{ floorH: 6, ceilH: 32, ramp: { axis: 'x', to: 0 }, rects: [rect(14, 1, 2, 1)] }],
+        { width: GRID, height: GRID, passTiers: {}, fireRects: [rect(12, 1, 1, 1)] },
+      ),
+    'Ауре огня',
+  );
   throws(
     'предмет на балконе без лестницы — недостижим (подъём 16 > STEP)',
     () => run(perimeter(), { sectors: [{ floorH: 16, ceilH: 32, rects: [rect(20, 20, 4, 4)] }], spawns: [{ kind: 'item', x: 21.5, y: 21.5, spriteKey: 'item:medkit' }] }),
@@ -1073,18 +1132,41 @@ R.section('K. Компилятор Секторов высот и валидац
     if (r1.map.floorH[i] === 0 && r1.map.ceilH[i] === HEIGHT_UNITS_PER_CELL) r1FlatLeft++;
   }
   R.ok(
-    'R1-ПЛ/R1-ВЫС: createKrakowRaidMap проходит валидацию Ф3 (плоские двери, просветы, BFS со Ступенью) — 40×40, 960 свободных, ни одной клетки со старым плоским (0, 16): все открытые накрыты (0, 48)',
-    RW === 40 && RH === 40 && r1.heightSectors.length === 20 && r1Free === 960 && r1FlatLeft === 0,
-    `${RW}×${RH}, свободных ${r1Free}, плоских остатков ${r1FlatLeft}, секторов ${r1.heightSectors.length}`,
+    'R1-ПЛ/R1-ВЫС: createKrakowRaidMap проходит валидацию Ф3 (плоские двери, просветы, BFS со Ступенью по интервалам рамп) — 40×40, 960 свободных, ни одной клетки со старым плоским (0, 16); 24 сектора высот и 4 рампы (SUMWOLF-314-Ф2: компилятор разворачивает HeightSector.ramp в ramps + rampId)',
+    RW === 40 && RH === 40 && r1.heightSectors.length === 24 && r1.map.ramps?.length === 4 && r1.map.rampId instanceof Uint8Array && r1Free === 960 && r1FlatLeft === 0,
+    `${RW}×${RH}, свободных ${r1Free}, плоских остатков ${r1FlatLeft}, секторов ${r1.heightSectors.length}, рамп ${r1.map.ramps?.length}`,
   );
   R.ok(
-    'R1-ВЫС (SUMWOLF-313, ступени 3): высоты пинов — балкон (7,5) и галерея штаба (36,24) (16, 32); настил-галерея (25,3) и галерея вышки (19,5) (16, 48); кран-балка (27,17) (24, 48); площадка вышки (19,2) (32, 48), марш (20,3) (27, 48); первые ступени — балкон (8,9) (3, 32), кран-балка (25,20) (3, 48), марш площадки (21,5) (18, 48); насыпь (34,16) (6, 48), её кромка (34,14) (3, 48); парапет (32,16) (7, 22) — просвет 15 < 16, непроходим по построению; улица (10,8) (0, 48)',
+    'R1-ВЫС (SUMWOLF-313/314, ступени 3 + рампы 3 ед/кл): высоты пинов — балкон (7,5) и галерея штаба (36,24) (16, 32); настил-галерея (25,3) и галерея вышки (19,5) (16, 48); кран-балка (27,17) (24, 48); площадка вышки (19,2) (32, 48), ступень поворота (20,3) (27, 48); первые ступени — балкон (8,9) (3, 32), кран-балка рампа (25,20) «от» 3 (3, 48), рампа площадки (21,5) «от» 21 (21, 48); насыпь (34,16) (6, 48), её кромка (34,14) (3, 48); парапет (32,16) (7, 22) — просвет 15 < 16, непроходим по построению; улица (10,8) (0, 48)',
     r1Pair(7, 5) === '16,32' && r1Pair(36, 24) === '16,32' && r1Pair(25, 3) === '16,48' && r1Pair(19, 5) === '16,48' &&
       r1Pair(27, 17) === '24,48' && r1Pair(19, 2) === '32,48' && r1Pair(20, 3) === '27,48' &&
-      r1Pair(8, 9) === '3,32' && r1Pair(25, 20) === '3,48' && r1Pair(21, 5) === '18,48' &&
+      r1Pair(8, 9) === '3,32' && r1Pair(25, 20) === '3,48' && r1Pair(21, 5) === '21,48' &&
       r1Pair(34, 16) === '6,48' && r1Pair(34, 14) === '3,48' && r1Pair(32, 16) === '7,22' && r1Pair(10, 8) === '0,48',
-    `балкон ${r1Pair(7, 5)}, настил ${r1Pair(25, 3)}, кран-балка ${r1Pair(27, 17)}, площадка ${r1Pair(19, 2)}, марш ${r1Pair(20, 3)}, насыпь ${r1Pair(34, 16)}/${r1Pair(34, 14)}, парапет ${r1Pair(32, 16)}`,
+    `балкон ${r1Pair(7, 5)}, настил ${r1Pair(25, 3)}, кран-балка ${r1Pair(27, 17)}, площадка ${r1Pair(19, 2)}, ступень ${r1Pair(20, 3)}, насыпь ${r1Pair(34, 16)}/${r1Pair(34, 14)}, парапет ${r1Pair(32, 16)}`,
   );
+  // R1-РАМПЫ (SUMWOLF-314-Ф2): компилятор развернул HeightSector.ramp в
+  // ramps + rampId; крутизна ровно [К] РАМП-1 (3 = ВЫ-1); пол рампы непрерывен
+  // (floorHeightAt — дробные Единицы), интервал клетки рампы — floorLow/High.
+  {
+    const ramps = r1.map.ramps;
+    const rectOf = (x, y, w, h) => ramps.some((r) => r.x === x && r.y === y && r.w === w && r.h === h);
+    R.ok(
+      'R1-РАМПЫ: 4 рампы — марш площадки (21,2 1×9) 30→3, галерея вышки (19,6 1×5) 16→1, настил ряда (23,2 1×5) 16→1, кран-балка (25,20 5×1) 3→18; все осевые, крутизна ровно 3 ед/кл = ВЫ-1 (РАМП-1)',
+      ramps.length === 4 &&
+        rectOf(21, 2, 1, 9) && rectOf(19, 6, 1, 5) && rectOf(23, 2, 1, 5) && rectOf(25, 20, 5, 1) &&
+        ramps.every((r) => Math.abs(r.to - r.from) === 3 * (r.axis === 'x' ? r.w : r.h)) &&
+        ramps.every((r) => r.axis === 'x' || r.axis === 'y'),
+      ramps.map((r) => `${r.axis} (${r.x},${r.y} ${r.w}×${r.h}) ${r.from}→${r.to}`).join('; '),
+    );
+    const r1Id = (x, y) => r1.map.rampId[y * RW + x];
+    R.ok(
+      'R1-РАМПЫ: пол рампы непрерывен — центр нижней клетки марша площадки (21.5; 10.5) = 4.5 ед (30 − 27·8.5/9); интервал клетки (21,10) — [3, 6]; байт floorH рамповой клетки — «от» (6); настил (25,3) — плоская клетка (rampId 0)',
+      Math.abs(floorHeightAt(r1.map, 21.5, 10.5) - 4.5) < 1e-9 &&
+        floorLowAt(r1.map, 21, 10) === 3 && floorHighAt(r1.map, 21, 10) === 6 && r1.map.floorH[10 * RW + 21] === 6 &&
+        r1Id(21, 5) !== 0 && r1Id(25, 3) === 0,
+      `пол ${floorHeightAt(r1.map, 21.5, 10.5)}, интервал [${floorLowAt(r1.map, 21, 10)}, ${floorHighAt(r1.map, 21, 10)}], rampId (21,5) = ${r1Id(21, 5)}`,
+    );
+  }
   const r1Kind = {};
   let r1Items = 0;
   for (const s of r1.spawns) {
@@ -1101,11 +1183,13 @@ R.section('K. Компилятор Секторов высот и валидац
   // 74,1 с = 10,3 % Таймера «Глубины» ≤ 15 % (SUMWOLF-313: лестницы длиннее —
   // ступени по 3); крюк на кран-балку +32 кл.
   const r1Tier = (x, y) => r1.doors.find((d) => d.x === x && d.y === y)?.lockTier ?? 0;
-  // как isPassableCell (world.ts): стена, закрытая дверь, клетка огня,
-  // просвет < 16 и перепад > Ступени (3) — всё непроходимо для тела
+  // как isPassableCell (world.ts, ADR-0011 §Б.2): стена, клетка огня,
+  // просвет < 16 и перепад > Ступени (3) — непроходимы для тела; пол клетки —
+  // ИНТЕРВАЛОМ (рампа: подъём от floorLow, строгий спуск до floorHigh), пол
+  // тела — floorLow текущей клетки (как build() в path.ts)
   const r1Standable = (x, y) => x >= 0 && y >= 0 && x < RW && y < RH && r1.map.cells[y * RW + x] === 0 &&
     r1.map.fire?.[y * RW + x] !== 1 &&
-    r1.map.ceilH[y * RW + x] - r1.map.floorH[y * RW + x] >= 16;
+    r1.map.ceilH[y * RW + x] - floorHighAt(r1.map, x, y) >= 16;
   const r1Bfs = (sx, sy, tier) => {
     const dist = new Int32Array(RW * RH).fill(-1);
     const q = [sy * RW + sx];
@@ -1113,11 +1197,11 @@ R.section('K. Компилятор Секторов высот и валидац
     while (q.length) {
       const i = q.shift();
       const x = i % RW, y = (i - x) / RW;
-      const f = r1.map.floorH[i];
+      const f = floorLowAt(r1.map, x, y);
       for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
         const n = ny * RW + nx;
         if (dist[n] >= 0 || !r1Standable(nx, ny) || r1Tier(nx, ny) > tier) continue;
-        if (Math.abs(r1.map.floorH[n] - f) > HEIGHTS.stepHeightUnits) continue;
+        if (floorLowAt(r1.map, nx, ny) - f > HEIGHTS.stepHeightUnits || f - floorHighAt(r1.map, nx, ny) > HEIGHTS.stepHeightUnits) continue;
         dist[n] = dist[i] + 1;
         q.push(n);
       }

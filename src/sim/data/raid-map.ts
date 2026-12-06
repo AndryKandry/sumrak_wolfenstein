@@ -99,11 +99,15 @@
  * список), разворачивает её в слои MapSnapshot.floorH / ceilH компилятор
  * compileHeightSectors — чистая функция при сборке карты, тот же приём, что
  * decodeTemplate: клетка вне секторов — (0, 16), стена — всегда (0, 16),
- * спор двух секторов за клетку — ошибка данных с координатами. Валидация
- * validateRaidData возвращает готовый слой: стены (0, 16), клетка двери по
- * полу и потолку равна всем открытым соседям (ступеней под дверью нет),
- * спавны / Точки входа / Точка эвакуации — в клетках с просветом ≥
- * minClearanceUnits ([К] ВЫ-3), достижимость BFS с правилом Ступени ([К] ВЫ-1).
+ * спор двух секторов за клетку — ошибка данных с координатами. РАМПЫ
+ * (ADR-0011 §А, SUMWOLF-314-Ф2) — HeightSector.ramp {axis, to}: компилятор
+ * разворачивает их в ramps + rampId и держит [К] RAMPS (крутизна/пересечения);
+ * валидация рамп (Аура огня, стыки торцов, BFS по интервалам пола) —
+ * validateRaidData. Валидация возвращает готовый слой: стены (0, 16), клетка
+ * двери по полу и потолку равна всем открытым соседям (ступеней и рамп под
+ * дверью нет), спавны / Точки входа / Точка эвакуации — в клетках с просветом
+ * ≥ minClearanceUnits ([К] ВЫ-3), достижимость BFS с правилом Ступени ([К]
+ * ВЫ-1), у рампы — по интервалу пола клетки.
  *
  * ДАННЫЕ, БЕЗ ЛОГИКИ (правила src/sim/data): только структуры и ссылки.
  * Проверки геометрии (замки, косяки, свободные спавны) — валидация данных
@@ -137,6 +141,7 @@ import {
   type DoorAxis,
   type HeightSector,
   type MapSnapshot,
+  type RampDef,
   type ZoneRegion,
 } from '../types';
 import type { EntitySpawn } from '../entities';
@@ -158,6 +163,23 @@ const MAX_HEIGHT_UNITS = 255;
  */
 const STEP_UNITS = 3;
 const CLEARANCE_MIN = 16;
+
+/**
+ * Дубли [К] RAMPS (stats.ts §3А.2, РАМП-1/РАМП-2, SUMWOLF-314) и [К] FIRE
+ * (auraRadiusCells, SUMWOLF-271) для валидации рамп в компиляторе: данные не
+ * импортируют stats.ts — владелец чисел game-designer (прецедент STEP_UNITS
+ * выше). Расхождение дубля с [К] держит heights-smoke секцией компилятора
+ * рамп: рампа с подъёмом 4 на клетку и стык с разрывом 4 — ошибки данных,
+ * рампа в 1 клетке от очага (радиус 2) — ошибка Ауры.
+ */
+/** [К] РАМП-1: наибольший подъём рампы на клетку = ВЫ-1 (= STEP_UNITS). */
+const RAMP_MAX_RISE = 3;
+/** [К] РАМП-2: наибольший разрыв на стыке торца рампы = ВЫ-1 (= STEP_UNITS). */
+const RAMP_MAX_JOINT = 3;
+/** [К] FIRE.auraRadiusCells: радиус Ауры огня, клеток (рампы — вне Ауры, §Г). */
+const FIRE_AURA_RADIUS = 2;
+/** Слой rampId — Uint8: 0 плоская, иначе 1 + индекс рампы; рамп ≤ 255 на карту. */
+const RAMPS_MAX = 255;
 
 /** Статичная часть двери в данных Рейда: состояние и openness даёт sim. */
 export interface RaidDoorDef {
@@ -687,6 +709,14 @@ export interface RaidHeights {
   readonly ceilH: Uint8Array;
   /** Слой огня (SUMWOLF-267, compileFireSectors); undefined — Рейд без огня. */
   readonly fire?: Uint8Array;
+  /**
+   * Рампы карты (ADR-0011 §А, SUMWOLF-314-Ф2): развёрнутая форма HeightSector.ramp
+   * — одна запись на прямоугольник сектора с рампой. Выдаётся ВМЕСТЕ с rampId;
+   * рамп в данных нет — оба поля отсутствуют (значение контракта, прецедент fire).
+   */
+  readonly ramps?: readonly RampDef[];
+  /** Слой рамповых клеток (ADR-0011 §А.2): 0 — плоская, иначе 1 + индекс в ramps. */
+  readonly rampId?: Uint8Array;
 }
 
 /**
@@ -700,6 +730,22 @@ export interface RaidHeights {
  *    с координатами клетки; одинаковые высоты двух записей — законны (прецедент
  *    перекрытия прямоугольников одной зоны, ZoneRegion);
  *  - `sectors === undefined` (поле не пришло, переходный `?`) — плоский Рейд.
+ *
+ * РАМПЫ (ADR-0011 §А, SUMWOLF-314-Ф2): сектор с `ramp { axis, to }` — рампа,
+ * floorH сектора — высота «от» (на низшем осевом краю прямоугольника), ramp.to —
+ * «до» (на высшем краю x+w / y+h). Каждый прямоугольник сектора — ОТДЕЛЬНАЯ
+ * рампа RampDef с теми же from/to; развёртка даёт ramps + rampId (нет рамп в
+ * данных — оба поля отсутствуют, значение контракта MapSnapshot.ramps). Правила
+ * рамп ([К] RAMPS stats.ts §3А.2, дубли RAMP_* выше; отказ = ошибка данных):
+ *  - [К] РАМП-1 крутизна: |to − from| ≤ RAMP_MAX_RISE × длина по оси;
+ *  - байт floorH рамповой клетки — высота «от» КЛЕТКИ (на её низшем осевом
+ *    краю, from + (to − from)·k/len) — целые: дубль в Uint8, sim байт рампы
+ *    не читает (функцию floorHeightAt, types.ts);
+ *  - рампа на клетке стены — ошибка: рампа — непрерывная поверхность пола;
+ *  - одна рампа на клетку: пересечение прямоугольников рамп — ошибка данных
+ *    (ADR-0011 §Г), в отличие от законного перекрытия равных плоских секторов;
+ *  - рамп ≤ 255 — слой rampId байтовый.
+ * Стыки торцов и Аура огня — validateRaidData (нужны карта целиком и очаги).
  *
  * Диапазон 0 ≤ floorH < ceilH ≤ 255 (Uint8) и границы прямоугольников — тоже
  * здесь: нецелая или перевёрнутая пара в Uint8Array попадала бы обёрткой байта.
@@ -715,6 +761,11 @@ export function compileHeightSectors(
   const ceilH = new Uint8Array(total).fill(HEIGHT_UNITS_PER_CELL);
   const claimed = new Uint8Array(total);
   const list = sectors ?? [];
+  const ramps: RampDef[] = [];
+  /** Индекс рампы (1+) на клетке, 0 — клетки без рампы: пересечения рамп — ошибки. */
+  const rampClaim = new Int32Array(total);
+  /** Клетки каждой рампы — слой rampId заполняется после спора секторов. */
+  const rampCells: number[][] = [];
   for (let s = 0; s < list.length; s++) {
     const sector = list[s];
     if (sector === undefined) throw new Error(`Сектор высот №${s + 1}: запись отсутствует`);
@@ -730,6 +781,20 @@ export function compileHeightSectors(
     if (sector.rects.length === 0) {
       throw new Error(`Сектор высот №${s + 1} (${f}, ${c}): список прямоугольников пуст`);
     }
+    const ramp = sector.ramp;
+    if (ramp !== undefined) {
+      if (ramp.axis !== 'x' && ramp.axis !== 'y') {
+        throw new Error(`Сектор высот №${s + 1}: ось рампы «${String(ramp.axis)}» вне 'x'/'y' (осевые направления v1, ADR-0011 §Г)`);
+      }
+      if (!Number.isInteger(ramp.to) || ramp.to < 0 || ramp.to > MAX_HEIGHT_UNITS) {
+        throw new Error(
+          `Сектор высот №${s + 1}: высота «до» рампы ${ramp.to} вне правила 0 ≤ to ≤ ${MAX_HEIGHT_UNITS} (Единицы высоты — целые, ADR-0011 §А.1)`,
+        );
+      }
+      if (ramps.length >= RAMPS_MAX) {
+        throw new Error(`Сектор высот №${s + 1}: рамп больше ${RAMPS_MAX} — слой rampId байтовый (ADR-0011 §А.2)`);
+      }
+    }
     for (const rect of sector.rects) {
       if (rect.w < 1 || rect.h < 1) {
         throw new Error(`Сектор высот №${s + 1}: прямоугольник (${rect.x},${rect.y}) размера ${rect.w}×${rect.h} пуст`);
@@ -739,10 +804,36 @@ export function compileHeightSectors(
           `Сектор высот №${s + 1}: прямоугольник (${rect.x},${rect.y}, ${rect.w}×${rect.h}) выходит за карту ${width}×${height}`,
         );
       }
+      // Рампа прямоугольника: [К] РАМП-1 — подъём на клетку ≤ ВЫ-1 ([К] RAMPS,
+      // дубль RAMP_MAX_RISE; len — длина по оси наклона).
+      const rampIndex = ramp === undefined ? 0 : ramps.push({ axis: ramp.axis, from: f, to: ramp.to, x: rect.x, y: rect.y, w: rect.w, h: rect.h });
+      if (ramp !== undefined) {
+        const len = ramp.axis === 'x' ? rect.w : rect.h;
+        if (Math.abs(ramp.to - f) > RAMP_MAX_RISE * len) {
+          throw new Error(
+            `Сектор высот №${s + 1}: рампа (${rect.x},${rect.y}, ${rect.w}×${rect.h}) с подъёмом ${Math.abs(ramp.to - f)} на ${len} кл — круче [К] РАМП-1 (${RAMP_MAX_RISE} на клетку, ADR-0011 §А.3)`,
+          );
+        }
+        rampCells.push([]);
+      }
       for (let yy = rect.y; yy < rect.y + rect.h; yy++) {
         for (let xx = rect.x; xx < rect.x + rect.w; xx++) {
           const idx = yy * width + xx;
-          if ((cells[idx] ?? 1) !== 0) continue; // стена — всегда (0, 16)
+          if ((cells[idx] ?? 1) !== 0) {
+            if (rampIndex !== 0) {
+              throw new Error(`Сектор высот №${s + 1}: рампа накрывает стену (${xx},${yy}) — рампа непрерывная поверхность пола`);
+            }
+            continue; // стена — всегда (0, 16)
+          }
+          if (rampIndex !== 0) {
+            // Одна рампа на клетку (ADR-0011 §Г): пересечение прямоугольников
+            // рамп — ошибка данных, даже при равных высотах.
+            if (rampClaim[idx] !== 0 && rampClaim[idx] !== rampIndex) {
+              throw new Error(`Рампы №${rampClaim[idx]} и №${rampIndex} спорят за клетку (${xx},${yy}): одна рампа на клетку (ADR-0011 §А.2)`);
+            }
+            rampClaim[idx] = rampIndex;
+            rampCells[rampIndex - 1]?.push(idx);
+          }
           if (claimed[idx] === 1) {
             if ((floorH[idx] ?? 0) !== f || (ceilH[idx] ?? 0) !== c) {
               throw new Error(
@@ -758,7 +849,34 @@ export function compileHeightSectors(
       }
     }
   }
-  return { floorH, ceilH };
+  if (ramps.length === 0) return { floorH, ceilH };
+  // Байты floorH рамповых клеток — высота «от» КЛЕТКИ (низший её осевой край,
+  // from + (to − from)·k/len — дубль в Uint8 для хеша и рендера до Ф3; sim
+  // байт рампы не читает). Целость проверена здесь: дробный байт — обёртка.
+  for (let r = 0; r < ramps.length; r++) {
+    const ramp = ramps[r] as RampDef;
+    const len = ramp.axis === 'x' ? ramp.w : ramp.h;
+    const cellsOfRamp = rampCells[r];
+    if (cellsOfRamp === undefined) continue;
+    for (const idx of cellsOfRamp) {
+      const xx = idx % width;
+      const yy = (idx - xx) / width;
+      const k = ramp.axis === 'x' ? xx - ramp.x : yy - ramp.y;
+      const cellFrom = ramp.from + ((ramp.to - ramp.from) * k) / len;
+      if (!Number.isInteger(cellFrom) || cellFrom < 0 || cellFrom > MAX_HEIGHT_UNITS) {
+        throw new Error(
+          `Рампа №${r + 1}: высота «от» клетки (${xx},${yy}) = ${cellFrom} — не целая Единица высоты; байт floorH рампы должен совпадать с формулой (ADR-0011 §А.2)`,
+        );
+      }
+      floorH[idx] = cellFrom;
+    }
+  }
+  // Слой rampId: 0 — плоская клетка, иначе 1 + индекс рампы (ADR-0011 §А.2).
+  const rampId = new Uint8Array(total);
+  for (let r = 0; r < ramps.length; r++) {
+    for (const idx of rampCells[r] ?? []) rampId[idx] = r + 1;
+  }
+  return { floorH, ceilH, ramps, rampId };
 }
 
 /**
@@ -858,11 +976,138 @@ export function validateRaidData(
   const floorAt = (x: number, y: number): number => heights.floorH[y * width + x] ?? 0;
   const ceilAt = (x: number, y: number): number => heights.ceilH[y * width + x] ?? HEIGHT_UNITS_PER_CELL;
   const isWall = (x: number, y: number): boolean => cellAt(cells, width, height, x, y) !== 0;
+  // Рампы (ADR-0011 §А): развёртка компилятора + локальные читатели интервала
+  // пола клетки — дубль world.ts floorLowAt/floorHighAt (данные не импортируют
+  // логику sim; равенство держит heights-smoke, прецедент правила Ступени).
+  const ramps = heights.ramps;
+  const rampId = heights.rampId;
+  /** Рампа клетки (x, y) или null — плоская клетка / рамп в данных нет. */
+  const rampAt = (x: number, y: number): RampDef | null => {
+    if (rampId === undefined || ramps === undefined) return null;
+    const id = rampId[y * width + x] ?? 0;
+    return id === 0 ? null : ramps[id - 1] ?? null;
+  };
+  /** Пол рампы в точке (px, py) — дубль floorHeightAt (та же формула §А.1). */
+  const rampHeightAt = (ramp: RampDef, px: number, py: number): number => {
+    const axial = ramp.axis === 'x' ? px : py;
+    const base = ramp.axis === 'x' ? ramp.x : ramp.y;
+    const len = ramp.axis === 'x' ? ramp.w : ramp.h;
+    const t = axial - base;
+    const span = t < 0 ? 0 : t > len ? len : t;
+    return ramp.from + ((ramp.to - ramp.from) * span) / len;
+  };
+  /** Низший пол клетки, Единицы высоты (рампа — низший её край; плоская — floorH). */
+  const cellLow = (x: number, y: number): number => {
+    const ramp = rampAt(x, y);
+    if (ramp === null) return floorAt(x, y);
+    const tLo = Math.max((ramp.axis === 'x' ? x : y) - (ramp.axis === 'x' ? ramp.x : ramp.y), 0);
+    const tHi = Math.min((ramp.axis === 'x' ? x : y) + 1 - (ramp.axis === 'x' ? ramp.x : ramp.y), ramp.axis === 'x' ? ramp.w : ramp.h);
+    const len = ramp.axis === 'x' ? ramp.w : ramp.h;
+    const fLo = ramp.from + ((ramp.to - ramp.from) * tLo) / len;
+    const fHi = ramp.from + ((ramp.to - ramp.from) * tHi) / len;
+    return fLo < fHi ? fLo : fHi;
+  };
+  /** Высший пол клетки, Единицы высоты — пара к cellLow (ADR-0011 §Б.2). */
+  const cellHigh = (x: number, y: number): number => {
+    const ramp = rampAt(x, y);
+    if (ramp === null) return floorAt(x, y);
+    const tLo = Math.max((ramp.axis === 'x' ? x : y) - (ramp.axis === 'x' ? ramp.x : ramp.y), 0);
+    const tHi = Math.min((ramp.axis === 'x' ? x : y) + 1 - (ramp.axis === 'x' ? ramp.x : ramp.y), ramp.axis === 'x' ? ramp.w : ramp.h);
+    const len = ramp.axis === 'x' ? ramp.w : ramp.h;
+    const fLo = ramp.from + ((ramp.to - ramp.from) * tLo) / len;
+    const fHi = ramp.from + ((ramp.to - ramp.from) * tHi) / len;
+    return fLo < fHi ? fHi : fLo;
+  };
   /** Клетка, в которую тело входит ЦЕЛИКОМ: проход, просвет не меньше [К] ВЫ-3 и не огонь. */
   const standable = (x: number, y: number): boolean =>
-    !isWall(x, y) && !fireAt(x, y) && ceilAt(x, y) - floorAt(x, y) >= CLEARANCE_MIN;
+    !isWall(x, y) && !fireAt(x, y) && ceilAt(x, y) - cellHigh(x, y) >= CLEARANCE_MIN;
   /** Просвет клетки, Единицы высоты — для текста ошибок. */
   const clearanceOf = (x: number, y: number): number => ceilAt(x, y) - floorAt(x, y);
+  // Рампы: огонь, Аура огня, двери, стыки торцов ([К] RAMPS §3А.2; ADR-0011
+  // §А.3/§Г). Ошибка данных роняет сборку карты — тихо «сгладить» рампу нельзя.
+  if (ramps !== undefined && rampId !== undefined) {
+    // Аура огня (производный слой [К] FIRE, дубль FIRE_AURA_RADIUS): клетка
+    // не дальше радиуса от какой-либо клетки огня (dx² + dy² ≤ r²).
+    if (fire !== undefined) {
+      const aura = new Uint8Array(width * height);
+      for (let idx = 0; idx < fire.length; idx++) {
+        if (fire[idx] !== 1) continue;
+        const fx = idx % width;
+        const fy = (idx - fx) / width;
+        for (let dy = -FIRE_AURA_RADIUS; dy <= FIRE_AURA_RADIUS; dy++) {
+          for (let dx = -FIRE_AURA_RADIUS; dx <= FIRE_AURA_RADIUS; dx++) {
+            if (dx * dx + dy * dy > FIRE_AURA_RADIUS * FIRE_AURA_RADIUS) continue;
+            const ax = fx + dx;
+            const ay = fy + dy;
+            if (ax < 0 || ay < 0 || ax >= width || ay >= height) continue;
+            aura[ay * width + ax] = 1;
+          }
+        }
+      }
+      for (let r = 0; r < ramps.length; r++) {
+        const ramp = ramps[r] as RampDef;
+        for (let yy = ramp.y; yy < ramp.y + ramp.h; yy++) {
+          for (let xx = ramp.x; xx < ramp.x + ramp.w; xx++) {
+            if (fireAt(xx, yy)) {
+              throw new Error(`Рампа №${r + 1} (${ramp.x},${ramp.y}, ${ramp.w}×${ramp.h}): клетка (${xx},${yy}) — клетка огня; рампы вне Ауры огня (ADR-0011 §Г)`);
+            }
+            if ((aura[yy * width + xx] ?? 0) === 1) {
+              throw new Error(`Рампа №${r + 1} (${ramp.x},${ramp.y}, ${ramp.w}×${ramp.h}): клетка (${xx},${yy}) в Ауре огня (радиус ${FIRE_AURA_RADIUS} от очага) — рампы вне Ауры огня (ADR-0011 §Г)`);
+            }
+          }
+        }
+      }
+    }
+    // Дверь плоская: рампа не проходит через клетку двери (ступеней под дверью
+    // нет — та же логика ADR-0008 п. 4, наклонной поверхности под створом тем более).
+    for (const door of doors) {
+      if ((rampId[door.y * width + door.x] ?? 0) !== 0) {
+        throw new Error(`Дверь (${door.x},${door.y}) стоит на рампе: наклонный пол под створом — ошибка данных`);
+      }
+    }
+    // Стыки торцов ([К] РАМП-2, дубль RAMP_MAX_JOINT): высота рампы на торце
+    // (по оси наклона — постоянная вдоль торца) равна соседу или рвётся не
+    // больше Ступени; разрыв больше — обрыв (FALL), не стык рампы. Боковые
+    // кромки рампы (перпендикулярно оси) — кромки высот, их не проверяют:
+    // проходимость держит общее правило ребра (BFS ниже, как path.ts).
+    for (let r = 0; r < ramps.length; r++) {
+      const ramp = ramps[r] as RampDef;
+      const ends: Array<{ x: number; y: number; h: number; along: 'x' | 'y'; lo: number; len: number }> = [];
+      if (ramp.axis === 'x') {
+        // Торцы по оси x: западная грань x = ramp.x (высота from), восточная
+        // x + w (высота to); соседи — столбцы слева/справа, ряды y..y+h−1.
+        ends.push({ x: ramp.x - 1, y: ramp.y, h: ramp.from, along: 'y', lo: ramp.y, len: ramp.h });
+        ends.push({ x: ramp.x + ramp.w, y: ramp.y, h: ramp.to, along: 'y', lo: ramp.y, len: ramp.h });
+      } else {
+        // Торцы по оси y: северная грань y = ramp.y (высота from), южная
+        // y + h (высота to); соседи — ряды сверху/снизу, столбцы x..x+w−1.
+        ends.push({ x: ramp.x, y: ramp.y - 1, h: ramp.from, along: 'x', lo: ramp.x, len: ramp.w });
+        ends.push({ x: ramp.x, y: ramp.y + ramp.h, h: ramp.to, along: 'x', lo: ramp.x, len: ramp.w });
+      }
+      for (const end of ends) {
+        for (let k = 0; k < end.len; k++) {
+          const nx = end.along === 'x' ? end.lo + k : end.x;
+          const ny = end.along === 'x' ? end.y : end.lo + k;
+          if (isWall(nx, ny)) continue;
+          // Высота соседа на торце: у рампы-соседа профиль по торцу линеен —
+          // разрыв берётся по концам отрезка клетки (касание — 0).
+          const nRamp = rampAt(nx, ny);
+          const e0 = end.along === 'x' ? nx : ny;
+          const e1 = e0 + 1;
+          const hA = nRamp === null ? floorAt(nx, ny) : rampHeightAt(nRamp, end.along === 'x' ? e0 : nx, end.along === 'x' ? ny : e0);
+          const hB = nRamp === null ? floorAt(nx, ny) : rampHeightAt(nRamp, end.along === 'x' ? e1 : nx, end.along === 'x' ? ny : e1);
+          const gapA = end.h - hA;
+          const gapB = end.h - hB;
+          const joint = gapA <= 0 !== gapB <= 0 ? 0 : Math.min(Math.abs(gapA), Math.abs(gapB));
+          if (joint > RAMP_MAX_JOINT) {
+            throw new Error(
+              `Рампа №${r + 1} (${ramp.x},${ramp.y}, ${ramp.w}×${ramp.h}): разрыв ${joint} на торце с клеткой (${nx},${ny}) больше [К] РАМП-2 (${RAMP_MAX_JOINT}) — обрыв, не стык рампы (ADR-0011 §А.3)`,
+            );
+          }
+        }
+      }
+    }
+  }
   // Стены слоя высот — всегда (0, 16) независимо от секторов (ADR-0008 п. 2):
   // инвариант выходного слоя, а не только поведение компилятора.
   for (let idx = 0; idx < cells.length; idx++) {
@@ -1057,12 +1302,18 @@ export function validateRaidData(
   //
   // Ребро — правило Ступени (ADR-0008 п. 6), как isPassableCell в world.ts и
   // build() в path.ts: сосед проходим, если он не стена, просвет не меньше
-  // роста тела и |пол соседа − пол тела| ≤ STEP_UNITS. Двери в графе ОТКРЫТЫ:
-  // они открываются USE-ом, ключи-пропуска лежат на карте (их достижимость по
-  // ярусам держит balance-smoke, Э-5), поэтому геометрическая достижимость
-  // считается без замков. Почему не world.ts: данные не импортируют логику sim
+  // роста тела и перепад пола в пределах Ступени. РАМПА (ADR-0011 §Б.2) —
+  // пол клетки ИНТЕРВАЛОМ [cellLow, cellHigh]: подъём сравнивается с низшим
+  // краем соседа, спуск (строгий, без кромки падения) — с высшим, пол тела —
+  // floorLow текущей клетки; вдоль рампы с подъёмом ≤ ВЫ-1 соседние края всегда
+  // в пороге — рампа проходима геометрией. Плоская карта — тот же |Δ| ≤
+  // STEP_UNITS бит в бит. Двери в графе ОТКРЫТЫ: они открываются USE-ом,
+  // ключи-пропуска лежат на карте (их достижимость по ярусам держит
+  // balance-smoke, Э-5), поэтому геометрическая достижимость считается без
+  // замков. Почему не world.ts: данные не импортируют логику sim
   // (world.ts тянет stats.ts и модульные фикстуры; прецедент OPERATIVE_BODY_RADIUS)
-  // — правило повторено локально, равенство ему держит heights-smoke.
+  // — правило повторено локально (cellLow/cellHigh выше), равенство ему держит
+  // heights-smoke.
   const targets = new Map<number, string>();
   for (const spawn of spawns) {
     const cx = Math.floor(spawn.x);
@@ -1086,14 +1337,14 @@ export function validateRaidData(
     if (cell === undefined) break;
     const cx = cell % width;
     const cy = (cell - cx) / width;
-    const floor = floorAt(cx, cy);
+    const floor = cellLow(cx, cy);
     for (const [nx, ny] of [[cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]]) {
       if (nx === undefined || ny === undefined) continue;
       if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
       const next = ny * width + nx;
       if (seen[next] === 1 || !standable(nx, ny)) continue;
-      const nFloor = floorAt(nx, ny);
-      if (nFloor - floor > STEP_UNITS || floor - nFloor > STEP_UNITS) continue;
+      // Подъём — от низшего края соседа, спуск (строгий) — до высшего (§Б.2).
+      if (cellLow(nx, ny) - floor > STEP_UNITS || floor - cellHigh(nx, ny) > STEP_UNITS) continue;
       seen[next] = 1;
       queue[tail++] = next;
     }
@@ -1103,9 +1354,14 @@ export function validateRaidData(
       throw new Error(`${label}: клетка (${cell % width},${(cell - (cell % width)) / width}) недостижима от Точки входа (BFS со Ступенью, ADR-0008 п. 4)`);
     }
   }
+  const base: RaidHeights = { floorH: heights.floorH, ceilH: heights.ceilH };
   return fire === undefined
-    ? { floorH: heights.floorH, ceilH: heights.ceilH }
-    : { floorH: heights.floorH, ceilH: heights.ceilH, fire };
+    ? (heights.ramps === undefined ? base : { ...base, ramps: heights.ramps, rampId: heights.rampId })
+    : {
+        ...base,
+        fire,
+        ...(heights.ramps === undefined ? {} : { ramps: heights.ramps, rampId: heights.rampId }),
+      };
 }
 
 /**
