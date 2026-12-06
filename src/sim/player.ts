@@ -22,6 +22,15 @@
  * На всплеске Адреналина Штурмовик быстрее в COMBAT.adrenalineRateNum / Den
  * раз (abilities.ts).
  *
+ * КРОМКА ПАДЕНИЯ (FALL, SUMWOLF-315, [К] §3А.1): шаг оперативника разрешает
+ * сход с кромки (slide с allowFall — спуск больше Ступени не стена), и
+ * приземление ниже порога [К] ПАД-1 бьёт по шкале ПАД-2 — через общий конвейер
+ * damagePlayer С Бронёй (вердикт владельца: «гибель минуя HP» снята). Падение
+ * — скачок пола клетки под телом: в sim мгновенный, плавность докатывает
+ * интерполяция глаза рендера (волна 311). Кромкой служит и конец рампы над
+ * нижним полом (ADR-0011 §А.3: разрыв стыка — легальная кромка). Исход при
+ * гибели — штатный 'death' (killOperative, combat.ts), особой причины нет.
+ *
  * КЛАСС входит в sim один раз — при создании Рейда (ADR-0006): classId
  * приходит в createPlayer, сеттера нет. Неизвестный id — ошибка данных Рейда,
  * старт падает исключением. '' — Рейд без класса (фикстуры смоуков).
@@ -62,8 +71,8 @@ import { startAnim, type AnimCore } from './anim';
 import type { IntentDir } from './commands';
 import type { Body } from './collision';
 import { BODY_RADIUS, MOVED_NONE, bodiesOverlapZ, slide } from './collision';
-import { healPlayer } from './combat';
-import { CLASSES, COMBAT, INJECTORS, PICKUPS, PITCH, PLAYER, SCOUT, type ClassBalance, type ResourceKind } from './data/stats';
+import { damagePlayer, healPlayer } from './combat';
+import { CLASSES, COMBAT, FALL, INJECTORS, PICKUPS, PITCH, PLAYER, SCOUT, type ClassBalance, type ResourceKind } from './data/stats';
 import type { RaidPlayerSpawn } from './data/raid-map';
 import { ITEM_KEY_PREFIX, type EntityState } from './entities';
 import { cos, sin } from './math';
@@ -279,7 +288,8 @@ export function clampPitch(units: number): number {
  * С высотами (ADR-0008 п. 6) тело стоит на полу своей клетки — z оперативника
  * производная позиции и карты (world.ts, floorUnder), не хранится и в снапшот
  * не идёт; ступень ≤ STEP проходится шагом без команды и без потери скорости,
- * больший перепад и узкий просвет — стена (collision.ts).
+ * больший ПОДЪЁМ и узкий просвет — стена (collision.ts), больший СПУСК —
+ * кромка падения: сход с уроном по [К] FALL при приземлении (ниже).
  *
  * Кадр (PlayerSnapshot.anim): сдвинулся — 'walk', иначе 'idle' — с этого тика;
  * 'attack' выстрела тем же тиком ставит weapons.ts, 'death' — combat.ts.
@@ -312,7 +322,20 @@ export function stepPlayer(s: SimState, p: PlayerState): void {
     const diag = p.moveIntent !== 0 && p.strafeIntent !== 0 ? Math.SQRT1_2 : 1;
     const stepX = (cos(p.angle) * p.moveIntent - sin(p.angle) * p.strafeIntent) * dist * diag;
     const stepY = (sin(p.angle) * p.moveIntent + cos(p.angle) * p.strafeIntent) * dist * diag;
-    moved = slide(p, stepX, stepY, s.map, s.enemies, s.doors) !== MOVED_NONE;
+    // Кромка падения (FALL, SUMWOLF-315): пол до шага — сход с кромки выше
+    // порога [К] ПАД-1 бьёт при приземлении. Порог считается по РАЗНОСТИ пола
+    // до и после шага (кромка — скачок пола клетки под центром тела; рампа
+    // даёт доли единицы за шаг и порога не достигает).
+    const floorBefore = floorUnder(s.map, p.x, p.y);
+    moved = slide(p, stepX, stepY, s.map, s.enemies, s.doors, true) !== MOVED_NONE;
+    const drop = floorBefore - floorUnder(s.map, p.x, p.y);
+    if (drop > FALL.damageThresholdUnits) {
+      // Шкала [К] ПАД-2: floor((перепад − ПАД-1) × damagePerTwoUnits / 2) HP —
+      // целочисленно, без трансцендентных функций. Дальше — общий конвейер
+      // damagePlayer С Бронёй (ПАД-3); из точки приземления (нет атакующего).
+      const damage = Math.floor(((drop - FALL.damageThresholdUnits) * FALL.damagePerTwoUnits) / 2);
+      damagePlayer(s, p, damage, false, p.x, p.y);
+    }
   }
   startAnim(p, moved ? 'walk' : 'idle', s.tick);
 }

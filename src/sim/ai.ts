@@ -96,6 +96,15 @@
  * ПУТЬ. Прямая проходима для тела — враг идёт напрямую; иначе шагает по полю
  * пути (path.ts).
  *
+ * КРОМКА (FALL, SUMWOLF-315, [К] ПАД-4). Кромка перепада больше Ступени — не
+ * барьер для оперативника, но враг САМ с неё не сходит: движение врага строгое
+ * (спуск больше Ступени — стена), и граф пути вниз не ведёт. Спрыгивание —
+ * отдельное решение (mayDescendByFall, ниже): в погоне, когда маршрута нет
+ * вовсе, цель ниже и в прямой видимости, а перепад в пределах ПАД-4 (24 ед).
+ * Рампа или лестница предпочтительны: пока они дают ребро графа, «пути нет»
+ * не бывает — падение остаётся последним шагом, не маршрутом. Боссам
+ * спрыгивание запрещено всегда ([К] FALL.bossDescendForbidden).
+ *
  * ТЕЛА СОЮЗНИКОВ (SUMWOLF-47). С 0,3 у тел врага ([К] В-16) в проём проходит
  * один, и толпа у цели запирала саму себя: не занявшие дистанцию топтались на
  * месте с кадром ходьбы (боковые шажки advance), преследователи вставали за
@@ -141,7 +150,7 @@ import { circleAlongRay, lineClear, rayHitCell, rayHitsCircle, withinAimSlope } 
 import { startAnim } from './anim';
 import { acos, atan2, cos, sin } from './math';
 import { TICK_SEC } from './tick';
-import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, FIRE, PLAYER, PREACHER, PUPPETEER, SOLDIER, type AttackBalance, type EnemyBalance } from './data/stats';
+import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, FALL, FIRE, HEIGHTS, PLAYER, PREACHER, PUPPETEER, SOLDIER, type AttackBalance, type EnemyBalance } from './data/stats';
 import { STEP_NONE, stepDx, stepDy } from './path';
 import type { EntityState } from './entities';
 import { isBossKind, JET_BEAM_LIFE_TICKS } from './entities';
@@ -764,9 +773,11 @@ function classify(e: EntityState, x0: number, y0: number): StepResult {
   return mx ? 'slidX' : 'slidY';
 }
 
-/** Пробный шаг: null — тело прошло меньше четверти шага, и позиция возвращена. */
-function tryStep(e: EntityState, ctx: AiContext, dirX: number, dirY: number, x0: number, y0: number, step: number): StepResult | null {
-  slide(e, dirX * step, dirY * step, ctx.map, ctx.solids, ctx.blockers);
+/** Пробный шаг: null — тело прошло меньше четверти шага, и позиция возвращена.
+ * `allowFall` — спрыгивание с кромки (FALL, SUMWOLF-315): только прямой шаг
+ * к цели ниже, решение mayDescendByFall. */
+function tryStep(e: EntityState, ctx: AiContext, dirX: number, dirY: number, x0: number, y0: number, step: number, allowFall = false): StepResult | null {
+  slide(e, dirX * step, dirY * step, ctx.map, ctx.solids, ctx.blockers, allowFall);
   const travelled = Math.sqrt((e.x - x0) * (e.x - x0) + (e.y - y0) * (e.y - y0));
   if (travelled < step * WALK_MIN_FRACTION) {
     e.x = x0;
@@ -910,13 +921,17 @@ function noteStep(ai: AiState, ctx: AiContext, result: Advance): void {
  *
  * Упёршись В ТЕЛО, боком не шагает: те шажки только топтались на месте в толпе
  * у цели. Шаг возвращает 'body' — что дальше, решает правило тел (settle).
+ *
+ * `allowFall` — спрыгивание с кромки (FALL, SUMWOLF-315): разрешение доходит
+ * только до ПРЯМОГО шага — боковые шаги у кромки строгие, чтобы соскользнувшее
+ * вдоль препятствия тело не снесло с соседней кромки.
  */
-function advance(e: EntityState, ctx: AiContext, dirX: number, dirY: number): Advance {
+function advance(e: EntityState, ctx: AiContext, dirX: number, dirY: number, allowFall = false): Advance {
   const step = stepLength(e, ctx);
   if (step <= 0) return 'blocked';
   const x0 = e.x;
   const y0 = e.y;
-  const head = tryStep(e, ctx, dirX, dirY, x0, y0, step);
+  const head = tryStep(e, ctx, dirX, dirY, x0, y0, step, allowFall);
   if (head !== null) return head;
   if (findBlockingBodies(e, ctx, x0, y0, dirX * step, dirY * step)) return 'body';
   // Боком: поворот направления на +90° (влево), затем на −90° (вправо).
@@ -934,8 +949,12 @@ function advance(e: EntityState, ctx: AiContext, dirX: number, dirY: number): Ad
  * Шаг врага в направлении (dx, dy); смотрит туда же и упёршийся. Со скольжением
  * вдоль стены (slide) или без него: без — когда пути нет и враг идёт напрямую,
  * пока не упрётся (скольжение вбок превращало это в дрожь на углу).
+ *
+ * `allowFall` — спрыгивание с кромки (FALL, SUMWOLF-315): прямой шаг к цели
+ * ниже с разрешением схода; advance при нём не зовётся — скольжение у кромки
+ * не соседствует с прыжком.
  */
-function stepDir(e: EntityState, ai: AiState, ctx: AiContext, dx: number, dy: number, slide: boolean): Advance {
+function stepDir(e: EntityState, ai: AiState, ctx: AiContext, dx: number, dy: number, slide: boolean, allowFall = false): Advance {
   const len = Math.sqrt(dx * dx + dy * dy);
   if (len === 0) return 'blocked';
   const dirX = dx / len;
@@ -946,7 +965,7 @@ function stepDir(e: EntityState, ai: AiState, ctx: AiContext, dx: number, dy: nu
     result = advance(e, ctx, dirX, dirY);
   } else {
     const step = stepLength(e, ctx);
-    const head = step <= 0 ? null : tryStep(e, ctx, dirX, dirY, e.x, e.y, step);
+    const head = step <= 0 ? null : tryStep(e, ctx, dirX, dirY, e.x, e.y, step, allowFall);
     result = head !== null ? head : findBlockingBodies(e, ctx, e.x, e.y, dirX * step, dirY * step) ? 'body' : 'blocked';
   }
   noteStep(ai, ctx, result);
@@ -1271,6 +1290,35 @@ function faceTarget(e: EntityState, dx: number, dy: number): void {
 }
 
 /**
+ * ГОТОВ ЛИ ВРАГ СПРЫГНУТЬ С КРОМКИ К ЦЕЛИ (FALL, SUMWOLF-315, [К] ПАД-4;
+ * ADR-0011 §Б). Правило осторожности — [К] stats.ts:
+ *  - БОССАМ запрещено всегда ([К] FALL.bossDescendForbidden — канон «вожак
+ *    на посту»: осёдланный вожак и Кукловод не рискуют телом);
+ *  - только в ПОГОНЕ (chase) — патруль и поиск кромку не покидают;
+ *  - цель НИЖЕ и в ПРЯМОЙ ВИДИМОСТИ (луч от глаза к глазу — стены, двери и
+ *    Силовое поле закрывают);
+ *  - перепад пола в пределах [К] ПАД-4 aiDescendMaxDropUnits (выше враг
+ *    «стоит у кромки, как у стены» — теряет цель);
+ *  - МАРШРУТА нет: ветка зовётся, только когда поле пути дало STEP_NONE —
+ *    лестница или рампа до цели означают ребро графа, и путь предпочтителен
+ *    («спуск по ним предпочтителен, падение — последний шаг, не маршрут»,
+ *    ADR-0011 §Б): спрыгивание — последнее средство.
+ *
+ * Сам спуск — прямой шаг к цели с разрешением падения (stepDir allowFall):
+ * пересёк кромку — пол клетки под телом скачет вниз, падение мгновенное в sim
+ * (плавность — интерполяция глаза рендера, волна 311).
+ */
+function mayDescendByFall(e: EntityState, ai: AiState, ctx: AiContext, tx: number, ty: number): boolean {
+  if (FALL.bossDescendForbidden && isBossKind(e.kind)) return false;
+  if (ai.mode !== 'chase') return false;
+  const target = targetOf(ai, ctx);
+  if (target === null) return false;
+  const drop = floorUnder(ctx.map, e.x, e.y) - floorUnder(ctx.map, tx, ty);
+  if (drop <= HEIGHTS.stepHeightUnits || drop > FALL.aiDescendMaxDropUnits) return false;
+  return ctx.lineOfSightToTarget(target, e.x, e.y);
+}
+
+/**
  * Идти к цели (tx, ty): напрямую, если прямая проходима для тела, иначе по
  * полю пути — к центру следующей клетки.
  *
@@ -1325,7 +1373,14 @@ function approach(e: EntityState, ai: AiState, ctx: AiContext, tx: number, ty: n
   const cellX = Math.floor(tx);
   const cellY = Math.floor(ty);
   const dir = ctx.nextStep(cx, cy, cellX, cellY);
-  if (dir === STEP_NONE) return settle(e, ai, ctx, stepDir(e, ai, ctx, toX, toY, false), tx, ty);
+  if (dir === STEP_NONE) {
+    // Маршрута нет (лестницы/рампы исчезли бы из графа раньше): цель ниже,
+    // видна и перепад в пределах [К] ПАД-4 — спрыгнуть с кромки (mayDescendByFall).
+    if (mayDescendByFall(e, ai, ctx, tx, ty)) {
+      return settle(e, ai, ctx, stepDir(e, ai, ctx, toX, toY, false, true), tx, ty);
+    }
+    return settle(e, ai, ctx, stepDir(e, ai, ctx, toX, toY, false), tx, ty);
+  }
   const nx = cx + stepDx(dir);
   const ny = cy + stepDy(dir);
   // Клетка пути занята союзником — эта или следующая (обход начинается до

@@ -1,0 +1,647 @@
+/**
+ * Смоук КРОМКИ ПАДЕНИЯ (FALL, SUMWOLF-315, [К] §3А.1) и РАМП-СИМ (ADR-0011
+ * §А/§Б, SUMWOLF-314-Ф1). Запуск:
+ *   node tests/sim/fall-smoke.mjs
+ *
+ * Vite собирает src/sim в ESM-бандл (tmp/sim-f1/fall-smoke), проверки — в node.
+ * Мир — фикстуры, собранные руками (MapSnapshot с floorH / ceilH; рампы —
+ * ramps + rampId руками, компилятор content — Ф2). Плоские и высотные смоуки
+ * (детерминизм 264, высоты 153, ИИ 579) от этой сцены не зависят и не правятся:
+ * их побайтный регресс — отдельное требование (сверено в отчёте).
+ *
+ * Блоки:
+ *  A. Кромка-падение ([К] ПАД-1/ПАД-2/ПАД-3): спуск больше Ступени — не барьер
+ *     для того, кому падение разрешено (оперативник: slide allowFall), а сход
+ *     с высоты; по умолчанию геометрия строга (путь, спавны, ИИ — прежние);
+ *     Восхождение больше Ступени — стена для всех. Шкала урона: 16 → 6,
+ *     24 → 18, 32 → 30, 48 → 54 (репер ПАД-3), порог 12 включительно — 0,
+ *     6 и 11 — без урона; урон через общий конвейер damagePlayer С Бронёй
+ *     (Воин Ордена: floor(54 × 0,70) = 37, [К] вердикт), смерть — штатный
+ *     исход 'death' (killOperative), событие playerHit от точки приземления.
+ *  B. ИИ-осторожность ([К] ПАД-4/ПАД-4b): патруль с кромки не сходит; в погоне
+ *     спрыгивает к цели ниже только при прямой видимости и перепаде ≤ 24;
+ *     выше — «стоит у кромки, как у стены»; без прямой видимости — стоит;
+ *     боссам запрещено всегда (bossDescendForbidden); лестница/рампа
+ *     предпочтительны — по ступеням, без прыжка (ADR-0011 §Б).
+ *  C. Рампы-сим (ADR-0011 §А/§Б, 314-Ф1): floorHeightAt — непрерывный пол
+ *     (binary64, дробные Единицы), floorLowAt/floorHighAt — интервал пола
+ *     клетки, правило Ступени по краям клетки (рампа проходима геометрией),
+ *     глаз и тела на рампе без скачков, граф пути ведёт по рампе и НЕ ведёт
+ *     с кромки, LOS по концам отрезка клетки (§Б.3 — точное правило, не
+ *     консервативное), снаряд над рампой и о её грань, хеш — условная секция
+ *     («нет рамп ≡ нет байт», тег state/3 не двигается), детерминизм на
+ *     рамповой сцене.
+ *  D. Регресс без рамп (критично): raid-1 и R1 «Краков» — floorHeightAt
+ *     ≡ floorHAt на всех клетках, рамп в данных нет; достижимость R1 строгим
+ *     правилом BFS — 960 свободных / 953 достижимых (риг r1-skeleton: падение
+ *     не открывает новых путей данных — валидация строга).
+ */
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'vite';
+import { makeReporter, sha } from './ai/tools.mjs';
+
+const ROOT = resolve(import.meta.dirname, '../..');
+const OUT = resolve(ROOT, 'tmp', 'sim-f1', 'fall-smoke');
+
+const ENTRIES = {
+  sim: 'src/sim/sim.ts',
+  state: 'src/sim/state.ts',
+  world: 'src/sim/world.ts',
+  collision: 'src/sim/collision.ts',
+  rays: 'src/sim/rays.ts',
+  path: 'src/sim/path.ts',
+  perseus: 'src/sim/perseus.ts',
+  hash: 'src/sim/hash.ts',
+  ai: 'src/sim/ai.ts',
+  stats: 'src/sim/data/stats.ts',
+  raidMap: 'src/sim/data/raid-map.ts',
+  krakowMap: 'src/sim/data/krakow-map.ts',
+  types: 'src/sim/types.ts',
+};
+
+async function bundle(out, entries) {
+  await build({
+    configFile: false,
+    root: ROOT,
+    logLevel: 'warn',
+    build: {
+      outDir: out,
+      emptyOutDir: true,
+      lib: { entry: entries, formats: ['es'], fileName: (_format, name) => `${name}.mjs` },
+    },
+  });
+  const mod = {};
+  for (const name of Object.keys(entries)) mod[name] = await import(pathToFileURL(resolve(out, `${name}.mjs`)).href);
+  return mod;
+}
+
+const R = makeReporter('СМОУК КРОМКИ ПАДЕНИЯ И РАМП SUMWOLF-315/314-Ф1');
+const m = await bundle(OUT, ENTRIES);
+const { stepSim, TICK_MS } = m.sim;
+const { createSimState, snapshotOf } = m.state;
+const { floorHeightAt, floorLowAt, floorHighAt, floorHAt, floorUnder, eyeAt, isPassableCell } = m.world;
+const { slide, isFree, BODY_RADIUS, MOVED_NONE } = m.collision;
+const { lineClear, rayHitCell } = m.rays;
+const { PathFields, STEP_NONE } = m.path;
+const { stepProjectiles } = m.perseus;
+const { snapshotHash } = m.hash;
+const { alertByPain } = m.ai;
+const { FALL, HEIGHTS } = m.stats;
+const { createRaidMap } = m.raidMap;
+const { createKrakowRaidMap } = m.krakowMap;
+const { HEIGHT_UNITS_PER_CELL } = m.types;
+
+// ---------- фабрики фикстур ----------
+
+/** Сетка стен по строкам-легенде: '#' — стена, остальное — пол. */
+function grid(rows, w, h) {
+  if (rows.length !== h || rows.some((r) => r.length !== w)) throw new Error('фикстура: размеры строк');
+  const cells = new Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) cells[y * w + x] = rows[y][x] === '#' ? 1 : 0;
+  return cells;
+}
+
+/**
+ * Плато с кромкой: 12×8; плато x=1..4, y=1..3 на высоте `drop`, всё остальное —
+ * пол 0. Потолки высокие (плато 96, зал 48): лучи глаз и ХОД по верхнему ярусу
+ * не должны упираться в потолок — блок проверяет только перепад.
+ */
+function plateauMap(drop) {
+  const rows = [
+    '############',
+    '#..........#',
+    '#..........#',
+    '#..........#',
+    '#..........#',
+    '#..........#',
+    '#..........#',
+    '############',
+  ];
+  const w = 12;
+  const h = 8;
+  const cells = grid(rows, w, h);
+  const floorH = new Uint8Array(w * h);
+  const ceilH = new Uint8Array(w * h).fill(48);
+  const ceilTop = drop + 48 <= 255 ? drop + 48 : 255;
+  for (let y = 1; y <= 3; y++) {
+    for (let x = 1; x <= 4; x++) {
+      if (cells[y * w + x] !== 0) throw new Error('фикстура: плато накрывает стену');
+      floorH[y * w + x] = drop;
+      ceilH[y * w + x] = ceilTop; // просвет ≥ 16 на любом перепаде
+    }
+  }
+  return { width: w, height: h, cells, zones: [], floorH, ceilH };
+}
+
+/** Рейд из карты и спавнов — та же форма, что у данных Рейда. */
+function raid(map, spawns, playerSpawn) {
+  return {
+    map,
+    doors: [],
+    spawns,
+    playerSpawns: [playerSpawn ?? { x: 2.5, y: 2.5, angle: 0 }],
+    evacPos: { x: 8.5, y: 5.5 },
+    passTiers: {},
+    secrets: [],
+  };
+}
+
+/**
+ * РАМПОВАЯ СЦЕНА (ADR-0011 §А): 16×10. Рампа вдоль x: клетки x=1..6, y=1..3,
+ * пол 0 → 9 (подъём 1,5 ед/клетку ≤ Ступени 3); верхний пол 9 — x=7..9, y=1..3
+ * (стык непрерывен: to = 9); кромка с верхнего пола вниз (перепад 9) — x=10.
+ * Потолок 48 всюду. rampId: 1 на клетках рампы; floorH рамповых клеток — «от»
+ * (дубль для хеша; sim читает рамповые клетки только функцией).
+ */
+function rampMap() {
+  const rows = [
+    '################',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '#..............#',
+    '################',
+  ];
+  const w = 16;
+  const h = 10;
+  const cells = grid(rows, w, h);
+  const floorH = new Uint8Array(w * h);
+  const ceilH = new Uint8Array(w * h).fill(48);
+  const rampId = new Uint8Array(w * h);
+  for (let y = 1; y <= 3; y++) {
+    for (let x = 7; x <= 9; x++) floorH[y * w + x] = 9; // верхний пол, стык с рампой непрерывен
+    for (let x = 1; x <= 6; x++) {
+      floorH[y * w + x] = 0; // «от» рампы
+      rampId[y * w + x] = 1;
+    }
+  }
+  return {
+    width: w,
+    height: h,
+    cells,
+    zones: [],
+    floorH,
+    ceilH,
+    ramps: [{ axis: 'x', from: 0, to: 9, x: 1, y: 1, w: 6, h: 3 }],
+    rampId,
+  };
+}
+
+/** Шаг сценария: команды тика → шаг → снапшот. */
+function play(state, script, ticks, onTick) {
+  const snaps = [];
+  for (let t = 0; t < ticks; t++) {
+    stepSim(state, script(t));
+    const snap = snapshotOf(state);
+    snaps.push(snap);
+    onTick?.(t, state, snap);
+  }
+  return snaps;
+}
+
+// ---------- A. Кромка-падение ----------
+R.section('A. Кромка-падение ([К] ПАД-1/2/3; world.ts, collision.ts, player.ts)');
+{
+  const MAP16 = plateauMap(16);
+  // 1. Геометрия по умолчанию строга: спуск больше Ступени — стена (прежнее
+  //    поведение пути/спавнов/ИИ; slide без allowFall — бит в бит прежний).
+  const b = { x: 4.8, y: 2.5, radius: BODY_RADIUS };
+  const blocked = slide(b, 0.05, 0, MAP16, [], null);
+  R.ok('по умолчанию (allowFall нет) кромка 16 — стена: тело не сходит (slide, прежний вызов)', blocked === MOVED_NONE && b.x === 4.8);
+  R.ok('isFree без allowFall у кромки — занято; с allowFall — свободно (кромка легальна для падающего тела)', isFree(MAP16, 5.05, 2.5, 0.2, [], null, null, 16) === false && isFree(MAP16, 5.05, 2.5, 0.2, [], null, null, 16, true) === true);
+  // 2. Восхождение больше Ступени — стена и с разрешением падения (правило
+  //    подъёма не тронуто: FALL открывает только ВНИЗ).
+  const up = { x: 5.8, y: 2.5, radius: BODY_RADIUS };
+  let upSteps = 0;
+  for (let i = 0; i < 40; i++) if (slide(up, -0.05, 0, MAP16, [], null, true) !== MOVED_NONE) upSteps++;
+  R.ok(`подъём 16 > Ступени — стена даже с allowFall: тело остановлено у грани (x ≈ 5,2), пол 0 — Восхождение без изменений (SUMWOLF-315 п. 4)`, upSteps > 0 && up.x <= 5.2 + 1e-9 && up.x > 5.1 && floorUnder(MAP16, up.x, up.y) === 0, `шагов ${upSteps}, x = ${up.x.toFixed(3)}`);
+  R.ok('перепад 3 — ступень проходится в обе стороны, как прежде (контроль ВЫ-1)', (() => {
+    const m3 = plateauMap(3);
+    const t = { x: 5.3, y: 2.5, radius: BODY_RADIUS };
+    let moved = 0;
+    for (let i = 0; i < 20; i++) if (slide(t, -0.05, 0, m3, [], null, true) !== MOVED_NONE) moved++;
+    return moved === 20 && floorUnder(m3, t.x, t.y) === 3;
+  })());
+
+  // 3. Оперативник сходит с кромки 16: пол скачет 16 → 0, урон 6 по ПАД-2.
+  //    Скрипт: лицом на восток, вперёд до схода и после; интент живёт до нуля.
+  const runFall = (drop, cls = '') => {
+    const map = plateauMap(drop);
+    const s = createSimState(7, raid(map, [], { x: 2.5, y: 2.5, angle: 0 }), cls);
+    if (cls === 'warrior') {
+      // Щит Сил слит и регенерация блокирована на весь прогон: проверяется
+      // именно шаг БРОНИ конвейера ([К] ПАД-3: floor(54 × 0,70) = 37), а не Щит.
+      s.players[0].resource = 0;
+      s.players[0].abilities.shieldRegenTick = 1e9;
+    }
+    let dropTick = -1;
+    let eventDamage = null;
+    let eventLost = null;
+    play(s, (t) => (t < 80 ? [{ kind: 'move', dir: 1 }] : []), 80, (t, st, snap) => {
+      if (dropTick < 0 && floorUnder(map, st.players[0].x, st.players[0].y) === 0) dropTick = t;
+      const hit = snap.events.find((e) => e.kind === 'playerHit');
+      if (hit !== undefined && eventDamage === null) {
+        eventDamage = hit.damage;
+        eventLost = hit.hpLost;
+      }
+    });
+    const p = s.players[0];
+    return { dropTick, eventDamage, eventLost, hp: p.hp, x: p.x, outcome: s.outcome };
+  };
+  const f16 = runFall(16);
+  R.ok(`перепад 16: оперативник сошёл с кромки (пол 16 → 0 на тике ${f16.dropTick}) и получил 6 HP по ПАД-2 (floor((16−12)×3/2))`, f16.dropTick > 0 && f16.hp === 94 && f16.eventDamage === 6 && f16.eventLost === 6, `тик ${f16.dropTick}, событие ${f16.eventDamage}, HP ${f16.hp}, исход ${f16.outcome}`);
+  R.ok('событие playerHit — от точки приземления (from = позиция тела; атакующего у падения нет)', (() => {
+    const map = plateauMap(16);
+    const s = createSimState(7, raid(map, [], { x: 2.5, y: 2.5, angle: 0 }));
+    let from = null;
+    play(s, (t) => (t < 80 ? [{ kind: 'move', dir: 1 }] : []), 80, (t, st, snap) => {
+      const hit = snap.events.find((e) => e.kind === 'playerHit');
+      if (hit !== undefined && from === null) from = { x: hit.fromX, y: hit.fromY, px: st.players[0].x, py: st.players[0].y };
+    });
+    return from !== null && from.x === from.px && from.y === from.py;
+  })());
+  // 4. Шкала ПАД-2 по [К]: 24 → 18, 32 → 30, 48 → 54 (репер ПАД-3).
+  const scale = [[24, 18], [32, 30], [48, 54]];
+  for (const [drop, dmg] of scale) {
+    const r = runFall(drop);
+    R.ok(`шкала ПАД-2: перепад ${drop} → ${dmg} HP (репер ${drop === 48 ? 'ПАД-3: 48 = 54' : `[К] ${drop}`})`, r.hp === 100 - dmg && r.eventDamage === dmg, `HP ${r.hp}, событие ${r.eventDamage}`);
+  }
+  // 5. Порог ПАД-1: 12 включительно — 0 (не > порога), 6 и 11 — без урона,
+  //    13 — первый ранящий (floor(1×1,5) = 1).
+  for (const drop of [6, 11, 12]) {
+    const r = runFall(drop);
+    R.ok(`порог ПАД-1: перепад ${drop} ≤ порога 12 — сход без урона (шаг вниз с табуретки)`, r.hp === 100 && r.eventDamage === null, `HP ${r.hp}, тик ${r.dropTick}`);
+  }
+  const f13 = runFall(13);
+  R.ok('первый ранящий перепад — 13: floor((13−12)×3/2) = 1 HP', f13.hp === 99 && f13.eventDamage === 1, `HP ${f13.hp}, событие ${f13.eventDamage}`);
+  // 6. Броня — общий конвейер damagePlayer ([К] вердикт 2026-12-05): Воин
+  //    Ордена (armorPct 30, Щит слит), перепад 48 → floor(54 × 0,70) = 37.
+  const w = runFall(48, 'warrior');
+  R.ok('Броня в конвейере: Воин Ордена (Броня 30, Щит слит), перепад 48 → floor(54 × 0,70) = 37 — HP 63 ([К] ПАД-3)', w.hp === 63 && w.eventDamage === 37, `HP ${w.hp}, событие ${w.eventDamage}`);
+  // 7. Смерть от падения — штатный исход: перепад 96 → 126 HP → HP 0 → 'death'.
+  const dead = runFall(96);
+  R.ok('смерть от падения — штатный исход death (killOperative, не «минуя HP»)', dead.outcome === 'death' && dead.hp === 0, `HP ${dead.hp}, исход ${dead.outcome}`);
+}
+
+// ---------- B. ИИ-осторожность ----------
+R.section('B. ИИ-осторожность ([К] ПАД-4/ПАД-4b; ai.ts)');
+{
+  // Плато 16: кукла-страхующая на плато, оперативник внизу восточнее. Куклу
+  // активирует смок напрямую (подход ≤ 3 кл в фикстуре не достигается).
+  const jumpScene = (drop, wall = false) => {
+    const rows = [
+      '################',
+      '#..............#',
+      '#..............#',
+      '#..............#',
+      '#..............#',
+      '#..............#',
+      '#..............#',
+      '################',
+    ];
+    const w = 16;
+    const h = 8;
+    const cells = grid(rows, w, h);
+    if (wall) cells[2 * w + 5] = 1; // стена в (5,2) — закрывает луч глаз
+    const floorH = new Uint8Array(w * h);
+    const ceilH = new Uint8Array(w * h).fill(48);
+    for (let y = 1; y <= 3; y++) for (let x = 1; x <= 4; x++) {
+      floorH[y * w + x] = drop;
+      ceilH[y * w + x] = 96;
+    }
+    return { width: w, height: h, cells, zones: [], floorH, ceilH };
+  };
+  const puppetOn = (map, x, y, player = { x: 8.5, y: 2.5, angle: Math.PI }) => {
+    const s = createSimState(11, raid(map, [{ kind: 'puppet', x, y, insurance: true }], player));
+    const puppet = s.entities.find((e) => e.kind === 'puppet');
+    puppet.puppetState = 'active'; // смок активирует куклу напрямую (подхода в фикстуре нет)
+    return { s, puppet };
+  };
+  // 1. Погоня, перепад 16 ≤ ПАД-4 (24), цель ниже и в прямой видимости — СПРЫГНУЛА.
+  {
+    const map = jumpScene(16);
+    const { s, puppet } = puppetOn(map, 2.5, 2.5);
+    let landed = -1;
+    play(s, () => [], 240, (t) => {
+      if (landed < 0 && floorUnder(map, puppet.x, puppet.y) === 0) landed = t;
+    });
+    R.ok(`ПАД-4, перепад 16 ≤ 24, цель ниже видна: кукла спрыгнула к цели (пол 0 на тике ${landed})`, landed > 0 && puppet.x > 4.99, `тик ${landed}, x = ${puppet.x.toFixed(3)}, HP цели ${s.players[0].hp}`);
+  }
+  // 2. Погоня, перепад 32 > ПАД-4 — «стоит у кромки, как у стены».
+  {
+    const map = jumpScene(32);
+    const { s, puppet } = puppetOn(map, 2.5, 2.5);
+    let crossed = 0;
+    play(s, () => [], 300, () => {
+      if (floorUnder(map, puppet.x, puppet.y) !== 32 || puppet.x > 4.99) crossed++;
+    });
+    R.ok('ПАД-4, перепад 32 > 24: кукла стоит у кромки (пол 32, за границу не сошла ни разу)', crossed === 0, `нарушений ${crossed}, x = ${puppet.x.toFixed(3)}`);
+  }
+  // 3. Погоня (тревога от боли — позиция известна), но прямой видимости нет
+  //    (стена в (5,2)): не спрыгивает.
+  {
+    const map = jumpScene(16, true);
+    const { s, puppet } = puppetOn(map, 2.5, 2.5);
+    alertByPain(puppet, puppet.ai, 0, 0, 8.5, 2.5);
+    let crossed = 0;
+    play(s, () => [], 300, () => {
+      if (floorUnder(map, puppet.x, puppet.y) !== 16 || puppet.x > 4.99) crossed++;
+    });
+    R.ok('ПАД-4: цель известна (тревога), но прямой видимости нет — кукла не спрыгивает', crossed === 0 && (puppet.ai.mode === 'chase' || puppet.ai.mode === 'search'), `нарушений ${crossed}, режим ${puppet.ai.mode}`);
+  }
+  // 4. Боссам запрещено всегда ([К] ПАД-4b bossDescendForbidden): Кукловод на
+  //    кромке с идеальными условиями (цель ниже, видна, перепад 16 ≤ 24) стоит.
+  {
+    const map = jumpScene(16);
+    const s = createSimState(11, raid(map, [{ kind: 'puppeteer', x: 2.5, y: 2.5 }], { x: 8.5, y: 2.5, angle: Math.PI }));
+    const boss = s.entities.find((e) => e.kind === 'puppeteer');
+    let crossed = 0;
+    play(s, () => [], 300, () => {
+      if (floorUnder(map, boss.x, boss.y) !== 16 || boss.x > 4.99) crossed++;
+    });
+    R.ok('ПАД-4b: Кукловод у кромки не спрыгивает (bossDescendForbidden) — стоит и бьёт с поста', crossed === 0 && boss.ai.mode === 'chase', `нарушений ${crossed}, режим ${boss.ai.mode}, HP цели ${s.players[0].hp}`);
+  }
+  // 5. Патруль с кромки не сходит: рейдер-бродяга один на плато (оперативник
+  //    замурован — тревоги нет), 600 тиков блуждания по сиду.
+  {
+    const rows = [
+      '############',
+      '#....#.....#',
+      '#....#.....#',
+      '#....#.....#',
+      '#....#.q...#',
+      '#....#.....#',
+      '############',
+    ];
+    const w = 12;
+    const h = 7;
+    const cells = grid(rows, w, h);
+    cells[4 * w + 8] = 0; // «q» — метка комнаты оперативника: клетка (8,4)
+    const floorH = new Uint8Array(w * h);
+    const ceilH = new Uint8Array(w * h).fill(48);
+    for (let y = 1; y <= 3; y++) for (let x = 1; x <= 4; x++) {
+      floorH[y * w + x] = 16;
+      ceilH[y * w + x] = 96;
+    }
+    const map = { width: w, height: h, cells, zones: [], floorH, ceilH };
+    const s = createSimState(11, raid(map, [{ kind: 'raider', x: 2.5, y: 2.5 }], { x: 8.5, y: 4.5, angle: Math.PI }));
+    const raider = s.entities.find((e) => e.kind === 'raider');
+    let crossed = 0;
+    play(s, () => [], 600, () => {
+      const f = floorUnder(map, raider.x, raider.y);
+      if (f !== 16 || raider.x < 1.19 || raider.x > 4.81 || raider.y < 1.19 || raider.y > 3.81) crossed++;
+    });
+    R.ok('патруль: рейдер-бродяга 600 тиков на плато — кромку не покинул (движение ИИ строго)', crossed === 0 && raider.ai.mode === 'patrol', `нарушений ${crossed}, пол ${floorUnder(map, raider.x, raider.y)}`);
+  }
+  // 6. Лестница предпочтительна (ADR-0011 §Б): маршрут по ступеням существует —
+  //    кукла идёт ПО нему (12 → 9 → 6 → 3 → 0), а не прыгает с кромки 12.
+  {
+    const rows = [
+      '####################',
+      '#......sss.........#',
+      '#......s...........#',
+      '#..................#',
+      '#..................#',
+      '#..................#',
+      '#..................#',
+      '#..................#',
+      '#..................#',
+      '####################',
+    ];
+    const w = 20;
+    const h = 10;
+    const cells = grid(rows, w, h);
+    const floorH = new Uint8Array(w * h);
+    const ceilH = new Uint8Array(w * h).fill(48);
+    for (let y = 1; y <= 2; y++) for (let x = 1; x <= 6; x++) { floorH[y * w + x] = 12; ceilH[y * w + x] = 96; }
+    floorH[1 * w + 7] = 9;
+    floorH[1 * w + 8] = 6;
+    floorH[1 * w + 9] = 3;
+    const map = { width: w, height: h, cells, zones: [], floorH, ceilH };
+    const s = createSimState(11, raid(map, [{ kind: 'puppet', x: 2.5, y: 1.5, insurance: true }], { x: 4.5, y: 5.5, angle: Math.PI }));
+    const puppet = s.entities.find((e) => e.kind === 'puppet');
+    puppet.puppetState = 'active';
+    const floors = [];
+    let cliffJump = 0;
+    let last = floorUnder(map, puppet.x, puppet.y);
+    let landed = -1;
+    play(s, () => [], 700, (t) => {
+      const f = floorUnder(map, puppet.x, puppet.y);
+      if (f !== last) {
+        if (Math.abs(f - last) > HEIGHTS.stepHeightUnits) cliffJump++;
+        floors.push(f);
+        last = f;
+      }
+      if (landed < 0 && f === 0) landed = t;
+    });
+    const byStairs = [9, 6, 3].every((f) => floors.includes(f));
+    R.ok(`лестница предпочтительна: кукла спустилась по ступеням 12 → 9 → 6 → 3 → 0 (тик ${landed}), ни одного перепада > Ступени`, landed > 0 && byStairs && cliffJump === 0, `полы: ${floors.join(' → ')}, перескоков ${cliffJump}`);
+  }
+}
+
+// ---------- C. Рампы-сим ----------
+R.section('C. Рампы-сим (ADR-0011 §А/§Б, SUMWOLF-314-Ф1)');
+{
+  const MAP = rampMap();
+  const ramp = MAP.ramps[0];
+  // 1. floorHeightAt — непрерывный пол (binary64): линейная формула и зажим.
+  R.near('floorHeightAt: рампа 0 → 9 на 6 клетках — в точке x = 1,5 пол 0,75 (9·0,5/6)', floorHeightAt(MAP, 1.5, 2.5), 0.75);
+  R.near('floorHeightAt: x = 4,25 → 4,875 (9·3,25/6); дробные Единицы законны (§А.1)', floorHeightAt(MAP, 4.25, 2.5), 4.875);
+  R.near('floorHeightAt: x = 6,5 → 8,25 (9·5,5/6)', floorHeightAt(MAP, 6.5, 2.5), 8.25);
+  R.near('floorHeightAt: край рампы x = 1 → «от» 0 (зажим t = 0)', floorHeightAt(MAP, 1, 2.5), 0);
+  R.near('floorHeightAt: плоская клетка — floorHAt бит в бит (целые)', floorHeightAt(MAP, 7.5, 2.5), floorHAt(MAP, 7, 2));
+  // 2. Интервал пола клетки: низший/высший край рампы в клетке.
+  R.near('floorLowAt: клетка (2,2) рампы — низкий край t = 1 → 1,5', floorLowAt(MAP, 2, 2), 1.5);
+  R.near('floorHighAt: клетка (2,2) рампы — высокий край t = 2 → 3', floorHighAt(MAP, 2, 2), 3);
+  R.ok('floorLowAt/HighAt плоской клетки ≡ floorHAt (интервал вырожден)', floorLowAt(MAP, 7, 2) === 9 && floorHighAt(MAP, 7, 2) === 9 && floorLowAt(MAP, 3, 5) === 0 && floorHighAt(MAP, 3, 5) === 0);
+  R.near('floorUnder/eyeAt непрерывны на рампе: глаз в x = 4,25 = (4,875 + 8)/16', eyeAt(MAP, 4.25, 2.5), (4.875 + HEIGHTS.eyeHeightUnits) / HEIGHT_UNITS_PER_CELL);
+  // 3. Правило Ступени по краям клетки (§Б.2): вход на низкий край — да,
+  //    боковой вход на высокий край — стена, спуск с высокого — да.
+  R.ok('isPassableCell: клетка (1,2) рампы (интервал [0, 1,5]) проходима с пола 0 (низкий край в пороге)', isPassableCell(MAP, 1, 2, 0, null));
+  R.ok('isPassableCell: клетка (6,2) рампы ([7,5; 9]) с пола 0 — стена (боковой вход на высокий край)', !isPassableCell(MAP, 6, 2, 0, null));
+  R.ok('isPassableCell: клетка (6,2) с пола 9 (верх) — проходима (стык непрерывен)', isPassableCell(MAP, 6, 2, 9, null));
+  R.ok('isPassableCell: кромка с верхнего пола (9 → 0) строга по умолчанию, легальна с allowFall', !isPassableCell(MAP, 10, 2, 9, null) && isPassableCell(MAP, 10, 2, 9, null, true));
+  // 4. Тело ходит по рампе: без блокировок, пол растёт постепенно (без порога
+  //    ступени — геометрией, §Б.2), спуск — без урона (градиент ≤ ПАД-1).
+  {
+    const up = { x: 1.5, y: 2.5, radius: BODY_RADIUS };
+    let blockedSteps = 0;
+    let maxRise = 0;
+    let prev = floorUnder(MAP, up.x, up.y);
+    for (let i = 0; i < 120; i++) {
+      if (slide(up, 0.05, 0, MAP, [], null) === MOVED_NONE) blockedSteps++;
+      const f = floorUnder(MAP, up.x, up.y);
+      if (f - prev > maxRise) maxRise = f - prev;
+      prev = f;
+    }
+    R.ok(`подъём по рампе: 120 шагов без блокировок, макс. скачок пола за шаг ${maxRise.toFixed(3)} ед (< Ступени 3), пришёл на верхний пол 9`, blockedSteps === 0 && maxRise < HEIGHTS.stepHeightUnits && Math.abs(floorUnder(MAP, up.x, up.y) - 9) < 1e-9, `блокировок ${blockedSteps}, пол ${floorUnder(MAP, up.x, up.y).toFixed(3)}`);
+    const down = { x: 7.5, y: 2.5, radius: BODY_RADIUS };
+    let downBlocked = 0;
+    for (let i = 0; i < 120; i++) if (slide(down, -0.05, 0, MAP, [], null) === MOVED_NONE) downBlocked++;
+    R.ok('спуск по рампе: без блокировок и без кромки (градиент ≤ Ступени — правило выполняется геометрией)', downBlocked === 0 && floorUnder(MAP, down.x, down.y) < 1.5, `блокировок ${downBlocked}, пол ${floorUnder(MAP, down.x, down.y).toFixed(3)}`);
+  }
+  // 5. Граф пути: рампа — ребро; кромка с рампы вниз — не ребро (строгий спуск).
+  {
+    const paths = new PathFields(MAP, { version: 0, blocks: () => false });
+    let firstDir = -1;
+    R.ok('граф пути: (1,2) → (7,2) через рампу — путь есть (рампа проходима насквозь)', paths.nextStep(1, 2, 7, 2) === 0);
+    // Маршрут вниз с верхнего пола существует — обходом ПО РАМПЕ: пройдем поле
+    // от (9,2) до (10,2) и проверим, что ни один шаг поля не роняет тело с
+    // кромки (перепад пола на шаге ≤ Ступени), а первый шаг — не на восток.
+    let cx = 9;
+    let cy = 2;
+    let cliffStep = 0;
+    let arrived = false;
+    for (let i = 0; i < 100; i++) {
+      const d = paths.nextStep(cx, cy, 10, 2);
+      if (d === STEP_NONE) break;
+      if (i === 0) firstDir = d;
+      const nx = cx + (d === 0 ? 1 : d === 2 ? -1 : 0);
+      const ny = cy + (d === 1 ? 1 : d === 3 ? -1 : 0);
+      if (Math.abs(floorLowAt(MAP, nx, ny) - floorLowAt(MAP, cx, cy)) > HEIGHTS.stepHeightUnits) cliffStep++;
+      cx = nx;
+      cy = ny;
+      if (cx === 10 && cy === 2) { arrived = true; break; }
+    }
+    R.ok(`граф пути: спуск с верхнего пола (9,2) → (10,2) ведётся полем БЕЗ кромочных шагов (${cliffStep} перепадов > Ступени), первый шаг — не на восток`, arrived && cliffStep === 0 && firstDir !== 0, `пришёл в (${cx},${cy}), первый шаг ${firstDir}`);
+    R.ok('граф пути: обратное ребро рампы симметрично ((7,2) → (1,2) — на запад)', paths.nextStep(7, 2, 1, 2) === 2);
+  }
+  // 6. LOS по концам отрезка клетки (§Б.3): луч, восходящий ВМЕСТЕ с рампой,
+  //    прозрачен (точное правило: конец отрезка выше СВОЕЙ точки пола), хотя
+  //    консервативное сравнение с максимумом клетки блокировало бы.
+  {
+    const z0 = 0.2;
+    const z1 = 0.7;
+    const clear = lineClear(MAP, null, 1.5, 2.5, 6.5, 2.5, z0, z1);
+    const conservative = z0 * HEIGHT_UNITS_PER_CELL > 9; // min z против max пола рампы
+    R.ok('LOS на рампе — правило концов (§Б.3): луч 0,2 → 0,7 вдоль рампы 0 → 9 прозрачен', clear === true && !conservative, `lineClear ${clear}, консервативное сравнение дало бы блок`);
+    const hit = rayHitCell(MAP, null, 0.5, 2.5, 1, 0, 10, 0.3, 0);
+    R.ok('LOS: горизонтальный луч 0,3 сквозь толщу рампы падает в клетку (4,2) — пол на выходе отрезка 6 выше луча 4,8', hit !== null && hit.cx === 4 && hit.cy === 2, JSON.stringify(hit));
+    R.ok('LOS: луч глаз → глаз вдоль рампы прозрачен (глаз = пол + ВЫ-2 всегда выше пола)', lineClear(MAP, null, 1.5, 2.5, 6.5, 2.5));
+  }
+  // 7. Снаряд: горизонтальный «Шар» взрывается о грань рампы; снаряд с наклоном
+  //    по рампе летит поверх и достаёт цель за ней.
+  {
+    const shot = (slope, z) => {
+      // Кукла — на ВЕРХНЕМ поле за рампой: снаряд, летящий поверх рампы,
+      // проходит её интервал высоты [пол, пол + рост]; наземную цель за рампой
+      // такой снаряд пролетает над головой (наклон — по поверхности рампы).
+      const s = createSimState(3, raid(MAP, [{ kind: 'puppet', x: 8.5, y: 2.5, insurance: true }], { x: 7.5, y: 2.5, angle: 0 }));
+      const target = s.entities.find((e) => e.kind === 'puppet');
+      // Старт — в первой клетке рампы (1,5): клетка (0,y) — рамка карты (стена),
+      // из неё onFace взорвал бы снаряд мгновенно, до всякой рампы.
+      s.projectiles.push({
+        id: 1, shooterId: 0, x: 1.5, y: 2.5, z, slope, dirX: 1, dirY: 0,
+        speed: 0.2, travel: 0.2, damage: 40, splashCells: 1, splashEdgePct: 0,
+      });
+      for (let t = 0; t < 200 && s.projectiles.length > 0; t++) stepProjectiles(s);
+      return target.hp;
+    };
+    R.ok('снаряд: горизонтальный «Шар» (z 0,5) взрывается о толщу рампы (выход отрезка клетки ниже пола) — кукла за рампой цела', shot(0, 0.5) === 24, `HP куклы ${shot(0, 0.5)}`);
+    const slope = 9 / 6 / HEIGHT_UNITS_PER_CELL; // наклон поверхности рампы
+    R.ok('снаряд: «Шар» с наклоном по рампе летит поверх и ранит цель за рампой', shot(slope, eyeAt(MAP, 1.5, 2.5)) < 24, `HP куклы ${shot(slope, eyeAt(MAP, 1.5, 2.5))}`);
+  }
+  // 8. Хеш: «нет рамп ≡ нет байт» (§А.4), карта с рампами — другой поток.
+  {
+    const flat = { width: MAP.width, height: MAP.height, cells: MAP.cells, zones: [], floorH: MAP.floorH, ceilH: MAP.ceilH };
+    const flatNoRamps = { ...flat, ramps: undefined, rampId: undefined };
+    const flatEmpty = { ...flatNoRamps, ramps: [] };
+    const a = snapshotHash(snapshotOf(createSimState(5, raid(flatNoRamps, []))), 5);
+    const b = snapshotHash(snapshotOf(createSimState(5, raid(flatEmpty, []))), 5);
+    const c = snapshotHash(snapshotOf(createSimState(5, raid(MAP, []))), 5);
+    R.ok('хеш: рамп нет ≡ ramps: [] — один поток байт (условная секция, прецедент fire/fx/pitch)', a === b);
+    R.ok('хеш: карта с рампой — другой поток (параметры рамп хешируются, не значения)', c !== a);
+    R.ok('тег домена — sumwolf/state/3, бампа нет (ADR-0011 §А.4)', m.hash.snapshotHash.toString().includes('sumwolf/state/3') && !m.hash.snapshotHash.toString().includes('sumwolf/state/4'));
+  }
+  // 9. Детерминизм на рамповой сцене: два прогона ≡, другой сид ≠.
+  {
+    const script = (t) => (t < 150 ? [{ kind: 'move', dir: 1 }] : t === 150 ? [{ kind: 'move', dir: 0 }, { kind: 'turn', dir: 1 }] : t < 152 ? [{ kind: 'turn', dir: 1 }] : t === 152 ? [{ kind: 'turn', dir: 0 }] : t < 300 ? [{ kind: 'move', dir: 1 }] : []);
+    const run = (seed) => {
+      const s = createSimState(seed, raid(MAP, [{ kind: 'puppet', x: 12.5, y: 6.5, insurance: true }], { x: 1.5, y: 6.5, angle: 0 }));
+      const marks = [];
+      for (let t = 0; t < 400; t++) {
+        stepSim(s, script(t));
+        if ((t + 1) % 40 === 0) marks.push(sha(JSON.stringify(snapshotOf(s))));
+      }
+      return marks;
+    };
+    const a = run(20261205);
+    const b = run(20261205);
+    const d = run(20261206);
+    const same = a.filter((x, i) => x === b[i]).length;
+    const diff = a.findIndex((x, i) => x !== d[i]);
+    R.ok('детерминизм на рамповой сцене: два прогона — все 10 контрольных точек равны', same === 10, `${same}/10`);
+    R.ok('другой сид — другое состояние (разошлось не позднее 400 тиков)', diff >= 0, `первое расхождение: контрольная точка ${diff + 1}`);
+  }
+}
+
+// ---------- D. Регресс без рамп ----------
+R.section('D. Регресс без рамп: raid-1 и R1 «Краков» (критично)');
+{
+  const r1 = createRaidMap();
+  const krakow = createKrakowRaidMap();
+  R.ok('данные: рамп нет ни в raid-1, ни в R1 (ramps/rampId отсутствуют — значение контракта)', r1.map.ramps === undefined && r1.map.rampId === undefined && krakow.map.ramps === undefined && krakow.map.rampId === undefined);
+  R.ok('R1: 20 Секторов высот (пересчёт 313 под Ступень 3), raid-1 — плоский', krakow.heightSectors?.length === 20 && (r1.heightSectors?.length ?? 0) === 0);
+  let mismatch = 0;
+  for (const map of [r1.map, krakow.map]) {
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        const a = floorHeightAt(map, x + 0.5, y + 0.5);
+        const b = floorHAt(map, x, y);
+        if (a !== b) mismatch++;
+        if (floorLowAt(map, x, y) !== b || floorHighAt(map, x, y) !== b) mismatch++;
+      }
+    }
+  }
+  R.ok('floorHeightAt ≡ floorHAt и floorLowAt/HighAt ≡ floorHAt на ВСЕХ клетках обеих карт (инертность без рамп)', mismatch === 0, `расхождений ${mismatch}`);
+  // Достижимость R1 строгим правилом (риг tmp/gd-r1/r1-skeleton.mjs): свободных
+  // 960, достижимо 953 — падение не открывает новых путей данных: валидация
+  // данных считается по строгому ребру (спуск > Ступени — не ребро).
+  {
+    const map = krakow.map;
+    const w = map.width;
+    let free = 0;
+    for (let i = 0; i < map.cells.length; i++) if (map.cells[i] === 0) free++;
+    const start = Math.floor(krakow.playerSpawns[0].y) * w + Math.floor(krakow.playerSpawns[0].x);
+    const seen = new Uint8Array(w * map.height);
+    const q = new Int32Array(w * map.height);
+    let head = 0;
+    let tail = 0;
+    seen[start] = 1;
+    q[tail++] = start;
+    while (head < tail) {
+      const cell = q[head++];
+      const cx = cell % w;
+      const cy = (cell - cx) / w;
+      const fl = map.floorH[cell];
+      for (const [nx, ny] of [[cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]]) {
+        if (nx < 0 || ny < 0 || nx >= w || ny >= map.height) continue;
+        const next = ny * w + nx;
+        if (seen[next] === 1 || (map.cells[next] ?? 1) !== 0) continue;
+        if ((map.ceilH[next] ?? 0) - (map.floorH[next] ?? 0) < HEIGHTS.minClearanceUnits) continue;
+        const nf = map.floorH[next];
+        if (nf - fl > HEIGHTS.stepHeightUnits || fl - nf > HEIGHTS.stepHeightUnits) continue;
+        seen[next] = 1;
+        q[tail++] = next;
+      }
+    }
+    let reach = 0;
+    for (let i = 0; i < map.cells.length; i++) if (map.cells[i] === 0 && seen[i] === 1) reach++;
+    R.ok('R1 достижимость строгим ребром BFS: свободных 960, достижимо 953 (риг r1-skeleton; падения рёбра не дают)', free === 960 && reach === 953, `свободных ${free}, достижимо ${reach}`);
+  }
+  // Хеш и сборка Рейдов без рамп — прежний поток: R1 и raid-1 собираются, хеши
+  // стабильны прогон к прогону и не зависят от чтения рамп.
+  const s1 = createSimState(9, r1, 'scout');
+  const s2 = createSimState(9, krakow, 'scout');
+  const h1a = snapshotHash(snapshotOf(s1), 9);
+  const h1b = snapshotHash(snapshotOf(s1), 9);
+  const h2a = snapshotHash(snapshotOf(s2), 9);
+  R.ok('raid-1 и R1 собираются и дают стабильный хеш (поток байт прежний: секция рамп молчит)', h1a === h1b && h2a === snapshotHash(snapshotOf(s2), 9) && h1a !== h2a, `raid-1 ${h1a}, R1 ${h2a}`);
+}
+
+R.finish();
