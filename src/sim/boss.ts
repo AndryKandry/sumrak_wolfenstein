@@ -89,7 +89,7 @@ import { startDormant, startRise } from './anim';
 import { isSparkKind } from './fire';
 import { cos, sin } from './math';
 import { FIRE, PREACHER, PUPPETEER, PUPPET_WAVES } from './data/stats';
-import { killEnemy, type BossDeathCause } from './combat';
+import { killEnemy, type BossDeathCause, killEnemyBody } from './combat';
 import { isBossKind, type PuppetWaveId } from './entities';
 import type { SimState } from './state';
 
@@ -663,13 +663,7 @@ export function onEnemyDamaged(s: SimState, target: EntityState, attacker: Playe
  */
 export function onEnemyKilled(s: SimState, target: EntityState, cause: BossDeathCause, killer: PlayerState): void {
   if (isBossKind(target.kind)) {
-    s.bossDead = true;
-    if (target.kind === 'puppeteer') {
-      for (const e of s.entities) {
-        if (isActivePuppet(e)) returnToDormant(s, e);
-      }
-    }
-    s.events.emit(s.tick + 1, { kind: 'bossKilled', cause });
+    bossDeathConsequences(s, cause);
     return;
   }
   if (target.kind === 'puppet' && PUPPETEER.orderWaveOnPuppetDeath) alertLairOnPuppetHit(s, target, killer);
@@ -680,6 +674,22 @@ export function onEnemyKilled(s: SimState, target: EntityState, cause: BossDeath
   for (const e of s.entities) if (isLivePuppet(e)) return;
   // «Убито» за Кукловода растёт тому, кто срезал последнюю куклу, — как за неё саму.
   killEnemy(s, killer, boss, 'allPuppetsDead');
+}
+
+/**
+ * Последствия гибели босса — общие для руки оперативника (onEnemyKilled) и
+ * среды (onEnemyKilledByWorld, альт-килл по [К] 789a324): Точка эвакуации
+ * открыта (s.bossDead — тот же флаг, что Этап 'evacuate' снапшота), куклы
+ * Кукловода возвращаются в ожидание (ст. 1702), событие bossKilled.
+ */
+function bossDeathConsequences(s: SimState, cause: BossDeathCause): void {
+  s.bossDead = true;
+  if (s.boss !== null && s.boss.kind === 'puppeteer') {
+    for (const e of s.entities) {
+      if (isActivePuppet(e)) returnToDormant(s, e);
+    }
+  }
+  s.events.emit(s.tick + 1, { kind: 'bossKilled', cause });
 }
 
 /**
@@ -699,6 +709,20 @@ export function onEnemyKilled(s: SimState, target: EntityState, cause: BossDeath
  */
 export function onEnemyKilledByWorld(s: SimState, target: EntityState): void {
   if (target.kind === 'puppet' && PUPPETEER.orderWaveOnPuppetDeath) alertLairOnPuppetWorldDeath(s, target);
+  // Альт-килл «все куклы мертвы» (ст. 1703; [К] 789a324) — БЕЗУСЛОВЕН:
+  // оценивается на ЛЮБОМ событии смерти куклы, не только от руки оперативника
+  // («истребить все без исключения кукол — хозяин умрёт в ту же секунду» —
+  // факт гибели всех, не деяние игрока; чит-фарма нет: спрыгивает кукла по
+  // [К] ПАД-4 только к цели ниже в прямой видимости — игрок у кромки в зоне
+  // удара, риск-скилл). Кукловод умирает КАК ОТ ИСТРЕБЛЕНИЯ, но среда — не
+  // стрелок: «Убито» не растёт (killEnemyBody без killer), последствия
+  // гибели босса — те же (bossDeathConsequences, bossKilled 'allPuppetsDead').
+  if (target.kind !== 'puppet' || !PUPPETEER.diesWhenAllPuppetsDead) return;
+  const boss = s.boss;
+  if (boss === null || boss.dead || boss.kind !== 'puppeteer') return;
+  for (const e of s.entities) if (isLivePuppet(e)) return;
+  killEnemyBody(s, boss);
+  bossDeathConsequences(s, 'allPuppetsDead');
 }
 
 /**

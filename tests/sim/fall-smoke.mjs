@@ -642,17 +642,18 @@ R.section('E. Падение врага и СЛ-1 ([К] §3Б.1, вердикт�
     R.ok('смерть врага от падения: кукла мертва, в списке живых её нет, «Убито» не растёт, труп в кадре', e.dead && e.hp === 0 && s.enemies.length === 0 && s.players[0].kills === 0 && s.entities.includes(e), `dead ${e.dead}, HP ${e.hp}, живых врагов ${s.enemies.length}, Убито ${s.players[0].kills}`);
   }
   // 3. Гибель куклы будит Кукловода по правилу страхующих БЕЗ приказа волн.
-  //    Хук — напрямую (killEnemyByWorld): кукла волны «wave-1» и Кукловод — в
-  //    глухом углу, оба слепы (оперативник далеко), link-зрения нет (кукла
-  //    никого не видит), поэтому различающие ассерты чисты: обычный путь
-  //    гибели (onEnemyKilled) приказал бы волну и записал «Убито» стрелку.
+  //    Хук — напрямую (killEnemyByWorld); кукол ДВЕ (альт-киллу нечего
+  //    оценивать — живая кукла есть), обе слепы и Кукловод слеп (оперативник
+  //    далеко, link не стреляет): обычный путь гибели (onEnemyKilled) приказал
+  //    бы волну и записал «Убито» стрелку.
   {
     const map = tallMap();
-    const s = createSimState(11, raid(map, [{ kind: 'puppeteer', x: 13.5, y: 13.5 }, { kind: 'puppet', x: 13.5, y: 11.5, wave: 'wave-1' }], nearPlayer));
+    const s = createSimState(11, raid(map, [{ kind: 'puppeteer', x: 13.5, y: 13.5 }, { kind: 'puppet', x: 13.5, y: 11.5, wave: 'wave-1' }, { kind: 'puppet', x: 11.5, y: 13.5, wave: 'wave-2' }], nearPlayer));
     const boss = s.entities.find((en) => en.kind === 'puppeteer');
-    const puppet = s.entities.find((en) => en.kind === 'puppet');
+    const puppet = s.entities.find((en) => en.kind === 'puppet' && en.wave === 'wave-1');
+    const mate = s.entities.find((en) => en.kind === 'puppet' && en.wave === 'wave-2');
     killEnemyByWorld(s, puppet);
-    R.ok(`гибель куклы будит Кукловода (${boss.ai.mode}, место ${boss.ai.knownX.toFixed(1)},${boss.ai.knownY.toFixed(1)}) БЕЗ приказа волн (${s.wavesOrdered.size}) и «Убито» (${s.players[0].kills})`, puppet.dead && boss.alerted && boss.ai.mode === 'chase' && boss.ai.knownX === 13.5 && boss.ai.knownY === 11.5 && s.wavesOrdered.size === 0 && s.players[0].kills === 0, `босс ${boss.ai.mode}, волны ${[...s.wavesOrdered].join(',') || 'нет'}, Убито ${s.players[0].kills}`);
+    R.ok(`гибель куклы будит Кукловода (${boss.ai.mode}, место ${boss.ai.knownX.toFixed(1)},${boss.ai.knownY.toFixed(1)}) БЕЗ приказа волн (${s.wavesOrdered.size}) и «Убито» (${s.players[0].kills}); босс жив — жива вторая кукла`, puppet.dead && !mate.dead && !boss.dead && boss.alerted && boss.ai.mode === 'chase' && boss.ai.knownX === 13.5 && boss.ai.knownY === 11.5 && s.wavesOrdered.size === 0 && s.players[0].kills === 0, `босс ${boss.ai.mode} (dead ${boss.dead}), волны ${[...s.wavesOrdered].join(',') || 'нет'}, Убито ${s.players[0].kills}`);
   }
   // 4. «Чуяние боли своих» Проповедника НЕ срабатывает — ни от боли, ни от гибели.
   {
@@ -694,70 +695,120 @@ R.section('E. Падение врага и СЛ-1 ([К] §3Б.1, вердикт�
     const dealt = damageEnemyByWorld(s, boss, 48);
     R.ok('гвард: damageEnemyByWorld по боссу — 0 урона (bossDescendForbidden, среда его не достаёт)', dealt === 0 && boss.hp === before, `урон ${dealt}, HP ${boss.hp}/${before}`);
   }
+  // 7. АЛЬТ-КИЛЛ от среды ([К] 789a324, ст. 1703 безусловен) — хук напрямую:
+  //    гибель ПОСЛЕДНЕЙ куклы от среды умирает Кукловодом «как от истребления».
+  {
+    const map = tallMap();
+    const s = createSimState(11, raid(map, [{ kind: 'puppeteer', x: 13.5, y: 13.5 }, { kind: 'puppet', x: 13.5, y: 11.5, wave: 'wave-1' }], nearPlayer));
+    const boss = s.entities.find((en) => en.kind === 'puppeteer');
+    const puppet = s.entities.find((en) => en.kind === 'puppet');
+    killEnemyByWorld(s, puppet);
+    const snap = snapshotOf(s);
+    const bossKilled = snap.events.find((e) => e.kind === 'bossKilled');
+    R.ok(`альт-килл от среды: кукла мертва → Кукловод мёртв (bossDead ${s.bossDead}, Этап ${snap.stage}), bossKilled 'allPuppetsDead', «Убито» 0, волны не приказаны`, puppet.dead && boss.dead && s.bossDead === true && snap.stage === 'evacuate' && bossKilled !== undefined && bossKilled.cause === 'allPuppetsDead' && s.players[0].kills === 0 && s.wavesOrdered.size === 0, `кукла dead ${puppet.dead}, босс dead ${boss.dead}, этап ${snap.stage}, причина ${bossKilled && bossKilled.cause}, Убито ${s.players[0].kills}, волны ${[...s.wavesOrdered].join(',') || 'нет'}`);
+  }
+  // 8. АЛЬТ-КИЛЛ от среды — интегрально: последняя кукла падает насмерть с
+  //    кромки (шаг ИИ, ПАД-4) — Кукловод умирает тем же тиком.
+  {
+    const map = tallMap();
+    const s = createSimState(11, raid(map, [{ kind: 'puppeteer', x: 13.5, y: 13.5 }, { kind: 'puppet', x: 2.5, y: 2.5, wave: 'wave-1' }], nearPlayer));
+    const boss = s.entities.find((en) => en.kind === 'puppeteer');
+    const puppet = s.entities.find((en) => en.kind === 'puppet');
+    puppet.puppetState = 'active';
+    puppet.hp = 5; // падение (6) добивает
+    alertByPain(puppet, puppet.ai, 0, 0, nearPlayer.x, nearPlayer.y);
+    let died = -1;
+    let causeSeen = null;
+    play(s, () => [], 300, (t, st, snap) => {
+      if (died < 0 && s.bossDead) died = t;
+      const ev = snap.events.find((e) => e.kind === 'bossKilled');
+      if (ev !== undefined && causeSeen === null) causeSeen = ev.cause;
+    });
+    const snap = snapshotOf(s);
+    R.ok(`альт-килл интегрально: последняя кукла разбилась при спрыгивании (ПАД-4) — Кукловод погиб тем же тиком ${died}, Этап ${snap.stage}, bossKilled '${causeSeen}', «Убито» 0`, died > 0 && puppet.dead && boss.dead && s.bossDead && snap.stage === 'evacuate' && causeSeen === 'allPuppetsDead' && s.players[0].kills === 0, `кукла dead ${puppet.dead}, босс dead ${boss.dead}, тик ${died}, причина ${causeSeen}, Убито ${s.players[0].kills}`);
+  }
 }
 
-// ---------- D. Регресс без рамп ----------
-R.section('D. Регресс без рамп: raid-1 и R1 «Краков» (критично)');
+// ---------- D. Данные: raid-1 плоский, R1 Краков с рампами (content Ф2) ----------
+R.section('D. Данные: raid-1 плоский (регресс), R1 Краков — рампы content Ф2');
 {
   const r1 = createRaidMap();
   const krakow = createKrakowRaidMap();
-  R.ok('данные: рамп нет ни в raid-1, ни в R1 (ramps/rampId отсутствуют — значение контракта)', r1.map.ramps === undefined && r1.map.rampId === undefined && krakow.map.ramps === undefined && krakow.map.rampId === undefined);
-  R.ok('R1: 20 Секторов высот (пересчёт 313 под Ступень 3), raid-1 — плоский', krakow.heightSectors?.length === 20 && (r1.heightSectors?.length ?? 0) === 0);
-  let mismatch = 0;
-  for (const map of [r1.map, krakow.map]) {
+  R.ok('данные: raid-1 — плоский, без рамп (ramps/rampId отсутствуют — регресс плоского Рейда)', r1.map.ramps === undefined && r1.map.rampId === undefined && (r1.heightSectors?.length ?? 0) === 0);
+  R.ok('данные: R1 — рампы content Ф2 на месте (rampId согласован с ramps)', krakow.map.ramps !== undefined && krakow.map.ramps.length > 0 && krakow.map.rampId !== undefined && krakow.map.ramps.length === krakow.heightSectors.filter((sec) => sec.ramp !== undefined).length, `рамп ${krakow.map.ramps.length}, рамповых клеток ${[...krakow.map.rampId].filter((v) => v > 0).length}, секторов ${krakow.heightSectors.length}`);
+  // raid-1: инертность чтения — floorHeightAt ≡ floorHAt и интервал вырожден
+  // на всех клетках; на Кракове — формула рампы в своих границах клетки.
+  let r1Mismatch = 0;
+  let kFlatMismatch = 0;
+  let kRampOut = 0;
+  for (const [map] of [[r1.map], [krakow.map]]) {
     for (let y = 0; y < map.height; y++) {
       for (let x = 0; x < map.width; x++) {
-        const a = floorHeightAt(map, x + 0.5, y + 0.5);
-        const b = floorHAt(map, x, y);
-        if (a !== b) mismatch++;
-        if (floorLowAt(map, x, y) !== b || floorHighAt(map, x, y) !== b) mismatch++;
+        const flat = floorHAt(map, x, y);
+        const center = floorHeightAt(map, x + 0.5, y + 0.5);
+        const low = floorLowAt(map, x, y);
+        const high = floorHighAt(map, x, y);
+        if ((map.rampId?.[y * map.width + x] ?? 0) === 0) {
+          if (center !== flat || low !== flat || high !== flat) {
+            if (map === r1.map) r1Mismatch++;
+            else kFlatMismatch++;
+          }
+        } else if (center < low || center > high || low >= high) {
+          kRampOut++;
+        }
       }
     }
   }
-  R.ok('floorHeightAt ≡ floorHAt и floorLowAt/HighAt ≡ floorHAt на ВСЕХ клетках обеих карт (инертность без рамп)', mismatch === 0, `расхождений ${mismatch}`);
-  // Достижимость R1 строгим правилом (риг tmp/gd-r1/r1-skeleton.mjs): свободных
-  // 960, достижимо 953 — падение не открывает новых путей данных: валидация
-  // данных считается по строгому ребру (спуск > Ступени — не ребро).
+  R.ok('raid-1: floorHeightAt ≡ floorHAt и floorLowAt/HighAt ≡ floorHAt на ВСЕХ клетках (инертность без рамп)', r1Mismatch === 0, `расхождений ${r1Mismatch}`);
+  R.ok(`Краков: плоские клетки — floorHeightAt ≡ floorHAt (${kFlatMismatch} расхождений); рамповые — пол в границах клетки (${kRampOut})`, kFlatMismatch === 0 && kRampOut === 0, `плоских расхождений ${kFlatMismatch}, рамповых вне интервала ${kRampOut}`);
+  // Достижимость строгим правилом sim (path.ts: низшие края клеток, без
+  // кромок; рампы — через floorLowAt): все спавны/точки входа/Точка эвакуации.
   {
     const map = krakow.map;
     const w = map.width;
-    let free = 0;
-    for (let i = 0; i < map.cells.length; i++) if (map.cells[i] === 0) free++;
-    const start = Math.floor(krakow.playerSpawns[0].y) * w + Math.floor(krakow.playerSpawns[0].x);
     const seen = new Uint8Array(w * map.height);
     const q = new Int32Array(w * map.height);
     let head = 0;
     let tail = 0;
+    const start = Math.floor(krakow.playerSpawns[0].y) * w + Math.floor(krakow.playerSpawns[0].x);
     seen[start] = 1;
     q[tail++] = start;
     while (head < tail) {
       const cell = q[head++];
       const cx = cell % w;
       const cy = (cell - cx) / w;
-      const fl = map.floorH[cell];
+      const fl = floorLowAt(map, cx, cy);
       for (const [nx, ny] of [[cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]]) {
         if (nx < 0 || ny < 0 || nx >= w || ny >= map.height) continue;
         const next = ny * w + nx;
         if (seen[next] === 1 || (map.cells[next] ?? 1) !== 0) continue;
-        if ((map.ceilH[next] ?? 0) - (map.floorH[next] ?? 0) < HEIGHTS.minClearanceUnits) continue;
-        const nf = map.floorH[next];
-        if (nf - fl > HEIGHTS.stepHeightUnits || fl - nf > HEIGHTS.stepHeightUnits) continue;
+        if ((map.ceilH[next] ?? 0) - floorHighAt(map, nx, ny) < HEIGHTS.minClearanceUnits) continue;
+        const nl = floorLowAt(map, nx, ny);
+        const nh = floorHighAt(map, nx, ny);
+        if (nl - fl > HEIGHTS.stepHeightUnits || fl - nh > HEIGHTS.stepHeightUnits) continue;
         seen[next] = 1;
         q[tail++] = next;
       }
     }
+    let free = 0;
     let reach = 0;
-    for (let i = 0; i < map.cells.length; i++) if (map.cells[i] === 0 && seen[i] === 1) reach++;
-    R.ok('R1 достижимость строгим ребром BFS: свободных 960, достижимо 953 (риг r1-skeleton; падения рёбра не дают)', free === 960 && reach === 953, `свободных ${free}, достижимо ${reach}`);
+    for (let i = 0; i < map.cells.length; i++) {
+      if (map.cells[i] !== 0) continue;
+      free++;
+      if (seen[i] === 1) reach++;
+    }
+    const spots = [...krakow.spawns.map((sp) => Math.floor(sp.y) * w + Math.floor(sp.x)), ...krakow.playerSpawns.map((sp) => Math.floor(sp.y) * w + Math.floor(sp.x)), Math.floor(krakow.evacPos.y) * w + Math.floor(krakow.evacPos.x)];
+    const allSpots = spots.every((cell) => seen[cell] === 1);
+    R.info(`Краков: свободных ${free}, достижимо строгим ребром sim (рампы — через floorLowAt) ${reach}; рамп ${krakow.map.ramps.length}`);
+    R.ok('Краков: все спавны, Точки входа и Точка эвакуации достижимы строгим правилом sim (кромки рёбра не дают — валидация данных о том же)', allSpots, `из ${spots.length} точек недостижимы ${spots.filter((cell) => seen[cell] !== 1).length}`);
   }
-  // Хеш и сборка Рейдов без рамп — прежний поток: R1 и raid-1 собираются, хеши
-  // стабильны прогон к прогону и не зависят от чтения рамп.
+  // Сборка Рейдов и хеш: raid-1 прежний поток; Краков с рампами собирается
+  // и даёт стабильный хеш (секция рамп в потоке — параметры, не значения).
   const s1 = createSimState(9, r1, 'scout');
   const s2 = createSimState(9, krakow, 'scout');
-  const h1a = snapshotHash(snapshotOf(s1), 9);
-  const h1b = snapshotHash(snapshotOf(s1), 9);
-  const h2a = snapshotHash(snapshotOf(s2), 9);
-  R.ok('raid-1 и R1 собираются и дают стабильный хеш (поток байт прежний: секция рамп молчит)', h1a === h1b && h2a === snapshotHash(snapshotOf(s2), 9) && h1a !== h2a, `raid-1 ${h1a}, R1 ${h2a}`);
+  const h1 = snapshotHash(snapshotOf(s1), 9);
+  const h2 = snapshotHash(snapshotOf(s2), 9);
+  R.ok('raid-1 и R1 собираются и дают стабильный хеш (Краков — поток с секцией рамп)', h1 === snapshotHash(snapshotOf(s1), 9) && h2 === snapshotHash(snapshotOf(s2), 9) && h1 !== h2, `raid-1 ${h1}, R1 ${h2}`);
 }
 
 R.finish();

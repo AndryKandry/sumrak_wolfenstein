@@ -301,13 +301,13 @@ function painAlert(s: SimState, target: EntityState, shooter: PlayerState): void
 }
 
 /**
- * Тело смерти врага — общее для killEnemy (от руки) и killEnemyByWorld
- * (от среды): dead + anim 'death' по контракту, тело перестаёт быть твёрдым.
- * Сущность остаётся в entities трупом до конца Рейда (кадр рисует её из
- * снимка), а анимация смерти идёт от этого тика: снимок отдаёт её прогресс
- * 0..1 за COMBAT.deathTicks (SUMWOLF-139).
+ * Тело смерти врага — общее для killEnemy (от руки), killEnemyByWorld
+ * (от среды) и альт-килла среды (boss.ts): dead + anim 'death' по контракту,
+ * тело перестаёт быть твёрдым. Сущность остаётся в entities трупом до конца
+ * Рейда (кадр рисует её из снимка), а анимация смерти идёт от этого тика:
+ * снимок отдаёт её прогресс 0..1 за COMBAT.deathTicks (SUMWOLF-139).
  */
-function killEnemyBody(s: SimState, target: EntityState): void {
+export function killEnemyBody(s: SimState, target: EntityState): void {
   target.hp = 0;
   target.dead = true;
   // Список живых врагов для ИИ (SimState.enemies) пересобирается раз в тик, а не
@@ -340,9 +340,9 @@ export function killEnemy(s: SimState, killer: PlayerState, target: EntityState,
  *  - смерть куклы будит Кукловода по правилу страхующих БЕЗ приказа волн
  *    (существующий вердикт В-5c «гибель = как ранение»; boss.ts,
  *    onEnemyKilledByWorld);
- *  - альт-килл «все куклы мертвы» (ст. 1703) не оценивается — путь
- *    оперативника (onEnemyKilled); снапшот и сеть не меняются: враг просто
- *    dead.
+ *  - альт-килл «все куклы мертвы» (ст. 1703) оценивается — безусловен
+ *    ([К] 789a324: факт гибели всех, не деяние игрока); boss.ts,
+ *    onEnemyKilledByWorld; снапшот и сеть не меняются: враг просто dead.
  */
 export function killEnemyByWorld(s: SimState, target: EntityState): void {
   if (target.enemy === null || target.dead || target.removed) return;
