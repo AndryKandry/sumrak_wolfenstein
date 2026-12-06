@@ -34,6 +34,9 @@ export { createSpriteTable, createSpriteTextures } from '../../src/assets/sprite
 // Живой мир (SUMWOLF-116 → SUMWOLF-137): стеновые текстуры и id пульсирующих
 // «Пелена»-стен для WallPulse.bake (living-world.mjs).
 export { createWallTextures, WALL_PELENA_SPARK, WALL_PELENA_SPARK2 } from '../../src/assets/textures';
+// Листы-материалы горизонталей (SUMWOLF-316/313): floor-casting и торцы ступеней
+// (heights-smoke.mjs, секции H2A/H17).
+export { createHorizontalTextures, FLOOR_KRAKOW_ASPHALT, FLOOR_KRAKOW_DECK } from '../../src/assets/horizontals';
 export { WALL_STONE, WALL_BARRACKS, WALL_METAL } from '../../src/assets/texture-ids';
 // Реестр Рейдов и карта R1 «Краковский пузырь» (SUMWOLF-269): зоны D/E/F на
 // настоящей карте и храповик WALL_KRAKOW_* (zones-smoke.mjs, секция K).

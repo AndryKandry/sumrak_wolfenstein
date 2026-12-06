@@ -114,6 +114,12 @@ interface ZonePlanes {
   riser: Int32Array;
   /** id текстуры низа перемычки по паре; NO_FACE_TEXTURE — цветом потолка зоны. */
   soffit: Int32Array;
+  /**
+   * Лист пола зоны (DESIGN v1.5.18 §2.5.3, SUMWOLF-316/313), подготовленный к
+   * горячему циклу; null — зоны нет листа (плоскость сплошным токеном, торец
+   * ступени — стеной riser выше).
+   */
+  floorSheet: (WallTexture | null)[];
 }
 
 /**
@@ -198,6 +204,13 @@ export class WallRenderer {
   /** Параметры грани для blitColumn: double — в полях, не в аргументах (SUMWOLF-28). */
   private faceTop = Number.NaN;
   private faceStep = Number.NaN;
+  /**
+   * Базовая строка тексела листа на верхней кромке грани (SUMWOLF-313):
+   * world-lock v — (TEX_SIZE − 4·высота пола) mod 64, «продолжение листа
+   * вертикально». Для граней с листом faceStep — текселов на пиксель
+   * (масштаб мира, TEX_SIZE·dist/focal), не «весь лист на высоту грани».
+   */
+  private faceTexBase = Number.NaN;
   /** Дистанция грани — глубина её строк (по-пиксельный буфер). */
   private faceDist = Number.NaN;
   /** cameraX столбца для traceColumn и его результат — дистанция первой стены/двери (z-буфер). */
@@ -251,6 +264,7 @@ export class WallRenderer {
       ceiling: new Int32Array(1),
       riser: new Int32Array(1).fill(NO_FACE_TEXTURE),
       soffit: new Int32Array(1).fill(NO_FACE_TEXTURE),
+      floorSheet: [null],
     };
   }
 
@@ -310,13 +324,16 @@ export class WallRenderer {
     this.zones.ceiling = new Int32Array(pairs);
     this.zones.riser = new Int32Array(pairs).fill(NO_FACE_TEXTURE);
     this.zones.soffit = new Int32Array(pairs).fill(NO_FACE_TEXTURE);
+    const sheets: (WallTexture | null)[] = new Array(pairs).fill(null);
     for (let i = 0; i < styles.length; i++) {
       const zone = styles[i]!;
       this.zones.floor[i + 1] = toPixel(zone.floor);
       this.zones.ceiling[i + 1] = toPixel(zone.ceiling);
       this.zones.riser[i + 1] = Number.isInteger(zone.riser) ? (zone.riser as number) : NO_FACE_TEXTURE;
       this.zones.soffit[i + 1] = Number.isInteger(zone.soffit) ? (zone.soffit as number) : NO_FACE_TEXTURE;
+      sheets[i + 1] = zone.floorSheet ? prepareWallTexture(zone.floorSheet) : null;
     }
+    this.zones.floorSheet = sheets;
     this.zonePairs = pairs;
     this.segmentColors.clear();
     this.segmentDepths.clear();
@@ -728,9 +745,22 @@ export class WallRenderer {
           hit.along = (side === 0 ? ray.dx < 0 : ray.dy > 0) ? 1 - u : u;
           const factor = shading.wallFactorAt(hit, side) | 0;
           const riserId = this.zones.riser[pair] ?? NO_FACE_TEXTURE;
+          const sheet = this.zones.floorSheet[pair] ?? null;
           this.faceDist = tIn;
           this.depthTouched[this.columnCol] = 1;
-          if (riserId !== NO_FACE_TEXTURE) {
+          if (sheet !== null) {
+            // ТОРЦЕ = ПРОДОЛЖЕНИЕ ЛИСТА ПОЛА ВЕРТИКАЛЬНО (SUMWOLF-313, DESIGN
+            // v1.5.18 §2.5.3): материал — лист пола ВЕРХНЕЙ клетки (зона пары),
+            // затенение — стены (дистанция и боковая тень, «грань N/S темнее»).
+            // v по высоте мира: texY = (TEX_SIZE − 4·z) mod 64 — тексел = 1/4
+            // Единицы, масштаб не зависит от высоты грани (лист не растягивается,
+            // ступени одной высоты показывают одни и те же строки листа); u —
+            // мировая координата вдоль грани, как у стен (hit.along).
+            this.faceTop = yF;
+            this.faceStep = (TEX_SIZE * dist) / focal;
+            this.faceTexBase = TEX_SIZE - ((floorH * 4) & (TEX_SIZE - 1));
+            this.blitSheetFace(buf, pdepth, width, this.columnCol, y0, floorNow, Math.min(TEX_SIZE - 1, Math.max(0, (hit.along * TEX_SIZE) | 0)), sheet.pixels, factor);
+          } else if (riserId !== NO_FACE_TEXTURE) {
             const tex = textures[riserId] ?? missing;
             this.faceTop = yF;
             this.faceStep = TEX_SIZE / facePx;
@@ -1017,6 +1047,43 @@ export class WallRenderer {
         texPos += step;
         offset += width;
       }
+    }
+  }
+
+  /**
+   * Грань-торец листом пола (SUMWOLF-313): строки [y0, y1) от верхней кромки
+   * faceTop с шагом faceStep ТЕКСЕЛОВ НА ПИКСЕЛЬ (масштаб мира — лист не
+   * растягивается на высоту грани) от базовой строки faceTexBase; строка тексела
+   * берётся mod 64 — высокие грани заворачивают лист, как пол соседней клетки.
+   * Столбец texX, глубина строк — faceDist; затенение — стены (factor).
+   * Аргументы — Smi и объекты, double — в полях (SUMWOLF-28).
+   */
+  private blitSheetFace(
+    buf: Uint32Array,
+    pdepth: Float32Array | null,
+    width: number,
+    col: number,
+    y0: number,
+    y1: number,
+    texX: number,
+    texels: Uint32Array,
+    factor: number,
+  ): void {
+    const top = this.faceTop;
+    const step = this.faceStep;
+    const base = this.faceTexBase;
+    const dist = this.faceDist;
+    const depth = pdepth;
+    const last = TEX_SIZE - 1;
+    let texPos = base + (y0 - top) * step;
+    let offset = y0 * width + col;
+    for (let y = y0; y < y1; y++) {
+      // texPos ≥ 0 (base ≥ 0, y0 ≥ faceTop), mod 64 — world-lock v по высоте.
+      const texY = (texPos | 0) & last;
+      buf[offset] = shadeInt32((texels[texY * TEX_SIZE + texX] ?? 0) | 0, factor);
+      if (depth !== null) depth[offset] = dist;
+      texPos += step;
+      offset += width;
     }
   }
 

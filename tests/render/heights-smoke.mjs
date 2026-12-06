@@ -419,6 +419,106 @@ console.log('\n== H6. Парапет (пол 7 > STEP): подступёнок +
   dump('heights-parapet', [{ width: W, height: H, pixels: copy(px) }]);
 }
 
+console.log('\n== H2A. Торец ступени листом пола (SUMWOLF-313, DESIGN v1.5.18 §2.5.3): продолжение листа вертикально ==');
+{
+  // Грань-торец перепада — ВЕРТИКАЛЬНАЯ поверхность с материалом пола ВЕРХНЕЙ
+  // клетки (лист зоны, §2.5.3) и боковым затенением стены («грань N/S темнее»):
+  // u — мировая координата вдоль грани (как у стен), v — по ВЫСОТЕ МИРА
+  // (тексел = 1/4 Единицы): строка листа на экране = (TEX_SIZE − 4·z) mod 64,
+  // поэтому лист не растягивается на высоту грани, и одна и та же высота мира
+  // показывает одну и ту же строку листа на гранях РАЗНОЙ высоты (world-lock).
+  const SHEETS = m.createHorizontalTextures();
+  const ASPHALT = SHEETS[m.FLOOR_KRAKOW_ASPHALT];
+  const TS = e.TEX_SIZE;
+  const ZONES_R = [
+    ...ZONES,
+    { zone: 'R', floor: P.ASH2, ceiling: P.ASH1, riser: RISER_A, floorSheet: ASPHALT },
+  ];
+  const rigR = (map) => {
+    const world = new e.SnapshotWorld(new Map(), ZONES_R);
+    world.setMap(map);
+    const rc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: ZONES_R });
+    const frame = new e.FrameBuffer(W, H);
+    const camera = new e.Camera();
+    const render = (x, y, angle) => {
+      const floor = world.floorAt(Math.floor(x) | 0, Math.floor(y) | 0) / U;
+      camera.set(x, y, angle, floor + HEIGHTS.eyeHeightUnits / U);
+      rc.render(frame, world, camera, [], rc.style, -1);
+      return { px: frame.pixels, zb: rc.zBuffer };
+    };
+    return { rc, world, render };
+  };
+  // Ступень 3 (ВЫ-1): клетка (3,2) — пол 3, зона R; камера (1,5, 2,5) смотрит +x.
+  const stepMap = heightMap(['#######', '#.....#', '#.....#', '#.....#', '#######'], [{ floorH: 3, ceilH: 16, rects: [rect(3, 2, 2, 1)] }], [{ zone: 'R', rects: [rect(0, 0, 7, 5)] }]);
+  const r3 = rigR(stepMap);
+  const dIn = 1.5; // грань торца: граница x = 3
+  const { px: px3 } = r3.render(1.5, 2.5, 0);
+  const yF3 = yScreen(3 / 16, dIn);
+  const stepSheet = (TS * dIn) / FOCAL; // текселов на пиксель (масштаб мира)
+  const base3 = TS - ((3 * 4) & (TS - 1)); // строка листа на верхней кромке = 52
+  const texX = 32; // центральный столбец: ray (1, 0), along = frac(2,5) = 0,5
+  let okTexels = 0;
+  const yTop3 = Math.ceil(yF3);
+  const yBottom3 = Math.min(160, Math.ceil(yScreen(0, dIn))); // низ грани уходит за вид 0..159
+  let checked3 = 0;
+  for (let y = yTop3; y < yBottom3; y++) {
+    const texY = (base3 + (y - yF3) * stepSheet) | 0;
+    if ((texY & (TS - 1)) !== texY) continue; // высоких граней в сцене нет — без заворота
+    const expect = rgb(e.shadePixel(ASPHALT.pixels[(texY & (TS - 1)) * TS + texX], shadingOf(dIn, 0)));
+    checked3++;
+    if (rgb(px3[y * W + 160]) === expect) okTexels++;
+  }
+  check(base3 === 52 && checked3 >= 10 && okTexels >= checked3 - 1, 'H2A торец 0→3/16 — лист пола ВЕРХНЕЙ клетки, строки от (64 − 4·пол) mod 64 = 52 по высоте мира (не «весь лист на высоту грани»)', `${okTexels}/${checked3} текселей, строки ${yTop3}..${yBottom3 - 1}, базовая строка ${base3}`);
+  // WORLD-LOCK v: ступень 6 на той же дистанции — на строке мира z = 3/16 (та же
+  // строка экрана) та же строка листа, что и ВЕРХ грани 3: высота задаёт тексел,
+  // не высота грани. Базовые строки разных граней: 52 (верх 3) против 40 (верх 6).
+  const stepMap6 = heightMap(['#######', '#.....#', '#.....#', '#.....#', '#######'], [{ floorH: 6, ceilH: 16, rects: [rect(3, 2, 2, 1)] }], [{ zone: 'R', rects: [rect(0, 0, 7, 5)] }]);
+  const r6 = rigR(stepMap6);
+  const { px: px6 } = r6.render(1.5, 2.5, 0);
+  const yF6 = yScreen(6 / 16, dIn);
+  const rowAtZ3 = Math.ceil(yScreen(3 / 16, dIn)); // одна и та же строка экрана в обеих сценах
+  const texY3atZ3 = (base3 + (rowAtZ3 - yF3) * stepSheet) | 0;
+  const texY6atZ3 = (TS - ((6 * 4) & (TS - 1)) + (rowAtZ3 - yF6) * stepSheet) | 0;
+  const c3 = rgb(px3[rowAtZ3 * W + 160]);
+  const c6 = rgb(px6[rowAtZ3 * W + 160]);
+  const expect3 = rgb(e.shadePixel(ASPHALT.pixels[(texY3atZ3 & (TS - 1)) * TS + texX], shadingOf(dIn, 0)));
+  check(texY3atZ3 === texY6atZ3 && c3 === c6 && c3 === expect3, 'H2A world-lock v: на строке мира z = 3/16 грани 0→3 и 0→6 показывают ОДНУ строку листа (тексел от высоты, не от кромки)', `строки ${texY3atZ3} = ${texY6atZ3}, цвет ${c3} = ${c6}`);
+  // БОКОВАЯ ГРАНЬ + «грань N/S темнее»: тот же торец с ребра по y (side = 1) —
+  // строки листа те же (world-lock не зависит от направления), затемнение —
+  // wallFactor(dist, 1) = дистанция × 0,72.
+  const stepMapSide = heightMap(['#######', '#.....#', '#.....#', '#.....#', '#..R..#', '#.....#', '#######'], [{ floorH: 3, ceilH: 16, rects: [rect(3, 4, 1, 1)] }], [{ zone: 'R', rects: [rect(0, 0, 7, 7)] }]);
+  const rSide = rigR(stepMapSide);
+  const dSide = 1.5; // граница y = 4 с камеры y = 2,5
+  const { px: pxSide } = rSide.render(3.5, 2.5, Math.PI / 2);
+  const yFSide = yScreen(3 / 16, dSide);
+  const texYSide = (TS - ((3 * 4) & (TS - 1)) + (Math.ceil(yFSide) - yFSide) * stepSheet) | 0;
+  const expectSide = rgb(e.shadePixel(ASPHALT.pixels[(texYSide & (TS - 1)) * TS + texX], shadingOf(dSide, 1)));
+  const plainSide = rgb(e.shadePixel(ASPHALT.pixels[((TS - ((3 * 4) & (TS - 1))) & (TS - 1)) * TS + texX], shadingOf(dSide, 0)));
+  check(rgb(pxSide[Math.ceil(yFSide) * W + 160]) === expectSide && expectSide !== plainSide, 'H2A торец по бокам (side = 1): те же строки листа (world-lock), затемнение «грань N/S темнее» — 0,72 × дистанция', `цвет ${rgb(pxSide[Math.ceil(yFSide) * W + 160])} = ${expectSide} ≠ без тени ${plainSide}`);
+  // «СО ВСЕХ СТОРОН ВИДИМЫХ — ПО БОКАМ»: торец виден и наискось (диагональный
+  // взгляд на ступень 3 клетки шириной) — расхождение с той же сценой без листа
+  // (riser-текстура) = пиксели листового торца.
+  const diagMap = heightMap(['#######', '#.....#', '#.....#', '#.....#', '#.RRR.#', '#.....#', '#######'], [{ floorH: 3, ceilH: 16, rects: [rect(2, 4, 3, 1)] }], [{ zone: 'R', rects: [rect(0, 0, 7, 7)] }]);
+  const withSheet = rigR(diagMap).render(2.5, 2.5, 0.6);
+  const ZONES_NR = ZONES.map((z) => ({ ...z, zone: z.zone }));
+  const rigNR = (map) => {
+    const world = new e.SnapshotWorld(new Map(), [...ZONES_NR, { zone: 'R', floor: P.ASH2, ceiling: P.ASH1, riser: RISER_A }]);
+    world.setMap(map);
+    const rc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: [...ZONES_NR, { zone: 'R', floor: P.ASH2, ceiling: P.ASH1, riser: RISER_A }] });
+    const frame = new e.FrameBuffer(W, H);
+    const camera = new e.Camera();
+    const floor = world.floorAt(2, 2) / U;
+    camera.set(2.5, 2.5, 0.6, floor + HEIGHTS.eyeHeightUnits / U);
+    rc.render(frame, world, camera, [], rc.style, -1);
+    return frame.pixels;
+  };
+  const withoutSheet = rigNR(diagMap);
+  let diff = 0;
+  for (let i = 0; i < withSheet.px.length; i++) if (withSheet.px[i] !== withoutSheet[i]) diff++;
+  check(diff > 40, 'H2A торец виден наискось («по бокам»): диагональный взгляд на ступень рисует листовую грань (пиксели расходятся с бессheet-сценой)', `${diff} пикселей листового торца`);
+  dump('heights-step-sheet', [{ width: W, height: H, pixels: copy(px3) }, { width: W, height: H, pixels: copy(px6) }, { width: W, height: H, pixels: copy(pxSide) }, { width: W, height: H, pixels: copy(withSheet.px) }]);
+}
+
 console.log('\n== H7. Сенсор швов: закрытая высотная сцена, только колонки (без фона) ==');
 {
   // Сужающийся коридор: клетка камеры (0/16) → клетка 2 (6/12) → стена; глаз 0,5.
