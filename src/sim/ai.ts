@@ -145,7 +145,7 @@ import type { MapSnapshot, PlayerId } from './types';
 import type { Body } from './collision';
 import { BODY_RADIUS, bodiesOverlapZ, isFree, isWalkableLine, slide } from './collision';
 import type { Rng } from './rng';
-import { eyeAt, floorUnder, type CellBlocks } from './world';
+import { eyeAt, floorUnder, hasHeights, type CellBlocks } from './world';
 import { circleAlongRay, lineClear, rayHitCell, rayHitsCircle, withinAimSlope } from './rays';
 import { startAnim } from './anim';
 import { acos, atan2, cos, sin } from './math';
@@ -409,6 +409,13 @@ export interface AiContext {
    * его Аура Храмовника принимает иначе, чем удар клинка или пули.
    */
   hitPlayer(target: AiTarget, damage: number, ignoresArmor: boolean, fromX: number, fromY: number, bossAttack: boolean): void;
+  /**
+   * Враг сошёл с кромки и приземлился с перепадом `drop` Единиц высоты
+   * (FALL, SUMWOLF-315; [К] §3Б.1 — симметрия с оперативником): урон по шкале
+   * ПАД-2 и конвейер смерти «источник = среда» (combat.ts, damageEnemyByWorld).
+   * Порог и формулу знает combat — ИИ передаёт только перепад.
+   */
+  hitEnemyByFall(target: EntityState, drop: number): void;
   /**
    * Луч атаки упёрся в препятствие в клетке (cx, cy). Если там Силовое поле —
    * оно поглощает атаку (true); стена атаку не считает (false).
@@ -1843,6 +1850,17 @@ export function stepEnemy(e: EntityState, ctx: AiContext): void {
   if (ai.attack !== null && ai.attack.phase === 'windup') return;
 
   // Уступивший дорогу стоит выдержку: союзнику нужно время пройти.
+  // FALL (SUMWOLF-315): пол до шага — спрыгивание с кромки (mayDescendByFall)
+  // скачет полом клетки под телом вниз; перепад выше порога [К] ПАД-1 — урон
+  // по тем же числам, что у оперативника ([К] §3Б.1), конвейер среды
+  // (combat.ts: «Убито» не растёт, Кукловода гибель куклы будит без волн).
+  // На плоской карте замеров нет (hasHeights): шаг ИИ бит в бит прежний.
+  const trackFall = hasHeights(ctx.map);
+  const floorBefore = trackFall ? floorUnder(ctx.map, e.x, e.y) : 0;
   const moved = tick < ai.yieldUntilTick ? false : moveByMode(e, ai, ctx);
+  if (trackFall) {
+    const drop = floorBefore - floorUnder(ctx.map, e.x, e.y);
+    if (drop > FALL.damageThresholdUnits) ctx.hitEnemyByFall(e, drop);
+  }
   startAnim(e, moved ? 'walk' : 'idle', tick);
 }

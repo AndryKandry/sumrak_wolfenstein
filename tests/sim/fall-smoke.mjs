@@ -52,6 +52,7 @@ const ENTRIES = {
   rays: 'src/sim/rays.ts',
   path: 'src/sim/path.ts',
   perseus: 'src/sim/perseus.ts',
+  combat: 'src/sim/combat.ts',
   hash: 'src/sim/hash.ts',
   ai: 'src/sim/ai.ts',
   stats: 'src/sim/data/stats.ts',
@@ -85,6 +86,7 @@ const { slide, isFree, BODY_RADIUS, MOVED_NONE } = m.collision;
 const { lineClear, rayHitCell } = m.rays;
 const { PathFields, STEP_NONE } = m.path;
 const { stepProjectiles } = m.perseus;
+const { damageEnemyByWorld, killEnemyByWorld } = m.combat;
 const { snapshotHash } = m.hash;
 const { alertByPain } = m.ai;
 const { FALL, HEIGHTS } = m.stats;
@@ -204,6 +206,27 @@ function play(state, script, ticks, onTick) {
   return snaps;
 }
 
+/** Прогон падения оперативника с плато `drop`: тик схода, событие playerHit (урон, код), HP, Щит, исход. */
+function runFall(drop, cls = '', difficulty = undefined) {
+  const map = plateauMap(drop);
+  const s = createSimState(7, raid(map, [], { x: 2.5, y: 2.5, angle: 0 }), cls, [], difficulty);
+  let dropTick = -1;
+  let eventDamage = null;
+  let eventLost = null;
+  let eventCause = null;
+  play(s, (t) => (t < 80 ? [{ kind: 'move', dir: 1 }] : []), 80, (t, st, snap) => {
+    if (dropTick < 0 && floorUnder(map, st.players[0].x, st.players[0].y) === 0) dropTick = t;
+    const hit = snap.events.find((e) => e.kind === 'playerHit');
+    if (hit !== undefined && eventDamage === null) {
+      eventDamage = hit.damage;
+      eventLost = hit.hpLost;
+      eventCause = hit.cause;
+    }
+  });
+  const p = s.players[0];
+  return { dropTick, eventDamage, eventLost, eventCause, hp: p.hp, x: p.x, outcome: s.outcome, shield: p.resource };
+}
+
 // ---------- A. Кромка-падение ----------
 R.section('A. Кромка-падение ([К] ПАД-1/2/3; world.ts, collision.ts, player.ts)');
 {
@@ -230,40 +253,17 @@ R.section('A. Кромка-падение ([К] ПАД-1/2/3; world.ts, collisio
 
   // 3. Оперативник сходит с кромки 16: пол скачет 16 → 0, урон 6 по ПАД-2.
   //    Скрипт: лицом на восток, вперёд до схода и после; интент живёт до нуля.
-  const runFall = (drop, cls = '') => {
-    const map = plateauMap(drop);
-    const s = createSimState(7, raid(map, [], { x: 2.5, y: 2.5, angle: 0 }), cls);
-    if (cls === 'warrior') {
-      // Щит Сил слит и регенерация блокирована на весь прогон: проверяется
-      // именно шаг БРОНИ конвейера ([К] ПАД-3: floor(54 × 0,70) = 37), а не Щит.
-      s.players[0].resource = 0;
-      s.players[0].abilities.shieldRegenTick = 1e9;
-    }
-    let dropTick = -1;
-    let eventDamage = null;
-    let eventLost = null;
-    play(s, (t) => (t < 80 ? [{ kind: 'move', dir: 1 }] : []), 80, (t, st, snap) => {
-      if (dropTick < 0 && floorUnder(map, st.players[0].x, st.players[0].y) === 0) dropTick = t;
-      const hit = snap.events.find((e) => e.kind === 'playerHit');
-      if (hit !== undefined && eventDamage === null) {
-        eventDamage = hit.damage;
-        eventLost = hit.hpLost;
-      }
-    });
-    const p = s.players[0];
-    return { dropTick, eventDamage, eventLost, hp: p.hp, x: p.x, outcome: s.outcome };
-  };
   const f16 = runFall(16);
   R.ok(`перепад 16: оперативник сошёл с кромки (пол 16 → 0 на тике ${f16.dropTick}) и получил 6 HP по ПАД-2 (floor((16−12)×3/2))`, f16.dropTick > 0 && f16.hp === 94 && f16.eventDamage === 6 && f16.eventLost === 6, `тик ${f16.dropTick}, событие ${f16.eventDamage}, HP ${f16.hp}, исход ${f16.outcome}`);
-  R.ok('событие playerHit — от точки приземления (from = позиция тела; атакующего у падения нет)', (() => {
+  R.ok('событие playerHit — от точки приземления (from = позиция тела), код причины fall (SUMWOLF-320)', (() => {
     const map = plateauMap(16);
     const s = createSimState(7, raid(map, [], { x: 2.5, y: 2.5, angle: 0 }));
-    let from = null;
+    let hit0 = null;
     play(s, (t) => (t < 80 ? [{ kind: 'move', dir: 1 }] : []), 80, (t, st, snap) => {
       const hit = snap.events.find((e) => e.kind === 'playerHit');
-      if (hit !== undefined && from === null) from = { x: hit.fromX, y: hit.fromY, px: st.players[0].x, py: st.players[0].y };
+      if (hit !== undefined && hit0 === null) hit0 = { hit, px: st.players[0].x, py: st.players[0].y };
     });
-    return from !== null && from.x === from.px && from.y === from.py;
+    return hit0 !== null && hit0.hit.fromX === hit0.px && hit0.hit.fromY === hit0.py && hit0.hit.cause === 'fall';
   })());
   // 4. Шкала ПАД-2 по [К]: 24 → 18, 32 → 30, 48 → 54 (репер ПАД-3).
   const scale = [[24, 18], [32, 30], [48, 54]];
@@ -279,10 +279,12 @@ R.section('A. Кромка-падение ([К] ПАД-1/2/3; world.ts, collisio
   }
   const f13 = runFall(13);
   R.ok('первый ранящий перепад — 13: floor((13−12)×3/2) = 1 HP', f13.hp === 99 && f13.eventDamage === 1, `HP ${f13.hp}, событие ${f13.eventDamage}`);
-  // 6. Броня — общий конвейер damagePlayer ([К] вердикт 2026-12-05): Воин
-  //    Ордена (armorPct 30, Щит слит), перепад 48 → floor(54 × 0,70) = 37.
+  // 6. Броня — armor-шаг конвейера ([К] ПАД-3; architect-развилка 2026-12-06):
+  //    Воин Ордена (armorPct 30, Щит ПОЛОН — среда не тратит Щит, конвейер
+  //    атаки не среды), перепад 48 → floor(54 × 0,70) = 37 — HP 63, пример [К]
+  //    дословно; Щит Сил остаётся полным.
   const w = runFall(48, 'warrior');
-  R.ok('Броня в конвейере: Воин Ордена (Броня 30, Щит слит), перепад 48 → floor(54 × 0,70) = 37 — HP 63 ([К] ПАД-3)', w.hp === 63 && w.eventDamage === 37, `HP ${w.hp}, событие ${w.eventDamage}`);
+  R.ok('Броня: Воин Ордена (Броня 30), перепад 48 → floor(54 × 0,70) = 37 — HP 63, Щит Сил не тронут ([К] ПАД-3)', w.hp === 63 && w.eventDamage === 37 && w.shield === 50, `HP ${w.hp}, событие ${w.eventDamage}, Щит ${w.shield}`);
   // 7. Смерть от падения — штатный исход: перепад 96 → 126 HP → HP 0 → 'death'.
   const dead = runFall(96);
   R.ok('смерть от падения — штатный исход death (killOperative, не «минуя HP»)', dead.outcome === 'death' && dead.hp === 0, `HP ${dead.hp}, исход ${dead.outcome}`);
@@ -577,6 +579,120 @@ R.section('C. Рампы-сим (ADR-0011 §А/§Б, SUMWOLF-314-Ф1)');
     const diff = a.findIndex((x, i) => x !== d[i]);
     R.ok('детерминизм на рамповой сцене: два прогона — все 10 контрольных точек равны', same === 10, `${same}/10`);
     R.ok('другой сид — другое состояние (разошлось не позднее 400 тиков)', diff >= 0, `первое расхождение: контрольная точка ${diff + 1}`);
+  }
+}
+
+// ---------- E. Падение врага и СЛ-1 ----------
+R.section('E. Падение врага и СЛ-1 ([К] §3Б.1, вердикты 2026-12-06)');
+{
+  // Сцена: 16×16, плато 16 в x=1..4, y=1..3 (потолок 96); игрок на 6 кл ниже
+  // южной кромки (2,5; 8,5) — в пределах зрения прыгуна (sight 8, погоня
+  // держится) и в прямой видимости с кромки (ПАД-4). Замурованная комната для
+  // босса — стены вокруг (13,13): босс слеп (лучи упираются в стены), поэтому
+  // единственный повод его тревоги — проверяемый хук (чуяние/гибель куклы
+  // дистанционно не зависят от LOS — они и различаются тестом).
+  const tallMap = () => {
+    const w = 16;
+    const h = 16;
+    const cells = new Array(w * h).fill(0);
+    for (let x = 0; x < w; x++) {
+      cells[x] = 1;
+      cells[(h - 1) * w + x] = 1;
+    }
+    for (let y = 0; y < h; y++) {
+      cells[y * w] = 1;
+      cells[y * w + w - 1] = 1;
+    }
+    for (const [wx, wy] of [[12, 13], [14, 13], [13, 12], [13, 14]]) cells[wy * w + wx] = 1;
+    const floorH = new Uint8Array(w * h);
+    const ceilH = new Uint8Array(w * h).fill(48);
+    for (let y = 1; y <= 3; y++) {
+      for (let x = 1; x <= 4; x++) {
+        floorH[y * w + x] = 16;
+        ceilH[y * w + x] = 96;
+      }
+    }
+    return { width: w, height: h, cells, zones: [], floorH, ceilH };
+  };
+  const nearPlayer = { x: 2.5, y: 8.5, angle: Math.PI };
+  /** Враг на плато, принуждённо активен и встревожен (тревога от боли — погоня). */
+  const chaser = (map, spawn, player = nearPlayer) => {
+    const s = createSimState(11, raid(map, [spawn], player));
+    const e = s.entities.find((en) => en.kind !== 'item');
+    if (e.puppetState !== undefined) e.puppetState = 'active';
+    alertByPain(e, e.ai, 0, 0, player.x, player.y);
+    return { s, e };
+  };
+  // 1. Урон по тем же числам и «Убито» не растёт: кукла прыгает с 16 → −6 HP.
+  {
+    const map = tallMap();
+    const { s, e } = chaser(map, { kind: 'puppet', x: 2.5, y: 2.5, insurance: true });
+    let landed = -1;
+    play(s, () => [], 240, (t) => {
+      if (landed < 0 && floorUnder(map, e.x, e.y) === 0) landed = t;
+    });
+    R.ok(`враг падает по тем же числам: кукла 24 → 18 HP (перепад 16 → 6), «Убито» не растёт`, landed > 0 && e.hp === 18 && !e.dead && s.players[0].kills === 0, `тик ${landed}, HP ${e.hp}, Убито ${s.players[0].kills}`);
+  }
+  // 2. Смерть от падения: раненая кукла (5 HP) гибнет — конвейер среды.
+  {
+    const map = tallMap();
+    const { s, e } = chaser(map, { kind: 'puppet', x: 2.5, y: 2.5, insurance: true });
+    e.hp = 5; // ранение до прыжка — падение добивает (6 > 5)
+    play(s, () => [], 240, () => {});
+    R.ok('смерть врага от падения: кукла мертва, в списке живых её нет, «Убито» не растёт, труп в кадре', e.dead && e.hp === 0 && s.enemies.length === 0 && s.players[0].kills === 0 && s.entities.includes(e), `dead ${e.dead}, HP ${e.hp}, живых врагов ${s.enemies.length}, Убито ${s.players[0].kills}`);
+  }
+  // 3. Гибель куклы будит Кукловода по правилу страхующих БЕЗ приказа волн.
+  //    Хук — напрямую (killEnemyByWorld): кукла волны «wave-1» и Кукловод — в
+  //    глухом углу, оба слепы (оперативник далеко), link-зрения нет (кукла
+  //    никого не видит), поэтому различающие ассерты чисты: обычный путь
+  //    гибели (onEnemyKilled) приказал бы волну и записал «Убито» стрелку.
+  {
+    const map = tallMap();
+    const s = createSimState(11, raid(map, [{ kind: 'puppeteer', x: 13.5, y: 13.5 }, { kind: 'puppet', x: 13.5, y: 11.5, wave: 'wave-1' }], nearPlayer));
+    const boss = s.entities.find((en) => en.kind === 'puppeteer');
+    const puppet = s.entities.find((en) => en.kind === 'puppet');
+    killEnemyByWorld(s, puppet);
+    R.ok(`гибель куклы будит Кукловода (${boss.ai.mode}, место ${boss.ai.knownX.toFixed(1)},${boss.ai.knownY.toFixed(1)}) БЕЗ приказа волн (${s.wavesOrdered.size}) и «Убито» (${s.players[0].kills})`, puppet.dead && boss.alerted && boss.ai.mode === 'chase' && boss.ai.knownX === 13.5 && boss.ai.knownY === 11.5 && s.wavesOrdered.size === 0 && s.players[0].kills === 0, `босс ${boss.ai.mode}, волны ${[...s.wavesOrdered].join(',') || 'нет'}, Убито ${s.players[0].kills}`);
+  }
+  // 4. «Чуяние боли своих» Проповедника НЕ срабатывает — ни от боли, ни от гибели.
+  {
+    const map = tallMap();
+    const s = createSimState(11, raid(map, [{ kind: 'raider', x: 2.5, y: 2.5, spark: true }, { kind: 'preacher', x: 13.5, y: 13.5 }], nearPlayer));
+    const e = s.entities.find((en) => en.kind === 'raider');
+    e.puppetState; // Искра — не кукла: состояние undefined
+    e.hp = 20; // падение (6) НЕ добивает: путь боли
+    alertByPain(e, e.ai, 0, 0, nearPlayer.x, nearPlayer.y);
+    let landed = -1;
+    play(s, () => [], 300, (t) => {
+      if (landed < 0 && floorUnder(map, e.x, e.y) === 0) landed = t;
+    });
+    const preacher = s.entities.find((en) => en.kind === 'preacher');
+    R.ok(`Искра спрыгнула и выжила (HP ${e.hp}) — Проповедник не проснулся от боли своих (патруль)`, landed > 0 && e.hp === 14 && !preacher.alerted && preacher.ai.mode === 'patrol', `тик ${landed}, Проповедник ${preacher.ai.mode}, alerted ${preacher.alerted}`);
+  }
+  {
+    const map = tallMap();
+    const s = createSimState(11, raid(map, [{ kind: 'raider', x: 2.5, y: 2.5, spark: true }, { kind: 'preacher', x: 13.5, y: 13.5 }], nearPlayer));
+    const e = s.entities.find((en) => en.kind === 'raider');
+    e.hp = 5; // падение (6) добивает: путь гибели
+    alertByPain(e, e.ai, 0, 0, nearPlayer.x, nearPlayer.y);
+    play(s, () => [], 300, () => {});
+    const preacher = s.entities.find((en) => en.kind === 'preacher');
+    R.ok('Искра погибла от падения — Проповедник не проснулся и от гибели своих (позиции бьющего нет)', e.dead && !preacher.alerted && preacher.ai.mode === 'patrol', `Искра dead ${e.dead}, Проповедник ${preacher.ai.mode}`);
+  }
+  // 5. СЛ-1 падение не масштабирует ([К] §2А.3): 'eclipse' (150 %) — те же 6 HP.
+  {
+    const deep = runFall(16);
+    const eclipse = runFall(16, '', 'eclipse');
+    R.ok(`СЛ-1 вне FALL: на «Затмении» падение 16 — те же 6 HP (${eclipse.hp}), что на «Глубине» (${deep.hp})`, eclipse.hp === 94 && deep.hp === 94 && eclipse.eventDamage === 6, `Глубина ${deep.hp}, Затмение ${eclipse.hp}`);
+  }
+  // 6. Гвард: боссу FALL-конвейер не достаётся (кромку не покидают, ПАД-4b).
+  {
+    const map = tallMap();
+    const s = createSimState(11, raid(map, [{ kind: 'puppeteer', x: 2.5, y: 2.5 }], nearPlayer));
+    const boss = s.entities.find((en) => en.kind === 'puppeteer');
+    const before = boss.hp;
+    const dealt = damageEnemyByWorld(s, boss, 48);
+    R.ok('гвард: damageEnemyByWorld по боссу — 0 урона (bossDescendForbidden, среда его не достаёт)', dealt === 0 && boss.hp === before, `урон ${dealt}, HP ${boss.hp}/${before}`);
   }
 }
 

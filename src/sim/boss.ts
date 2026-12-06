@@ -681,3 +681,44 @@ export function onEnemyKilled(s: SimState, target: EntityState, cause: BossDeath
   // «Убито» за Кукловода растёт тому, кто срезал последнюю куклу, — как за неё саму.
   killEnemy(s, killer, boss, 'allPuppetsDead');
 }
+
+/**
+ * Хук combat.ts (killEnemyByWorld): враг погиб ОТ СРЕДЫ — FALL-падение
+ * (SUMWOLF-315, [К] §3Б.1, вердикт 2026-12-06). Источника-стрелка нет, поэтому
+ * от правила onEnemyKilled остаётся только это:
+ *  - КУКЛА: гибель для Кукловода — как ранение ([К] В-5c «гибель = как
+ *    ранение») — будится по правилу страхующих (В-5b) БЕЗ приказа волн и БЕЗ
+ *    позиции бьющего (среда не бьёт; Кукловод видит, ГДЕ погибла его кукла, —
+ *    ст. 1700, глазами кукол), цели оперативника не узнаёт;
+ *  - ИСКРА: «чуяние боли своих» Проповедника НЕ срабатывает — позиции
+ *    бьющего нет ([К]-спека 302 §3.3; осознанное v1-ограничение);
+ *  - счёт «Убито» не растёт (стрелка нет — растить некому), альт-килл «все
+ *    куклы мертвы» (ст. 1703) — путь оперативника, средой не оценивается.
+ * Босс средой не погибает никогда: кромку не покидают ([К] ПАД-4b), guard —
+ * damageEnemyByWorld (combat.ts).
+ */
+export function onEnemyKilledByWorld(s: SimState, target: EntityState): void {
+  if (target.kind === 'puppet' && PUPPETEER.orderWaveOnPuppetDeath) alertLairOnPuppetWorldDeath(s, target);
+}
+
+/**
+ * Разбудить Кукловода гибелью куклы от среды: правило страхующих (В-5b —
+ * «страхующая» будит только при [К] alertOnAnyPuppetHit), БЕЗ приказа волн
+ * (волна среде не приказывается — «будит без приказа волн») и БЕЗ позиции
+ * бьющего. Кукловод узнаёт место гибели куклы (известная позиция = точка
+ * смерти, ст. 1700) и идёт туда; цели оперативника у него нет — дойдя и не
+ * увидев никого, ищет и возвращается к патрулю (ai.ts, search). Кукловод мёртв
+ * — реакции нет (ст. 1702), как в alertLairOnPuppetHit.
+ */
+function alertLairOnPuppetWorldDeath(s: SimState, puppet: EntityState): void {
+  const boss = s.boss;
+  if (boss === null || boss.dead || s.bossDead || boss.ai === null) return;
+  if (puppet.insurance && !PUPPETEER.alertOnAnyPuppetHit) return;
+  const ai = boss.ai;
+  ai.knownX = puppet.x;
+  ai.knownY = puppet.y;
+  ai.knowsPlayer = true;
+  if (ai.mode === 'patrol') ai.alertTick = s.tick;
+  ai.mode = 'chase';
+  boss.alerted = true;
+}

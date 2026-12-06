@@ -1496,6 +1496,17 @@ export type SimEvent = SimEventBase & (
        */
       readonly fromX: number;
       readonly fromY: number;
+      /**
+       * Код причины удара/смерти (SUMWOLF-320, контракт architect): строка-enum
+       * 'fall' (FALL 315) | 'fire-aura' (Аура огня) | 'shot:<kind>' /
+       * 'melee:<kind>' (вид врага — данные) | 'puppeteer' (психический удар) |
+       * 'perseus-refusal' (Отказ). Задаёт ПРОИЗВОДИТЕЛЬ удара; отсутствует у
+       * событий, чей производитель ещё не проводит коды (волна 320). Экран
+       * исхода (ui) читает код последнего урона/смерти из окна событий и
+       * переводит его в строку причины. События не хешируются (hash.ts) —
+       * поле без бампа тега `sumwolf/state/N` и PROTOCOL_VERSION.
+       */
+      readonly cause?: string;
     }
   | {
       /**
