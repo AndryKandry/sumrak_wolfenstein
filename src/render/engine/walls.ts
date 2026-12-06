@@ -120,6 +120,8 @@ interface ZonePlanes {
    * ступени — стеной riser выше).
    */
   floorSheet: (WallTexture | null)[];
+  /** Лист потолка зоны — пара для сегментов потолка (§2.5.3); null — сплошной токен. */
+  ceilingSheet: (WallTexture | null)[];
 }
 
 /**
@@ -199,6 +201,11 @@ export class WallRenderer {
   private readonly segmentDepths: Map<number, Float32Array> = new Map();
   /** Глубина строк последнего запрошенного сегмента (segmentColor → segmentDepthRows). */
   private segmentDepthLast: Float32Array = new Float32Array(0);
+  /**
+   * k сегмента ( focal·|высота плоскости − глаз|, px·клетки) — дистанция строки
+   * сегмента = k · invCenter[y]; double в поле, не в аргументе (SUMWOLF-28).
+   */
+  private segmentK = Number.NaN;
   /** Глаз кадра в Единицах высоты (Smi): ключ таблиц строк — без double. */
   private eyeUnits = 8;
   /** Параметры грани для blitColumn: double — в полях, не в аргументах (SUMWOLF-28). */
@@ -265,6 +272,7 @@ export class WallRenderer {
       riser: new Int32Array(1).fill(NO_FACE_TEXTURE),
       soffit: new Int32Array(1).fill(NO_FACE_TEXTURE),
       floorSheet: [null],
+      ceilingSheet: [null],
     };
   }
 
@@ -325,6 +333,7 @@ export class WallRenderer {
     this.zones.riser = new Int32Array(pairs).fill(NO_FACE_TEXTURE);
     this.zones.soffit = new Int32Array(pairs).fill(NO_FACE_TEXTURE);
     const sheets: (WallTexture | null)[] = new Array(pairs).fill(null);
+    const ceilSheets: (WallTexture | null)[] = new Array(pairs).fill(null);
     for (let i = 0; i < styles.length; i++) {
       const zone = styles[i]!;
       this.zones.floor[i + 1] = toPixel(zone.floor);
@@ -332,8 +341,10 @@ export class WallRenderer {
       this.zones.riser[i + 1] = Number.isInteger(zone.riser) ? (zone.riser as number) : NO_FACE_TEXTURE;
       this.zones.soffit[i + 1] = Number.isInteger(zone.soffit) ? (zone.soffit as number) : NO_FACE_TEXTURE;
       sheets[i + 1] = zone.floorSheet ? prepareWallTexture(zone.floorSheet) : null;
+      ceilSheets[i + 1] = zone.ceilingSheet ? prepareWallTexture(zone.ceilingSheet) : null;
     }
     this.zones.floorSheet = sheets;
+    this.zones.ceilingSheet = ceilSheets;
     this.zonePairs = pairs;
     this.segmentColors.clear();
     this.segmentDepths.clear();
@@ -824,18 +835,26 @@ export class WallRenderer {
           if (y0 < floorNow) {
             const colors = this.segmentColor(pair, floorH, false);
             const depths = pdepth !== null ? this.segmentDepthRows() : null;
+            const sheet = this.zones.floorSheet[pair] ?? null;
             this.depthTouched[this.columnCol] = 1;
-            let offset = y0 * width + this.columnCol;
-            if (depths !== null) {
-              for (let y = y0; y < floorNow; y++) {
-                buf[offset] = colors[y] ?? 0;
-                pdepth![offset] = depths[y] ?? 0;
-                offset += width;
-              }
+            if (sheet !== null) {
+              // Сегмент ЛИСТОМ зоны (§2.5.3): по-пиксельный casting той же
+              // геометрии строк, что у плоских цветов выше.
+              this.segmentK = focal * Math.abs(floorH / HEIGHT_UNITS_PER_CELL - eyeZ);
+              this.blitSheetSegment(buf, pdepth, depths, width, this.columnCol, y0, floorNow, sheet.pixels, shading);
             } else {
-              for (let y = y0; y < floorNow; y++) {
-                buf[offset] = colors[y] ?? 0;
-                offset += width;
+              let offset = y0 * width + this.columnCol;
+              if (depths !== null) {
+                for (let y = y0; y < floorNow; y++) {
+                  buf[offset] = colors[y] ?? 0;
+                  pdepth![offset] = depths[y] ?? 0;
+                  offset += width;
+                }
+              } else {
+                for (let y = y0; y < floorNow; y++) {
+                  buf[offset] = colors[y] ?? 0;
+                  offset += width;
+                }
               }
             }
           }
@@ -845,18 +864,24 @@ export class WallRenderer {
           if (ceilNow < y1) {
             const colors = this.segmentColor(pair, ceilH, true);
             const depths = pdepth !== null ? this.segmentDepthRows() : null;
+            const sheet = this.zones.ceilingSheet[pair] ?? null;
             this.depthTouched[this.columnCol] = 1;
-            let offset = ceilNow * width + this.columnCol;
-            if (depths !== null) {
-              for (let y = ceilNow; y < y1; y++) {
-                buf[offset] = colors[y] ?? 0;
-                pdepth![offset] = depths[y] ?? 0;
-                offset += width;
-              }
+            if (sheet !== null) {
+              this.segmentK = focal * Math.abs(ceilH / HEIGHT_UNITS_PER_CELL - eyeZ);
+              this.blitSheetSegment(buf, pdepth, depths, width, this.columnCol, ceilNow, y1, sheet.pixels, shading);
             } else {
-              for (let y = ceilNow; y < y1; y++) {
-                buf[offset] = colors[y] ?? 0;
-                offset += width;
+              let offset = ceilNow * width + this.columnCol;
+              if (depths !== null) {
+                for (let y = ceilNow; y < y1; y++) {
+                  buf[offset] = colors[y] ?? 0;
+                  pdepth![offset] = depths[y] ?? 0;
+                  offset += width;
+                }
+              } else {
+                for (let y = ceilNow; y < y1; y++) {
+                  buf[offset] = colors[y] ?? 0;
+                  offset += width;
+                }
               }
             }
           }
@@ -981,6 +1006,53 @@ export class WallRenderer {
   /** Ключ таблицы строк сегмента: пара зон, высота плоскости, глаз (Единицы высоты), пол/потолок — Smi. */
   private segmentKey(pair: number, heightUnits: number, ceiling: boolean): number {
     return ((pair * 256 + heightUnits) * 512 + this.eyeUnits) * 2 + (ceiling ? 1 : 0);
+  }
+
+  /**
+   * Сегмент небазовой плоскости ЛИСТОМ зоны (DESIGN v1.5.18 §2.5.3, SUMWOLF-316):
+   * строки [y0, y1) столбца col — по-пиксельный casting той же геометрии, что у
+   * плоских цветов segmentColor: дистанция строки = segmentK · invCenter[y]
+   * (плоскость постоянной высоты — строка ↔ дистанция), точка мира = начало луча
+   * + дистанция × луч столбца, тексел = floor(мировая × 64) mod 64 (world-lock),
+   * затемнение — фактор дистанции строки. Глубина строки — та же depths
+   * (дальний край пикселя), что у плоского сегмента. Аргументы — объекты и Smi,
+   * double — в полях (segmentK, ray) (SUMWOLF-28).
+   */
+  private blitSheetSegment(
+    buf: Uint32Array,
+    pdepth: Float32Array | null,
+    depthRows: Float32Array | null,
+    width: number,
+    col: number,
+    y0: number,
+    y1: number,
+    texels: Uint32Array,
+    shading: DistanceShading,
+  ): void {
+    const k = this.segmentK;
+    const ray = this.ray;
+    const ox = ray.x;
+    const oy = ray.y;
+    const dx = ray.dx;
+    const dy = ray.dy;
+    const invCenter = this.invCenter;
+    const sample = this.sample;
+    const texLast = TEX_SIZE - 1;
+    let offset = y0 * width + col;
+    for (let y = y0; y < y1; y++) {
+      const t = k * (invCenter[y] ?? Number.POSITIVE_INFINITY);
+      sample.dist = t;
+      const factor = shading.factorAt(sample) | 0;
+      // Точка мира — внутри клетки сегмента (строки сегмента — между краями
+      // клетки на этой плоскости): мировая координата ≥ 0, floor = усечение.
+      const wx = ox + t * dx;
+      const wy = oy + t * dy;
+      const texU = ((wx * TEX_SIZE) | 0) & texLast;
+      const texV = ((wy * TEX_SIZE) | 0) & texLast;
+      buf[offset] = shadeInt32((texels[(texV * TEX_SIZE + texU) | 0] ?? 0) | 0, factor);
+      if (pdepth !== null) pdepth[offset] = depthRows !== null ? (depthRows[y] ?? 0) : k * (this.invFar[y] ?? Number.POSITIVE_INFINITY);
+      offset += width;
+    }
   }
 
   /** Глубина строк последнего segmentColor (тот же ключ). */

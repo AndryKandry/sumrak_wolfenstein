@@ -976,6 +976,146 @@ console.log('\n== H16. Наклон взгляда: y-shearing горизонт�
   ]);
 }
 
+console.log('\n== H17. Floor/ceiling casting (SUMWOLF-316, DESIGN v1.5.18 §2.5.3): world-lock UV, зоны, перф ==');
+{
+  // Городская сцена: D «Пепелище» (асфальт/бетон) → E «База Искр» (настил/металл)
+  // → полоса A «Рубеж» (плоский токен — «плоскость есть язык зоны», §2.5.3).
+  // Клетки стен — id 1. Листы — словарь горизонталей (visuals, f35f5fb).
+  const SHEETS = m.createHorizontalTextures();
+  const ASPHALT = SHEETS[m.FLOOR_KRAKOW_ASPHALT];
+  const DECK = SHEETS[m.FLOOR_KRAKOW_DECK];
+  const CONCRETE = SHEETS[m.CEILING_KRAKOW_CONCRETE];
+  const METAL = SHEETS[m.CEILING_KRAKOW_METAL];
+  const CITY_ZONES = [
+    { zone: 'A', floor: P.G2, ceiling: P.G1 },
+    { zone: 'D', floor: P.ASH2, ceiling: P.ASH1, floorSheet: ASPHALT, ceilingSheet: CONCRETE },
+    { zone: 'E', floor: P.G2, ceiling: P.G1, floorSheet: DECK, ceilingSheet: METAL },
+  ];
+  const cityMap = heightMap(['#############', '#...........#', '#...........#', '#...........#', '#...........#', '#...........#', '#############'], [], [
+    { zone: 'D', rects: [rect(1, 1, 5, 5)] },
+    { zone: 'E', rects: [rect(6, 1, 3, 5)] },
+    { zone: 'A', rects: [rect(9, 1, 3, 5)] },
+  ]);
+  const rigCity = (zones) => {
+    const world = new e.SnapshotWorld(new Map(), zones);
+    world.setMap(cityMap);
+    const rc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: zones });
+    const frame = new e.FrameBuffer(W, H);
+    const camera = new e.Camera();
+    const render = (x, y, angle) => {
+      camera.set(x, y, angle, HEIGHTS.eyeHeightUnits / U);
+      rc.render(frame, world, camera, [], rc.style, -1);
+      return { px: frame.pixels, zb: rc.zBuffer, camera };
+    };
+    return { rc, world, render };
+  };
+  const city = rigCity(CITY_ZONES);
+  const CP = e.CAMERA_PLANE; // planeY при угле 0: луч столбца = (1, CP·cameraX)
+  const colX = (col) => (2 * (col + 0.5)) / W - 1;
+  const distAt = (row) => (0.5 * FOCAL) / (row + 0.5 - HORIZON); // глаз→пол 0,5 клетки
+  const texelOf = (wx, wy) => (Math.floor(wy * 64) & 63) * 64 + (Math.floor(wx * 64) & 63);
+
+  // ── Тексел пола — точная проекция: строка 140 столбца 160, клетка зоны D.
+  {
+    const { px } = city.render(2.5, 3.5, 0);
+    const dist = distAt(140);
+    const wx = 2.5 + dist; // dir (1, 0), planeX = 0
+    const wy = 3.5 + dist * (CP * colX(160)); // dirY = 0
+    const expect = rgb(e.shadePixel(ASPHALT.pixels[texelOf(wx, wy)], shadingOf(dist, 0)));
+    check(rgb(px[140 * W + 160]) === expect, 'H17 пол зоны D: пиксель строки 140 — тексел листа асфальта в точке мира, затемнённый фактором дистанции строки', `d = ${dist.toFixed(3)}, тексел ${texelOf(wx, wy) % 64}/${(texelOf(wx, wy) / 64) | 0}, цвет ${rgb(px[140 * W + 160])} = ${expect}`);
+  }
+
+  // ── WORLD-LOCK: одна точка мира (4,4, 3,32) с двух разворотов (камеры на
+  // дистанции ~2 симметрично по x) — пиксель каждой камеры равен текселу СВОЕЙ
+  // точки мира, и оба тексела совпадают. Схему «UV от экрана» этот чек валит.
+  // Точка — не на полуклетке (3,5/4,5 дали бы ±дрейф луча по разные стороны
+  // границы тексела: 3,5·64 и 4,5·64 — целые), а на 3,32/4,4 — выборки от
+  // дрейфа по одну сторону границы в обеих камерах.
+  {
+    const a = city.render(2.4, 3.32, 0);
+    const b = city.render(6.4, 3.32, Math.PI);
+    const row = Math.round(HORIZON + (0.5 * FOCAL) / 2 - 0.5);
+    const ca = rgb(a.px[row * W + 160]);
+    const cb = rgb(b.px[row * W + 160]);
+    const dist = distAt(row);
+    const wa = { x: 2.4 + dist, y: 3.32 + dist * (CP * colX(160)) };
+    const wb = { x: 6.4 - dist, y: 3.32 - dist * (a.camera.planeY * colX(160)) };
+    const texA = texelOf(wa.x, wa.y);
+    const texB = texelOf(wb.x, wb.y);
+    check(ca === cb && ca === rgb(e.shadePixel(ASPHALT.pixels[texA], shadingOf(dist, 0))) && texA === texB, 'H17 world-lock UV: точка мира с разворота на 180° — тот же тексел и цвет (рисунок стоит в мире, не плывёт с поворотом)', `тексел ${texA % 64}x/${(texA / 64) | 0}y = ${texB % 64}x/${(texB / 64) | 0}y, цвет ${ca} = ${cb}`);
+  }
+
+  // ── Период 64 и непрерывность через край клетки: строка пола по столбцам —
+  // каждый пиксель равен текселу СВОЕЙ точки мира, включая переход через грань
+  // клетки (тексел 63 → 0): соседние клетки одного материала продолжают рисунок
+  // (§2.5.3 — период 64 по обеим осям, рисунок через край).
+  {
+    const { px } = city.render(2.5, 3.5, 0);
+    const row = 149;
+    const dist = distAt(row);
+    const factor = shadingOf(dist, 0);
+    let ok = 0;
+    let total = 0;
+    for (let col = 60; col < 260; col += 3) {
+      const wx = 2.5 + dist; // dirX = 1, planeX = 0: на строке x от дистанции, не от столбца
+      const wy = 3.5 + dist * (CP * colX(col));
+      const expect = rgb(e.shadePixel(ASPHALT.pixels[texelOf(wx, wy)], factor));
+      total++;
+      if (rgb(px[row * W + col]) === expect) ok++;
+    }
+    check(ok >= total - 2, 'H17 период 64: строка пола по столбцам — тексел от точки мира, переход через грань клетки без шва (63 → 0)', `${ok}/${total} столбцов, d = ${dist.toFixed(3)}`);
+  }
+
+  // ── Зона A — сплошной токен («плоскость есть язык зоны»): листа у пары нет,
+  // пиксель — затемнённый токен пола A, не тексел листа.
+  {
+    const { px } = city.render(2.5, 3.5, 0);
+    const row = Math.round(HORIZON + (0.5 * FOCAL) / 7.5 - 0.5); // x ≈ 10 — зона A
+    const dist = distAt(row);
+    const expect = rgb(e.shadePixel(e.toPixel(P.G2), shadingOf(dist, 0)));
+    check(rgb(px[row * W + 160]) === expect, 'H17 зона A: пол — сплошной токен g2 с тем же затемнением, без листа (язык зоны)', `строка ${row}, d = ${dist.toFixed(2)}, цвет ${rgb(px[row * W + 160])} = ${expect}`);
+  }
+
+  // ── Потолок под перекрытием: строка выше горизонта в зоне E — тексел металла,
+  // «тёмный потолок лечится рисунком, не яркостью».
+  {
+    const { px } = city.render(4.5, 3.5, 0);
+    const row = 30; // выше горизонта: потолок (ceilH 16, глаз→потолок 0,5)
+    const dist = (0.5 * FOCAL) / (HORIZON - (row + 0.5));
+    const wx = 4.5 + dist; // dir (1, 0) — точка в клетке зоны E (x 6..8)
+    const wy = 3.5 + dist * (CP * colX(160));
+    const expect = rgb(e.shadePixel(METAL.pixels[texelOf(wx, wy)], shadingOf(dist, 0)));
+    check(rgb(px[row * W + 160]) === expect, 'H17 потолок зоны E: тексел листа металла с затемнением по дистанции (потолок только под перекрытием)', `строка ${row}, d = ${dist.toFixed(3)}, цвет ${rgb(px[row * W + 160])} = ${expect}`);
+  }
+
+  // ── Рейд без листовых зон (A/B/C) — построчный путь цел: кадр города с
+  // бессheet-таблицей бит в бит равен прежнему плоскому рендеру той же карты.
+  {
+    const plain = rigCity(CITY_ZONES.map((z) => ({ zone: z.zone, floor: z.floor, ceiling: z.ceiling })));
+    const withSheets = city.render(2.5, 3.5, 0);
+    const without = plain.render(2.5, 3.5, 0);
+    let sheetPx = 0;
+    for (let i = 0; i < withSheets.px.length; i++) if (withSheets.px[i] !== without.px[i]) sheetPx++;
+    check(sheetPx > 2000, 'H17 листы включаются картой: тот же кадр с листами и без расходится (casting рисует), бессheet-сцена — прежний плоский путь', `${sheetPx} пикселей листов`);
+    check(withSheets.zb[160] === without.zb[160], 'H17 …z-буфер не изменился (casting — только цвет, геометрия прежняя)', `${withSheets.zb[160]} = ${without.zb[160]}`);
+  }
+
+  // ── Перф-гейт §2.5.3 п. 6: полный per-pixel casting — H9-сцена ≤ 0,32 мс/кадр
+  // и дельта ≤ 0,12 против той же сцены без листов; иначе лестница (ступень 2 —
+  // текстурные строки до 12 клеток, ступень 3 — только пол).
+  {
+    const msSheets = Math.min(...[0, 1, 2].map(() => Number(msPerCall(() => city.render(2.5, 3.5, 0), 4000))));
+    const plain = rigCity(CITY_ZONES.map((z) => ({ zone: z.zone, floor: z.floor, ceiling: z.ceiling })));
+    const msPlain = Math.min(...[0, 1, 2].map(() => Number(msPerCall(() => plain.render(2.5, 3.5, 0), 4000))));
+    const delta = msSheets - msPlain;
+    const stage = msSheets <= 0.32 && delta <= 0.12 ? 1 : msSheets <= 0.32 ? 2 : 3;
+    console.log(`  (замер: городская сцена с листами ${msSheets.toFixed(4)} мс/кадр, без ${msPlain.toFixed(4)}; дельта ${delta.toFixed(4)}; ступень лестницы ${stage})`);
+    check(msSheets <= 0.32, 'H17 перф-гейт: полный per-pixel casting городской сцены ≤ 0,32 мс/кадр (§2.5.3 п. 6)', `${msSheets.toFixed(4)} мс (без листов ${msPlain.toFixed(4)})`);
+    check(delta <= 0.12, 'H17 …плановая дельта casting ≤ 0,12 мс/кадр (§2.5.3)', `дельта ${delta.toFixed(4)} мс; ступень ${stage === 1 ? '1 — полный casting' : stage === 2 ? '2 — отсечка 12 клеток' : '3 — только пол'}`);
+    dump('heights-casting', [{ width: W, height: H, pixels: copy(city.render(2.5, 3.5, 0).px) }]);
+  }
+}
+
 console.log('\nДампы: tmp/render-f1/heights-*.png');
 finish();
 

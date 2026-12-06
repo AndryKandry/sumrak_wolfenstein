@@ -275,6 +275,14 @@ export class SnapshotWorld implements EngineWorld {
    * клетка вне зон. Строится один раз на карту, в setMap по стабильной ссылке.
    */
   private zoneSlot = new Int32Array(0);
+  /**
+   * Какие ПАРЫ плоскостей есть на карте (EngineWorld.zonePairsOnMap, SUMWOLF-316):
+   * 1 — пара встречается хотя бы на одной клетке. Строится вместе с zoneSlot в
+   * setMap; фон (planes.ts) по нему держит построчный быстрый путь на Рейдах без
+   * листовых зон (raid-1), даже когда таблица сборщика несет листы D/E/F для
+   * других Рейдов.
+   */
+  private zonePairs = new Uint8Array(1).fill(1);
   /** Счётчик построений индекса зон — диагностика и тесты. */
   private zoneIndexBuildCount = 0;
   /** Карта с Секторами высоты (setMap → scanHeightSectors): фон пишет глубину базовых строк. */
@@ -331,6 +339,16 @@ export class SnapshotWorld implements EngineWorld {
     this.heightSectors = this.scanHeightSectors(map);
     this.map = map;
     this.clearDoorIndex();
+  }
+
+  /**
+   * Пары плоскостей, встречающиеся на карте (EngineWorld.zonePairsOnMap):
+   * заполняется вместе с индексом зон (buildZoneIndex); клетка вне зон — базовая
+   * пара 0, она есть всегда. Длина — максимальный номер пары карты + 1: читатель
+   * за пределами массива считает пару отсутствующей.
+   */
+  zonePairsOnMap(): Uint8Array {
+    return this.zonePairs;
   }
 
   /**
@@ -980,6 +998,8 @@ export class SnapshotWorld implements EngineWorld {
     if (this.zoneSlot.length !== width * height) this.zoneSlot = new Int32Array(width * height);
     else this.zoneSlot.fill(0);
     const slots = this.zoneSlot;
+    // Пары карты: базовая 0 есть всегда; остальные — по факту развёртки ниже.
+    this.zonePairs = new Uint8Array(1).fill(1);
     const index = this.zoneIndex;
     // Карта без поля — ошибка того, кто собрал её руками (фикстура смоука):
     // падает здесь, с именем поля, а не «undefined.length» где-то в кадре.
@@ -1007,7 +1027,18 @@ export class SnapshotWorld implements EngineWorld {
         const y1 = Math.min(height, y + h);
         for (let cy = y0; cy < y1; cy++) {
           let at = cy * width + x0;
-          for (let cx = x0; cx < x1; cx++, at++) if (slots[at] === 0) slots[at] = slot;
+          for (let cx = x0; cx < x1; cx++, at++) {
+            if (slots[at] === 0) {
+              slots[at] = slot;
+              // Пара появилась на карте — отметить для zonePairsOnMap (фон).
+              if (this.zonePairs.length <= slot) {
+                const grown = new Uint8Array(slot + 1);
+                grown.set(this.zonePairs);
+                this.zonePairs = grown;
+              }
+              this.zonePairs[slot] = 1;
+            }
+          }
         }
       }
     }

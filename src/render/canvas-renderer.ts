@@ -204,6 +204,7 @@ import {
   type ZonePlaneStyle,
 } from './engine';
 import { createSpriteTextures, createWallTextures } from '../assets/textures';
+import { CEILING_KRAKOW_CONCRETE, CEILING_KRAKOW_METAL, FLOOR_KRAKOW_ASPHALT, FLOOR_KRAKOW_DECK, FLOOR_KRAKOW_SOIL, createHorizontalTextures } from '../assets/horizontals';
 import { WALL_BARRACKS, WALL_KRAKOW_BRICK, WALL_KRAKOW_CONCRETE, WALL_KRAKOW_METAL, WALL_PELENA_GROWTH, WALL_PELENA_SPARK, WALL_PELENA_SPARK2, WALL_STONE } from '../assets/texture-ids';
 import { createOperativeTable, createSpriteTable } from '../assets/sprites';
 import { createFontM8, createHudIcons } from '../assets/font';
@@ -299,11 +300,45 @@ const ZONE_FACE: Readonly<Record<ZoneId, Readonly<{ riser: number; soffit: numbe
   F: Object.freeze({ riser: WALL_KRAKOW_METAL, soffit: WALL_KRAKOW_METAL }),
 });
 
+/**
+ * ЛИСТЫ ГОРИЗОНТАЛЕЙ по зонам (DESIGN v1.5.18 §2.5.3, SUMWOLF-316): словарь
+ * D/E/F (листы visuals, SUMWOLF-316), зоны A/B/C остаются сплошными плоскостями
+ * — «плоскость есть язык зоны» (§2.5.3), их текстурирование — отдельная ревизия.
+ * Лист выбирает сборщик по зоне и месту; «по месту» ждёт данных карты (флаг
+ * открытости — content-хвост), поэтому v1 — по ОДНОМУ листу на зону, по
+ * основному материалу зоны:
+ *  - D «Пепелище» — улицы и дворы: асфальт / бетон под перекрытием;
+ *  - E «База Искр» — проходы и мастерские базы: стальной настил / металл;
+ *  - F «Огненный разлом» — выжженная почва цехов / металл.
+ * Выбор — предложение engine-dev на Ф3; ревизия art-director'а правит эту
+ * таблицу без правки движка. Небо пузыря: флага открытости в данных карты нет
+ * (content-хвост §2.5.3) — v1 «всё перекрыто», потолок рендерится под ceilH
+ * каждой клетки; заливка к g0 добавится флагом данных.
+ *
+ * Экземпляр ОДИН на модуль: листы — постоянные материалы (как палитра), читаются
+ * движком каждый кадр, состояния не несут; генерация детерминирована (ADR-0003).
+ */
+const HORIZONTAL_SHEETS = createHorizontalTextures();
+
+const ZONE_SHEETS: Readonly<Partial<Record<ZoneId, Readonly<{ floorSheet?: Texture; ceilingSheet?: Texture }>>>> = Object.freeze({
+  D: Object.freeze({ floorSheet: HORIZONTAL_SHEETS[FLOOR_KRAKOW_ASPHALT], ceilingSheet: HORIZONTAL_SHEETS[CEILING_KRAKOW_CONCRETE] }),
+  E: Object.freeze({ floorSheet: HORIZONTAL_SHEETS[FLOOR_KRAKOW_DECK], ceilingSheet: HORIZONTAL_SHEETS[CEILING_KRAKOW_METAL] }),
+  F: Object.freeze({ floorSheet: HORIZONTAL_SHEETS[FLOOR_KRAKOW_SOIL], ceilingSheet: HORIZONTAL_SHEETS[CEILING_KRAKOW_METAL] }),
+});
+
 const ZONE_PLANE_STYLES: readonly ZonePlaneStyle[] = Object.freeze(
   (Object.keys(ZONE_FLOOR) as ZoneId[]).map((zone) => {
     const pair = ZONE_FLOOR[zone];
     const face = ZONE_FACE[zone];
-    return Object.freeze({ zone, floor: pair.floor, ceiling: pair.ceiling, riser: face.riser, soffit: face.soffit });
+    const sheets = ZONE_SHEETS[zone];
+    return Object.freeze({
+      zone,
+      floor: pair.floor,
+      ceiling: pair.ceiling,
+      riser: face.riser,
+      soffit: face.soffit,
+      ...(sheets ?? {}),
+    });
   }),
 );
 
