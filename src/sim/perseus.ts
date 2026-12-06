@@ -67,7 +67,7 @@ import type { PlayerState } from './player';
 import { cellExit, cellOpaqueAt, cellOpaqueSpan, circleAlongRay, lineClear, rayHitCell, withinAimSlope } from './rays';
 import type { SimState } from './state';
 import { TICK_SEC } from './tick';
-import { eyeAt, floorHAt, isBlockedCell } from './world';
+import { eyeAt, floorHeightAt, isBlockedCell } from './world';
 import { HEIGHT_UNITS_PER_CELL, PITCH_UNITS_PER_SLOPE, type PlayerId, type ProjectileSnapshot } from './types';
 import { COMBAT, PERSEUS, PERSEUS_SCHEMES, PREACHER, PUPPETEER, type SchemeBalance, type SchemeId } from './data/stats';
 
@@ -487,9 +487,14 @@ export function stepProjectiles(s: SimState): void {
     const cellX = Math.floor(shot.x);
     const cellY = Math.floor(shot.y);
     const span = Math.min(step, cellExit(shot.x, shot.y, shot.dirX, shot.dirY));
+    const zEnd = shot.z + shot.slope * span;
+    const endX = shot.x + shot.dirX * span;
+    const endY = shot.y + shot.dirY * span;
     const onFace =
       isBlockedCell(s.map, cellX, cellY, s.doors) ||
-      cellOpaqueSpan(s.map, s.doors, cellX, cellY, shot.z, shot.z + shot.slope * span);
+      // Концы отрезка клетки — та же пара точка/высота: на рампе пол сравнивается
+      // по концам (rays.ts cellOpaqueSpan, ADR-0011 §Б.3).
+      cellOpaqueSpan(s.map, s.doors, cellX, cellY, shot.z, zEnd, shot.x, shot.y, endX, endY);
     const hit = onFace ? null : rayHitCell(s.map, s.doors, shot.x, shot.y, shot.dirX, shot.dirY, step + FACE_EPS, shot.z, shot.slope);
     const wallReached = onFace || hit !== null;
     let reach = onFace ? 0 : hit === null ? step : hit.dist;
@@ -500,9 +505,10 @@ export function stepProjectiles(s: SimState): void {
       if (enter < 0 || enter >= reach) continue;
       // Тело цели по высоте — ИНТЕРВАЛОМ: z снаряда на отрезке внутри круга цели
       // (от входа до выхода из круга, не дальше грани или конца шага) должен
-      // пересечь [пол цели, пол цели + рост]. Точки входа мало: наклонный снаряд
-      // входил в круг над головой и опускался в тело внутри него.
-      const floor = floorHAt(s.map, Math.floor(e.x), Math.floor(e.y));
+      // пересечь [пол цели, пол цели + рост]. Пол цели — непрерывный (на рампе
+      // ADR-0011 §Б.3); точки входа мало: наклонный снаряд входил в круг над
+      // головой и опускался в тело внутри него.
+      const floor = floorHeightAt(s.map, e.x, e.y);
       const zA = (shot.z + shot.slope * enter) * HEIGHT_UNITS_PER_CELL;
       const zB = (shot.z + shot.slope * Math.min(circleExit, reach)) * HEIGHT_UNITS_PER_CELL;
       const zLo = zA < zB ? zA : zB;
@@ -536,7 +542,7 @@ export function stepProjectiles(s: SimState): void {
       let ey = shot.y + shot.dirY * reach;
       // Клетка непрозрачна для снаряда на его высоте — стена, дверь, пол или
       // потолок: точка на грани относится к стороне, откуда пришли.
-      if (cellOpaqueAt(s.map, s.doors, Math.floor(ex), Math.floor(ey), zHit)) {
+      if (cellOpaqueAt(s.map, s.doors, Math.floor(ex), Math.floor(ey), zHit, ex, ey)) {
         ex -= shot.dirX * FACE_EPS;
         ey -= shot.dirY * FACE_EPS;
       }

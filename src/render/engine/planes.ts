@@ -1,10 +1,14 @@
 /**
- * Пол и потолок: сплошной цвет с затемнением по дистанции (floor-casting в v1
- * не нужен — ADR-0001/SPEC). Дистанция строки экрана известна из геометрии:
- * глаз на середине высоты стены, строка дальше от горизонта — ближе к ногам.
- * Цвета строк считаются один раз, готовыми цветами заливается 3D-вид —
- * прямоугольник кадра (ADR-0005): горизонт — середина вида, высота глаз — от
- * фокуса проекции (половина высоты стены); вне вида движок не пишет.
+ * Пол и потолок: сплошной цвет ИЛИ ЛИСТ зоны с затемнением по дистанции
+ * (floor/ceiling casting — DESIGN v1.5.18 §2.5.3, SUMWOLF-316; до текстурных
+ * горизонталей — сплошной цвет, ADR-0001/SPEC). Дистанция строки экрана известна
+ * из геометрии: глаз на середине высоты стены, строка дальше от горизонта —
+ * ближе к ногам. Цвета строк считаются один раз, готовыми цветами заливается
+ * 3D-вид — прямоугольник кадра (ADR-0005): горизонт — середина вида, высота
+ * глаз — от фокуса проекции (половина высоты стены); вне вида движок не пишет.
+ * Пары с листом (ZonePlaneStyle.floorSheet / ceilingSheet — словарь D/E/F,
+ * §2.5.3) рисуются по-пиксельно: world-lock UV mod 64, затемнение прежнее.
+ * Зоны без листа (A/B/C) — прежняя сплошная плоскость: плоскость есть язык зоны.
  *
  * ЗОНЫ ЗАРАЖЕНИЯ (SUMWOLF-116; ADR-0004 п. 22, DESIGN.md §2.5). Пару «пол /
  * потолок» называет КЛЕТКА, на которую пришёлся пиксель, — не положение
@@ -68,6 +72,7 @@ import type { Camera } from './camera';
 import type { FrameBuffer, Viewport } from './frame';
 import { toPixel, shadeInt32 } from './pixel';
 import type { DistanceShading } from './shading';
+import { TEX_SIZE } from './texture';
 import type { RenderStyle, ZonePlaneStyle } from './style';
 import { HEIGHT_UNITS_PER_CELL, type EngineWorld } from './world';
 
@@ -101,6 +106,12 @@ export class PlaneRenderer {
   private readonly rowColor: Int32Array;
   /** Дистанция строки, клетки: одинакова по всей строке; Infinity на самом горизонте. */
   private readonly rowDist: Float64Array;
+  /**
+   * Фактор затемнения строки 0..256 (тот же, что shades rowColor): для строк с
+   * листом тексел затемняется им же — затемнение по дистанции прежнее
+   * (§2.5.3), дистанция строки постоянна.
+   */
+  private readonly rowFactor: Int32Array;
   /** 1 — строка всех пар одного цвета (чёрная у горизонта): заливается целиком, мир не спрашивается. */
   private readonly uniformRow: Uint8Array;
   /** Дистанция строки потолка — отдельно от пола: зависит от просвета клетки камеры. */
@@ -137,6 +148,28 @@ export class PlaneRenderer {
   private readonly columnStep: number;
   /** Число пар плоскостей с базовой: 1 — зон нет. */
   private readonly pairs: number;
+  /**
+   * ЛИСТЫ ГОРИЗОНТАЛЕЙ по парам (DESIGN v1.5.18 §2.5.3, SUMWOLF-316): пиксели
+   * листа пола и потолка зоны; null — пара без листа (сплошной токен — «плоскость
+   * есть язык зоны», §2.5.3: зоны A/B/C остаются сплошными). Лист выбирает
+   * сборщик записью ZonePlaneStyle.floorSheet / ceilingSheet.
+   *
+   * КАСТИНГ (§2.5.3): пара с листом рисуется по-пиксельно — точка мира пикселя
+   * строки (та же линейность, что у зон выше), тексел = floor(мировая × 64) mod 64
+   * (world-lock: рисунок стоит в мире и не плывёт с поворотом; период 64 по обеим
+   * осям, соседние клетки — непрерывный рисунок через край), затемнение — фактор
+   * строки, тот же shadeInt32. Выборка nearest 1:1, без фильтрации (§4.1).
+   *
+   * НЕБО ПУЗЫРЯ (§2.5.3): открытая клетка (улица/двор без перекрытия) — заливка
+   * к чистому g0. ФЛАГА ОТКРЫТОСТИ В ДАННЫХ КАРТЫ ПОКА НЕТ (content-хвост:
+   * MapSnapshot не несёт поле), поэтому v1 «всё перекрыто» — потолок рендерится
+   * под ceilH каждой клетки, прежнее поведение; заливка неба добавится флагом
+   * данных без правки контракта движка.
+   */
+  private readonly floorSheets: (Uint32Array | null)[];
+  private readonly ceilSheets: (Uint32Array | null)[];
+  /** Есть ли хоть один лист у любой пары: без него castRow прежний (плоские сцены — побитно). */
+  private readonly anySheet: boolean;
 
   constructor(
     width: number,
@@ -153,18 +186,34 @@ export class PlaneRenderer {
     this.pairs = zoneStyles.length + 1;
     this.rowDist = new Float64Array(height);
     this.rowColor = new Int32Array(this.pairs * height);
+    this.rowFactor = new Int32Array(height);
     this.uniformRow = new Uint8Array(height);
     // Пиксели пар: базовая — из стиля кадра, остальные — из таблицы сборщика.
     const floors = new Int32Array(this.pairs);
     const ceilings = new Int32Array(this.pairs);
     floors[0] = toPixel(style.floor);
     ceilings[0] = toPixel(style.ceiling);
+    // Листы пар: базовая пара листов не имеет (токены стиля — язык «вне зон»).
+    const floorSheets: (Uint32Array | null)[] = new Array(this.pairs).fill(null);
+    const ceilSheets: (Uint32Array | null)[] = new Array(this.pairs).fill(null);
+    let anySheet = false;
     for (let i = 0; i < zoneStyles.length; i++) {
       const zone = zoneStyles[i]!;
       checkZoneStyle(zone, i);
       floors[i + 1] = toPixel(zone.floor);
       ceilings[i + 1] = toPixel(zone.ceiling);
+      if (zone.floorSheet) {
+        floorSheets[i + 1] = zone.floorSheet.pixels;
+        anySheet = true;
+      }
+      if (zone.ceilingSheet) {
+        ceilSheets[i + 1] = zone.ceilingSheet.pixels;
+        anySheet = true;
+      }
     }
+    this.floorSheets = floorSheets;
+    this.ceilSheets = ceilSheets;
+    this.anySheet = anySheet;
     // Горизонт — середина ВИДА (ADR-0005).
     const horizon = viewport.y + viewport.height / 2;
     this.rowDistCeil = new Float64Array(height);
@@ -237,7 +286,13 @@ export class PlaneRenderer {
       this.rowDepthFloor[y] = isCeiling ? Number.POSITIVE_INFINITY : farDist;
       this.rowDepthCeil[y] = isCeiling ? farDist : Number.POSITIVE_INFINITY;
       const factor = shading.factor(dist);
+      this.rowFactor[y] = factor;
       this.uniformRow[y] = 1;
+      // Примечание (SUMWOLF-316): uniformRow — однотонность ПЛОСКИХ пар, как
+      // прежде. Строки с листами отсекаются от быстрой заливки на draw(), где
+      // мир отвечает, есть ли листовые пары на ЭТОЙ карте (zonePairsOnMap):
+      // таблица зон несёт листы всех Рейдов сразу, и обнулять uniformRow по
+      // таблице значило бы лишить построчного пути Рейды без листовых зон.
       for (let pair = 0; pair < pairs; pair++) {
         const color = shadeInt32(isCeiling ? (ceilings[pair] ?? 0) : (floors[pair] ?? 0), factor);
         this.rowColor[pair * height + y] = color;
@@ -275,7 +330,15 @@ export class PlaneRenderer {
       const camX = Math.floor(camera.x);
       const camY = Math.floor(camera.y);
       const eyeToCeil = world.ceilAt(camX | 0, camY | 0) / HEIGHT_UNITS_PER_CELL - camera.z;
-      const eyeToFloor = camera.z - world.floorAt(camX | 0, camY | 0) / HEIGHT_UNITS_PER_CELL;
+      // Пол под камерой — НЕПРЕРЫВНО на рампах (ADR-0011 §В.2): строки базовой
+      // плоскости считаются от пола ПОД ТОЧКОЙ камеры (глаз стоит на нём), не от
+      // «от»-высоты клетки. Без рамп floorHeightAt отвечает тем же числом, что
+      // floorAt клетки, — бит в бит прежнее значение.
+      const floorUnderCam =
+        typeof world.floorHeightAt === 'function'
+          ? world.floorHeightAt(camera.x, camera.y)
+          : world.floorAt(camX | 0, camY | 0);
+      const eyeToFloor = camera.z - floorUnderCam / HEIGHT_UNITS_PER_CELL;
       // Строки пересобираются при реальном изменении: просвет клетки камеры
       // (ADR-0008) или горизонт (Наклон взгляда, ADR-0010 §Е — setHorizonShift).
       if (eyeToCeil !== this.eyeToCeil || eyeToFloor !== this.eyeToFloor || this.horizon !== this.builtHorizon) {
@@ -309,12 +372,33 @@ export class PlaneRenderer {
     const x = this.viewport.x;
     const vw = this.viewport.width;
     const yEnd = this.viewport.y + this.viewport.height;
+    // ЛИСТЫ НА ЭТОЙ КАРТЕ (SUMWOLF-316): таблица зон сборщика несёт листы для
+    // всех Рейдов сразу; построчный быстрый путь строк с фактором > 0 нужен
+    // только Рейдам БЕЗ листовых зон (raid-1, A/B/C). Мир отвечает, какие пары
+    // есть на карте (zonePairsOnMap); мир без метода — консервативно «есть».
+    let sheetsActive = this.anySheet;
+    if (sheetsActive && world !== undefined) {
+      const present = typeof world.zonePairsOnMap === 'function' ? world.zonePairsOnMap() : undefined;
+      if (present !== undefined) {
+        sheetsActive = false;
+        for (let pair = 0; pair < this.pairs; pair++) {
+          if ((this.floorSheets[pair] !== null || this.ceilSheets[pair] !== null) && (present[pair] ?? 0) === 1) {
+            sheetsActive = true;
+            break;
+          }
+        }
+      }
+    }
+    const rowFactor = this.rowFactor;
     // Вид во всю ширину кадра — одинаковые соседние строки (у горизонта — чёрные)
     // заливаем одной операцией.
     const full = x === 0 && vw === width;
     let y = this.viewport.y;
     while (y < yEnd) {
-      if (uniform[y] === 0) {
+      // Строка требует поклеточного прохода: пары разного цвета (таблица зон) —
+      // как прежде, или на карте есть листовые пары и затемнение ещё не утопило
+      // строку в чёрном (фактор 0 — и лист, и токен дают чистый чёрный: заливка).
+      if (uniform[y] === 0 || (sheetsActive && (rowFactor[y] ?? 0) !== 0)) {
         // Такие строки бывают только при непустой таблице зон.
         if (world === undefined || camera === undefined) {
           throw new Error(`${EFFECT}: таблица зон задана — для рисования нужны мир (zoneAt) и камера`);
@@ -325,7 +409,7 @@ export class PlaneRenderer {
       }
       const color = colors[y] ?? 0;
       let end = y + 1;
-      while (end < yEnd && uniform[end] !== 0 && colors[end] === color) end++;
+      while (end < yEnd && uniform[end] !== 0 && !(sheetsActive && (rowFactor[end] ?? 0) !== 0) && colors[end] === color) end++;
       if (full) {
         buf.fill(color, y * width, end * width);
       } else {
@@ -338,7 +422,10 @@ export class PlaneRenderer {
   /**
    * Строка по клеткам: точка мира столбца — позиция + дистанция × луч столбца,
    * вдоль строки она меняется линейно. Отрезок до ближайшей грани сетки лежит
-   * в одной клетке — заливается одним цветом её пары.
+   * в одной клетке — заливается одним цветом её пары; отрезок пары С ЛИСТОМ
+   * (§2.5.3) — по-пиксельно: world-lock UV, тексел = floor(мировая × 64) mod 64,
+   * затемнение — фактор строки (дистанция строки постоянна — per-row аффинный
+   * путь, шаг на пиксель — одно сложение точки мира; аллокаций нет).
    */
   private castRow(buf: Uint32Array, frameWidth: number, y: number, world: EngineWorld, camera: Camera): void {
     const dist = (this.rowDistCeil[y] ?? this.rowDist[y] ?? Number.POSITIVE_INFINITY);
@@ -355,6 +442,10 @@ export class PlaneRenderer {
     const colors = this.rowColor;
     const height = this.height;
     const pairs = this.pairs;
+    const factor = this.rowFactor[y] ?? 0;
+    // Лист этой строки: верхняя половина — потолок, нижняя — пол.
+    const sheets = y + 0.5 < this.horizon ? this.ceilSheets : this.floorSheets;
+    const texLast = TEX_SIZE - 1;
     const base = y * frameWidth + vx;
     let col = 0;
     while (col < columns) {
@@ -377,7 +468,25 @@ export class PlaneRenderer {
       // Индекс мимо таблицы (отрицательный, дробный, больше её длины) — базовая пара.
       const zone = world.zoneAt(cellX | 0, cellY | 0);
       const pair = zone >= 0 && zone < pairs ? zone | 0 : 0;
-      buf.fill(colors[pair * height + y] ?? 0, base + col, base + end);
+      const sheet = sheets[pair] ?? null;
+      if (sheet === null) {
+        buf.fill(colors[pair * height + y] ?? 0, base + col, base + end);
+        col = end;
+        continue;
+      }
+      // Пиксели листа: точка мира столбца — та же прямая формула, что у начала
+      // отрезка (rowX + stepX·i, без накопления шага): последний бит double
+      // накопления на границе тексела уводил бы выборку в соседний тексел.
+      // Клетки отрезка внутри карты, поэтому мировая координата ≥ 0 и floor
+      // совпадает с усечением: texel = floor(мировая × 64) mod 64 — world-lock
+      // по обеим осям (§2.5.3).
+      let off = base + col;
+      for (let i = col; i < end; i++) {
+        const texU = (((rowX + stepX * i) * TEX_SIZE) | 0) & texLast;
+        const texV = (((rowY + stepY * i) * TEX_SIZE) | 0) & texLast;
+        buf[off] = shadeInt32((sheet[(texV * TEX_SIZE + texU) | 0] ?? 0) | 0, factor);
+        off++;
+      }
       col = end;
     }
   }

@@ -114,6 +114,14 @@ interface ZonePlanes {
   riser: Int32Array;
   /** id текстуры низа перемычки по паре; NO_FACE_TEXTURE — цветом потолка зоны. */
   soffit: Int32Array;
+  /**
+   * Лист пола зоны (DESIGN v1.5.18 §2.5.3, SUMWOLF-316/313), подготовленный к
+   * горячему циклу; null — зоны нет листа (плоскость сплошным токеном, торец
+   * ступени — стеной riser выше).
+   */
+  floorSheet: (WallTexture | null)[];
+  /** Лист потолка зоны — пара для сегментов потолка (§2.5.3); null — сплошной токен. */
+  ceilingSheet: (WallTexture | null)[];
 }
 
 /**
@@ -193,11 +201,23 @@ export class WallRenderer {
   private readonly segmentDepths: Map<number, Float32Array> = new Map();
   /** Глубина строк последнего запрошенного сегмента (segmentColor → segmentDepthRows). */
   private segmentDepthLast: Float32Array = new Float32Array(0);
+  /**
+   * k сегмента ( focal·|высота плоскости − глаз|, px·клетки) — дистанция строки
+   * сегмента = k · invCenter[y]; double в поле, не в аргументе (SUMWOLF-28).
+   */
+  private segmentK = Number.NaN;
   /** Глаз кадра в Единицах высоты (Smi): ключ таблиц строк — без double. */
   private eyeUnits = 8;
   /** Параметры грани для blitColumn: double — в полях, не в аргументах (SUMWOLF-28). */
   private faceTop = Number.NaN;
   private faceStep = Number.NaN;
+  /**
+   * Базовая строка тексела листа на верхней кромке грани (SUMWOLF-313):
+   * world-lock v — (TEX_SIZE − 4·высота пола) mod 64, «продолжение листа
+   * вертикально». Для граней с листом faceStep — текселов на пиксель
+   * (масштаб мира, TEX_SIZE·dist/focal), не «весь лист на высоту грани».
+   */
+  private faceTexBase = Number.NaN;
   /** Дистанция грани — глубина её строк (по-пиксельный буфер). */
   private faceDist = Number.NaN;
   /** cameraX столбца для traceColumn и его результат — дистанция первой стены/двери (z-буфер). */
@@ -251,6 +271,8 @@ export class WallRenderer {
       ceiling: new Int32Array(1),
       riser: new Int32Array(1).fill(NO_FACE_TEXTURE),
       soffit: new Int32Array(1).fill(NO_FACE_TEXTURE),
+      floorSheet: [null],
+      ceilingSheet: [null],
     };
   }
 
@@ -310,13 +332,19 @@ export class WallRenderer {
     this.zones.ceiling = new Int32Array(pairs);
     this.zones.riser = new Int32Array(pairs).fill(NO_FACE_TEXTURE);
     this.zones.soffit = new Int32Array(pairs).fill(NO_FACE_TEXTURE);
+    const sheets: (WallTexture | null)[] = new Array(pairs).fill(null);
+    const ceilSheets: (WallTexture | null)[] = new Array(pairs).fill(null);
     for (let i = 0; i < styles.length; i++) {
       const zone = styles[i]!;
       this.zones.floor[i + 1] = toPixel(zone.floor);
       this.zones.ceiling[i + 1] = toPixel(zone.ceiling);
       this.zones.riser[i + 1] = Number.isInteger(zone.riser) ? (zone.riser as number) : NO_FACE_TEXTURE;
       this.zones.soffit[i + 1] = Number.isInteger(zone.soffit) ? (zone.soffit as number) : NO_FACE_TEXTURE;
+      sheets[i + 1] = zone.floorSheet ? prepareWallTexture(zone.floorSheet) : null;
+      ceilSheets[i + 1] = zone.ceilingSheet ? prepareWallTexture(zone.ceilingSheet) : null;
     }
+    this.zones.floorSheet = sheets;
+    this.zones.ceilingSheet = ceilSheets;
     this.zonePairs = pairs;
     this.segmentColors.clear();
     this.segmentDepths.clear();
@@ -399,7 +427,17 @@ export class WallRenderer {
     const camCellY = Math.floor(camera.y) | 0;
     const hasHeights = typeof world.floorAt === 'function' && typeof world.ceilAt === 'function';
     const hasZones = typeof world.zoneAt === 'function';
-    const camFloor = hasHeights ? world.floorAt(camCellX, camCellY) : 0;
+    // РАМПЫ (ADR-0011 §В, SUMWOLF-314-Ф3): флаг один раз на кадр — карта без
+    // рамп идёт прежним горячим путём побайтно (каждая клетка не платит вопрос
+    // непрерывной высоты). Базовая плоскость вида — пол ПОД КАМЕРОЙ (глаз стоит
+    // на непрерывном поле, сборщик), не «от»-высота клетки: на рампе это разные
+    // числа, и строки фона считаются от непрерывного пола.
+    const hasRamps = hasHeights && typeof world.hasRamps === 'function' && world.hasRamps() === true;
+    const camFloor = hasRamps
+      ? (world.floorHeightAt?.(camera.x, camera.y) ?? (hasHeights ? world.floorAt(camCellX, camCellY) : 0))
+      : hasHeights
+        ? world.floorAt(camCellX, camCellY)
+        : 0;
     const camCeil = hasHeights ? world.ceilAt(camCellX, camCellY) : HEIGHT_UNITS_PER_CELL;
     const pdepth = pixelDepth ?? null;
     this.shadingValue = shading;
@@ -419,7 +457,7 @@ export class WallRenderer {
       // боксирование на каждом столбце (SUMWOLF-28); столбец всегда внутри вида.
       this.columnX = cameraX[col]!;
       this.columnCol = col;
-      this.traceColumn(world, frame, camera, shading, pulse, tick, pdepth, camFloor, camCeil, hasHeights, hasZones);
+      this.traceColumn(world, frame, camera, shading, pulse, tick, pdepth, camFloor, camCeil, hasHeights, hasZones, hasRamps);
       depth[col] = this.columnDepth;
     }
   }
@@ -447,6 +485,7 @@ export class WallRenderer {
     camCeil: number,
     hasHeights: boolean,
     hasZones: boolean,
+    hasRamps: boolean,
   ): void {
     const ray = this.ray;
     const walk = this.walk;
@@ -491,9 +530,17 @@ export class WallRenderer {
       const texture = first ? 0 : world.cellAt(cellX, cellY);
       let draws = texture !== 0 || seg.doorPlane !== undefined;
       if (!draws && hasHeights) {
-        const floorH = world.floorAt(cellX, cellY);
+        // Пол клетки: с рампами — непрерывная высота на ВХОДЕ и ВЫХОДЕ сегмента
+        // (рамповая клетка с hOut ≠ hIn рисует спан, даже если оба конца на
+        // базовой высоте); без рамп — прежнее чтение floorAt, бит в бит.
+        let floorH = world.floorAt(cellX, cellY);
+        let hOut = floorH;
+        if (hasRamps) {
+          floorH = world.floorHeightAt?.(ray.x + seg.enter * ray.dx, ray.y + seg.enter * ray.dy) ?? floorH;
+          hOut = world.floorHeightAt?.(ray.x + seg.exit * ray.dx, ray.y + seg.exit * ray.dy) ?? floorH;
+        }
         const ceilH = world.ceilAt(cellX, cellY);
-        draws = floorH !== camFloor || ceilH !== camCeil || (!first && (floorH > prevFloor || ceilH < prevCeil));
+        draws = floorH !== camFloor || ceilH !== camCeil || hOut !== floorH || (!first && (floorH > prevFloor || ceilH < prevCeil));
         if (!draws) {
           prevFloor = floorH;
           prevCeil = ceilH;
@@ -527,7 +574,7 @@ export class WallRenderer {
       this.prevFloor = prevFloor;
       this.prevCeil = prevCeil;
       this.cellFirst = first;
-      if (this.cell(cellX, cellY, seg.side, world, frame, camera, shading, pulse, tick, pdepth, camFloor, camCeil, hasHeights, hasZones)) break;
+      if (this.cell(cellX, cellY, seg.side, world, frame, camera, shading, pulse, tick, pdepth, camFloor, camCeil, hasHeights, hasZones, hasRamps)) break;
       prevFloor = this.prevFloor;
       prevCeil = this.prevCeil;
       first = this.cellFirst;
@@ -586,6 +633,7 @@ export class WallRenderer {
     camCeil: number,
     hasHeights: boolean,
     hasZones: boolean,
+    hasRamps: boolean,
   ): boolean {
     // Только то, что нужно пустой базовой клетке (плоская карта — тот же путь,
     // что до высот); таблицы сегментов читаются в самих сегментах.
@@ -605,7 +653,20 @@ export class WallRenderer {
     const dist = Math.max(tIn, MIN_WALL_DIST);
     // Высоты клетки (стена — всегда 0/16; у стартовой клетки луч начинается
     // внутри, стену в ней не проверяем — как прежний traceRay).
-    const floorH = hasHeights ? world.floorAt(cellX, cellY) : 0;
+    // РАМПА (ADR-0011 §В.1, SUMWOLF-314-Ф3): пол клетки — непрерывная высота
+    // НА ВХОДЕ (floorHeightAt в точке входа луча; без рамп — то же floorAt бит
+    // в бит); hOut — высота на ВЫХОДЕ: рамповая клетка (hOut ≠ floorH) рисует
+    // пер-колоночный СПАН поверхности вместо плоского сегмента. Все решения
+    // клетки (подступёнок, «не базовый», открытый вид) — от высоты ВХОДА:
+    // перепад внутри клетки несёт сам спан.
+    let floorH = hasHeights ? world.floorAt(cellX, cellY) : 0;
+    let hOut = floorH;
+    let rampAxis = 0;
+    if (hasRamps) {
+      floorH = world.floorHeightAt?.(ray.x + tIn * ray.dx, ray.y + tIn * ray.dy) ?? floorH;
+      hOut = world.floorHeightAt?.(ray.x + this.cellExit * ray.dx, ray.y + this.cellExit * ray.dy) ?? floorH;
+      rampAxis = world.rampAxisAt?.(cellX, cellY) ?? 0;
+    }
     const ceilH = hasHeights ? world.ceilAt(cellX, cellY) : HEIGHT_UNITS_PER_CELL;
     // Стена: любая непустая ячейка — луч вошёл в неё через грань (стартовую
     // не проверяем). Id текстуры может быть негодным: стена от этого не
@@ -617,7 +678,7 @@ export class WallRenderer {
     // двери. Пустая базовая клетка не считает ни одного double (SUMWOLF-28).
     let topEdge = 0;
     let bottomEdge = 0;
-    if (texture !== 0 || tPlane !== undefined || floorH !== camFloor || ceilH !== camCeil || (!this.cellFirst && (floorH > this.prevFloor || ceilH < this.prevCeil))) {
+    if (texture !== 0 || tPlane !== undefined || floorH !== camFloor || ceilH !== camCeil || hOut !== floorH || (!this.cellFirst && (floorH > this.prevFloor || ceilH < this.prevCeil))) {
       topEdge = horizon + (focal * (eyeZ - this.prevCeil / HEIGHT_UNITS_PER_CELL)) / dist;
       bottomEdge = horizon + (focal * (eyeZ - this.prevFloor / HEIGHT_UNITS_PER_CELL)) / dist;
       // Края открытого вида монотонны: граница клетки входа — тоже грань,
@@ -694,8 +755,9 @@ export class WallRenderer {
 
       // Клетка с гранью или небазовой плоскостью — только тогда считает
       // открытый вид на входе (общий для грани и сегментов клетки); пустая
-      // базовая клетка ничего не рисует и ничего не спрашивает.
-      const draws = floorH > this.prevFloor || ceilH < this.prevCeil || floorH !== camFloor || ceilH !== camCeil;
+      // базовая клетка ничего не рисует и ничего не спрашивает. Рамповая клетка
+      // (hOut ≠ floorH) рисует спан даже между концами базовой высоты.
+      const draws = floorH > this.prevFloor || ceilH < this.prevCeil || floorH !== camFloor || ceilH !== camCeil || hOut !== floorH;
       let pair = 0;
       let ceilNow = rowStart;
       let floorNow = rowEnd;
@@ -728,9 +790,22 @@ export class WallRenderer {
           hit.along = (side === 0 ? ray.dx < 0 : ray.dy > 0) ? 1 - u : u;
           const factor = shading.wallFactorAt(hit, side) | 0;
           const riserId = this.zones.riser[pair] ?? NO_FACE_TEXTURE;
+          const sheet = this.zones.floorSheet[pair] ?? null;
           this.faceDist = tIn;
           this.depthTouched[this.columnCol] = 1;
-          if (riserId !== NO_FACE_TEXTURE) {
+          if (sheet !== null) {
+            // ТОРЦЕ = ПРОДОЛЖЕНИЕ ЛИСТА ПОЛА ВЕРТИКАЛЬНО (SUMWOLF-313, DESIGN
+            // v1.5.18 §2.5.3): материал — лист пола ВЕРХНЕЙ клетки (зона пары),
+            // затенение — стены (дистанция и боковая тень, «грань N/S темнее»).
+            // v по высоте мира: texY = (TEX_SIZE − 4·z) mod 64 — тексел = 1/4
+            // Единицы, масштаб не зависит от высоты грани (лист не растягивается,
+            // ступени одной высоты показывают одни и те же строки листа); u —
+            // мировая координата вдоль грани, как у стен (hit.along).
+            this.faceTop = yF;
+            this.faceStep = (TEX_SIZE * dist) / focal;
+            this.faceTexBase = TEX_SIZE - ((floorH * 4) & (TEX_SIZE - 1));
+            this.blitSheetFace(buf, pdepth, width, this.columnCol, y0, floorNow, Math.min(TEX_SIZE - 1, Math.max(0, (hit.along * TEX_SIZE) | 0)), sheet.pixels, factor);
+          } else if (riserId !== NO_FACE_TEXTURE) {
             const tex = textures[riserId] ?? missing;
             this.faceTop = yF;
             this.faceStep = TEX_SIZE / facePx;
@@ -779,33 +854,91 @@ export class WallRenderer {
         if (this.ceilClip >= this.floorClip) return true;
       }
 
-      if (floorH !== camFloor || ceilH !== camCeil) {
+      if (floorH !== camFloor || ceilH !== camCeil || hOut !== floorH) {
         // Пол и потолок клетки, если они не базовые: сегмент от края
         // предыдущей плоскости до дальней границы клетки, цветом зоны
         // построчно (ADR-0008 п. 14). Края дальней границы — общие: на них
         // решается, закрылся ли столбец (пол сошёлся с потолком открытого вида).
+        // Дальняя граница пола — hOut: у рампы это высота на выходе (спан
+        // ниже), у плоской клетки — та же floorH бит в бит.
         const tOut = this.cellExit;
-        const yFFar = horizon + (focal * (eyeZ - floorH / HEIGHT_UNITS_PER_CELL)) / tOut;
+        const yFFar = horizon + (focal * (eyeZ - hOut / HEIGHT_UNITS_PER_CELL)) / tOut;
         const yCFar = horizon + (focal * (eyeZ - ceilH / HEIGHT_UNITS_PER_CELL)) / tOut;
         const floorTop = Math.ceil(yFFar) | 0;
         const ceilBottom = Math.ceil(yCFar) | 0;
-        if (floorH !== camFloor) {
+        if (hOut !== floorH) {
+          // РАМПА: пер-колоночный СПАН поверхности (ADR-0011 §В.1) — проекция
+          // входа/выхода клетки через yScreen, поверхность между ними листом
+          // зоны (uv §В.4: u вдоль оси рампы, v по высоте) или цветом зоны.
+          // Плоский путь не тронут; столбец спан не закрывает (как сегмент).
+          const hInC = floorH / HEIGHT_UNITS_PER_CELL;
+          const hOutC = hOut / HEIGHT_UNITS_PER_CELL;
+          const slope = (hOutC - hInC) / (tOut - tIn);
+          const yNear = horizon + (focal * (eyeZ - hInC)) / dist;
+          const yTop = Math.ceil(Math.min(yNear, yFFar)) | 0;
+          const yBottom = Math.ceil(Math.max(yNear, yFFar)) | 0;
+          const y0 = yTop > ceilNow ? yTop : ceilNow;
+          const y1 = yBottom < floorNow ? yBottom : floorNow;
+          if (y0 < y1) {
+            const sheet = this.zones.floorSheet[pair] ?? null;
+            const flatColor = this.zones.floor[pair] ?? 0;
+            const denom = focal * slope;
+            const numer = focal * (eyeZ - hInC + slope * tIn);
+            const sample = this.sample;
+            this.depthTouched[this.columnCol] = 1;
+            let offset = y0 * width + this.columnCol;
+            for (let y = y0; y < y1; y++) {
+              // Параметр точки поверхности в строке: z(t) = hInC + slope·(t − tIn)
+              // и y = horizon + focal·(eyeZ − z(t))/t ⇒ t линеен по строке.
+              const shift = y + 0.5 - horizon;
+              const den = shift + denom;
+              let t = den !== 0 ? numer / den : Number.POSITIVE_INFINITY;
+              if (t < tIn) t = tIn;
+              else if (t > tOut) t = tOut;
+              sample.dist = t;
+              const factor = shading.factorAt(sample) | 0;
+              if (sheet !== null) {
+                // uv §В.4: u — осевая координата рампы (мировая вдоль оси),
+                // v — высота мира (тексел = 1/4 Единицы, как у торца 313).
+                const wx = ray.x + t * ray.dx;
+                const wy = ray.y + t * ray.dy;
+                const axial = rampAxis === 2 ? wy : wx;
+                const zUnits = (hInC + slope * (t - tIn)) * HEIGHT_UNITS_PER_CELL;
+                const texU = ((axial * TEX_SIZE) | 0) & (TEX_SIZE - 1);
+                const texV = (TEX_SIZE - (Math.floor(zUnits * 4) & (TEX_SIZE - 1))) & (TEX_SIZE - 1);
+                buf[offset] = shadeInt32((sheet.pixels[texV * TEX_SIZE + texU] ?? 0) | 0, factor);
+              } else {
+                buf[offset] = shadeInt32(flatColor, factor);
+              }
+              if (pdepth !== null) pdepth[offset] = t;
+              offset += width;
+            }
+          }
+        } else if (floorH !== camFloor) {
           const y0 = floorTop > ceilNow ? floorTop : ceilNow;
           if (y0 < floorNow) {
             const colors = this.segmentColor(pair, floorH, false);
             const depths = pdepth !== null ? this.segmentDepthRows() : null;
+            const sheet = this.zones.floorSheet[pair] ?? null;
             this.depthTouched[this.columnCol] = 1;
-            let offset = y0 * width + this.columnCol;
-            if (depths !== null) {
-              for (let y = y0; y < floorNow; y++) {
-                buf[offset] = colors[y] ?? 0;
-                pdepth![offset] = depths[y] ?? 0;
-                offset += width;
-              }
+            if (sheet !== null) {
+              // Сегмент ЛИСТОМ зоны (§2.5.3): по-пиксельный casting той же
+              // геометрии строк, что у плоских цветов выше.
+              this.segmentK = focal * Math.abs(floorH / HEIGHT_UNITS_PER_CELL - eyeZ);
+              this.blitSheetSegment(buf, pdepth, depths, width, this.columnCol, y0, floorNow, sheet.pixels, shading);
             } else {
-              for (let y = y0; y < floorNow; y++) {
-                buf[offset] = colors[y] ?? 0;
-                offset += width;
+              let offset = y0 * width + this.columnCol;
+              if (depths !== null) {
+                for (let y = y0; y < floorNow; y++) {
+                  buf[offset] = colors[y] ?? 0;
+                  pdepth![offset] = depths[y] ?? 0;
+                  offset += width;
+                }
+              } else {
+                for (let y = y0; y < floorNow; y++) {
+                  buf[offset] = colors[y] ?? 0;
+                  offset += width;
+                }
               }
             }
           }
@@ -815,18 +948,24 @@ export class WallRenderer {
           if (ceilNow < y1) {
             const colors = this.segmentColor(pair, ceilH, true);
             const depths = pdepth !== null ? this.segmentDepthRows() : null;
+            const sheet = this.zones.ceilingSheet[pair] ?? null;
             this.depthTouched[this.columnCol] = 1;
-            let offset = ceilNow * width + this.columnCol;
-            if (depths !== null) {
-              for (let y = ceilNow; y < y1; y++) {
-                buf[offset] = colors[y] ?? 0;
-                pdepth![offset] = depths[y] ?? 0;
-                offset += width;
-              }
+            if (sheet !== null) {
+              this.segmentK = focal * Math.abs(ceilH / HEIGHT_UNITS_PER_CELL - eyeZ);
+              this.blitSheetSegment(buf, pdepth, depths, width, this.columnCol, ceilNow, y1, sheet.pixels, shading);
             } else {
-              for (let y = ceilNow; y < y1; y++) {
-                buf[offset] = colors[y] ?? 0;
-                offset += width;
+              let offset = ceilNow * width + this.columnCol;
+              if (depths !== null) {
+                for (let y = ceilNow; y < y1; y++) {
+                  buf[offset] = colors[y] ?? 0;
+                  pdepth![offset] = depths[y] ?? 0;
+                  offset += width;
+                }
+              } else {
+                for (let y = ceilNow; y < y1; y++) {
+                  buf[offset] = colors[y] ?? 0;
+                  offset += width;
+                }
               }
             }
           }
@@ -836,7 +975,8 @@ export class WallRenderer {
         // нижние полы уже не видны — окно: подоконник срезает низ стены),
         // потолок ниже базового — всё, что выше его края. Базовые клетки края
         // не пишут: для них работает ленивый кандидат (край предыдущей клетки).
-        if (floorH !== camFloor) {
+        // Рампа закрывает тем же дальним краем (hOut), что и плоский сегмент.
+        if (floorH !== camFloor || hOut !== floorH) {
           if (yFFar < this.clipBottom) this.clipBottom = yFFar;
           const clip = floorTop > ceilNow ? floorTop : ceilNow;
           this.floorClip = clip;
@@ -906,7 +1046,10 @@ export class WallRenderer {
         }
       }
     }
-    this.prevFloor = floorH;
+    // Пол на выходе клетки — вход следующей: у рампы это непрерывная высота
+    // дальнего края (подступёнок следующей клетки считается от неё), у плоской
+    // клетки — та же floorH бит в бит.
+    this.prevFloor = hOut;
     this.prevCeil = ceilH;
     this.cellFirst = false;
     return false;
@@ -951,6 +1094,53 @@ export class WallRenderer {
   /** Ключ таблицы строк сегмента: пара зон, высота плоскости, глаз (Единицы высоты), пол/потолок — Smi. */
   private segmentKey(pair: number, heightUnits: number, ceiling: boolean): number {
     return ((pair * 256 + heightUnits) * 512 + this.eyeUnits) * 2 + (ceiling ? 1 : 0);
+  }
+
+  /**
+   * Сегмент небазовой плоскости ЛИСТОМ зоны (DESIGN v1.5.18 §2.5.3, SUMWOLF-316):
+   * строки [y0, y1) столбца col — по-пиксельный casting той же геометрии, что у
+   * плоских цветов segmentColor: дистанция строки = segmentK · invCenter[y]
+   * (плоскость постоянной высоты — строка ↔ дистанция), точка мира = начало луча
+   * + дистанция × луч столбца, тексел = floor(мировая × 64) mod 64 (world-lock),
+   * затемнение — фактор дистанции строки. Глубина строки — та же depths
+   * (дальний край пикселя), что у плоского сегмента. Аргументы — объекты и Smi,
+   * double — в полях (segmentK, ray) (SUMWOLF-28).
+   */
+  private blitSheetSegment(
+    buf: Uint32Array,
+    pdepth: Float32Array | null,
+    depthRows: Float32Array | null,
+    width: number,
+    col: number,
+    y0: number,
+    y1: number,
+    texels: Uint32Array,
+    shading: DistanceShading,
+  ): void {
+    const k = this.segmentK;
+    const ray = this.ray;
+    const ox = ray.x;
+    const oy = ray.y;
+    const dx = ray.dx;
+    const dy = ray.dy;
+    const invCenter = this.invCenter;
+    const sample = this.sample;
+    const texLast = TEX_SIZE - 1;
+    let offset = y0 * width + col;
+    for (let y = y0; y < y1; y++) {
+      const t = k * (invCenter[y] ?? Number.POSITIVE_INFINITY);
+      sample.dist = t;
+      const factor = shading.factorAt(sample) | 0;
+      // Точка мира — внутри клетки сегмента (строки сегмента — между краями
+      // клетки на этой плоскости): мировая координата ≥ 0, floor = усечение.
+      const wx = ox + t * dx;
+      const wy = oy + t * dy;
+      const texU = ((wx * TEX_SIZE) | 0) & texLast;
+      const texV = ((wy * TEX_SIZE) | 0) & texLast;
+      buf[offset] = shadeInt32((texels[(texV * TEX_SIZE + texU) | 0] ?? 0) | 0, factor);
+      if (pdepth !== null) pdepth[offset] = depthRows !== null ? (depthRows[y] ?? 0) : k * (this.invFar[y] ?? Number.POSITIVE_INFINITY);
+      offset += width;
+    }
   }
 
   /** Глубина строк последнего segmentColor (тот же ключ). */
@@ -1017,6 +1207,43 @@ export class WallRenderer {
         texPos += step;
         offset += width;
       }
+    }
+  }
+
+  /**
+   * Грань-торец листом пола (SUMWOLF-313): строки [y0, y1) от верхней кромки
+   * faceTop с шагом faceStep ТЕКСЕЛОВ НА ПИКСЕЛЬ (масштаб мира — лист не
+   * растягивается на высоту грани) от базовой строки faceTexBase; строка тексела
+   * берётся mod 64 — высокие грани заворачивают лист, как пол соседней клетки.
+   * Столбец texX, глубина строк — faceDist; затенение — стены (factor).
+   * Аргументы — Smi и объекты, double — в полях (SUMWOLF-28).
+   */
+  private blitSheetFace(
+    buf: Uint32Array,
+    pdepth: Float32Array | null,
+    width: number,
+    col: number,
+    y0: number,
+    y1: number,
+    texX: number,
+    texels: Uint32Array,
+    factor: number,
+  ): void {
+    const top = this.faceTop;
+    const step = this.faceStep;
+    const base = this.faceTexBase;
+    const dist = this.faceDist;
+    const depth = pdepth;
+    const last = TEX_SIZE - 1;
+    let texPos = base + (y0 - top) * step;
+    let offset = y0 * width + col;
+    for (let y = y0; y < y1; y++) {
+      // texPos ≥ 0 (base ≥ 0, y0 ≥ faceTop), mod 64 — world-lock v по высоте.
+      const texY = (texPos | 0) & last;
+      buf[offset] = shadeInt32((texels[texY * TEX_SIZE + texX] ?? 0) | 0, factor);
+      if (depth !== null) depth[offset] = dist;
+      texPos += step;
+      offset += width;
     }
   }
 

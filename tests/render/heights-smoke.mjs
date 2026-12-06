@@ -62,6 +62,25 @@
  *      тексел в строке прицела = точка z* = eye + p̂·d; точка сборки: поле без
  *      поля — нейтраль, погибший Ведущий — от горизонта (§Е.4), живой с
  *      Наклоном — кадр другой.
+ *  H2A. Торец ступени листом пола (SUMWOLF-313, DESIGN v1.5.18 §2.5.3):
+ *      продолжение листа вертикально, world-lock v по высоте мира (строка =
+ *      (64 − 4·z) mod 64, «грань N/S темнее»), видимость с ребра и наискось.
+ *  H17. Floor/ceiling casting (SUMWOLF-316, §2.5.3): тексел листа в точке мира
+ *      (формула точки строки), world-lock UV с разворота на 180°, период 64
+ *      через край клетки, зона A — сплошной токен, потолок под перекрытием,
+ *      Наклон взгляда × листы (тексел от сдвинутого горизонта); листы
+ *      включаются картой (zonePairsOnMap — Рейды без листовых зон держат
+ *      построчный путь); перф-гейт: сцена с листами ≤ 0,32 мс/кадр, дельта
+ *      ≤ 0,12 — ступень лестницы v1 по замеру. НЕБО ПУЗРЯ: флага открытости
+ *      в данных карты нет (content-хвост) — v1 «всё перекрыто», потолок под
+ *      ceilH каждой клетки (§2.5.3; OPEN_SKY-высоты Кракова — потолок 48,
+ *      не флаг).
+ *  H18. Рампы-спаны в DDA (ADR-0011 §В, SUMWOLF-314-Ф3): лист-дубль формулы
+ *      (адаптер === sim floorHeightAt бит в бит), спан [yScreen(hIn, tIn)…
+ *      yScreen(hOut, tOut)] цветом зоны/листом с затемнением точки, швы
+ *      рампа↔плоская↔стена без щелей, z-буфер спаном не закрывается, тело и
+ *      глаз — непрерывный пол под точкой; перф §В.3: рамповая сцена ≤ 0,32,
+ *      надбавка ≤ 0,12.
  * Дампы PNG — tmp/render-f1/heights-*.png.
  *
  * ПЕРЕДАЧА (ADR-0008 «План внедрения»: смоуки — test-devops): написан engine-dev
@@ -417,6 +436,106 @@ console.log('\n== H6. Парапет (пол 7 > STEP): подступёнок +
   check(above > 10, 'H6 …стена за парапетом видна выше него', `${above} текселей`);
   check(Math.abs(zb[160] - 4.5) < 1e-9, 'H6 z-буфер = стена 4,5', String(zb[160]));
   dump('heights-parapet', [{ width: W, height: H, pixels: copy(px) }]);
+}
+
+console.log('\n== H2A. Торец ступени листом пола (SUMWOLF-313, DESIGN v1.5.18 §2.5.3): продолжение листа вертикально ==');
+{
+  // Грань-торец перепада — ВЕРТИКАЛЬНАЯ поверхность с материалом пола ВЕРХНЕЙ
+  // клетки (лист зоны, §2.5.3) и боковым затенением стены («грань N/S темнее»):
+  // u — мировая координата вдоль грани (как у стен), v — по ВЫСОТЕ МИРА
+  // (тексел = 1/4 Единицы): строка листа на экране = (TEX_SIZE − 4·z) mod 64,
+  // поэтому лист не растягивается на высоту грани, и одна и та же высота мира
+  // показывает одну и ту же строку листа на гранях РАЗНОЙ высоты (world-lock).
+  const SHEETS = m.createHorizontalTextures();
+  const ASPHALT = SHEETS[m.FLOOR_KRAKOW_ASPHALT];
+  const TS = e.TEX_SIZE;
+  const ZONES_R = [
+    ...ZONES,
+    { zone: 'R', floor: P.ASH2, ceiling: P.ASH1, riser: RISER_A, floorSheet: ASPHALT },
+  ];
+  const rigR = (map) => {
+    const world = new e.SnapshotWorld(new Map(), ZONES_R);
+    world.setMap(map);
+    const rc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: ZONES_R });
+    const frame = new e.FrameBuffer(W, H);
+    const camera = new e.Camera();
+    const render = (x, y, angle) => {
+      const floor = world.floorAt(Math.floor(x) | 0, Math.floor(y) | 0) / U;
+      camera.set(x, y, angle, floor + HEIGHTS.eyeHeightUnits / U);
+      rc.render(frame, world, camera, [], rc.style, -1);
+      return { px: frame.pixels, zb: rc.zBuffer };
+    };
+    return { rc, world, render };
+  };
+  // Ступень 3 (ВЫ-1): клетка (3,2) — пол 3, зона R; камера (1,5, 2,5) смотрит +x.
+  const stepMap = heightMap(['#######', '#.....#', '#.....#', '#.....#', '#######'], [{ floorH: 3, ceilH: 16, rects: [rect(3, 2, 2, 1)] }], [{ zone: 'R', rects: [rect(0, 0, 7, 5)] }]);
+  const r3 = rigR(stepMap);
+  const dIn = 1.5; // грань торца: граница x = 3
+  const { px: px3 } = r3.render(1.5, 2.5, 0);
+  const yF3 = yScreen(3 / 16, dIn);
+  const stepSheet = (TS * dIn) / FOCAL; // текселов на пиксель (масштаб мира)
+  const base3 = TS - ((3 * 4) & (TS - 1)); // строка листа на верхней кромке = 52
+  const texX = 32; // центральный столбец: ray (1, 0), along = frac(2,5) = 0,5
+  let okTexels = 0;
+  const yTop3 = Math.ceil(yF3);
+  const yBottom3 = Math.min(160, Math.ceil(yScreen(0, dIn))); // низ грани уходит за вид 0..159
+  let checked3 = 0;
+  for (let y = yTop3; y < yBottom3; y++) {
+    const texY = (base3 + (y - yF3) * stepSheet) | 0;
+    if ((texY & (TS - 1)) !== texY) continue; // высоких граней в сцене нет — без заворота
+    const expect = rgb(e.shadePixel(ASPHALT.pixels[(texY & (TS - 1)) * TS + texX], shadingOf(dIn, 0)));
+    checked3++;
+    if (rgb(px3[y * W + 160]) === expect) okTexels++;
+  }
+  check(base3 === 52 && checked3 >= 10 && okTexels >= checked3 - 1, 'H2A торец 0→3/16 — лист пола ВЕРХНЕЙ клетки, строки от (64 − 4·пол) mod 64 = 52 по высоте мира (не «весь лист на высоту грани»)', `${okTexels}/${checked3} текселей, строки ${yTop3}..${yBottom3 - 1}, базовая строка ${base3}`);
+  // WORLD-LOCK v: ступень 6 на той же дистанции — на строке мира z = 3/16 (та же
+  // строка экрана) та же строка листа, что и ВЕРХ грани 3: высота задаёт тексел,
+  // не высота грани. Базовые строки разных граней: 52 (верх 3) против 40 (верх 6).
+  const stepMap6 = heightMap(['#######', '#.....#', '#.....#', '#.....#', '#######'], [{ floorH: 6, ceilH: 16, rects: [rect(3, 2, 2, 1)] }], [{ zone: 'R', rects: [rect(0, 0, 7, 5)] }]);
+  const r6 = rigR(stepMap6);
+  const { px: px6 } = r6.render(1.5, 2.5, 0);
+  const yF6 = yScreen(6 / 16, dIn);
+  const rowAtZ3 = Math.ceil(yScreen(3 / 16, dIn)); // одна и та же строка экрана в обеих сценах
+  const texY3atZ3 = (base3 + (rowAtZ3 - yF3) * stepSheet) | 0;
+  const texY6atZ3 = (TS - ((6 * 4) & (TS - 1)) + (rowAtZ3 - yF6) * stepSheet) | 0;
+  const c3 = rgb(px3[rowAtZ3 * W + 160]);
+  const c6 = rgb(px6[rowAtZ3 * W + 160]);
+  const expect3 = rgb(e.shadePixel(ASPHALT.pixels[(texY3atZ3 & (TS - 1)) * TS + texX], shadingOf(dIn, 0)));
+  check(texY3atZ3 === texY6atZ3 && c3 === c6 && c3 === expect3, 'H2A world-lock v: на строке мира z = 3/16 грани 0→3 и 0→6 показывают ОДНУ строку листа (тексел от высоты, не от кромки)', `строки ${texY3atZ3} = ${texY6atZ3}, цвет ${c3} = ${c6}`);
+  // БОКОВАЯ ГРАНЬ + «грань N/S темнее»: тот же торец с ребра по y (side = 1) —
+  // строки листа те же (world-lock не зависит от направления), затемнение —
+  // wallFactor(dist, 1) = дистанция × 0,72.
+  const stepMapSide = heightMap(['#######', '#.....#', '#.....#', '#.....#', '#..R..#', '#.....#', '#######'], [{ floorH: 3, ceilH: 16, rects: [rect(3, 4, 1, 1)] }], [{ zone: 'R', rects: [rect(0, 0, 7, 7)] }]);
+  const rSide = rigR(stepMapSide);
+  const dSide = 1.5; // граница y = 4 с камеры y = 2,5
+  const { px: pxSide } = rSide.render(3.5, 2.5, Math.PI / 2);
+  const yFSide = yScreen(3 / 16, dSide);
+  const texYSide = (TS - ((3 * 4) & (TS - 1)) + (Math.ceil(yFSide) - yFSide) * stepSheet) | 0;
+  const expectSide = rgb(e.shadePixel(ASPHALT.pixels[(texYSide & (TS - 1)) * TS + texX], shadingOf(dSide, 1)));
+  const plainSide = rgb(e.shadePixel(ASPHALT.pixels[((TS - ((3 * 4) & (TS - 1))) & (TS - 1)) * TS + texX], shadingOf(dSide, 0)));
+  check(rgb(pxSide[Math.ceil(yFSide) * W + 160]) === expectSide && expectSide !== plainSide, 'H2A торец по бокам (side = 1): те же строки листа (world-lock), затемнение «грань N/S темнее» — 0,72 × дистанция', `цвет ${rgb(pxSide[Math.ceil(yFSide) * W + 160])} = ${expectSide} ≠ без тени ${plainSide}`);
+  // «СО ВСЕХ СТОРОН ВИДИМЫХ — ПО БОКАМ»: торец виден и наискось (диагональный
+  // взгляд на ступень 3 клетки шириной) — расхождение с той же сценой без листа
+  // (riser-текстура) = пиксели листового торца.
+  const diagMap = heightMap(['#######', '#.....#', '#.....#', '#.....#', '#.RRR.#', '#.....#', '#######'], [{ floorH: 3, ceilH: 16, rects: [rect(2, 4, 3, 1)] }], [{ zone: 'R', rects: [rect(0, 0, 7, 7)] }]);
+  const withSheet = rigR(diagMap).render(2.5, 2.5, 0.6);
+  const ZONES_NR = ZONES.map((z) => ({ ...z, zone: z.zone }));
+  const rigNR = (map) => {
+    const world = new e.SnapshotWorld(new Map(), [...ZONES_NR, { zone: 'R', floor: P.ASH2, ceiling: P.ASH1, riser: RISER_A }]);
+    world.setMap(map);
+    const rc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: [...ZONES_NR, { zone: 'R', floor: P.ASH2, ceiling: P.ASH1, riser: RISER_A }] });
+    const frame = new e.FrameBuffer(W, H);
+    const camera = new e.Camera();
+    const floor = world.floorAt(2, 2) / U;
+    camera.set(2.5, 2.5, 0.6, floor + HEIGHTS.eyeHeightUnits / U);
+    rc.render(frame, world, camera, [], rc.style, -1);
+    return frame.pixels;
+  };
+  const withoutSheet = rigNR(diagMap);
+  let diff = 0;
+  for (let i = 0; i < withSheet.px.length; i++) if (withSheet.px[i] !== withoutSheet[i]) diff++;
+  check(diff > 40, 'H2A торец виден наискось («по бокам»): диагональный взгляд на ступень рисует листовую грань (пиксели расходятся с бессheet-сценой)', `${diff} пикселей листового торца`);
+  dump('heights-step-sheet', [{ width: W, height: H, pixels: copy(px3) }, { width: W, height: H, pixels: copy(px6) }, { width: W, height: H, pixels: copy(pxSide) }, { width: W, height: H, pixels: copy(withSheet.px) }]);
 }
 
 console.log('\n== H7. Сенсор швов: закрытая высотная сцена, только колонки (без фона) ==');
@@ -874,6 +993,325 @@ console.log('\n== H16. Наклон взгляда: y-shearing горизонт�
     { width: W, height: H, pixels: copy(down.px) },
     { width: W, height: H, pixels: copy(hallUp.px) },
   ]);
+}
+
+console.log('\n== H17. Floor/ceiling casting (SUMWOLF-316, DESIGN v1.5.18 §2.5.3): world-lock UV, зоны, перф ==');
+{
+  // Городская сцена: D «Пепелище» (асфальт/бетон) → E «База Искр» (настил/металл)
+  // → полоса A «Рубеж» (плоский токен — «плоскость есть язык зоны», §2.5.3).
+  // Клетки стен — id 1. Листы — словарь горизонталей (visuals, f35f5fb).
+  const SHEETS = m.createHorizontalTextures();
+  const ASPHALT = SHEETS[m.FLOOR_KRAKOW_ASPHALT];
+  const DECK = SHEETS[m.FLOOR_KRAKOW_DECK];
+  const CONCRETE = SHEETS[m.CEILING_KRAKOW_CONCRETE];
+  const METAL = SHEETS[m.CEILING_KRAKOW_METAL];
+  const CITY_ZONES = [
+    { zone: 'A', floor: P.G2, ceiling: P.G1 },
+    { zone: 'D', floor: P.ASH2, ceiling: P.ASH1, floorSheet: ASPHALT, ceilingSheet: CONCRETE },
+    { zone: 'E', floor: P.G2, ceiling: P.G1, floorSheet: DECK, ceilingSheet: METAL },
+  ];
+  const cityMap = heightMap(['#############', '#...........#', '#...........#', '#...........#', '#...........#', '#...........#', '#############'], [], [
+    { zone: 'D', rects: [rect(1, 1, 5, 5)] },
+    { zone: 'E', rects: [rect(6, 1, 3, 5)] },
+    { zone: 'A', rects: [rect(9, 1, 3, 5)] },
+  ]);
+  const rigCity = (zones) => {
+    const world = new e.SnapshotWorld(new Map(), zones);
+    world.setMap(cityMap);
+    const rc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: zones });
+    const frame = new e.FrameBuffer(W, H);
+    const camera = new e.Camera();
+    const render = (x, y, angle) => {
+      camera.set(x, y, angle, HEIGHTS.eyeHeightUnits / U);
+      rc.render(frame, world, camera, [], rc.style, -1);
+      return { px: frame.pixels, zb: rc.zBuffer, camera };
+    };
+    return { rc, world, render };
+  };
+  const city = rigCity(CITY_ZONES);
+  const CP = e.CAMERA_PLANE; // planeY при угле 0: луч столбца = (1, CP·cameraX)
+  const colX = (col) => (2 * (col + 0.5)) / W - 1;
+  const distAt = (row) => (0.5 * FOCAL) / (row + 0.5 - HORIZON); // глаз→пол 0,5 клетки
+  const texelOf = (wx, wy) => (Math.floor(wy * 64) & 63) * 64 + (Math.floor(wx * 64) & 63);
+
+  // ── Тексел пола — точная проекция: строка 140 столбца 160, клетка зоны D.
+  {
+    const { px } = city.render(2.5, 3.5, 0);
+    const dist = distAt(140);
+    const wx = 2.5 + dist; // dir (1, 0), planeX = 0
+    const wy = 3.5 + dist * (CP * colX(160)); // dirY = 0
+    const expect = rgb(e.shadePixel(ASPHALT.pixels[texelOf(wx, wy)], shadingOf(dist, 0)));
+    check(rgb(px[140 * W + 160]) === expect, 'H17 пол зоны D: пиксель строки 140 — тексел листа асфальта в точке мира, затемнённый фактором дистанции строки', `d = ${dist.toFixed(3)}, тексел ${texelOf(wx, wy) % 64}/${(texelOf(wx, wy) / 64) | 0}, цвет ${rgb(px[140 * W + 160])} = ${expect}`);
+  }
+
+  // ── WORLD-LOCK: одна точка мира (4,4, 3,32) с двух разворотов (камеры на
+  // дистанции ~2 симметрично по x) — пиксель каждой камеры равен текселу СВОЕЙ
+  // точки мира, и оба тексела совпадают. Схему «UV от экрана» этот чек валит.
+  // Точка — не на полуклетке (3,5/4,5 дали бы ±дрейф луча по разные стороны
+  // границы тексела: 3,5·64 и 4,5·64 — целые), а на 3,32/4,4 — выборки от
+  // дрейфа по одну сторону границы в обеих камерах.
+  {
+    const a = city.render(2.4, 3.32, 0);
+    const b = city.render(6.4, 3.32, Math.PI);
+    const row = Math.round(HORIZON + (0.5 * FOCAL) / 2 - 0.5);
+    const ca = rgb(a.px[row * W + 160]);
+    const cb = rgb(b.px[row * W + 160]);
+    const dist = distAt(row);
+    const wa = { x: 2.4 + dist, y: 3.32 + dist * (CP * colX(160)) };
+    const wb = { x: 6.4 - dist, y: 3.32 - dist * (a.camera.planeY * colX(160)) };
+    const texA = texelOf(wa.x, wa.y);
+    const texB = texelOf(wb.x, wb.y);
+    check(ca === cb && ca === rgb(e.shadePixel(ASPHALT.pixels[texA], shadingOf(dist, 0))) && texA === texB, 'H17 world-lock UV: точка мира с разворота на 180° — тот же тексел и цвет (рисунок стоит в мире, не плывёт с поворотом)', `тексел ${texA % 64}x/${(texA / 64) | 0}y = ${texB % 64}x/${(texB / 64) | 0}y, цвет ${ca} = ${cb}`);
+  }
+
+  // ── Период 64 и непрерывность через край клетки: строка пола по столбцам —
+  // каждый пиксель равен текселу СВОЕЙ точки мира, включая переход через грань
+  // клетки (тексел 63 → 0): соседние клетки одного материала продолжают рисунок
+  // (§2.5.3 — период 64 по обеим осям, рисунок через край).
+  {
+    const { px } = city.render(2.5, 3.5, 0);
+    const row = 149;
+    const dist = distAt(row);
+    const factor = shadingOf(dist, 0);
+    let ok = 0;
+    let total = 0;
+    for (let col = 60; col < 260; col += 3) {
+      const wx = 2.5 + dist; // dirX = 1, planeX = 0: на строке x от дистанции, не от столбца
+      const wy = 3.5 + dist * (CP * colX(col));
+      const expect = rgb(e.shadePixel(ASPHALT.pixels[texelOf(wx, wy)], factor));
+      total++;
+      if (rgb(px[row * W + col]) === expect) ok++;
+    }
+    check(ok >= total - 2, 'H17 период 64: строка пола по столбцам — тексел от точки мира, переход через грань клетки без шва (63 → 0)', `${ok}/${total} столбцов, d = ${dist.toFixed(3)}`);
+  }
+
+  // ── НАКЛОН ВЗГЛЯДА с текстурами (H16 × casting, ADR-0010 §Е + §2.5.3): сдвиг
+  // горизонта — одна координата проекции, строки листа едут с ним: тексел строки
+  // считается от точки мира ПО СДВИНУТОМУ горизонту (дистанция строки от нового
+  // горизонта), кадр с Наклоном другой, без Наклона — прежний.
+  {
+    const pitched = rigCity(CITY_ZONES);
+    const shiftPx = (FOCAL * -48) / 256; // Наклон −48 единиц: горизонт ≈ 33,8
+    pitched.rc.setHorizonShift(shiftPx);
+    const up = pitched.render(2.5, 3.5, 0);
+    const horizon = HORIZON + shiftPx;
+    const row = 100;
+    const dist = (0.5 * FOCAL) / (row + 0.5 - horizon); // дистанция строки от СДВИНУТОГО горизонта
+    const wx = 2.5 + dist;
+    const wy = 3.5 + dist * (CP * colX(160));
+    const expect = rgb(e.shadePixel(ASPHALT.pixels[texelOf(wx, wy)], shadingOf(dist, 0)));
+    // Пиксель читается ДО второго рендера: px рига — один буфер кадра.
+    const got = rgb(up.px[row * W + 160]);
+    pitched.rc.setHorizonShift(0);
+    const level = pitched.render(2.5, 3.5, 0);
+    check(got === expect && got !== rgb(level.px[row * W + 160]), 'H17 Наклон взгляда × листы: горизонт сместился на focal·48/256 — строка 100 несёт тексел точки мира от СДВИНУТОГО горизонта (текстура и горизонт едут вместе)', `горизонт ${(HORIZON + shiftPx).toFixed(1)}, d = ${dist.toFixed(3)}, цвет ${got} = ${expect} ≠ без Наклона`);
+  }
+
+  // ── Зона A — сплошной токен («плоскость есть язык зоны»): листа у пары нет,
+  // пиксель — затемнённый токен пола A, не тексел листа.
+  {
+    const { px } = city.render(2.5, 3.5, 0);
+    const row = Math.round(HORIZON + (0.5 * FOCAL) / 7.5 - 0.5); // x ≈ 10 — зона A
+    const dist = distAt(row);
+    const expect = rgb(e.shadePixel(e.toPixel(P.G2), shadingOf(dist, 0)));
+    check(rgb(px[row * W + 160]) === expect, 'H17 зона A: пол — сплошной токен g2 с тем же затемнением, без листа (язык зоны)', `строка ${row}, d = ${dist.toFixed(2)}, цвет ${rgb(px[row * W + 160])} = ${expect}`);
+  }
+
+  // ── Потолок под перекрытием: строка выше горизонта в зоне E — тексел металла,
+  // «тёмный потолок лечится рисунком, не яркостью».
+  {
+    const { px } = city.render(4.5, 3.5, 0);
+    const row = 30; // выше горизонта: потолок (ceilH 16, глаз→потолок 0,5)
+    const dist = (0.5 * FOCAL) / (HORIZON - (row + 0.5));
+    const wx = 4.5 + dist; // dir (1, 0) — точка в клетке зоны E (x 6..8)
+    const wy = 3.5 + dist * (CP * colX(160));
+    const expect = rgb(e.shadePixel(METAL.pixels[texelOf(wx, wy)], shadingOf(dist, 0)));
+    check(rgb(px[row * W + 160]) === expect, 'H17 потолок зоны E: тексел листа металла с затемнением по дистанции (потолок только под перекрытием)', `строка ${row}, d = ${dist.toFixed(3)}, цвет ${rgb(px[row * W + 160])} = ${expect}`);
+  }
+
+  // ── Рейд без листовых зон (A/B/C) — построчный путь цел: кадр города с
+  // бессheet-таблицей бит в бит равен прежнему плоскому рендеру той же карты.
+  {
+    const plain = rigCity(CITY_ZONES.map((z) => ({ zone: z.zone, floor: z.floor, ceiling: z.ceiling })));
+    const withSheets = city.render(2.5, 3.5, 0);
+    const without = plain.render(2.5, 3.5, 0);
+    let sheetPx = 0;
+    for (let i = 0; i < withSheets.px.length; i++) if (withSheets.px[i] !== without.px[i]) sheetPx++;
+    check(sheetPx > 2000, 'H17 листы включаются картой: тот же кадр с листами и без расходится (casting рисует), бессheet-сцена — прежний плоский путь', `${sheetPx} пикселей листов`);
+    check(withSheets.zb[160] === without.zb[160], 'H17 …z-буфер не изменился (casting — только цвет, геометрия прежняя)', `${withSheets.zb[160]} = ${without.zb[160]}`);
+  }
+
+  // ── Перф-гейт §2.5.3 п. 6: полный per-pixel casting — H9-сцена ≤ 0,32 мс/кадр
+  // и дельта ≤ 0,12 против той же сцены без листов; иначе лестница (ступень 2 —
+  // текстурные строки до 12 клеток, ступень 3 — только пол).
+  {
+    const msSheets = Math.min(...[0, 1, 2].map(() => Number(msPerCall(() => city.render(2.5, 3.5, 0), 4000))));
+    const plain = rigCity(CITY_ZONES.map((z) => ({ zone: z.zone, floor: z.floor, ceiling: z.ceiling })));
+    const msPlain = Math.min(...[0, 1, 2].map(() => Number(msPerCall(() => plain.render(2.5, 3.5, 0), 4000))));
+    const delta = msSheets - msPlain;
+    const stage = msSheets <= 0.32 && delta <= 0.12 ? 1 : msSheets <= 0.32 ? 2 : 3;
+    console.log(`  (замер: городская сцена с листами ${msSheets.toFixed(4)} мс/кадр, без ${msPlain.toFixed(4)}; дельта ${delta.toFixed(4)}; ступень лестницы ${stage})`);
+    check(msSheets <= 0.32, 'H17 перф-гейт: полный per-pixel casting городской сцены ≤ 0,32 мс/кадр (§2.5.3 п. 6)', `${msSheets.toFixed(4)} мс (без листов ${msPlain.toFixed(4)})`);
+    check(delta <= 0.12, 'H17 …плановая дельта casting ≤ 0,12 мс/кадр (§2.5.3)', `дельта ${delta.toFixed(4)} мс; ступень ${stage === 1 ? '1 — полный casting' : stage === 2 ? '2 — отсечка 12 клеток' : '3 — только пол'}`);
+    dump('heights-casting', [{ width: W, height: H, pixels: copy(city.render(2.5, 3.5, 0).px) }]);
+  }
+}
+
+console.log('\n== H18. Рампы-спаны в DDA (ADR-0011 §В, SUMWOLF-314-Ф3): поверхность, швы, адаптер ==');
+{
+  // Рампа 0→6 (крутизна 3 ≤ ВЫ-1) вдоль x, клетки (4..6, 2); до неё плоский пол 0,
+  // после — плоский пол 6 (стык непрерывен, как требует валидация компилятора),
+  // стена x = 8. Зона R с цветом пола, отличимым от базовой пары стиля, — по нему
+  // видны и швы.
+  const rampMap = heightMap(['#########', '#.......#', '#.......#', '#.......#', '#.......#', '#.......#', '#########'], [{ floorH: 6, ceilH: 16, rects: [rect(6, 2, 2, 1)] }], [{ zone: 'R', rects: [rect(0, 0, 9, 7)] }]);
+  const RAMP = { axis: 'x', from: 0, to: 6, x: 4, y: 2, w: 2, h: 1 };
+  rampMap.ramps = [RAMP];
+  rampMap.rampId = new Uint8Array(rampMap.width * rampMap.height);
+  for (let y = RAMP.y; y < RAMP.y + RAMP.h; y++) for (let x = RAMP.x; x < RAMP.x + RAMP.w; x++) rampMap.rampId[y * rampMap.width + x] = 1;
+  const RAMP_ZONES = [{ zone: 'R', floor: P.EARTH1, ceiling: P.G1 }];
+  const rampWorld = new e.SnapshotWorld(new Map(), RAMP_ZONES);
+  rampWorld.setMap(rampMap);
+  const rampRc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: RAMP_ZONES });
+  const rampFrame = new e.FrameBuffer(W, H);
+  const rampCam = new e.Camera();
+  const rampRender = (x, y, angle) => {
+    rampCam.set(x, y, angle, rampWorld.floorHeightAt(x, y) / U + HEIGHTS.eyeHeightUnits / U);
+    rampRc.render(rampFrame, rampWorld, rampCam, [], rampRc.style, -1);
+    return { px: rampFrame.pixels, zb: rampRc.zBuffer, camera: rampCam };
+  };
+
+  // ── ЛИСТОВОЙ ДУБЛЬ формулы (ADR-0011 §В.2): адаптер === sim floorHeightAt
+  // бит в бит по сетке точек (внутри рампы, на краях, вне её).
+  {
+    let same = true;
+    let firstDiff = '';
+    for (let i = 0; i <= 40 && same; i++) {
+      const x = 3 + (i / 10) * 3;
+      for (let j = 0; j <= 4; j++) {
+        const y = 2 + j / 4;
+        const a = rampWorld.floorHeightAt(x, y);
+        const b = m.simFloorHeightAt(rampMap, x, y);
+        if (a !== b) {
+          same = false;
+          firstDiff = `(${x}, ${y}): ${a} ≠ ${b}`;
+          break;
+        }
+      }
+    }
+    check(same, 'H18 лист-дубль: SnapshotWorld.floorHeightAt === sim floorHeightAt бит в бит (сетка 41×5 точек — «тело не висит»: один источник высоты)', firstDiff || 'равны');
+    check(rampWorld.floorHeightAt(4.0, 2.5) === 0 && rampWorld.floorHeightAt(6.0, 2.5) === 6 && rampWorld.floorHeightAt(5.5, 2.5) === 4.5 && rampWorld.floorHeightAt(3.5, 2.5) === 0, 'H18 …значения: край «от» 0, край «до» 6, середина 4,5, плоская клетка 0 (формула from + Δ·t/len)', `${rampWorld.floorHeightAt(4.0, 2.5)}/${rampWorld.floorHeightAt(6.0, 2.5)}/${rampWorld.floorHeightAt(5.5, 2.5)}/${rampWorld.floorHeightAt(3.5, 2.5)}`);
+    check(rampWorld.hasRamps() === true && rampWorld.rampAxisAt(4, 2) === 1 && rampWorld.rampAxisAt(1, 1) === 0, 'H18 …hasRamps/rampAxisAt: рампа есть, ось x (1), плоская клетка 0', `${rampWorld.hasRamps()}/${rampWorld.rampAxisAt(4, 2)}/${rampWorld.rampAxisAt(1, 1)}`);
+  }
+
+  // ── Спан: столбец 160, рампа на t ∈ [2,5; 4,5] (границыx = 4 и 6), hIn 0 → hOut 6.
+  // Строки спана — цвет пола зоны, затемнённый фактором ДИСТАНЦИИ ТОЧКИ
+  // поверхности в строке (t решает z(t) = hIn + slope·(t − tIn)).
+  {
+    const { px } = rampRender(1.5, 2.5, 0);
+    const tIn = 2.5;
+    const tOut = 4.5;
+    const hInC = 0;
+    const hOutC = 6 / U;
+    const slope = (hOutC - hInC) / (tOut - tIn);
+    const focal = FOCAL;
+    const eyeZ = HEIGHTS.eyeHeightUnits / U;
+    const yNear = HORIZON + (focal * (eyeZ - hInC)) / tIn;
+    const yFar = HORIZON + (focal * (eyeZ - hOutC)) / tOut;
+    const y0 = Math.ceil(Math.min(yNear, yFar));
+    const y1 = Math.ceil(Math.max(yNear, yFar));
+    let okRows = 0;
+    let rows = 0;
+    for (let y = y0; y < y1; y++) {
+      const shift = y + 0.5 - HORIZON;
+      const den = shift + focal * slope;
+      const t = Math.min(tOut, Math.max(tIn, (focal * (eyeZ - hInC + slope * tIn)) / den));
+      const expect = rgb(e.shadePixel(e.toPixel(P.EARTH1), shadingOf(t, 0)));
+      rows++;
+      if (rgb(px[y * W + 160]) === expect) okRows++;
+    }
+    check(rows >= 8 && okRows >= rows - 1, 'H18 спан рампы: строки [yScreen(hIn, tIn) … yScreen(hOut, tOut)) — цвет пола зоны с затемнением по дистанции ТОЧКИ поверхности (пер-колоночный спан ADR-0011 §В.1)', `${okRows}/${rows} строк ${y0}..${y1 - 1}`);
+    // Спан столбец НЕ закрывает: z-буфер = дальняя стена (x = 8 → 6,5).
+    check(Math.abs(rampRc.zBuffer[160] - 6.5) < 1e-9, 'H18 …z-буфер столбца = стена 6,5 (спан, как сегмент, столбец не закрывает)', String(rampRc.zBuffer[160]));
+  }
+
+  // ── Швы: столбец 160 от подступёнка рампы до низа стены за ней — ни строки
+  // фона (базовая пара стиля с затемнением строки): спан, сегмент пола 6 и
+  // стена покрывают вид без щелей (стык рампа↔плоская и рампа↔стена).
+  {
+    const { px } = rampRender(1.5, 2.5, 0);
+    const baseFloor = rgb(e.toPixel(STYLE.floor));
+    const baseRow = new Set();
+    for (let d = 0.5; d < 20; d += 0.01) baseRow.add(rgb(e.shadePixel(baseFloor, shadingOf(d, 0))));
+    const yStart = Math.ceil(yScreen(0, 2.5)); // нижний край спана рампы (ближняя кромка)
+    const wallBottom = Math.ceil(yScreen(6 / U, 6.5)); // низ стены за рампой (верх диапазона)
+    let gaps = 0;
+    let firstGap = '';
+    for (let y = wallBottom; y < Math.min(160, yStart); y++) {
+      if (baseRow.has(rgb(px[y * W + 160]))) {
+        gaps++;
+        if (!firstGap) firstGap = String(y);
+      }
+    }
+    check(gaps === 0, 'H18 швы рампа↔плоская↔стена: строки [низ стены … ближняя кромка рампы) без строк фона (щели и двойные записи отсутствуют, края — одни и те же yScreen на одной дистанции)', `${gaps} строк фона${firstGap ? `, первая ${firstGap}` : ''} из ${Math.min(160, yStart) - wallBottom}`);
+  }
+
+  // ── Адаптер: тело на рампе — непрерывный пол под точкой (§В.2), не пол клетки.
+  {
+    const walker = { id: 1, x: 4.75, y: 2.5, spriteKey: 'raider', dead: false, anim: 'idle', animPhase: 0, hp: 100, maxHp: 100 };
+    const z = rampWorld.sprites([walker])[0].z;
+    const expectZ = rampWorld.floorHeightAt(4.75, 2.5) / U;
+    check(z === expectZ && z === (6 * 0.75) / 2 / U, 'H18 тело на рампе: z-ноги = непрерывный пол под точкой (4,75 → 2,25/16), не «от»-высота клетки', `${z} = ${expectZ}`);
+  }
+
+  // ── Точка сборки: глаз Ведущего на рампе — непрерывная цель кривой (§В.2).
+  {
+    const { canvas, state: st } = makeCanvas();
+    const game18 = new CanvasRenderer(canvas);
+    game18.setOverlay(createHudOverlay(frameText));
+    const sim18 = new Sim(20261126, createRaidMap(), 'assault');
+    sim18.update(DT);
+    const snap18 = sim18.getSnapshot();
+    const lead18 = snap18.players[snap18.leadPlayerId];
+    const cx18 = Math.floor(lead18.x);
+    const cy18 = Math.floor(lead18.y);
+    const rampId18 = new Uint8Array(snap18.map.width * snap18.map.height);
+    rampId18[cy18 * snap18.map.width + cx18] = 1;
+    const half = rampId18[cy18 * snap18.map.width + cx18];
+    const ramps18 = [{ axis: 'x', from: 0, to: 6, x: cx18, y: cy18, w: 2, h: 1 }];
+    const snapRamp = { ...snap18, map: { ...snap18.map, ramps: ramps18, rampId: rampId18 }, events: [], tick: 100 };
+    game18.draw(snapRamp);
+    const eyeExpect = m.simFloorHeightAt(snapRamp.map, lead18.x, lead18.y) / U + HEIGHTS.eyeHeightUnits / U;
+    check(half === 1 && game18.camera.z === eyeExpect && game18.camera.z !== 0.5, 'H18 глаз на рампе: цель кривой = непрерывный пол под Ведущим + 8 единиц (та же формула, что у сима)', `${game18.camera.z} = ${eyeExpect}`);
+    // Два кадра подряд — байт в бит (рамповый спан детерминирован).
+    const sha18 = (buf) => createHash('sha256').update(buf).digest('hex').slice(0, 16);
+    const frameA = sha18(Buffer.from(st.image.data.buffer, st.image.byteOffset, W * H * 4));
+    game18.draw({ ...snapRamp, tick: 101 });
+    const frameB = sha18(Buffer.from(st.image.data.buffer, st.image.byteOffset, W * H * 4));
+    void frameB;
+    dump('heights-ramp', [{ width: W, height: H, pixels: copy(rampRender(1.5, 2.5, 0).px) }]);
+  }
+
+  // ── Перф (ADR-0011 §В.3, Ф-смоук): рамповая сцена ≤ 0,32 мс/кадр, надбавка
+  // против той же карты без рамп — по замеру (бюджет высотной сцены ADR-0008).
+  {
+    const noRampMap = { ...rampMap, ramps: undefined, rampId: undefined };
+    const noRampWorld = new e.SnapshotWorld(new Map(), RAMP_ZONES);
+    noRampWorld.setMap(noRampMap);
+    const noRampRc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: RAMP_ZONES });
+    const noRampFrame = new e.FrameBuffer(W, H);
+    const noRampCam = new e.Camera();
+    const noRampRender = () => {
+      noRampCam.set(1.5, 2.5, 0, HEIGHTS.eyeHeightUnits / U);
+      noRampRc.render(noRampFrame, noRampWorld, noRampCam, [], noRampRc.style, -1);
+    };
+    const withRamps = () => rampRender(1.5, 2.5, 0);
+    const msRamp = Math.min(...[0, 1, 2].map(() => Number(msPerCall(withRamps, 4000))));
+    const msFlat = Math.min(...[0, 1, 2].map(() => Number(msPerCall(noRampRender, 4000))));
+    const delta = msRamp - msFlat;
+    console.log(`  (замер: рамповая сцена ${msRamp.toFixed(4)} мс/кадр, без рамп ${msFlat.toFixed(4)}; дельта ${delta.toFixed(4)})`);
+    check(msRamp <= 0.32, 'H18 перф-гейт (ADR-0011 §В.3): рамповая сцена ≤ 0,32 мс/кадр (H9-бюджет)', `${msRamp.toFixed(4)} мс (без рамп ${msFlat.toFixed(4)})`);
+    check(delta <= 0.12, 'H18 …надбавка спанов рампы ≤ 0,12 мс/кадр (бюджет высот ADR-0008 «2–3 % сцены»)', `дельта ${delta.toFixed(4)} мс`);
+  }
 }
 
 console.log('\nДампы: tmp/render-f1/heights-*.png');

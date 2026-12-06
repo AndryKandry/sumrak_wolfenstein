@@ -10,12 +10,16 @@
  *
  * НЕПРОХОДИМО для пути: стена, закрытая дверь (world.ts, CellBlocks) — и, с
  * Секторами высот (ADR-0008 п. 6), клетка, в которую тело с клетки пути не
- * ступит: перепад пола больше [К] ВЫ-1 или просвет меньше [К] ВЫ-3
- * (world.ts, isPassableCell). Ребро графа — правило Ступени, симметричное
- * (спуск больше STEP — стена), поэтому граф остаётся НЕНАПРАВЛЕННЫМ: поле
- * «куда шагнуть к цели» и обход союзников считают по одному правилу с
- * коллизиями (collision.ts). Клетка цели, в которую нельзя встать (окно,
- * парапет), — как стена: путь ведёт в ближайшую достижимую соседнюю.
+ * ступит: подъём пола больше [К] ВЫ-1 или просвет меньше [К] ВЫ-3
+ * (world.ts, isPassableCell). РЕБРО — правило Ступени, БЕЗ кромки падения
+ * (SUMWOLF-315, FALL): спуск больше Ступени — тоже не ребро, поэтому граф
+ * остаётся НЕНАПРАВЛЕННЫМ и НЕ ведёт вниз через кромки — враг обходит по
+ * лестнице/рампе, а спрыгивает к цели отдельным решением (ai.ts, [К] ПАД-4).
+ * РАМПА (ADR-0011 §Б.2) проходима «без порога ступени» самой геометрией:
+ * ребро сравнивает НИЗШИЕ края клеток (floorLowAt) — вдоль рампы с подъёмом на
+ * клетку ≤ Ступени соседние клетки всегда в пределах порога. Клетка цели, в
+ * которую нельзя встать (окно, парапет), — как стена: путь ведёт в ближайшую
+ * достижимую соседнюю.
  *
  * ТЕЛА СОЮЗНИКОВ (SUMWOLF-47). Обычное поле тел не знает: вёл кратчайшим
  * маршрутом — и четверо преследователей вставали за лежащей куклой, затыкающей
@@ -30,7 +34,7 @@
  * фиксирован (+x, +y, −x, −y), никакой случайности и floated-ключей.
  */
 import type { MapSnapshot } from './types';
-import { floorHAt, isPassableCell, type CellBlocks } from './world';
+import { floorLowAt, isPassableCell, type CellBlocks } from './world';
 
 /**
  * Направление шага — целое 0..3: 0 — +x (восток), 1 — +y (юг), 2 — −x, 3 — −y.
@@ -182,7 +186,7 @@ export class PathFields {
     // направлений). Сосед-цель занятостью не считается.
     let best = STEP_NONE;
     let bestDist = DIST_NONE;
-    const floor = floorHAt(this.map, cx, cy);
+    const floor = floorLowAt(this.map, cx, cy);
     for (let d = 0; d < 4; d++) {
       const nx = cx + (STEP_DX[d] ?? 0);
       const ny = cy + (STEP_DY[d] ?? 0);
@@ -235,9 +239,13 @@ export class PathFields {
    * шага — назад к цели. `occupied` — занятые союзниками клетки (обход
    * невозможен), null — тел нет.
    *
-   * Ребро — правило Ступени (ADR-0008 п. 6): сосед достигается из клетки, если
-   * он проходим для тела на полу этой клетки (isPassableCell). Правило
-   * симметрично, обход из цели даёт то же поле, что и в цель.
+   * Ребро — правило Ступени (ADR-0008 п. 6) без кромки падения (SUMWOLF-315):
+   * сосед достигается из клетки, если он проходим для тела на полу этой клетки
+   * (isPassableCell, строгий спуск — world.ts). Пол клетки-кандидата — её
+   * НИЗШИЙ край (floorLowAt; плоская клетка — floorHAt бит в бит): вдоль рампы
+   * с подъёмом на клетку ≤ Ступени соседние края всегда в пороге — рампа
+   * проходима геометрией (ADR-0011 §Б.2). Правило симметрично, обход из цели
+   * даёт то же поле, что и в цель.
    *
    * Цель в стене — и в любой клетке, куда нельзя встать (окно, парапет, узкий
    * просвет): встать на неё нельзя, путь ведёт в ближайшую достижимую
@@ -253,7 +261,7 @@ export class PathFields {
     const target = ty * width + tx;
     let head = 0;
     let tail = 0;
-    if (isPassableCell(this.map, tx, ty, floorHAt(this.map, tx, ty), this.doors)) {
+    if (isPassableCell(this.map, tx, ty, floorLowAt(this.map, tx, ty), this.doors)) {
       this.seen[target] = 1;
       dist[target] = 0;
       queue[tail++] = target;
@@ -263,7 +271,7 @@ export class PathFields {
         const ny = ty + (STEP_DY[dir] ?? 0);
         if (nx < 0 || ny < 0 || nx >= width || ny >= this.height) continue;
         const cell = ny * width + nx;
-        if (this.seen[cell] === 1 || !isPassableCell(this.map, nx, ny, floorHAt(this.map, nx, ny), this.doors)) continue;
+        if (this.seen[cell] === 1 || !isPassableCell(this.map, nx, ny, floorLowAt(this.map, nx, ny), this.doors)) continue;
         this.seen[cell] = 1;
         // Сосед стены-цели — сам цель: из него шага нет.
         field[cell] = STEP_NONE;
@@ -277,7 +285,7 @@ export class PathFields {
       const cx = cell % width;
       const cy = (cell - cx) / width;
       const reach = (dist[cell] ?? 0) + 1;
-      const floor = floorHAt(this.map, cx, cy);
+      const floor = floorLowAt(this.map, cx, cy);
       for (let dir = 0; dir < 4; dir++) {
         const nx = cx + (STEP_DX[dir] ?? 0);
         const ny = cy + (STEP_DY[dir] ?? 0);

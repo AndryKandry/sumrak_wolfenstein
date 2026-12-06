@@ -275,10 +275,20 @@ export class SnapshotWorld implements EngineWorld {
    * клетка вне зон. Строится один раз на карту, в setMap по стабильной ссылке.
    */
   private zoneSlot = new Int32Array(0);
+  /**
+   * Какие ПАРЫ плоскостей есть на карте (EngineWorld.zonePairsOnMap, SUMWOLF-316):
+   * 1 — пара встречается хотя бы на одной клетке. Строится вместе с zoneSlot в
+   * setMap; фон (planes.ts) по нему держит построчный быстрый путь на Рейдах без
+   * листовых зон (raid-1), даже когда таблица сборщика несет листы D/E/F для
+   * других Рейдов.
+   */
+  private zonePairs = new Uint8Array(1).fill(1);
   /** Счётчик построений индекса зон — диагностика и тесты. */
   private zoneIndexBuildCount = 0;
   /** Карта с Секторами высоты (setMap → scanHeightSectors): фон пишет глубину базовых строк. */
   private heightSectors = false;
+  /** Карта с Рампами (setMap, ADR-0011 §А.2): столбцы ведут непрерывную высоту и спаны рамп. */
+  private rampsPresent = false;
   /** Ключ зоны карты (буква ZoneId) → номер записи в таблице сборщика (с единицы); первая по порядку запись выигрывает. */
   private readonly zoneIndex: ReadonlyMap<string, number>;
 
@@ -329,8 +339,19 @@ export class SnapshotWorld implements EngineWorld {
     if (map === this.map) return;
     this.buildZoneIndex(map);
     this.heightSectors = this.scanHeightSectors(map);
+    this.rampsPresent = (map.ramps?.length ?? 0) > 0;
     this.map = map;
     this.clearDoorIndex();
+  }
+
+  /**
+   * Пары плоскостей, встречающиеся на карте (EngineWorld.zonePairsOnMap):
+   * заполняется вместе с индексом зон (buildZoneIndex); клетка вне зон — базовая
+   * пара 0, она есть всегда. Длина — максимальный номер пары карты + 1: читатель
+   * за пределами массива считает пару отсутствующей.
+   */
+  zonePairsOnMap(): Uint8Array {
+    return this.zonePairs;
   }
 
   /**
@@ -447,6 +468,55 @@ export class SnapshotWorld implements EngineWorld {
     const ceils = map?.ceilH;
     if (!ceils || !map || x < 0 || y < 0 || x >= map.width || y >= map.height) return HEIGHT_UNITS_PER_CELL;
     return ceils[y * map.width + x] ?? HEIGHT_UNITS_PER_CELL;
+  }
+
+  /**
+   * Есть ли на карте Рампы (EngineWorld.hasRamps, ADR-0011 §А.2): слой rampId
+   * + записи ramps выданы вместе (контракт MapSnapshot), поэтому флаг — по
+   * списку ramps. Флаг считается один раз на карту (setMap) — читатели горячего
+   * пути столбцов спрашивают его раз в кадр, не на каждой клетке.
+   */
+  hasRamps(): boolean {
+    return this.rampsPresent;
+  }
+
+  /** Ось рампы клетки (EngineWorld.rampAxisAt, ADR-0011 §В.4): 0 — плоская, 1 — ось x, 2 — ось y. */
+  rampAxisAt(x: number, y: number): number {
+    const map = this.map;
+    const ids = map?.rampId;
+    if (!ids || !map || x < 0 || y < 0 || x >= map.width || y >= map.height) return 0;
+    const id = ids[y * map.width + x] ?? 0;
+    if (id === 0) return 0;
+    return map.ramps?.[id - 1]?.axis === 'y' ? 2 : 1;
+  }
+
+  /**
+   * НЕПРЕРЫВНАЯ высота пола в точке (x, y), Единицы высоты (EngineWorld.
+   * floorHeightAt, ADR-0011 §В.2): рамповая клетка — линейная формула
+   * from + (to − from)·t/len, t — осевая координата точки внутри рампы, зажатая
+   * в [0, len] (гвард float-края); плоская клетка — floorAt, то же число бит в
+   * бит. ФОРМУЛА — ЛИСТОВОЙ ДУБЛЬ sim (floorHeightAt в src/sim/world.ts,
+   * ADR-0011 §А.1): движок импортирует из sim только типы; экранная опора тела
+   * обязана совпадать с симом до бита (расхождение «тело висит» исключено
+   * одним источником — равенство двух листов проверяет смоук H18).
+   */
+  floorHeightAt(x: number, y: number): number {
+    const map = this.map;
+    const cx = Math.floor(x);
+    const cy = Math.floor(y);
+    const flat = this.floorAt(cx, cy);
+    const ids = map?.rampId;
+    if (!ids || !map || cx < 0 || cy < 0 || cx >= map.width || cy >= map.height) return flat;
+    const id = ids[cy * map.width + cx] ?? 0;
+    if (id === 0) return flat;
+    const ramp = map.ramps?.[id - 1];
+    if (ramp === undefined) return flat;
+    const axial = ramp.axis === 'x' ? x : y;
+    const base = ramp.axis === 'x' ? ramp.x : ramp.y;
+    const len = ramp.axis === 'x' ? ramp.w : ramp.h;
+    const t = axial - base;
+    const span = t < 0 ? 0 : t > len ? len : t;
+    return ramp.from + ((ramp.to - ramp.from) * span) / len;
   }
 
   /** Число построений индекса дверей за жизнь адаптера — диагностика и тесты. */
@@ -618,9 +688,17 @@ export class SnapshotWorld implements EngineWorld {
     return this.place(item, slot, flashAge, asset, asset.texture, fieldFlashAge);
   }
 
-  /** Низ спрайта тела — пол его клетки, клетки (ADR-0008 п. 6, п. 16): floorAt(cell) / 16; плоская карта — 0. */
+  /**
+   * Низ спрайта тела — пол ПОД ТОЧКОЙ, клетки (ADR-0008 п. 6, п. 16; ADR-0011
+   * §В.2): на Рампе — непрерывный floorHeightAt (та же функция, что у сима и
+   * столбцов), без рамп — прежний floorAt клетки, бит в бит прежнее число.
+   * Ветвление по флагу карты обязательно: floorHeightAt отвечает double, и на
+   * рамповой развилке старый путь (floorAt — Smi до деления) не боксит результат
+   * на горячем вызове — смоук A1 (wiring): 400 000 вызовов sprites() без GC.
+   */
   private floorZ(x: number, y: number): number {
-    return this.floorAt(Math.floor(x) | 0, Math.floor(y) | 0) / HEIGHT_UNITS_PER_CELL;
+    const floorUnits = this.rampsPresent ? this.floorHeightAt(x, y) : this.floorAt(Math.floor(x) | 0, Math.floor(y) | 0);
+    return floorUnits / HEIGHT_UNITS_PER_CELL;
   }
 
   /**
@@ -980,6 +1058,8 @@ export class SnapshotWorld implements EngineWorld {
     if (this.zoneSlot.length !== width * height) this.zoneSlot = new Int32Array(width * height);
     else this.zoneSlot.fill(0);
     const slots = this.zoneSlot;
+    // Пары карты: базовая 0 есть всегда; остальные — по факту развёртки ниже.
+    this.zonePairs = new Uint8Array(1).fill(1);
     const index = this.zoneIndex;
     // Карта без поля — ошибка того, кто собрал её руками (фикстура смоука):
     // падает здесь, с именем поля, а не «undefined.length» где-то в кадре.
@@ -1007,7 +1087,18 @@ export class SnapshotWorld implements EngineWorld {
         const y1 = Math.min(height, y + h);
         for (let cy = y0; cy < y1; cy++) {
           let at = cy * width + x0;
-          for (let cx = x0; cx < x1; cx++, at++) if (slots[at] === 0) slots[at] = slot;
+          for (let cx = x0; cx < x1; cx++, at++) {
+            if (slots[at] === 0) {
+              slots[at] = slot;
+              // Пара появилась на карте — отметить для zonePairsOnMap (фон).
+              if (this.zonePairs.length <= slot) {
+                const grown = new Uint8Array(slot + 1);
+                grown.set(this.zonePairs);
+                this.zonePairs = grown;
+              }
+              this.zonePairs[slot] = 1;
+            }
+          }
         }
       }
     }

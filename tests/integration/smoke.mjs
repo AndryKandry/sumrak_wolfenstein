@@ -687,16 +687,17 @@ console.log('\n== RG. Реестр Рейдов: точка сборки бер�
       id, w: data.map.width, h: data.map.height, free, fire, flat,
       letters: data.map.zones.map((region) => region.zone).join(''),
       heights: data.heightSectors.length,
+      ramps: data.map.ramps?.length ?? 0,
       fireSectors: data.fireSectors?.length ?? 0,
     });
   }
   const r1 = built.find((b) => b.id === RAID1_ID);
   const k1 = built.find((b) => b.id === KRAKOW_RAID_ID);
   check(
-    'RG6 обе карты реестра собираются и проходят валидацию: raid-1 32×32 плоская, 622 свободных, зоны A/B/C, без секторов и огня; R1 40×40, 960 свободных, 20 секторов высот (Ступень 3, пересчёт SUMWOLF-313), 8 очагов / 19 клеток огня, зоны D/E/F',
-    built.length === 2 && r1.w === 32 && r1.h === 32 && r1.flat && r1.letters === 'ABC' && r1.heights === 0 && r1.fireSectors === 0 && r1.fire === 0 && r1.free === 622 &&
-      k1.w === 40 && k1.h === 40 && k1.free === 960 && k1.heights === 20 && k1.fireSectors === 8 && k1.fire === 19 && k1.letters === 'DEF',
-    built.map((b) => `${b.id}: ${b.w}×${b.h}, свободных ${b.free}, зоны ${b.letters}, секторов ${b.heights}, огонь ${b.fireSectors}/${b.fire}, плоская ${b.flat}`).join(' | '),
+    'RG6 обе карты реестра собираются и проходят валидацию: raid-1 32×32 плоская, 622 свободных, зоны A/B/C, без секторов, рамп и огня; R1 40×40, 960 свободных, 24 сектора высот и 4 рампы (Ступень 3, пересчёт SUMWOLF-313; рампы SUMWOLF-314-Ф2), 8 очагов / 19 клеток огня, зоны D/E/F',
+    built.length === 2 && r1.w === 32 && r1.h === 32 && r1.flat && r1.letters === 'ABC' && r1.heights === 0 && r1.ramps === 0 && r1.fireSectors === 0 && r1.fire === 0 && r1.free === 622 &&
+      k1.w === 40 && k1.h === 40 && k1.free === 960 && k1.heights === 24 && k1.ramps === 4 && k1.fireSectors === 8 && k1.fire === 19 && k1.letters === 'DEF',
+    built.map((b) => `${b.id}: ${b.w}×${b.h}, свободных ${b.free}, зоны ${b.letters}, секторов ${b.heights}, рамп ${b.ramps}, огонь ${b.fireSectors}/${b.fire}, плоская ${b.flat}`).join(' | '),
   );
   check('RG7 прогрев и метаданные (ADR-0009 п. А.3/Г): preloadRaids() — Promise без отказа; RAID_META — синхронный список без фабрик по возрастанию order',
     typeof preloadRaids === 'function' && await preloadRaids() === undefined &&

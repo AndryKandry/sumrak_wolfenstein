@@ -61,7 +61,7 @@
 import type { EntityState } from './entities';
 import { isBossKind } from './entities';
 import { startAnim } from './anim';
-import { ALARM, AURA, COMBAT, DIFFICULTY, SHIELD_OF_POWER } from './data/stats';
+import { ALARM, AURA, COMBAT, DIFFICULTY, FALL, SHIELD_OF_POWER } from './data/stats';
 import { alertByPain, scheduleWake } from './ai';
 import { absorbAttack } from './fields';
 import { lineClear, rayHitsCircle } from './rays';
@@ -155,6 +155,84 @@ export function firstTargetAlongRay(
 }
 
 /**
+ * Armor-шаг входящего урона — единый источник формулы для damagePlayer и
+ * FALL-конвейера (SUMWOLF-315): floor(dmg × (100 − Броня) / 100), не менее 1
+ * ([К] §3.3, п. 4 — «Броня не даёт иммунитета»). Целые проценты и целые числа,
+ * никакого float-накопления (ADR-0002).
+ */
+function armorReduce(damage: number, armorPct: number): number {
+  return Math.max(COMBAT.minDamage, Math.floor((damage * (100 - armorPct)) / 100));
+}
+
+/**
+ * FALL-урон по шкале [К] ПАД-2 (SUMWOLF-315): floor((перепад − ПАД-1) ×
+ * damagePerTwoUnits / 2) HP — целочисленно, без трансцендентных функций
+ * (ADR-0007 п. 7). Единственный расчётчик шкалы: FALL-конвейер оперативника
+ * (damagePlayerByWorld) и врага (damageEnemyByWorld) дают ему перепад пола.
+ */
+function fallDamageOf(drop: number): number {
+  return Math.floor(((drop - FALL.damageThresholdUnits) * FALL.damagePerTwoUnits) / 2);
+}
+
+/**
+ * FALL-урон оперативнику `p` от приземления с перепадом `drop` Единиц высоты
+ * (SUMWOLF-315; architect-развилка 2026-12-06, [К] §3Б.1/§2А.3). ПРЯМОЙ
+ * HP-съём по прецеденту Отказа «Персея» (failPerseus, perseus.ts): среда —
+ * не враг, конвейер damagePlayer (его ось — ×СЛ-1 enemyDamagePct) не
+ * применяется — FALL одинаков на всех сложностях ([К] вердикт 2026-12-06:
+ * «Затмение» не наказывает за прыжок, «Глубина» не делает высоты
+ * бесплатными). Порядок: шкала [К] ПАД-2 (fallDamageOf), затем armor-шаг
+ * damagePlayer (armorReduce, Броня класса — [К] ПАД-3: Воин Ордена
+ * floor(54 × 0,70) = 37, [К]-пример посчитан без Щита Сил — Щит и Аура здесь
+ * не расходуются: конвейер атаки — не среды). Дальше — штатный конвейер
+ * исходов: HP = 0 — killOperative, исход 'death' как от любого урона.
+ *
+ * Событие playerHit — от точки приземления (атакующего нет; направление
+ * вспышки кадру безразлично, звук боли нужен) — с кодом причины 'fall'
+ * (SUMWOLF-320, контракт architect: события не хешируются — поле без бампа
+ * тега/версии). Возвращает снятые HP; 0 — Рейд закончен или оперативник
+ * погиб.
+ */
+export function damagePlayerByWorld(s: SimState, p: PlayerState, drop: number): number {
+  if (s.outcome !== undefined || p.dead) return 0;
+  if (drop <= FALL.damageThresholdUnits) return 0;
+  const applied = armorReduce(fallDamageOf(drop), p.armorPct);
+  p.hp = Math.max(0, p.hp - applied);
+  s.events.emit(s.tick + 1, { kind: 'playerHit', playerId: p.id, damage: applied, hpLost: applied, fromX: p.x, fromY: p.y, cause: 'fall' });
+  if (p.hp === 0) killOperative(s, p);
+  return applied;
+}
+
+/**
+ * FALL-урон врагу `target` от приземления с перепадом `drop` ([К] §3Б.1,
+ * вердикт 2026-12-06: симметрия с оперативником — «по тем же числам»).
+ * Шкала ПАД-2 без вычета брони вида: броня врага противостоит ПРОБИТИЮ
+ * оружия (§3.3), у среды пробития нет; Боссы вне конвейера — кромку не
+ * покидают ([К] ПАД-4b bossDescendForbidden, guard от будущих механик).
+ * Выживший может сгорбиться от боли — обычный pain-стейт (шанс вида, как у
+ * любого урона; кукла в ожидании и в подъёме не флинчит — как в damageEnemy).
+ *
+ * Смерть — конвейер с «источником = среда» ([К] вердикт, killEnemyByWorld):
+ * счёт «Убито» не растёт, «чуяние боли своих» Проповедника не срабатывает
+ * (позиции бьющего нет — v1-ограничение), смерть куклы будит Кукловода по
+ * правилу страхующих без приказа волн (boss.ts, onEnemyKilledByWorld).
+ */
+export function damageEnemyByWorld(s: SimState, target: EntityState, drop: number): number {
+  if (target.enemy === null || target.dead || target.removed || s.outcome !== undefined) return 0;
+  if (isBossKind(target.kind)) return 0;
+  if (drop <= FALL.damageThresholdUnits) return 0;
+  const applied = Math.max(COMBAT.minDamage, fallDamageOf(drop));
+  target.hp -= applied;
+  if (target.hp <= 0) {
+    killEnemyByWorld(s, target);
+    return applied;
+  }
+  const canFlinch = target.puppetState === null || target.puppetState === 'active';
+  if (canFlinch && target.enemy.painChancePct > 0 && s.rng() * 100 < target.enemy.painChancePct) inflictPain(s, target);
+  return applied;
+}
+
+/**
  * Урон врагу от выстрела оперативника `shooter`. Возвращает снятые HP
  * (0 — попадание не было: цель уже мертва или Рейд закончен).
  *
@@ -223,15 +301,13 @@ function painAlert(s: SimState, target: EntityState, shooter: PlayerState): void
 }
 
 /**
- * Убить врага от руки оперативника `killer`. Смерть — сразу, на этом тике:
- * dead + anim 'death' по контракту, тело перестаёт быть твёрдым, «Убито»
- * растёт стрелку. Сущность остаётся в entities трупом до конца Рейда (кадр
- * рисует её из снимка), а анимация смерти идёт от этого тика: снимок отдаёт
- * её прогресс 0..1 за COMBAT.deathTicks (SUMWOLF-139). Последствия по виду
- * (куклы, Кукловод) — хук boss.ts.
+ * Тело смерти врага — общее для killEnemy (от руки), killEnemyByWorld
+ * (от среды) и альт-килла среды (boss.ts): dead + anim 'death' по контракту,
+ * тело перестаёт быть твёрдым. Сущность остаётся в entities трупом до конца
+ * Рейда (кадр рисует её из снимка), а анимация смерти идёт от этого тика:
+ * снимок отдаёт её прогресс 0..1 за COMBAT.deathTicks (SUMWOLF-139).
  */
-export function killEnemy(s: SimState, killer: PlayerState, target: EntityState, cause: BossDeathCause): void {
-  if (target.enemy === null || target.dead || target.removed) return;
+export function killEnemyBody(s: SimState, target: EntityState): void {
   target.hp = 0;
   target.dead = true;
   // Список живых врагов для ИИ (SimState.enemies) пересобирается раз в тик, а не
@@ -242,8 +318,36 @@ export function killEnemy(s: SimState, killer: PlayerState, target: EntityState,
   target.alerted = false;
   if (target.ai !== null) target.ai.attack = null;
   startAnim(target, 'death', s.tick, COMBAT.deathTicks);
+}
+
+/**
+ * Убить врага от руки оперативника `killer`. Смерть — сразу, на этом тике:
+ * «Убито» растёт стрелку; последствия по виду (куклы, Кукловод) — хук boss.ts.
+ */
+export function killEnemy(s: SimState, killer: PlayerState, target: EntityState, cause: BossDeathCause): void {
+  if (target.enemy === null || target.dead || target.removed) return;
+  killEnemyBody(s, target);
   killer.kills++;
   s.onEnemyKilled(target, cause, killer);
+}
+
+/**
+ * Смерть врага ОТ СРЕДЫ (FALL, SUMWOLF-315, [К] §3Б.1, вердикт 2026-12-06):
+ * тело смерти то же (killEnemyBody), но источника-стрелка нет, поэтому:
+ *  - счёт «Убито» оперативника НЕ растёт;
+ *  - «чуяние боли своих» Проповедника НЕ срабатывает (позиции бьющего нет —
+ *    осознанное v1-ограничение; позиции среды тоже не передаётся);
+ *  - смерть куклы будит Кукловода по правилу страхующих БЕЗ приказа волн
+ *    (существующий вердикт В-5c «гибель = как ранение»; boss.ts,
+ *    onEnemyKilledByWorld);
+ *  - альт-килл «все куклы мертвы» (ст. 1703) оценивается — безусловен
+ *    ([К] 789a324: факт гибели всех, не деяние игрока); boss.ts,
+ *    onEnemyKilledByWorld; снапшот и сеть не меняются: враг просто dead.
+ */
+export function killEnemyByWorld(s: SimState, target: EntityState): void {
+  if (target.enemy === null || target.dead || target.removed) return;
+  killEnemyBody(s, target);
+  s.onEnemyKilledByWorld(target);
 }
 
 /**
@@ -318,8 +422,7 @@ export function damagePlayer(
   // (perseus.ts снимает HP напрямую) и масштабируется НЕ должен.
   const dmgPct = DIFFICULTY[s.difficulty].enemyDamagePct;
   const scaled = dmgPct === 100 ? damage : Math.round((damage * dmgPct) / 100);
-  const armorPct = ignoresArmor ? 0 : p.armorPct;
-  let applied = Math.max(COMBAT.minDamage, Math.floor((scaled * (100 - armorPct)) / 100));
+  let applied = armorReduce(scaled, ignoresArmor ? 0 : p.armorPct);
   if (p.abilities.auraActive) {
     const takenPct = bossAttack ? AURA.bossAttackDamageTakenPct : AURA.damageTakenPct;
     applied = Math.max(COMBAT.minDamage, Math.floor((applied * takenPct) / 100));

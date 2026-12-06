@@ -62,13 +62,14 @@ import {
   nudgePuppet as puppetNudged,
   onEnemyDamaged as puppetOnDamaged,
   onEnemyKilled as puppetOnKilled,
+  onEnemyKilledByWorld as enemyKilledByWorld,
   preacherFx,
   preacherSpriteKey,
   slaveShieldPct,
 } from './boss';
 import type { Body } from './collision';
 import { BODY_RADIUS, isFree } from './collision';
-import { raiseAlarm, damagePlayer, type BossDeathCause } from './combat';
+import { raiseAlarm, damageEnemyByWorld, damagePlayer, type BossDeathCause } from './combat';
 import type { RaidMapData, RaidPlayerSpawn } from './data/raid-map';
 import { AURA, DIFFICULTY, SQUAD } from './data/stats';
 import { RaidDoors } from './doors';
@@ -254,6 +255,14 @@ export interface SimState extends AiContext {
    * Заряд Адреналина Штурмовика за килл вблизи (abilities.ts).
    */
   onEnemyKilled(target: EntityState, cause: BossDeathCause, killer: PlayerState): void;
+  /**
+   * Хук combat.ts (killEnemyByWorld): враг погиб ОТ СРЕДЫ — FALL-падение
+   * (SUMWOLF-315, [К] §3Б.1). Стрелка нет: счёт «Убито» не растёт, Проповедник
+   * «чувствует боль своих» только от бьющего (позиции нет — молчит), гибель
+   * куклы будит Кукловода по правилу страхующих без приказа волн (boss.ts,
+   * onEnemyKilledByWorld).
+   */
+  onEnemyKilledByWorld(target: EntityState): void;
 }
 
 /**
@@ -390,6 +399,11 @@ export function createSimState(
       const p = state.players[target.id];
       if (p !== undefined) damagePlayer(state, p, damage, ignoresArmor, fromX, fromY, bossAttack);
     },
+    hitEnemyByFall: (target, drop) => {
+      // FALL (SUMWOLF-315): враг приземлился с перепадом — шкала [К] ПАД-2 и
+      // конвейер смерти «источник = среда» (combat.ts, damageEnemyByWorld).
+      damageEnemyByWorld(state, target, drop);
+    },
     absorbByFieldCell: (cx, cy) => absorbFieldAt(state, cx, cy),
     // Аура Храмовника замедляет врагов в радиусе и тянет их замах (abilities.ts).
     enemySpeedPct: (x, y) => (inAura(state, x, y) ? AURA.enemySpeedPct : 100),
@@ -405,6 +419,11 @@ export function createSimState(
     onEnemyKilled: (target, cause, killer) => {
       puppetOnKilled(state, target, cause, killer);
       gainAdrenalineOnKill(killer, target);
+    },
+    onEnemyKilledByWorld: (target) => {
+      // Смерть врага от среды (FALL, [К] §3Б.1): будить Кукловода гибелью
+      // куклы — без приказа волн и без позиции бьющего (boss.ts).
+      enemyKilledByWorld(state, target);
     },
   };
   return state;

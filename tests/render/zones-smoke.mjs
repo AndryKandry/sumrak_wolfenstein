@@ -431,6 +431,14 @@ console.log('\n== K. Краков: зоны D/E/F — словарь §2.5.1, н
     'K5 реестр RAID_MAPS (данные): raid-1 «sumwolf-raid-1» и R1 «krakow-bubble»; ленивая фабрика R1 (ADR-0009 п. А, динамический import) собирает ту же карту, что собрала секция', Object.keys(RAID_MAPS).join(', '));
 
   // Плоский мир-прямоугольники D/E/F против по пиксельного эталона — с НАСТОЯЩЕЙ таблицей.
+  // С SUMWOLF-316 настоящая таблица несёт ЛИСТЫ горизонталей (floorSheet /
+  // ceilingSheet зон D/E/F): путь листов — per-pixel casting, его эталоны —
+  // heights-smoke H17 (world-lock UV, формула точки мира, перф-гейт §2.5.3).
+  // Здесь — устав секции K: индекс пар и сплошные токены, поэтому фон строится
+  // на бессheet-проекции той же таблицы (сами токены остаются записью зоны —
+  // «плоскость есть язык зоны» для пар без листа).
+  const tableNoSheets = table.map((z) => ({ zone: z.zone, floor: z.floor, ceiling: z.ceiling, riser: z.riser, soffit: z.soffit }));
+  const sheetOf = (letter) => table.find((z) => z.zone === letter)?.floorSheet ?? null;
   const floorPx6 = [toPixel(STYLE.floor), ...table.map((z) => toPixel(z.floor))];
   const ceilPx6 = [toPixel(STYLE.ceiling), ...table.map((z) => toPixel(z.ceiling))];
   const worldDEF = rectWorld([
@@ -438,7 +446,7 @@ console.log('\n== K. Краков: зоны D/E/F — словарь §2.5.1, н
     { zone: 'E', x: 4, y: 0, w: 4, h: 4 },
     { zone: 'F', x: 0, y: 4, w: 8, h: 4 },
   ], table);
-  const planesDEF = new PlaneRenderer(W, H, FOCAL, VIEW_3D, STYLE, shading, table);
+  const planesDEF = new PlaneRenderer(W, H, FOCAL, VIEW_3D, STYLE, shading, tableNoSheets);
   const frameDEF = new FrameBuffer(W, H);
   const cam = new Camera();
   let seed = 11;
@@ -480,6 +488,35 @@ console.log('\n== K. Краков: зоны D/E/F — словарь §2.5.1, н
       `пол ${floorPx.map(tokenName).join(' ')}; потолок ${ceilPx.map(tokenName).join(' ')}`);
   }
 
+  // K7b (SUMWOLF-316): та же таблица С ЛИСТАМИ — ближние строки пола зон D/E несут
+  // текселы листа по формуле точки мира (world-lock UV, §2.5.3), не сплошной токен.
+  {
+    const planesReal = new PlaneRenderer(W, H, FOCAL, VIEW_3D, STYLE, shading, table);
+    const sheetProbes = [
+      ['D «Пепелище»', 1.5, 2.5, 0, 'D'],
+      ['E «База Искр»', 5.5, 2.5, 0, 'E'],
+    ];
+    for (const [name, x, y, a, letter] of sheetProbes) {
+      const sheet = sheetOf(letter);
+      cam.set(x, y, a);
+      frameDEF.pixels.fill(0);
+      planesReal.draw(frameDEF, worldDEF, cam);
+      const dirX = Math.cos(a);
+      const dirY = Math.sin(a);
+      const planeX = -Math.sin(a) * TAN_HALF;
+      const planeY = Math.cos(a) * TAN_HALF;
+      let badPx = 0;
+      for (const col of [0, W / 2, W - 1]) {
+        const dist = EYE / (159.5 - 80); // строка у ног: без затемнения (ступень 15)
+        const wx = x + dist * (dirX + planeX * cameraX(col));
+        const wy = y + dist * (dirY + planeY * cameraX(col));
+        const tex = ((Math.floor(wy * 64) & 63) * 64) + (Math.floor(wx * 64) & 63);
+        if (frameDEF.pixels[159 * W + col] !== (shadeInt32(sheet.pixels[tex], shading.factor(dist)) >>> 0)) badPx++;
+      }
+      check(badPx === 0 && sheet !== null, `K7b ${name}: пол строки 159 с настоящей таблицей — тексел листа зоны в точке мира (floor-casting, не токен)`, `${badPx} px различий из 3`);
+    }
+  }
+
   // Настоящая карта R1 через точку сборки: индекс адаптера по клетке, пол в кадре у ног, дамп.
   const r1Map = createKrakowRaidMap().map;
   const RW = r1Map.width;
@@ -505,24 +542,34 @@ console.log('\n== K. Краков: зоны D/E/F — словарь §2.5.1, н
     `свободных ${freeK}; по индексам ${counts.join('/')}`);
   const planesK = new FrameBuffer(W, H);
   // Строки пола с дистанцией ≤ 1,6 клетки (строки 158–159: глаз 0,5 над базовым полом, горизонт 80):
-  // конус обеих строк целиком лежит на плоских клетках (0, 48) зоны — пол побайтно по формуле с токеном
-  // зоны (строка 159 — без затемнения, 158 — ступень 14).
-  const nearFloor = (x, y, angle, token) => {
+  // конус обеих строк целиком лежит на плоских клетках (0, 48) зоны. С SUMWOLF-316 пол зоны
+  // с листом — floor-casting: ожидание — тексел ЛИСТА зоны в точке мира (world-lock UV),
+  // затемнённый фактором дистанции строки (строка 159 — без затемнения, 158 — ступень 14).
+  const nearFloor = (x, y, angle, want) => {
     game.draw(atK(x, y, angle));
     planesK.pixels.fill(0);
     game.raycaster.planes.draw(planesK, game.world, game.camera);
+    const sheet = game.raycaster.zoneStyles[want - 1]?.floorSheet ?? null;
+    const dirX = game.camera.dirX;
+    const dirY = game.camera.dirY;
+    const planeX = game.camera.planeX;
+    const planeY = game.camera.planeY;
     let badPx = 0;
     let n = 0;
     for (let row = 80; row < 160; row++) {
       const dist = EYE / (row + 0.5 - 80);
       if (dist > 1.6) continue;
-      const px = shadeInt32(toPixel(token), shading.factor(dist)) >>> 0;
+      const factor = shading.factor(dist);
       for (let col = 0; col < W; col++) {
         n++;
-        if (planesK.pixels[row * W + col] !== px) badPx++;
+        if (sheet === null) continue;
+        const wx = game.camera.x + dist * (dirX + planeX * cameraX(col));
+        const wy = game.camera.y + dist * (dirY + planeY * cameraX(col));
+        const tex = ((Math.floor(wy * 64) & 63) * 64) + (Math.floor(wx * 64) & 63);
+        if (planesK.pixels[row * W + col] !== (shadeInt32(sheet.pixels[tex], factor) >>> 0)) badPx++;
       }
     }
-    return { badPx, n };
+    return { badPx, n, sheet };
   };
   const shotsK = [
     ['D «Пепелище», главная улица посёлка', 10.5, 4.5, Math.PI / 2, 4, P.ASH2],
@@ -531,9 +578,9 @@ console.log('\n== K. Краков: зоны D/E/F — словарь §2.5.1, н
   ];
   const framesK = [];
   for (const [name, x, y, angle, want, token] of shotsK) {
-    const { badPx, n } = nearFloor(x, y, angle, token);
+    const { badPx, n, sheet } = nearFloor(x, y, angle, want);
     framesK.push(copy(shown(state)));
-    check(zAt(Math.floor(x), Math.floor(y)) === want && badPx === 0, `K9 ${name} (${x}, ${y}): строки пола ближе 1,6 клетки — токен ${tokenName(token)} зоны, побайтно по формуле (${n} px)`, `${badPx} px различий из ${n}`);
+    check(zAt(Math.floor(x), Math.floor(y)) === want && sheet !== null && badPx === 0, `K9 ${name} (${x}, ${y}): строки пола ближе 1,6 клетки — тексел листа зоны (floor-casting) в точке мира, побайтно по формуле (${n} px; токен ${tokenName(token)} — запись зоны)`, `${badPx} px различий из ${n}`);
   }
   console.log(writeSheet('zones-Krakow-DEF', framesK.map((p) => rgbFrame(p, pixelToRgb)), 2), '— D «Пепелище» / E «База Искр» / F «Огненный разлом» (R1, карта с высотами)');
 }
