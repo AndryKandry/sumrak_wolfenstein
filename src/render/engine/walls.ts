@@ -606,8 +606,12 @@ export class WallRenderer {
         if (hasRamps) {
           // Выборка внутрь клетки (RAY_SAMPLE_EPS, SUMWOLF-323): точка входа
           // на границе по −оси читала оставленную клетку — фальшивые спаны и
-          // пропавшие подступёнки (см. константу).
-          const eps = RAY_SAMPLE_EPS;
+          // пропавшие подступёнки (см. константу). УЗКИЙ СЕГМЕНТ (SUMWOLF-325,
+          // хвост 323): при спане короче 2·eps ОБЕ выборки выпадают из клетки
+          // (вход — в следующую, выход — в предыдущую) и portят prevFloor
+          // следующей клетки; кламм к половине спана держит обе в середине
+          // своей клетки. Спаны ≥ 2·eps — те же выборки бит в бит.
+          const eps = Math.min(RAY_SAMPLE_EPS, (seg.exit - seg.enter) / 2);
           floorH = world.floorHeightAt?.(ray.x + (seg.enter + eps) * ray.dx, ray.y + (seg.enter + eps) * ray.dy) ?? floorH;
           hOut = world.floorHeightAt?.(ray.x + (seg.exit - eps) * ray.dx, ray.y + (seg.exit - eps) * ray.dy) ?? floorH;
         }
@@ -770,8 +774,9 @@ export class WallRenderer {
     let rampAxis = 0;
     if (hasRamps) {
       // Выборка внутрь клетки (RAY_SAMPLE_EPS, SUMWOLF-323): точка входа на
-      // границе по −оси читала оставленную клетку (см. константу).
-      const eps = RAY_SAMPLE_EPS;
+      // границе по −оси читала оставленную клетку (см. константу). Узкий
+      // сегмент — кламм к половине спана, как в traceColumn (SUMWOLF-325).
+      const eps = Math.min(RAY_SAMPLE_EPS, (this.cellExit - tIn) / 2);
       floorH = world.floorHeightAt?.(ray.x + (tIn + eps) * ray.dx, ray.y + (tIn + eps) * ray.dy) ?? floorH;
       hOut = world.floorHeightAt?.(ray.x + (this.cellExit - eps) * ray.dx, ray.y + (this.cellExit - eps) * ray.dy) ?? floorH;
       rampAxis = world.rampAxisAt?.(cellX, cellY) ?? 0;
