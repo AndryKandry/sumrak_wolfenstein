@@ -1508,5 +1508,116 @@ console.log('\n== H20. Честный торец на проходной сту�
   dump('heights-edge-clip', [{ width: W, height: H, pixels: copy(px20) }]);
 }
 
+console.log('\n== H21. Срез базовых строк и узкие спаны (SUMWOLF-325, «структуры насквозь, враг висит в воздухе») ==');
+{
+  // (а) Срез базовых строк не стирает глубину БЛИЖНИХ граней. Корень с прода:
+  // cutBaseDepth бежит у ПЕРВОЙ клетки с другим потолком — на Кракове это
+  // дальняя СТЕНА (потолок 16 ≠ «небо» 48), позади подступёнка кромки настила;
+  // безусловная запись +Infinity в строках [yScreen(потолок, t)..горизонт)
+  // стирала глубину подступёнка НАД горизонтом, и спрайт за кромкой рисовал
+  // поверх структуры целиком («враг висит в воздухе»). Сцена — та же
+  // геометрия: открытое небо 48, полка 16, стена за ней; спрайт на полке.
+  const mapA = heightMap(
+    ['#######', '#.....#', '#.....#', '#.....#', '#######'],
+    [
+      { floorH: 0, ceilH: 48, rects: [rect(1, 1, 5, 3)] }, // открытое небо над всем коридором
+      { floorH: 16, ceilH: 48, rects: [rect(4, 2, 2, 1)] }, // полка 16 у дальней стены
+    ],
+    [zoneRect(0, 0, 7, 5)],
+  );
+  const rA = rig(mapA);
+  const onShelf = { x: 5.5, y: 2.5, texture: 1, width: 0.75, height: 0.75, vMove: e.onFloor(0.75), z: 1 };
+  const a1 = rA.render(1.5, 2.5, 0, [onShelf]);
+  a1.px = copy(a1.px);
+  const b1 = rA.render(1.5, 2.5, 0, []);
+  const riserTop21 = Math.ceil(yScreen(1, 2.5)); // верх подступёнка 0→16/16 на дистанции полки 2,5
+  let above21 = 0;
+  let below21 = 0;
+  for (let y = 0; y < 160; y++) {
+    for (let x = 100; x < 220; x++) {
+      if (a1.px[y * W + x] !== b1.px[y * W + x]) {
+        if (y < riserTop21) above21++;
+        else below21++;
+      }
+    }
+  }
+  check(above21 > 20 && below21 === 0, 'H21 (а) спрайт на полке за кромкой: выше верха подступёнка виден, ниже — скрыт гранью (срез 325 не стирает ближнюю глубину)', `${above21} выше ${riserTop21}, ${below21} ниже`);
+  // Прямой гейт глубины: строка ПОД верхом подступёнка несёт дистанцию грани
+  // (2,5), а не фон/+Infinity (до фикса стиралась срезом у дальней стены).
+  const rowProbe21 = Math.min(159, riserTop21 + 5);
+  const dProbe21 = rA.rc.pixelDepth[rowProbe21 * W + 160];
+  check(dProbe21 > 2.0 && dProbe21 < 3.0, 'H21 (а) глубина строки под кромкой = подступёнок 2,5 (не +Infinity)', String(dProbe21));
+
+  // (б) Узкий спан (хвост 323): спан луча короче 2·RAY_SAMPLE_EPS — обе
+  // выборки 323 выпадают из клетки (вход — в следующую, выход — в предыдущую)
+  // и портят floorH/hOut: ложный подступёнок чужой высоты, испорченный
+  // prevFloor. Кламм min(eps, span/2) держит выборки в середине своей клетки.
+  // Сцена: ступень (4,2)=16 с соседью (4,3)=6, камера и угол подобраны так,
+  // что столбец 160 пересекает x=4 на 5e-5 РАНЬШЕ y=3 — клетка (4,2) — сливер.
+  const mapB = heightMap(
+    ['#######', '#.....#', '#.....#', '#.....#', '#######'],
+    [
+      { floorH: 0, ceilH: 48, rects: [rect(1, 1, 5, 3)] },
+      { floorH: 16, ceilH: 48, rects: [rect(4, 2, 1, 1)] }, // ступень — сама клетка сливера
+      { floorH: 6, ceilH: 48, rects: [rect(4, 3, 2, 1)] }, // спуск за ней: чужая высота для выборки 323
+    ],
+    [zoneRect(0, 0, 7, 5)],
+  );
+  // Слой рамп ОБЯЗАТЕЛЕН: выборки floorHeightAt идут только при hasRamps
+  // (см. H20). Рампа — в дальнем углу, на ступень и столбец не влияет.
+  mapB.rampId = new Uint8Array(7 * 5);
+  mapB.rampId[1 * 7 + 1] = 1;
+  mapB.ramps = [{ axis: 'x', from: 0, to: 3, x: 1, y: 1, w: 1, h: 1 }];
+  // Угол столбца 160 (cameraX = 0.003125), при котором луч пересекает x=4 на
+  // 5e-5 РАНЬШЕ y=3 (t(x=4) − t(y=3) = −5e-5): клетка (4,2) — сливер короче
+  // 2·eps. Бисекция по монотонной F(a) — детерминированная, без Math.random.
+  const plane160 = (2 * (160 + 0.5)) / W - 1;
+  const CAMERA_PLANE = Math.tan(((e.FOV_DEG * Math.PI) / 180) / 2);
+  const dirOf = (a) => ({
+    dx: Math.cos(a) + plane160 * -Math.sin(a) * CAMERA_PLANE,
+    dy: Math.sin(a) + plane160 * Math.cos(a) * CAMERA_PLANE,
+  });
+  const gapOf = (a) => {
+    const d = dirOf(a);
+    return 1.5 / d.dx - 0.5 / d.dy;
+  };
+  let lo21 = Math.atan2(1, 3) - 0.02;
+  let hi21 = Math.atan2(1, 3) + 0.02;
+  // F(a) возрастает: F(lo) < −5e-5 < F(hi); корень — левее mid при F(mid) > цели.
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo21 + hi21) / 2;
+    if (gapOf(mid) > -5e-5) hi21 = mid;
+    else lo21 = mid;
+  }
+  const angle21 = (lo21 + hi21) / 2;
+  const d21 = dirOf(angle21);
+  const tIn21 = 1.5 / d21.dx; // вход в клетку сливера (4,2) по x=4
+  const rB = rig(mapB);
+  rB.render(2.5, 2.5, angle21, []);
+  const yTopB = Math.ceil(yScreen(1, tIn21)); // верх честного подступёнка 0→16
+  const dMidB = rB.rc.pixelDepth[Math.min(159, yTopB + 8) * W + 160];
+  check(dMidB > tIn21 - 1e-3 && dMidB < tIn21 + 1e-3, 'H21 (б) сливер < 2·eps: подступёнок ступени 16 в столбце сливера несёт свою высоту и дистанцию (до кламма — ложная грань 6 от соседней клетки)', `${dMidB.toFixed(4)} против t=${tIn21.toFixed(4)}`);
+
+  // (в) Низ спрайта = опора сима: адаптер floorHeightAt = sim на границах
+  // рамп/полок настоящего Кракова (швы клеток — точки тел на кромках).
+  const kw = m.createKrakowRaidMap();
+  const kwWorld = new e.SnapshotWorld(new Map());
+  kwWorld.setMap(kw.map);
+  const edgePts = [
+    [33.0, 14.0], [38.0, 20.0], [33.0, 20.0], // кромки насыпи
+    [21.0, 2.0], [21.0, 11.0], [19.0, 6.0], [19.0, 11.0], // рампа вышки и галереи, торцы
+    [23.0, 2.0], [23.0, 7.0], // рампа настила, торцы
+    [25.0, 20.0], [30.0, 20.0], // рампа кран-балки, торцы
+    [35.0, 26.0], [37.0, 29.0], // марш галереи штаба
+    [32.0, 14.0], [32.0, 21.0], [20.5, 14.5], [29.0, 19.0], // парапет, дворы, ступени
+  ];
+  let okEdge = 0;
+  for (const [x, y] of edgePts) {
+    if (kwWorld.floorHeightAt(x, y) === m.simFloorHeightAt(kw.map, x, y)) okEdge++;
+  }
+  check(okEdge === edgePts.length, 'H21 (в) адаптер floorHeightAt = sim на границах клеток высот Кракова (низ спрайта = опора сима, гипотеза «спрайт-граница»)', `${okEdge}/${edgePts.length}`);
+  dump('heights-cut325', [{ width: W, height: H, pixels: copy(a1.px) }, { width: W, height: H, pixels: copy(b1.px) }]);
+}
+
 console.log('\nДампы: tmp/render-f1/heights-*.png');
 finish();
