@@ -928,9 +928,17 @@ export class WallRenderer {
             this.solidFace(buf, pdepth, width, this.columnCol, y0, floorNow, this.zones.floor[pair] ?? 0, factor);
           }
         }
-        // Открытый вид ниже верха подступёнка закрыт.
-        this.clipBottom = yF;
-        this.floorClip = yTop > ceilNow ? yTop : ceilNow;
+        // Открытый вид ниже верха подступёнка закрыт. ЗАКРЫТИЕ МОНОТОННО
+        // (SUMWOLF-326): подступёнок закрывает строки, которые НАРИСОВАЛ, —
+        // [y0, floorNow); строки ниже floorNow уже закрыты БЛИЖНЕЙ геометрией
+        // (столбец у дальнего подступёнка может быть закрыт ещё до него —
+        // ceilNow/floorNow отрицательны), и пустой диапазон рисования не вправе
+        // их открыть: без min() дальний подступёнок ставил floorClip ВЫШЕ
+        // ближнего закрытия, дальняя стена дорисовывала строки поверх ближней
+        // грани и затирала её по-пиксельную глубину (спрайты сквозь балкон).
+        this.clipBottom = Math.min(this.clipBottom, yF);
+        const riserClip = yTop > ceilNow ? yTop : ceilNow;
+        this.floorClip = riserClip < this.floorClip ? riserClip : this.floorClip;
         floorNow = this.floorClip;
       }
 
@@ -961,9 +969,12 @@ export class WallRenderer {
             this.solidFace(buf, pdepth, width, this.columnCol, ceilNow, y1, this.zones.ceiling[pair] ?? 0, factor);
           }
         }
-        // Открытый вид выше низа перемычки закрыт.
-        this.clipTop = yC;
-        this.ceilClip = yBottom < floorNow ? yBottom : floorNow;
+        // Открытый вид выше низа перемычки закрыт (монотонно — см. подступёнок,
+        // SUMWOLF-326): перемычка владеет нарисованными строками, пустой
+        // диапазон рисования не открывает закрытое выше.
+        this.clipTop = Math.max(this.clipTop, yC);
+        const soffitClip = yBottom < floorNow ? yBottom : floorNow;
+        this.ceilClip = soffitClip > this.ceilClip ? soffitClip : this.ceilClip;
         ceilNow = this.ceilClip;
         if (this.ceilClip >= this.floorClip) return true;
       }
@@ -1134,14 +1145,17 @@ export class WallRenderer {
         if ((floorH !== camFloor || hOut !== floorH) && floorCloses) {
           if (yFFar < this.clipBottom) this.clipBottom = yFFar;
           const clip = floorTop > ceilNow ? floorTop : ceilNow;
-          this.floorClip = clip;
-          floorNow = clip;
+          // Монотонно (SUMWOLF-326): дальний край сегмента закрывает только
+          // ещё-открытые строки, закрытое ближней геометрией не открывает.
+          this.floorClip = clip < this.floorClip ? clip : this.floorClip;
+          floorNow = this.floorClip;
         }
         if (ceilH !== camCeil) {
           if (yCFar > this.clipTop) this.clipTop = yCFar;
           const clip = ceilBottom < floorNow ? ceilBottom : floorNow;
-          this.ceilClip = clip;
-          ceilNow = clip;
+          // Монотонно (SUMWOLF-326): как у пола выше.
+          this.ceilClip = clip > this.ceilClip ? clip : this.ceilClip;
+          ceilNow = this.ceilClip;
         }
         // Открытый вид на дальней границе клетки: верх — не выше края потолка
         // (он идёт к горизонту), низ — не ниже края пола; пустой — столбец закрыт.
