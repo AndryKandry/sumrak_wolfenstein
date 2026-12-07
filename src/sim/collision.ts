@@ -32,7 +32,7 @@
  * тела сталкиваются, как прежде.
  */
 import type { MapSnapshot } from './types';
-import { floorUnder, isPassableCell, type CellBlocks } from './world';
+import { floorLowAt, floorUnder, isPassableCell, type CellBlocks } from './world';
 
 /**
  * Радиус коллизии тела ОПЕРАТИВНИКА, клетки; он же — формальный радиус предмета
@@ -91,7 +91,16 @@ export const MOVED_XY: MoveResult = 3;
  * достаёт. Перебор не зависит от округления: диапазон `floor(x − r)` мог
  * потерять клетку за границей, когда круг заходил за неё меньше чем на ulp.
  */
-function hitsWall(map: MapSnapshot, x: number, y: number, r: number, doors: CellBlocks | null, floorBody: number, allowFall = false): boolean {
+function hitsWall(
+  map: MapSnapshot,
+  x: number,
+  y: number,
+  r: number,
+  doors: CellBlocks | null,
+  floorBody: number,
+  allowFall = false,
+  floorBodyLow: number = floorBody,
+): boolean {
   // Испорченные координаты — «занято»: тело не должно пройти сквозь стену молча.
   if (!Number.isFinite(x) || !Number.isFinite(y)) return true;
   const cx0 = Math.floor(x);
@@ -100,7 +109,7 @@ function hitsWall(map: MapSnapshot, x: number, y: number, r: number, doors: Cell
     for (let cx = cx0 - 1; cx <= cx0 + 1; cx++) {
       // Проходимая для тела клетка — не стена; непроходимая (стена, дверь,
       // перепад, узкий просвет) — препятствие, с ним сравнивается круг.
-      if (isPassableCell(map, cx, cy, floorBody, doors, allowFall)) continue;
+      if (isPassableCell(map, cx, cy, floorBody, doors, allowFall, floorBodyLow)) continue;
       // Ближайшая точка ячейки [cx, cx+1] × [cy, cy+1] к центру круга.
       const px = x < cx ? cx : x > cx + 1 ? cx + 1 : x;
       const py = y < cy ? cy : y > cy + 1 ? cy + 1 : y;
@@ -144,8 +153,9 @@ export function isFree(
   doors: CellBlocks | null = null,
   floorBody: number = floorUnder(map, x, y),
   allowFall = false,
+  floorBodyLow: number = floorBody,
 ): boolean {
-  if (hitsWall(map, x, y, r, doors, floorBody, allowFall)) return false;
+  if (hitsWall(map, x, y, r, doors, floorBody, allowFall, floorBodyLow)) return false;
   for (const b of solids) {
     if (b === self) continue;
     // Тело на другом полу — над или под: не тело для этого (ADR-0008 п. 6).
@@ -196,8 +206,14 @@ export function slide(
   const x0 = body.x;
   const y0 = body.y;
   const floorBody = floorUnder(map, x0, y0);
-  if (dx !== 0 && isFree(map, x0 + dx, y0, body.radius, solids, body, doors, floorBody, allowFall)) body.x = x0 + dx;
-  if (dy !== 0 && isFree(map, body.x, y0 + dy, body.radius, solids, body, doors, floorBody, allowFall)) body.y = y0 + dy;
+  // Низ КЛЕТКИ ТЕЛА (world.ts, isPassableCell): на рампе — её низший край.
+  // Спуск с рампы сравнивается с ним — тело, дошедшее по склону до края,
+  // сходит шагом ≤ Ступени; граф пути строит ребро по тому же floorLowAt
+  // (path.ts), поэтому разрешение пути и разрешение slide совпадают.
+  // На плоской клетке floorLowAt ≡ floorHAt ≡ floorUnder — бит в бит прежнее.
+  const floorBodyLow = floorLowAt(map, Math.floor(x0), Math.floor(y0));
+  if (dx !== 0 && isFree(map, x0 + dx, y0, body.radius, solids, body, doors, floorBody, allowFall, floorBodyLow)) body.x = x0 + dx;
+  if (dy !== 0 && isFree(map, body.x, y0 + dy, body.radius, solids, body, doors, floorBody, allowFall, floorBodyLow)) body.y = y0 + dy;
   const mx = body.x !== x0;
   const my = body.y !== y0;
   if (mx) return my ? MOVED_XY : MOVED_X;
@@ -217,6 +233,10 @@ const LINE_SAMPLE_STEP = BODY_RADIUS / 4;
  * ведётся вдоль выборки: точка, прошедшая проверку, встаёт на пол своей клетки,
  * и следующая проверяется уже с него — лестница ступенями ≤ STEP проходится
  * напрямую, а перепад больше STEP от пола, где тело стоит сейчас, — стена.
+ * РАМПА: спуск вдоль выборки сравнивается и с низким краем клетки тела
+ * (world.ts, isPassableCell `floorBodyLow`) — сход со склона у его низкого
+ * края не считается стеной, как и в slide; иначе прямая «говорила» стопор там,
+ * где шаг разрешён.
  *
  * БЕЗ КРОМКИ ПАДЕНИЯ (FALL, SUMWOLF-315): правило строгое — спуск больше
  * Ступени непроходим, как и подъём. Читают только решения ИИ (ai.ts): прямая
@@ -240,12 +260,14 @@ export function isWalkableLine(
   if (!Number.isFinite(len)) return false;
   const steps = Math.max(1, Math.ceil(len / LINE_SAMPLE_STEP));
   let floor = floorBody;
+  let floorLow = floorLowAt(map, Math.floor(x0), Math.floor(y0));
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     const px = x0 + dx * t;
     const py = y0 + dy * t;
-    if (hitsWall(map, px, py, r, doors, floor)) return false;
+    if (hitsWall(map, px, py, r, doors, floor, false, floorLow)) return false;
     floor = floorUnder(map, px, py);
+    floorLow = floorLowAt(map, Math.floor(px), Math.floor(py));
   }
   return true;
 }

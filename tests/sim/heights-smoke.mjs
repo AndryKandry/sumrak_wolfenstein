@@ -1132,8 +1132,8 @@ R.section('K. Компилятор Секторов высот и валидац
     if (r1.map.floorH[i] === 0 && r1.map.ceilH[i] === HEIGHT_UNITS_PER_CELL) r1FlatLeft++;
   }
   R.ok(
-    'R1-ПЛ/R1-ВЫС: createKrakowRaidMap проходит валидацию Ф3 (плоские двери, просветы, BFS со Ступенью по интервалам рамп) — 40×40, 960 свободных, ни одной клетки со старым плоским (0, 16); 24 сектора высот и 4 рампы (SUMWOLF-314-Ф2: компилятор разворачивает HeightSector.ramp в ramps + rampId)',
-    RW === 40 && RH === 40 && r1.heightSectors.length === 24 && r1.map.ramps?.length === 4 && r1.map.rampId instanceof Uint8Array && r1Free === 960 && r1FlatLeft === 0,
+    'R1-ПЛ/R1-ВЫС: createKrakowRaidMap проходит валидацию Ф3 (плоские двери, просветы, BFS со Ступенью по интервалам рамп) — 40×40, 960 свободных, ни одной клетки со старым плоским (0, 16); 25 секторов высот (24 + плечо галереи (20,7), SUMWOLF-313-Ф) и 4 рампы (SUMWOLF-314-Ф2: компилятор разворачивает HeightSector.ramp в ramps + rampId)',
+    RW === 40 && RH === 40 && r1.heightSectors.length === 25 && r1.map.ramps?.length === 4 && r1.map.rampId instanceof Uint8Array && r1Free === 960 && r1FlatLeft === 0,
     `${RW}×${RH}, свободных ${r1Free}, плоских остатков ${r1FlatLeft}, секторов ${r1.heightSectors.length}, рамп ${r1.map.ramps?.length}`,
   );
   R.ok(

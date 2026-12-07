@@ -892,6 +892,19 @@ export class WallRenderer {
               // и y = horizon + focal·(eyeZ − z(t))/t ⇒ t линеен по строке.
               const shift = y + 0.5 - horizon;
               const den = shift + denom;
+              // ВИДИМАЯ СТОРОНА (SUMWOLF-313-Ф, «провалился сквозь текстуру»
+              // с прода): строка показывает поверхность, только если луч
+              // столбца встречает наклон с ВИДИМОЙ (верхней) стороны —
+              // den = focal·slope + shift > 0. Иначе (спуск от глаза, вид на
+              // высокий край снизу) строка решается проекцией в точку,
+              // до которой луч не дотягивается без пересечения грунта, — её
+              // оставляют фону и геометрии ЗА клеткой. Подъём от глаза при
+              // этом виден целиком (den > 0 даже над горизонтом — взгляд
+              // вверх по склону не срезается).
+              if (den <= 0) {
+                offset += width;
+                continue;
+              }
               let t = den !== 0 ? numer / den : Number.POSITIVE_INFINITY;
               if (t < tIn) t = tIn;
               else if (t > tOut) t = tOut;
@@ -914,7 +927,11 @@ export class WallRenderer {
               offset += width;
             }
           }
-        } else if (floorH !== camFloor) {
+        } else if (floorH !== camFloor && floorH / HEIGHT_UNITS_PER_CELL < eyeZ) {
+          // Плоский сегмент пола — только НИЖЕ глаз (SUMWOLF-313-Ф): пол на
+          // уровне глаз и выше — верхняя сторона листа, от глаза снизу не
+          // видна (окно падения/вид на полку снизу — «провал сквозь
+          // текстуру» с прода); строки остаются фону и геометрии за клеткой.
           const y0 = floorTop > ceilNow ? floorTop : ceilNow;
           if (y0 < floorNow) {
             const colors = this.segmentColor(pair, floorH, false);
@@ -976,7 +993,13 @@ export class WallRenderer {
         // потолок ниже базового — всё, что выше его края. Базовые клетки края
         // не пишут: для них работает ленивый кандидат (край предыдущей клетки).
         // Рампа закрывает тем же дальним краем (hOut), что и плоский сегмент.
-        if (floorH !== camFloor || hOut !== floorH) {
+        // ЗАКРЫВАЕТ ТОЛЬКО ВИДИМЫЙ СЕГМЕНТ (SUMWOLF-313-Ф): невидимый (плоский
+        // пол не ниже глаз; спан, чей дальний край луч столбца огибает с
+        // невидимой стороны — den на yFFar ≤ 0) строк не рисует и вида не
+        // закрывает — за ним дальняя стена видна до своего края.
+        const spanClosesFar = hOut !== floorH && yFFar + 0.5 - horizon + focal * ((hOut / HEIGHT_UNITS_PER_CELL - floorH / HEIGHT_UNITS_PER_CELL) / Math.max(tOut - tIn, MIN_WALL_DIST)) > 0;
+        const floorCloses = hOut !== floorH ? spanClosesFar : floorH / HEIGHT_UNITS_PER_CELL < eyeZ;
+        if ((floorH !== camFloor || hOut !== floorH) && floorCloses) {
           if (yFFar < this.clipBottom) this.clipBottom = yFFar;
           const clip = floorTop > ceilNow ? floorTop : ceilNow;
           this.floorClip = clip;

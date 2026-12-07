@@ -81,6 +81,11 @@
  *      рампа↔плоская↔стена без щелей, z-буфер спаном не закрывается, тело и
  *      глаз — непрерывный пол под точкой; перф §В.3: рамповая сцена ≤ 0,32,
  *      надбавка ≤ 0,12.
+ *  H19. Пол выше глаз не рисуется (SUMWOLF-313-Ф, «провалился сквозь
+ *      текстуру» — фидбек с прода): глаз НИЖЕ плоскости пола соседней клетки
+ *      (окно падения и вид на полку снизу) — верхней стороны листа не видно;
+ *      кадр над силуэтом грани совпадает с той же сценой без полки (за кромкой
+ *      — дальняя стена и фон, не лист).
  * Дампы PNG — tmp/render-f1/heights-*.png.
  *
  * ПЕРЕДАЧА (ADR-0008 «План внедрения»: смоуки — test-devops): написан engine-dev
@@ -791,11 +796,12 @@ console.log('\n== H14. Плавная высота тел (SUMWOLF-311): z су�
   // Откат тика (новый Рейд) — варп: тела на полах своих клеток сразу.
   world.setTick(100);
   check(world.sprites([onStep])[0].z === 6 / U, 'H14 откат тика (100 < 107): z на цели сразу — докатывать откат состояния нельзя', String(world.sprites([onStep])[0].z));
-  // Обратный переход (враг вернулся на базовую клетку) — тот же докат вниз.
+  // Обратный переход (враг вернулся на базовую клетку) — перепад 6 ед = 0,375 кл
+  // больше Ступени за переход: докат ПАДЕНИЯ (H19) — на цели за те же 3 шага.
   const back = { ...enemy14, x: 0.5 };
-  world.setTick(103); // три шага от отката (тик 100): 0,375 · 0,7³ ≈ 0,129
+  world.setTick(103); // три шага от отката (тик 100): 0,6-докат кромки — SETTLE на 3-м
   const zBack = world.sprites([back])[0].z;
-  check(zBack > 0 && zBack < 6 / U, 'H14 обратный переход (тик 103, три шага): тело спускается со ступени тем же докатом', String(zBack));
+  check(zBack === 0, 'H14 обратный переход (тик 103, три шага): спуск 0,375 кл (> Ступени) докатывает падением — на цели за 3 шага, без висения', String(zBack));
   // Разрыв больше секунды (сворачивание страницы) — варп: без доигрывания.
   world.setTick(103 + m.TICKS_PER_SEC + 1);
   check(world.sprites([back])[0].z === 0, 'H14 разрыв > секунды тиков: z на цели сразу, без долгого доигрывания старого перехода', String(world.sprites([back])[0].z));
@@ -1312,6 +1318,125 @@ console.log('\n== H18. Рампы-спаны в DDA (ADR-0011 §В, SUMWOLF-314-
     check(msRamp <= 0.32, 'H18 перф-гейт (ADR-0011 §В.3): рамповая сцена ≤ 0,32 мс/кадр (H9-бюджет)', `${msRamp.toFixed(4)} мс (без рамп ${msFlat.toFixed(4)})`);
     check(delta <= 0.12, 'H18 …надбавка спанов рампы ≤ 0,12 мс/кадр (бюджет высот ADR-0008 «2–3 % сцены»)', `дельта ${delta.toFixed(4)} мс`);
   }
+}
+
+console.log('\n== H19. Окно падения и видимость пола (SUMWOLF-313-Ф): «провалился сквозь текстуру» с прода ==');
+{
+  // (а) Константы кривой падения: порог = ВЫ-1 (листовой дубль Ступени),
+  // доля за тик — падение быстрее доката ступени; APPROACH 0,3 не тронут ([К]).
+  check(m.engine.HEIGHT_FALL_DROP_CELLS === HEIGHTS.stepHeightUnits / U, 'H19 порог падения кривой = Ступень (ВЫ-1, дубль === sim HEIGHTS)', `${m.engine.HEIGHT_FALL_DROP_CELLS}`);
+  check(m.engine.HEIGHT_FALL_APPROACH_PER_TICK === 0.6 && m.engine.HEIGHT_APPROACH_PER_TICK === 0.3, 'H19 доли за тик: падение 0,6, ступень 0,3 (ратифицированная — без изменений)', `${m.engine.HEIGHT_FALL_APPROACH_PER_TICK}/${m.engine.HEIGHT_APPROACH_PER_TICK}`);
+  // (б) Докат падения через точку сборки (как H13): глаз на полу 16 (1,5),
+  // клетка под Ведущим уходит в 0 — перепад 1 кл > Ступени — сход с кромки:
+  // первый тик закрывает 0,6 перепада, на цели к 4-му тику (~50 мс) —
+  // глаз не висит в плоскости кромки; ступень 6 тем временем — прежние 7 тиков.
+  const { canvas, state: st19 } = makeCanvas();
+  const game19 = new CanvasRenderer(canvas);
+  game19.setOverlay(createHudOverlay(frameText));
+  const sim19 = new Sim(20261126, createRaidMap(), 'assault');
+  sim19.update(DT);
+  const snap19 = sim19.getSnapshot();
+  const lead19 = snap19.players[snap19.leadPlayerId];
+  const map19 = snap19.map;
+  const floor19 = new Uint8Array(map19.width * map19.height);
+  const ceil19 = new Uint8Array(map19.width * map19.height).fill(16);
+  const c19 = Math.floor(lead19.x) + Math.floor(lead19.y) * map19.width;
+  floor19[c19] = 16;
+  const highSnap = { ...snap19, map: { ...map19, floorH: floor19, ceilH: ceil19 }, events: [], tick: 100 };
+  game19.draw(highSnap);
+  check(game19.camera.z === 1.5, 'H19 падение: сборка — глаз на полу 16 (1,5)', String(game19.camera.z));
+  const lowSnap = { ...snap19, events: [], tick: 100 };
+  game19.draw({ ...lowSnap, tick: 101 });
+  const zFall1 = game19.camera.z;
+  check(zFall1 > 1.5 - 0.75 && zFall1 < 1.5, 'H19 тик падения (101): глаз резко вниз — 0,6 перепада за тик (быстрее ступени 0,3), не снап', String(zFall1));
+  let fallSettle = -1;
+  let zFall2 = Number.NaN;
+  for (let t = 102; t <= 120; t++) {
+    game19.draw({ ...lowSnap, tick: t });
+    if (t === 102) zFall2 = game19.camera.z;
+    if (game19.camera.z === 0.5) {
+      fallSettle = t;
+      break;
+    }
+  }
+  // Двухфазный докат падения: тик 101 закрывает 0,6 перепада (глаз проходит
+  // плоскость кромки за первые тики — 0,66 < 1,0 к тику 102), дальше мягкий
+  // хвост ступени 0,3 до SETTLE (приземление без снапа).
+  check(zFall2 < 0.7, 'H19 тик падения (102): глаз НИЖЕ плоскости кромки (1,0) — плоскость пройдена быстро', String(zFall2));
+  check(fallSettle === 107, 'H19 докат падения: на цели за 7 тиков, из них плоскость кромки — первые 2 (быстрая фаза 0,6; мягкое приземление 0,3)', String(fallSettle));
+  // (в) Вид на рампу СНИЗУ не срезается: спан рисует поверхность выше горизонта
+  // (den = focal·slope + shift > 0 — луч встречает склон с видимой стороны),
+  // над профилем рампы — дальняя стена. Сравнение с той же картой БЕЗ рампы.
+  const RAMP_Z = [
+    { zone: 'A', floor: P.G2, ceiling: P.G1, riser: RISER_A, soffit: RISER_A },
+  ];
+  const rampW = 10;
+  const mkRampMap = (withRamp) => {
+    const rampCells = [];
+    const rampFloor = new Uint8Array(rampW * 5);
+    const rampCeil = new Uint8Array(rampW * 5).fill(16);
+    for (let y = 0; y < 5; y++) for (let x = 0; x < rampW; x++) rampCells.push(x === 0 || x === rampW - 1 || y === 0 || y === 4 ? 1 : 0);
+    const rampId19 = new Uint8Array(rampW * 5);
+    if (withRamp) for (let x = 3; x <= 7; x++) rampId19[2 * rampW + x] = 1;
+    return {
+      width: rampW, height: 5, cells: rampCells, zones: [], floorH: rampFloor, ceilH: rampCeil,
+      ...(withRamp ? { rampId: rampId19, ramps: [{ axis: 'x', from: 0, to: 15, x: 3, y: 2, w: 5, h: 1 }] } : {}),
+    };
+  };
+  const renderRamp = (withRamp) => {
+    const rampWorld19 = new e.SnapshotWorld(new Map(), RAMP_Z);
+    rampWorld19.setMap(mkRampMap(withRamp));
+    const rc19 = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: RAMP_Z });
+    const frame19 = new e.FrameBuffer(W, H);
+    const cam19 = new e.Camera();
+    cam19.set(1.5, 2.5, 0, HEIGHTS.eyeHeightUnits / U);
+    rc19.render(frame19, rampWorld19, cam19, [], rc19.style, -1);
+    return frame19.pixels;
+  };
+  const px19 = renderRamp(true);
+  const pxNoRamp = renderRamp(false);
+  // Рампа 0→15 на клетку оси x = 3 ед/кл ([К] РАМП-1); от камеры (1.5) поверхность
+  // пересекает уровень глаз 0,5 на x ≈ 4.17 (дистанция 2.67); профиль верхнего края
+  // (x=8, 15 ед = 0,9375 кл) на строке yScreen(15/16, 6.5) ≈ 64. Строки [64..80):
+  // поверхность склона НАД глазом — с рампой кадр отличается от карты без рампы;
+  // строки [0..64) над профилем — дальняя стена: кадры совпадают.
+  const focal19 = W / (2 * Math.tan(((e.FOV_DEG * Math.PI) / 180) / 2));
+  const yProfile = Math.ceil(HORIZON + (focal19 * (HEIGHTS.eyeHeightUnits / U - 15 / U)) / 6.5);
+  const col19 = column(px19, 160);
+  const colNoRamp = column(pxNoRamp, 160);
+  const rampRows = rowsOf(col19, yProfile, HORIZON).filter((p, i) => p !== colNoRamp[i + yProfile]).length;
+  check(rampRows > 5, 'H19 рампа от глаза снизу: поверхность склона ВИДНА над горизонтом (вид «вверх по рампе» не срезается)', `${rampRows} строк отличий в [${yProfile}..${HORIZON})`);
+  const wallRows19 = rowsOf(col19, 0, Math.max(1, yProfile)).filter((p, i) => p !== colNoRamp[i]).length;
+  check(wallRows19 === 0, 'H19 …над профилем рампы — дальняя стена: кадр тот же, что без рампы', `${wallRows19} отличий в [0..${yProfile})`);
+  dump('heights-fall-window', [{ width: W, height: H, pixels: copy(px19) }, { width: W, height: H, pixels: copy(pxNoRamp) }]);
+
+  // (г) Полка выше глаз: верхняя сторона листа не рисуется — кадр с полкой над
+  // силуэтом её грани совпадает с той же сценой без полки (за кромкой — стена).
+  const mkMap = (slabH) =>
+    heightMap(
+      ['#########', '#.......#', '#PP.....#', '#.......#', '#.......#', '#########'],
+      slabH > 0 ? [{ floorH: slabH, ceilH: 16, rects: [rect(1, 2, 2, 1)] }] : [],
+      [zoneRect(0, 0, 9, 6)],
+    );
+  const withSlab = rig(mkMap(12));
+  const noSlab = rig(mkMap(0));
+  const a = withSlab.render(5.5, 3.5, (-3 * Math.PI) / 4);
+  const b = noSlab.render(5.5, 3.5, (-3 * Math.PI) / 4);
+  const eye = a.eye;
+  const slabTop = 12 / U;
+  let diffAbove = 0;
+  let checkedRows = 0;
+  const focalLocal = W / (2 * Math.tan(((e.FOV_DEG * Math.PI) / 180) / 2));
+  const silhouette = Math.ceil(HORIZON + (focalLocal * (eye - slabTop)) / 1.0);
+  for (let x = 0; x < W; x++) {
+    for (let y = 0; y < Math.min(silhouette, 160); y++) {
+      checkedRows++;
+      if (a.px[y * W + x] !== b.px[y * W + x]) diffAbove++;
+    }
+  }
+  check(checkedRows > 5000, 'H19 сцена полки собирается: над силуэтом полки есть проверенные строки', `${checkedRows} строк, силуэт ${silhouette}`);
+  check(diffAbove === 0, 'H19 плоский пол выше глаз не меняет кадр над своим силуэтом: полка (12) при глазе 0,5 — за кромкой дальняя стена, как в сцене без полки', `${diffAbove} отличий из ${checkedRows}`);
+  dump('heights-floor-above-eye', [{ width: W, height: H, pixels: copy(a.px) }, { width: W, height: H, pixels: copy(b.px) }]);
 }
 
 console.log('\nДампы: tmp/render-f1/heights-*.png');

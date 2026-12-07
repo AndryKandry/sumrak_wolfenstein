@@ -292,6 +292,17 @@ export function isFireCell(map: MapSnapshot, cx: number, cy: number): boolean {
  * «парапет»/«окно» непроходимы, как стены. Отсюда же — правило симметричное
  * для графа пути: ребро вниз больше Ступени не существует (ADR-0011 §Б.2).
  *
+ * НИЗ КЛЕТКИ ТЕЛА (`floorBodyLow`, SUMWOLF-313-Ф: диагностика с прода — враг
+ * на рампе упирался в спуск: ребро графа считался от floorLow клетки рампы,
+ * а slide — от непрерывного пола под телом, который выше края): спуск с
+ * рамповой клетки сравнивается и с НИЗШИМ краём КЛЕТКИ ТЕЛА — тело, дошедшее
+ * по склону до его низкого края, сходит со склона шагом ≤ Ступени (тот же
+ * пол, от которого граф пути строит ребро вниз, path.ts floorLowAt). Плоская
+ * клетка тела даёт floorLowAt ≡ floorHAt ≡ floorUnder — значение равно
+ * `floorBody` бит в бит, правило прежнее (перепад 6 на плоском — по-прежнему
+ * стена, [К] ВЫ-1). Читателю без клетки тела (проверка точки «тело стояло бы
+ * здесь») передавать не нужно — по умолчанию `floorBody`.
+ *
  * КЛЕТКА ОГНЯ (SUMWOLF-267) непроходима для всех тел тем же правилом — «огонь
  * жжёт всех» (спека §7Б.4): без системы периодического урона честнее стена для
  * тела. Читают её отсюда коллизии (collision.ts), граф пути (path.ts) и
@@ -305,15 +316,17 @@ export function isPassableCell(
   floorBody: number,
   doors: CellBlocks | null,
   allowFall = false,
+  floorBodyLow: number = floorBody,
 ): boolean {
   if (isBlockedCell(map, cx, cy, doors)) return false;
   if (isFireCell(map, cx, cy)) return false;
   const step = HEIGHTS.stepHeightUnits;
   if ((map.rampId?.[cy * map.width + cx] ?? 0) === 0) {
-    // Плоская клетка — прежняя формула бит в бит (горячий путь коллизий).
+    // Плоская клетка — прежняя формула бит в бит (горячий путь коллизий);
+    // floorBodyLow отличается от floorBody только на рампе (см. шапку).
     const floor = floorHAt(map, cx, cy);
     const diff = floor - floorBody;
-    if (diff > step || (!allowFall && diff < -step)) return false;
+    if (diff > step || (!allowFall && diff < -step && floor - floorBodyLow < -step)) return false;
     return ceilHAt(map, cx, cy) - floor >= HEIGHTS.minClearanceUnits;
   }
   // Рамповая клетка — правило интервала пола (края клетки выше).
