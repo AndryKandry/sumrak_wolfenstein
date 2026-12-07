@@ -811,4 +811,71 @@ R.section('D. Данные: raid-1 плоский (регресс), R1 Крак�
   R.ok('raid-1 и R1 собираются и дают стабильный хеш (Краков — поток с секцией рамп)', h1 === snapshotHash(snapshotOf(s1), 9) && h2 === snapshotHash(snapshotOf(s2), 9) && h1 !== h2, `raid-1 ${h1}, R1 ${h2}`);
 }
 
+// ---------- Е. Рампа-маршрут насквозь и согласие пути со slide (SUMWOLF-313-Ф) ----------
+// Диагностика с прода: «нельзя подняться по рампе» и «враг упирался на рампе».
+// Корни: спуск с рампы сравнивался slide'ом с непрерывным полом под телом,
+// а граф пути — с низким краем клетки (floorLowAt), — ребро пути существовало,
+// а шаг отказывал; полоса рампы вышки была зажата полкой галереи. Е-кейсы
+// держат согласие «путь говорит — slide делает» на НАСТОЯЩЕЙ карте Кракова.
+{
+  const krakow = createKrakowRaidMap();
+  const map = krakow.map;
+  const noDoors = { version: 0, blocks: () => false };
+  const body = (x, y) => ({ x, y, radius: BODY_RADIUS });
+  const route = (b, dx, dy, ticks, allowFall) => {
+    let stalls = 0;
+    let maxRise = 0;
+    for (let t = 0; t < ticks; t++) {
+      const z0 = floorUnder(map, b.x, b.y);
+      const moved = slide(b, dx, dy, map, [], null, allowFall) !== MOVED_NONE;
+      const z1 = floorUnder(map, b.x, b.y);
+      if (!moved) stalls++;
+      else maxRise = Math.max(maxRise, (z1 - z0) * HEIGHT_UNITS_PER_CELL);
+    }
+    return { stalls, maxRise, z: floorUnder(map, b.x, b.y) };
+  };
+  const u = (v) => v / HEIGHT_UNITS_PER_CELL;
+
+  // Е1. Враг (спуск с рампы без кромки запрещён, allowFall=false): вход на рампу
+  // вышки по её низкому краю, подъём до площадки поворота, спуск и СХОД на пол —
+  // ребро графа (floorLow клетки рампы) исполняется slide'ом.
+  const e1 = body(20.5, 10.5);
+  route(e1, 0.05, 0, 22, false);
+  const up = route(e1, 0, -0.05, 175, false);
+  R.ok('Е1 враг: подъём по рампе вышки насквозь (до ступени поворота, z ≈ 29 ед)', up.stalls <= 12 && e1.y <= 2.4 && up.z >= 29, `y=${e1.y.toFixed(2)}, z=${u(up.z).toFixed(2)} кл, стопоров ${up.stalls}/175`);
+  const down = route(e1, 0, 0.05, 180, false);
+  const out = route(e1, -0.05, 0, 26, false);
+  R.ok('Е1 враг: спуск по рампе и сход на пол у низкого края — путь и slide согласны', out.stalls === 0 && e1.x <= 20.5 && floorUnder(map, e1.x, e1.y) === 0, `x=${e1.x.toFixed(2)}, z=${u(floorUnder(map, e1.x, e1.y)).toFixed(2)}, стопоров ${out.stalls}/26`);
+  const pf = new PathFields(map, noDoors);
+  R.ok('Е1 граф пути даёт шаг с рампы на пол (запад), и slide его исполняет', pf.nextStep(21, 10, 20, 10) !== STEP_NONE, `dir=${pf.nextStep(21, 10, 20, 10)}`);
+
+  // Е2. Честность правила: на СЕРЕДИНЕ рампы боковой сход для врага — по-прежнему
+  // стена (поверхность на 6+ ед над полом; спуск разрешён только у низкого края).
+  const e2 = body(21.5, 8.5);
+  const midStall = route(e2, -0.05, 0, 10, false);
+  R.ok('Е2 враг: боковой сход с середины рампы — стена (спуск 10,5 ед > ВЫ-1 у обоих краёв клетки; тело не доходит до пола)', midStall.stalls > 0 && floorUnder(map, e2.x, e2.y) > 0, `z=${u(floorUnder(map, e2.x, e2.y)).toFixed(2)} кл, стопоров ${midStall.stalls}/10`);
+  // У низкого края той же клетки (floorBody ≤ floorLow + ВЫ-1) сход открыт.
+  const e2b = body(21.5, 10.0);
+  route(e2b, 0, 0.05, 8, false);
+  const lowOut = route(e2b, -0.05, 0, 24, false);
+  R.ok('Е2 …у низкого края рампы враг сходит на пол (шаг ≤ Ступени от floorLow клетки)', floorUnder(map, e2b.x, e2b.y) === 0, `x=${e2b.x.toFixed(2)}, z=${u(floorUnder(map, e2b.x, e2b.y)).toFixed(2)}, стопоров ${lowOut.stalls}/24`);
+
+  // Е3. Оперативник (allowFall) с естественной линии входа x=21,1 поднимается
+  // выше плеча галереи (до фикса — стопор на y ≈ 8,2, угол полки ловил круг).
+  const p3 = body(21.1, 10.5);
+  const up3 = route(p3, 0, -0.05, 130, true);
+  R.ok('Е3 игрок: вход на рампу с запада (x=21,1) поднимается выше плеча галереи (y ≤ 4,3; было 8,2)', p3.y <= 4.3, `y=${p3.y.toFixed(2)}, z=${u(floorUnder(map, p3.x, p3.y)).toFixed(2)}, стопоров ${up3.stalls}/130`);
+
+  // Е4. Подъём без скачков: за тик пол под телом растёт не больше интервала
+  // рамповой клетки (Ступень наклона 3 ед/кл + смена клетки), рывков нет.
+  const e4 = body(21.5, 10.6);
+  let worst = 0;
+  for (let t = 0; t < 170; t++) {
+    const z0 = floorUnder(map, e4.x, e4.y);
+    slide(e4, 0, -0.05, map, [], null, false);
+    worst = Math.max(worst, (floorUnder(map, e4.x, e4.y) - z0) * HEIGHT_UNITS_PER_CELL);
+  }
+  R.ok('Е4 подъём по рампе без рывков: наибольший рост пола за тик ≤ 3,3 ед (уклон РАМП-1)', worst > 0 && worst <= 3.3 + 1e-9, `max ${worst.toFixed(2)} ед/тик`);
+}
+
 R.finish();

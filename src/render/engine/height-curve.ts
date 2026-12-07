@@ -50,6 +50,28 @@ import { HEIGHT_UNITS_PER_CELL } from './world';
  */
 export const HEIGHT_APPROACH_PER_TICK = 0.3;
 
+/**
+ * Доля остатка за тик при ПАДЕНИИ (SUMWOLF-313-Ф, «провалился сквозь
+ * текстуру» — фидбек с прода): цель НИЖЕ текущей больше Ступени (ВЫ-1, дубль
+ * ниже) — это не шаг и не уклон рампы, а сход с кромки (FALL, SUMWOLF-315);
+ * сим такой z меняет мгновенно, и докат ступени 0,3 держит глаз/тела 7+ тиков
+ * ВНУТРИ плоскости кромки — у кромки это лицо, забитое листом пола торца
+ * («провалился сквозь текстуру»). Падение докатывает быстрее: 0,6 за тик —
+ * 84 % перепада за 2 тика, SETTLE к 4-му тику ≈ 67 мс (ступень 0,3 — те же
+ * 7 тиков, байт в бит прежние). Презентационная константа, не [К]; правило —
+ * один источник в обоих потребителях (глаз и тела), как APPROACH выше.
+ */
+export const HEIGHT_FALL_APPROACH_PER_TICK = 0.6;
+
+/**
+ * Порог «сход с кромки» для доката, клетки: цель ниже текущей больше Ступени
+ * (ВЫ-1 = 3 единицы = 3/16 клетки, [К] data/stats.ts HEIGHTS.stepHeightUnits —
+ * ЛИСТОВОЙ ДУБЛЬ, как TICKS_PER_SEC выше; равенство проверяет смоук H19).
+ * Шаг по лестнице и уклон рампы за тик дают доли Ступени и докатывают
+ * ратифицированными 0,3.
+ */
+export const HEIGHT_FALL_DROP_CELLS = 3 / HEIGHT_UNITS_PER_CELL;
+
 /** Остаток меньше пол-Единицы высоты (1/32 клетки) — кривая встаёт на цель точно. */
 export const HEIGHT_SETTLE_CELLS = 1 / (2 * HEIGHT_UNITS_PER_CELL);
 
@@ -68,11 +90,18 @@ export const HEIGHT_WARP_TICKS = 60;
  * остатке меньше SETTLE; steps ≤ 0 или цель уже достигнута — без шага.
  * Смена цели в середине доката (тело ушло на следующую кромку) — та же
  * функция: остаток считается от нового цели, без перелёта.
+ *
+ * ПАДЕНИЕ (SUMWOLF-313-Ф): цель ниже `current` больше Ступени (ВЫ-1) — сход
+ * с кромки; вся серия шагает долей HEIGHT_FALL_APPROACH_PER_TICK (быстрее
+ * доката ступени, константа выше) — глаз и тела не висят в плоскости кромки.
+ * Порог считается от ПОЛНОГО перепада серии: шаг по лестнице (≤ Ступени за
+ * тик) и уклон рампы дают перепад меньше порога и докатывают прежними 0,3.
  */
 export function approachHeight(current: number, target: number, steps: number): number {
   let z = current;
+  const rate = target < current - HEIGHT_FALL_DROP_CELLS ? HEIGHT_FALL_APPROACH_PER_TICK : HEIGHT_APPROACH_PER_TICK;
   for (let i = 0; i < steps && z !== target; i++) {
-    z += (target - z) * HEIGHT_APPROACH_PER_TICK;
+    z += (target - z) * rate;
     if (Math.abs(target - z) < HEIGHT_SETTLE_CELLS) z = target;
   }
   return z;

@@ -77,7 +77,7 @@
  * фокуса — пауза. Отказ захвата — состояние среды, не ошибка: Рейд идёт
  * с видимым курсором. Сим не знает о захвате: команда ввода та же.
  */
-import { readAudioSettings, type AudioHandle } from './audio/api';
+import type { AudioHandle } from './audio/api';
 import { GamepadController } from './input/gamepad';
 import { KeyboardController } from './input/keyboard';
 import { MouseController } from './input/mouse';
@@ -573,20 +573,44 @@ function main(): void {
   //  - жест автоплея: одноразовый слушатель страницы грузит движок и зовёт
   //    unlock (свой bindGesture движка вешается позже и этот жест не увидит).
   let audioEngine: AudioHandle | null = null;
-  const bootAudio = readAudioSettings();
+  // Настройки звука — storage, ЗОНА ФАСАДА (гвард ADR-0006: в src/audio
+  // storage живёт только в engine.ts; фасаду нужно читать их ДО загрузки
+  // движка — сеять зеркала, интегратор-репро «preset → reload», 321). Ключи и
+  // дефолт дублируют engine.ts сознательно: движок читает то же storage при
+  // сборке, расхождений нет.
+  const AUDIO_STORAGE_MUTED = 'sumwolf:audio:muted';
+  const AUDIO_STORAGE_VOLUME = 'sumwolf:audio:volume';
+  const AUDIO_DEFAULT_VOLUME = 0.8;
+  function readAudioStorage(): { readonly muted: boolean; readonly volume: number } {
+    let muted = false;
+    let volume = AUDIO_DEFAULT_VOLUME;
+    try {
+      if (localStorage.getItem(AUDIO_STORAGE_MUTED) === '1') muted = true;
+      const raw = localStorage.getItem(AUDIO_STORAGE_VOLUME);
+      const parsed = raw === null ? Number.NaN : Number(raw);
+      if (Number.isFinite(parsed)) volume = Math.min(1, Math.max(0, parsed));
+    } catch {
+      // хранилище недоступно — дефолты, не ошибка
+    }
+    return { muted, volume };
+  }
+  function writeAudioStorage(settings: { readonly muted?: boolean; readonly volume?: number }): void {
+    try {
+      if (settings.muted !== undefined) localStorage.setItem(AUDIO_STORAGE_MUTED, settings.muted ? '1' : '0');
+      if (settings.volume !== undefined) localStorage.setItem(AUDIO_STORAGE_VOLUME, String(settings.volume));
+    } catch {
+      // хранилище недоступно — состояние живёт до перезагрузки
+    }
+  }
+  const bootAudio = readAudioStorage();
   let audioMuted = bootAudio.muted;
   let audioVolume = bootAudio.volume;
-  let audioMutedTouched = false;
-  let audioVolumeTouched = false;
   let audioRetryAt = 0; // performance.now(), мс: в недоступный чанк — не чаще backoff
   const AUDIO_RETRY_BACKOFF_MS = 5000;
   const loadAudio = onceLoader(async () => {
     const { AudioEngine } = await import('./audio');
-    const engine = new AudioEngine();
-    if (audioMutedTouched && engine.isMuted !== audioMuted) engine.setMuted(audioMuted);
-    if (audioVolumeTouched && engine.volume !== audioVolume) engine.setVolume(audioVolume);
-    audioEngine = engine;
-    return engine;
+    audioEngine = new AudioEngine(); // движок сам читает storage — намерения фасада уже записаны
+    return audioEngine;
   });
   const whenAudio = (fn: (a: AudioHandle) => void): void => {
     const engine = audioEngine;
@@ -619,12 +643,12 @@ function main(): void {
     },
     setMuted(muted) {
       audioMuted = muted;
-      audioMutedTouched = true;
+      writeAudioStorage({ muted }); // намерение = storage: движок соберётся с ним же
       whenAudio((a) => a.setMuted(muted));
     },
     setVolume(volume) {
       audioVolume = volume;
-      audioVolumeTouched = true;
+      writeAudioStorage({ volume }); // то же: движок при сборке читает записанное
       whenAudio((a) => a.setVolume(volume));
     },
     toggleMuted() {
