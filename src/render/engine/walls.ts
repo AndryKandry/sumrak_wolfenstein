@@ -255,6 +255,27 @@ export class WallRenderer {
    * ни одного лишнего чтения на тексел). Сбрасывается на кадр вместе с глубиной.
    */
   private readonly depthTouched: Uint8Array;
+  /**
+   * Фоновая глубина строк базового уровня в Float32 — та же запись, что в
+   * буфере по-пиксельной глубины (double из planes, округлённый записью —
+   * SUMWOLF-325): срез базовых строк (cutBaseDepth) стирает строку, только
+   * если её глубина ещё фоновая, и не трогает грани/спаны, написанные ближе
+   * по этому столбцу. null — фона не задано (draw без baseDepth): срез
+   * безусловный, как до 325. Пересобирается раз в кадр на картах с высотами.
+   */
+  private bgFloor32: Float32Array | null = null;
+  private bgCeil32: Float32Array | null = null;
+  /**
+   * Столбцы, где грани/спаны писали глубину НАД горизонтом (faceAbove) или
+   * ПОД ним (faceBelow), 1 — да (SUMWOLF-325): срез базовых строк compares с
+   * фоном только в таких столбцах — в остальных выше/ниже горизонта глубину
+   * писали только фон, и срез безусловен (прежний быстрый путь). Флаг
+   * консервативный: ставится по всему ряду грани, даже если часть строк
+   * спана не писалась (den ≤ 0) — лишняя строка сравнится с фоном и останется
+   * фоном. Сбрасывается на кадр вместе с depthTouched.
+   */
+  private readonly faceAbove: Uint8Array;
+  private readonly faceBelow: Uint8Array;
   /** Числа текущего сегмента: вход, выход, плоскость двери (undefined — нет). */
   private cellT = Number.NaN;
   private cellExit = Number.NaN;
@@ -280,6 +301,8 @@ export class WallRenderer {
     this.invFar = new Float64Array(rows);
     this.rebuildInvRows();
     this.depthTouched = new Uint8Array(width);
+    this.faceAbove = new Uint8Array(width);
+    this.faceBelow = new Uint8Array(width);
     this.zones = {
       floor: new Int32Array(1),
       ceiling: new Int32Array(1),
@@ -416,6 +439,12 @@ export class WallRenderer {
    *        width × height, фон заполняет planes.ts): задан — грани и сегменты
    *        пишут свою дистанцию в свои строки; не задан — глубина не пишется
    *        (z-буфер столбца — по-прежнему)
+   * @param baseDepth фоновая глубина строк базового уровня (planes.ts
+   *        backgroundDepth — те же массивы, что фон пишет в pixelDepth на
+   *        картах с высотами): срез базовых строк (cutBaseDepth) стирает
+   *        только строки, где глубина ещё фоновая (SUMWOLF-325). Не задан —
+   *        срез ведёт себя по-прежнему (безусловно), как у вызовов без
+   *        по-пиксельной глубины
    */
   draw(
     frame: FrameBuffer,
@@ -424,6 +453,7 @@ export class WallRenderer {
     shading: DistanceShading,
     tick: number = NO_FRAME_TICK,
     pixelDepth?: Float32Array,
+    baseDepth?: { floor: Float64Array; ceiling: Float64Array },
   ): void {
     // Времени нет — стены статичны: вопрос о кадре не задаётся даже для пульсирующих материалов.
     const pulse = tick >= 0 ? this.pulse : null;
@@ -456,6 +486,26 @@ export class WallRenderer {
     const pdepth = pixelDepth ?? null;
     this.shadingValue = shading;
     this.eyeUnits = Math.round(camera.z * HEIGHT_UNITS_PER_CELL);
+    // Кеш фоновой глубины строк (SUMWOLF-325): срез базовых строк стирает
+    // только строки, где глубина ещё фоновая; та же запись, что в буфере
+    // (Float32Array сам округляет double из planes до Float32 — сравнение на
+    // срезе точное). Пересборка — раз в кадр и только на картах с высотами
+    // (строк вида — десятки, сравнение — без fround на каждой строке среза).
+    if (pdepth !== null && baseDepth !== undefined && hasHeights) {
+      const rows = this.viewport.y + this.viewport.height;
+      let bgFloor = this.bgFloor32;
+      let bgCeil = this.bgCeil32;
+      if (bgFloor === null || bgCeil === null) {
+        bgFloor = this.bgFloor32 = new Float32Array(rows);
+        bgCeil = this.bgCeil32 = new Float32Array(rows);
+      }
+      const srcFloor = baseDepth.floor;
+      const srcCeil = baseDepth.ceiling;
+      for (let y = this.viewport.y; y < rows; y++) {
+        bgFloor[y] = srcFloor[y] ?? Number.POSITIVE_INFINITY;
+        bgCeil[y] = srcCeil[y] ?? Number.POSITIVE_INFINITY;
+      }
+    }
     // Начало луча — один раз на кадр: запись поля камеры в поле луча ПО
     // СТОЛБЦУ стоила V8 HeapNumber на столбец (замер Ф1, SUMWOLF-28).
     this.ray.x = camera.x;
@@ -463,7 +513,11 @@ export class WallRenderer {
     // Глубина вида ведёт ФОН (planes.draw): плоская карта — сброс в +Infinity
     // (делает Raycaster.render), карта с высотами — строки базового уровня
     // дистанцией строки; колонки только перезаписывают грани и сегменты.
-    if (pdepth !== null) this.depthTouched.fill(0, colStart, colEnd);
+    if (pdepth !== null) {
+      this.depthTouched.fill(0, colStart, colEnd);
+      this.faceAbove.fill(0, colStart, colEnd);
+      this.faceBelow.fill(0, colStart, colEnd);
+    }
 
     for (let col = colStart; col < colEnd; col++) {
       // cameraX столбца — в поле: double через границу вызова не идёт (SUMWOLF-28).
@@ -553,8 +607,9 @@ export class WallRenderer {
           // Выборка внутрь клетки (RAY_SAMPLE_EPS, SUMWOLF-323): точка входа
           // на границе по −оси читала оставленную клетку — фальшивые спаны и
           // пропавшие подступёнки (см. константу).
-          floorH = world.floorHeightAt?.(ray.x + (seg.enter + RAY_SAMPLE_EPS) * ray.dx, ray.y + (seg.enter + RAY_SAMPLE_EPS) * ray.dy) ?? floorH;
-          hOut = world.floorHeightAt?.(ray.x + (seg.exit - RAY_SAMPLE_EPS) * ray.dx, ray.y + (seg.exit - RAY_SAMPLE_EPS) * ray.dy) ?? floorH;
+          const eps = RAY_SAMPLE_EPS;
+          floorH = world.floorHeightAt?.(ray.x + (seg.enter + eps) * ray.dx, ray.y + (seg.enter + eps) * ray.dy) ?? floorH;
+          hOut = world.floorHeightAt?.(ray.x + (seg.exit - eps) * ray.dx, ray.y + (seg.exit - eps) * ray.dy) ?? floorH;
         }
         const ceilH = world.ceilAt(cellX, cellY);
         draws = floorH !== camFloor || ceilH !== camCeil || hOut !== floorH || (!first && (floorH > prevFloor || ceilH < prevCeil));
@@ -605,6 +660,16 @@ export class WallRenderer {
    * значит строки между горизонтом и yScreen(пол, t) этой плоскости не
    * принадлежат — +Infinity (потолок — симметрично: строки от yScreen(потолок,
    * t) до горизонта). Пишет только строки вида текущего столбца.
+   *
+   * СТИРАЕТСЯ ТОЛЬКО ЕЩЁ-ФОН (SUMWOLF-325, «структуры насквозь, враг висит в
+   * воздухе» с прода): срез бежит по столбцу у ПЕРВОЙ клетки с другой
+   * высотой — ПОЗАЖЕ ближних граней и спанов той же высоты (подступёнок у
+   * кромки, подъём рампы). Их глубина в строках среза — настоящая геометрия:
+   * спрайт за кромкой обязан скрываться гранью, и безусловная запись +Infinity
+   * открывала его поверх структуры. Строка стирается, только если её глубина
+   * совпадает с фоновой записью этой строки (bgFloor32/bgCeil32 — та же
+   * запись, что planes.put в буфер); фон (planes.draw) уже написал кадр, и
+   * колонки этого столбца шли до среза — совпадение бит в бит.
    */
   private cutBaseDepth(floor: boolean, baseUnits: number, t: number, pdepth: Float32Array): void {
     const horizon = this.horizon | 0;
@@ -614,13 +679,37 @@ export class WallRenderer {
     const rowEnd = rowStart + this.viewport.height;
     const width = this.width;
     const col = this.columnCol;
+    const bg = floor ? this.bgFloor32 : this.bgCeil32;
+    // Точный путь — по двум условиям (SUMWOLF-28): в столбце без граней
+    // над/под горизонтом глубину в диапазоне среза писал только фон — прежний
+    // безусловный быстрый путь; столбец с гранями, но без данных фона
+    // (draw без baseDepth) — тоже безусловный, как до 325. Осталось —
+    // построчное сравнение с фоном.
+    const careful = (floor ? this.faceBelow[col] : this.faceAbove[col]) !== 0 && bg !== null;
     if (floor) {
+      const from = Math.max(rowStart, horizon);
       const end = Math.min(rowEnd, y);
-      for (let r = Math.max(rowStart, horizon); r < end; r++) pdepth[r * width + col] = Number.POSITIVE_INFINITY;
+      if (!careful) {
+        for (let r = from; r < end; r++) pdepth[r * width + col] = Number.POSITIVE_INFINITY;
+      } else {
+        const bgRows = bg as Float32Array;
+        for (let r = from; r < end; r++) {
+          const at = r * width + col;
+          if (pdepth[at] === bgRows[r]) pdepth[at] = Number.POSITIVE_INFINITY;
+        }
+      }
     } else {
-      const start = Math.max(rowStart, y);
+      const from = Math.max(rowStart, y);
       const end = Math.min(rowEnd, horizon);
-      for (let r = start; r < end; r++) pdepth[r * width + col] = Number.POSITIVE_INFINITY;
+      if (!careful) {
+        for (let r = from; r < end; r++) pdepth[r * width + col] = Number.POSITIVE_INFINITY;
+      } else {
+        const bgRows = bg as Float32Array;
+        for (let r = from; r < end; r++) {
+          const at = r * width + col;
+          if (pdepth[at] === bgRows[r]) pdepth[at] = Number.POSITIVE_INFINITY;
+        }
+      }
     }
   }
 
@@ -682,8 +771,9 @@ export class WallRenderer {
     if (hasRamps) {
       // Выборка внутрь клетки (RAY_SAMPLE_EPS, SUMWOLF-323): точка входа на
       // границе по −оси читала оставленную клетку (см. константу).
-      floorH = world.floorHeightAt?.(ray.x + (tIn + RAY_SAMPLE_EPS) * ray.dx, ray.y + (tIn + RAY_SAMPLE_EPS) * ray.dy) ?? floorH;
-      hOut = world.floorHeightAt?.(ray.x + (this.cellExit - RAY_SAMPLE_EPS) * ray.dx, ray.y + (this.cellExit - RAY_SAMPLE_EPS) * ray.dy) ?? floorH;
+      const eps = RAY_SAMPLE_EPS;
+      floorH = world.floorHeightAt?.(ray.x + (tIn + eps) * ray.dx, ray.y + (tIn + eps) * ray.dy) ?? floorH;
+      hOut = world.floorHeightAt?.(ray.x + (this.cellExit - eps) * ray.dx, ray.y + (this.cellExit - eps) * ray.dy) ?? floorH;
       rampAxis = world.rampAxisAt?.(cellX, cellY) ?? 0;
     }
     const ceilH = hasHeights ? world.ceilAt(cellX, cellY) : HEIGHT_UNITS_PER_CELL;
@@ -903,6 +993,14 @@ export class WallRenderer {
             const flatColor = this.zones.floor[pair] ?? 0;
             const denom = focal * slope;
             const numer = focal * (eyeZ - hInC + slope * tIn);
+            if (pdepth !== null) {
+              // Флаги среза базовых строк (SUMWOLF-325) — консервативно по
+              // всему ряду спана: строки с den ≤ 0 не писались, но лишний
+              // флаг лишь переводит строки среза на сравнение с фоном.
+              const hRow = this.horizon | 0;
+              if (y0 < hRow) this.faceAbove[this.columnCol] = 1;
+              if (y1 > hRow) this.faceBelow[this.columnCol] = 1;
+            }
             const sample = this.sample;
             this.depthTouched[this.columnCol] = 1;
             let offset = y0 * width + this.columnCol;
@@ -963,6 +1061,9 @@ export class WallRenderer {
               this.segmentK = focal * Math.abs(floorH / HEIGHT_UNITS_PER_CELL - eyeZ);
               this.blitSheetSegment(buf, pdepth, depths, width, this.columnCol, y0, floorNow, sheet.pixels, shading);
             } else {
+              // Плоский пол ниже глаз — строки только под горизонтом
+              // (SUMWOLF-313-Ф): флаг среза — faceBelow (SUMWOLF-325).
+              if (depths !== null) this.faceBelow[this.columnCol] = 1;
               let offset = y0 * width + this.columnCol;
               if (depths !== null) {
                 for (let y = y0; y < floorNow; y++) {
@@ -990,6 +1091,13 @@ export class WallRenderer {
               this.segmentK = focal * Math.abs(ceilH / HEIGHT_UNITS_PER_CELL - eyeZ);
               this.blitSheetSegment(buf, pdepth, depths, width, this.columnCol, ceilNow, y1, sheet.pixels, shading);
             } else {
+              if (depths !== null) {
+                // Флаги среза базовых строк (SUMWOLF-325): сегмент потолка
+                // может начинаться над горизонтом.
+                const hRow = this.horizon | 0;
+                if (ceilNow < hRow) this.faceAbove[this.columnCol] = 1;
+                if (y1 > hRow) this.faceBelow[this.columnCol] = 1;
+              }
               let offset = ceilNow * width + this.columnCol;
               if (depths !== null) {
                 for (let y = ceilNow; y < y1; y++) {
@@ -1168,6 +1276,12 @@ export class WallRenderer {
     const invCenter = this.invCenter;
     const sample = this.sample;
     const texLast = TEX_SIZE - 1;
+    if (pdepth !== null) {
+      // Флаги среза базовых строк (SUMWOLF-325) — см. blitFace.
+      const hRow = this.horizon | 0;
+      if (y0 < hRow) this.faceAbove[this.columnCol] = 1;
+      if (y1 > hRow) this.faceBelow[this.columnCol] = 1;
+    }
     let offset = y0 * width + col;
     for (let y = y0; y < y1; y++) {
       const t = k * (invCenter[y] ?? Number.POSITIVE_INFINITY);
@@ -1213,6 +1327,12 @@ export class WallRenderer {
     const dist = this.faceDist;
     const depth = pdepth;
     const lastTexel = TEX_SIZE - 1;
+    if (depth !== null) {
+      // Флаги среза базовых строк (SUMWOLF-325): колонка писала глубину над/под горизонтом.
+      const hRow = this.horizon | 0;
+      if (y0 < hRow) this.faceAbove[this.columnCol] = 1;
+      if (y1 > hRow) this.faceBelow[this.columnCol] = 1;
+    }
     if (bright === null) {
       // Текстура без светящихся текселов: прежний цикл — выборка и затемнение,
       // без проверки флага (ADR-0004 п. 10: «маски нет» решено на текстуру);
@@ -1277,6 +1397,12 @@ export class WallRenderer {
     const dist = this.faceDist;
     const depth = pdepth;
     const last = TEX_SIZE - 1;
+    if (depth !== null) {
+      // Флаги среза базовых строк (SUMWOLF-325) — см. blitFace.
+      const hRow = this.horizon | 0;
+      if (y0 < hRow) this.faceAbove[this.columnCol] = 1;
+      if (y1 > hRow) this.faceBelow[this.columnCol] = 1;
+    }
     let texPos = base + (y0 - top) * step;
     let offset = y0 * width + col;
     for (let y = y0; y < y1; y++) {
@@ -1302,6 +1428,12 @@ export class WallRenderer {
   ): void {
     const pixel = shadeInt32(color, factor);
     const dist = this.faceDist;
+    if (pdepth !== null) {
+      // Флаги среза базовых строк (SUMWOLF-325) — см. blitFace.
+      const hRow = this.horizon | 0;
+      if (y0 < hRow) this.faceAbove[this.columnCol] = 1;
+      if (y1 > hRow) this.faceBelow[this.columnCol] = 1;
+    }
     let offset = y0 * width + col;
     for (let y = y0; y < y1; y++) {
       buf[offset] = pixel;

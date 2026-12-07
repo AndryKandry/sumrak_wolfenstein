@@ -172,6 +172,14 @@ export class Raycaster {
    * или дверь, прежняя семантика для node-discharge, оверлея и спрайтов.
    */
   private readonly pixelDepth: Float32Array;
+  /**
+   * Фоновая глубина строк базового уровня действующего PlaneRenderer
+   * (backgroundDepth) — аргумент среза базовых строк в walls.draw: срезать
+   * можно только ещё-фон, не глубину ближних граней (SUMWOLF-325). Запись
+   * обновляется при пересборке PlaneRenderer (applyStyle) — на кадр без
+   * аллокаций.
+   */
+  private backgroundDepth!: { floor: Float64Array; ceiling: Float64Array };
 
   constructor(options: RaycasterOptions) {
     this.width = options.width;
@@ -227,6 +235,9 @@ export class Raycaster {
     // Свежий PlaneRenderer считает строки от середины вида: действующий сдвиг
     // Наклона (setHorizonShift) переносится на него (ADR-0010 §Е).
     this.planes.setHorizonShift(this.horizonShift);
+    // Фоновая глубина строк — у нового экземпляра свои массивы: запись для
+    // среза базовых строк в walls.draw обновляется вместе с ним (SUMWOLF-325).
+    this.backgroundDepth = this.planes.backgroundDepth;
     this.walls.setStyle(this.styleValue);
   }
 
@@ -346,7 +357,7 @@ export class Raycaster {
     // фон заполняет строки базового уровня дистанцией строки (planes.draw).
     if (!heights) this.pixelDepth.fill(Number.POSITIVE_INFINITY);
     this.planes.draw(frame, world, camera, this.pixelDepth, heights);
-    this.walls.draw(frame, world, camera, this.shadingValue, tick, this.pixelDepth);
+    this.walls.draw(frame, world, camera, this.shadingValue, tick, this.pixelDepth, this.backgroundDepth);
     this.sprites.draw(frame, camera, sprites, this.walls.zBuffer, this.shadingValue, this.pixelDepth, this.walls.depthColumns, heights);
   }
 }
