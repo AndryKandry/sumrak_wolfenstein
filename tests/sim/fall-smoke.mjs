@@ -878,4 +878,33 @@ R.section('D. Данные: raid-1 плоский (регресс), R1 Крак�
   R.ok('Е4 подъём по рампе без рывков: наибольший рост пола за тик ≤ 3,3 ед (уклон РАМП-1)', worst > 0 && worst <= 3.3 + 1e-9, `max ${worst.toFixed(2)} ед/тик`);
 }
 
+  // Е5. Все кромки насыпи/настила — сход одним тиком, приземление без «провала»
+  // (SUMWOLF-323: сим-контракт падения — z меняется мгновенно и ровно на
+  // перепад; визуальный докат — рендер, H19/H20). Пины кромок R1:
+  //   юг:  (33,20)=3 → (33,21)=0 (drop 3), (34,20)=6 → (34,21)=0 (drop 6);
+  //   север: (33,14)=3 → (33,13)=0 (drop 3);
+  //   настил: (25,3)=16 → (25,4)=0 (drop 16 — ранящий, ПАД-1).
+  const krakow5 = createKrakowRaidMap().map;
+  const fallCase = (label, x0, y0, dx, dy, expectFloor) => {
+    const b = { x: x0, y: y0, radius: BODY_RADIUS };
+    const before = floorUnder(krakow5, b.x, b.y);
+    let dropTick = -1;
+    let drop = 0;
+    for (let t = 0; t < 40; t++) {
+      slide(b, dx, dy, krakow5, [], null, true);
+      const z = floorUnder(krakow5, b.x, b.y);
+      if (before - z > 1e-9) {
+        dropTick = t;
+        drop = before - z;
+        break;
+      }
+    }
+    const after = floorUnder(krakow5, b.x, b.y);
+    R.ok(label, dropTick >= 0 && Math.round(drop) === Math.round(before - expectFloor) && after === expectFloor, `срыв на тике ${dropTick}, drop ${drop.toFixed(1)} ед (${(before - expectFloor).toFixed(0)} ожидался), пол ${after.toFixed(2)}`);
+  };
+  fallCase('Е5 сход с южной кромки насыпи (33,20)=3 → 0, drop 3 (не ранящий)', 33.5, 20.6, 0, 0.05, 0);
+  fallCase('Е5 сход с южной кромки насыпи (34,20)=6 → 0, drop 6 (не ранящий)', 34.5, 20.6, 0, 0.05, 0);
+  fallCase('Е5 сход с северной кромки насыпи (33,14)=3 → 0, drop 3', 33.5, 14.4, 0, -0.05, 0);
+  fallCase('Е5 сход с кромки настила (25,3)=16 → 0, drop 16 (ранящий, ПАД-1)', 25.5, 3.6, 0, 0.05, 0);
+
 R.finish();
