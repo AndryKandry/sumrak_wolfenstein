@@ -1619,5 +1619,93 @@ console.log('\n== H21. Срез базовых строк и узкие спан
   dump('heights-cut325', [{ width: W, height: H, pixels: copy(a1.px) }, { width: W, height: H, pixels: copy(b1.px) }]);
 }
 
+console.log('\n== H22. Спрайт за преградой и комплектность глубины (SUMWOLF-326, «вижу сквозь преграду») ==');
+{
+  // Корень с прода: немонотонные закрытия открытого вида. Дальняя грань/сегмент
+  // с ПУСТЫМ диапазоном рисования (столбец уже закрыт ближней геометрией)
+  // сдвигал ceilClip/floorClip, ОТКРЫВАЯ закрытые строки: дальняя стена
+  // дорисовывалась поверх ближней грани — в кадр и в по-пиксельную глубину.
+  // Спрайт за ближней структурой (балкон, стеллаж, настил) читал в затёртых
+  // строках дальнюю глубину и рисовался поверх преграды («головы кукол вдали»).
+  const kw = m.createKrakowRaidMap();
+  const kwWorld = new e.SnapshotWorld(new Map(), ZONES);
+  kwWorld.setMap(kw.map);
+  // Двери открыты: обходчик с прода ходил по двору при открытых дверях домов.
+  kwWorld.setDoors(kw.doors.map((d) => ({ ...d, openness: 1, state: 'open' })));
+  const kwRc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: ZONES });
+  const kwFrame = new e.FrameBuffer(W, H);
+  const kwCamera = new e.Camera();
+  const kwRender = (x, y, angle, pitch = 0, sprites = []) => {
+    kwCamera.set(x, y, angle, kwWorld.floorAt(Math.floor(x) | 0, Math.floor(y) | 0) / U + HEIGHTS.eyeHeightUnits / U);
+    kwRc.setHorizonShift((kwRc.focal * pitch) / m.SIM_PITCH_UNITS_PER_SLOPE);
+    kwRc.render(kwFrame, kwWorld, kwCamera, sprites, kwRc.style, 100);
+    return { px: copy(kwFrame.pixels), zb: kwRc.zBuffer, pd: kwRc.pixelDepth };
+  };
+
+  // (а) Кадр в строках БЛИЖНЕЙ грани не зависит от геометрии ЗА ней: улица
+  // перед домом 3, взгляд на балкон B (пост куклы на высоте). Подступёнок
+  // фасада 0→16 в столбце 259 занимает строки 0..52, дальняя стена (16,6) за
+  // ним — строки 0..17: до фикса немонотонное закрытие открывало строки, и
+  // дальняя стена дорисовывала их ПОВЕРХ подступёнка («сквозь преграду»).
+  // Убираем дальнюю стену (клетка (3,3)) — строки 0..16 столбца 259 обязаны
+  // остаться теми же байтами: там подступёнок, дальше которого глаз не видит.
+  const a22 = kwRender(10.5, 20.5, 3.9269908169872414, -64);
+  const mapNoFar = { ...kw.map, cells: Uint16Array.from(kw.map.cells) };
+  mapNoFar.cells[3 * kw.map.width + 3] = 0;
+  kwWorld.setMap(mapNoFar);
+  const a22noFar = kwRender(10.5, 20.5, 3.9269908169872414, -64);
+  kwWorld.setMap(kw.map); // возвращаем карту для последующих проверок
+  let bad22 = 0;
+  for (let row = 0; row <= 16; row++) {
+    for (let col = 258; col <= 260; col++) if (a22.px[row * W + col] !== a22noFar.px[row * W + col]) bad22++;
+  }
+  const tRiser22 = a22.pd[20 * W + 259];
+  check(bad22 === 0 && Number.isFinite(tRiser22) && tRiser22 < 4.5, 'H22 (а) строки ближней грани не зависят от геометрии за ней (дальняя стена не дорисовывает поверх подступёнка фасада)', `чужих пикселей: ${bad22} из 51, дистанция подступёнка ${tRiser22.toFixed(3)}`);
+
+  // (б) Движок не пишет вне вида (строки статусбара — владение оверлеем): позы
+  // с Наклоном и без, с которыми с прода утекала заливка под вид.
+  let leak22 = 0;
+  for (const [x, y, ang, pit] of [[10.5, 8.5, Math.PI, 64], [10.5, 20.5, 3.9269908169872414, -64], [32.5, 13.5, 1.5707963267948966, 64], [10.5, 8.5, 2.356194490192345, 0]]) {
+    const f = kwRender(x, y, ang, pit);
+    for (let row = 160; row < H; row++) for (let col = 0; col < W; col++) if (f.px[row * W + col] !== 0) leak22++;
+  }
+  check(leak22 === 0, 'H22 (б) за пределами вида (строки 160..199) движок не пишет ни пикселя', `${leak22} чужих пикселей на 4 позах`);
+
+  // (в) Комплектность буфера на карте с высотами: стена пишет свою глубину,
+  // спрайт ЗА стеной не виден вовсе, спрайт в проёме виден.
+  // Карта: линия стены x=7 с проёмом (7,2); сектор высоты за линией — карта
+  // считается высотной (deep-ветка спрайтов и записи глубины активны).
+  const map22 = heightMap(
+    ['##############', '#.....#......#', '#............#', '#.....#......#', '##############'],
+    [{ floorH: 6, ceilH: 16, rects: [rect(10, 1, 3, 3)] }],
+    [zoneRect(0, 0, 14, 5)],
+  );
+  const r22 = rig(map22);
+  // Глубина стены в своих строках == z-буфер столбца (стена — первый окклюдер,
+  // её по-пиксельная глубина обязана совпадать с ним бит в бит).
+  const w22 = r22.render(2.5, 2.0, 0, []);
+  w22.px = copy(w22.px); // живой буфер кадра: последующие рендеры его перезапишут
+  let wallCol22 = -1;
+  for (let col = 0; col < W; col++) if (Math.abs(w22.zb[col] - 3.5) < 1e-6) { wallCol22 = col; break; }
+  const wallFaceTop22 = Math.ceil(yScreen(1, 3.5, 0.5));
+  const wallFaceBot22 = Math.ceil(yScreen(0, 3.5, 0.5));
+  const wallRow22 = Math.min(159, Math.max(0, ((wallFaceTop22 + wallFaceBot22) >> 1)));
+  const pdWall22 = r22.rc.pixelDepth[wallRow22 * W + wallCol22];
+  check(wallCol22 >= 0 && Math.abs(pdWall22 - 3.5) < 1e-6, 'H22 (в1) стена пишет свою по-пиксельную глубину: глубина строки грани == z-буферу столбца (комплектность буфера)', `col=${wallCol22} row=${wallRow22} pd=${pdWall22?.toFixed(4)} (стена 3,5)`);
+  // Спрайт ЗА стеной: столбцы через стену — ни одного тексела (кадр тот же).
+  const behind22 = { x: 9.5, y: 1.5, texture: 1, width: 0.75, height: 0.75, vMove: e.onFloor(0.75), z: 0 };
+  const wB22 = r22.render(2.5, 2.0, 0, [behind22]);
+  let diffB22 = 0;
+  for (let i = 0; i < W * 160; i++) if (wB22.px[i] !== w22.px[i]) diffB22++;
+  check(diffB22 === 0, 'H22 (в2) спрайт за стеной не виден НИ ОДНИМ текселом (столбцовый тест + глубина строки грани)', `${diffB22} текселов`);
+  // Спрайт В ПРОЁМЕ: виден через проём линии стены.
+  const inGap22 = { x: 9.5, y: 2.5, texture: 1, width: 0.75, height: 0.75, vMove: e.onFloor(0.75), z: 0 };
+  const wG22 = r22.render(2.5, 2.0, 0, [inGap22]);
+  let diffG22 = 0;
+  for (let i = 0; i < W * 160; i++) if (wG22.px[i] !== w22.px[i]) diffG22++;
+  check(diffG22 > 100, 'H22 (в3) спрайт в проёме виден (за проёмом стены оба теста его пропускают)', `${diffG22} текселов`);
+  dump('heights-occl326', [{ width: W, height: H, pixels: copy(a22.px) }]);
+}
+
 console.log('\nДампы: tmp/render-f1/heights-*.png');
 finish();
