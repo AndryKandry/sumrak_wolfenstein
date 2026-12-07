@@ -951,7 +951,16 @@ export class WallRenderer {
         this.clipBottom = Math.min(this.clipBottom, yF);
         const riserClip = yTop > ceilNow ? yTop : ceilNow;
         this.floorClip = riserClip < this.floorClip ? riserClip : this.floorClip;
-        floorNow = this.floorClip;
+        // Полная монотонность (SUMWOLF-326): floorClip хранит только ЯВНЫЕ
+        // закрытия (грани и края сегментов), а ЛЕНИВЫЙ кандидат — кромка
+        // предыдущей клетки на входе (clipBottom → floorNow; базовые клетки
+        // её в клипы не пишут) — в нём не сохранён. Присваивание отбрасывало
+        // его: пустой подступёнок (его верх ниже ленивого края — столбец уже
+        // закрыт) поднимал floorNow, и сегмент пола той же клетки рисовал
+        // поверх ближнего пола — в кадр и в глубину (Краков, пол вышки 32:
+        // строки за кромкой несли 4,47 вместо 1,49). Берём минимум — окно
+        // только сужается.
+        floorNow = Math.min(floorNow, this.floorClip);
       }
 
       if (ceilH < this.prevCeil) {
@@ -987,7 +996,10 @@ export class WallRenderer {
         this.clipTop = Math.max(this.clipTop, yC);
         const soffitClip = yBottom < floorNow ? yBottom : floorNow;
         this.ceilClip = soffitClip > this.ceilClip ? soffitClip : this.ceilClip;
-        ceilNow = this.ceilClip;
+        // Полная монотонность — зеркально подступёнку: ленивый край сверху
+        // (clipTop → ceilNow) сохраняется, пустой низ перемычки окно не
+        // расширяет.
+        ceilNow = Math.max(ceilNow, this.ceilClip);
         if (this.ceilClip >= this.floorClip) return true;
       }
 
@@ -1160,14 +1172,16 @@ export class WallRenderer {
           // Монотонно (SUMWOLF-326): дальний край сегмента закрывает только
           // ещё-открытые строки, закрытое ближней геометрией не открывает.
           this.floorClip = clip < this.floorClip ? clip : this.floorClip;
-          floorNow = this.floorClip;
+          // Ленивый край входа держится и здесь (полная монотонность — см.
+          // подступёнок): окно только сужается.
+          floorNow = Math.min(floorNow, this.floorClip);
         }
         if (ceilH !== camCeil) {
           if (yCFar > this.clipTop) this.clipTop = yCFar;
           const clip = ceilBottom < floorNow ? ceilBottom : floorNow;
           // Монотонно (SUMWOLF-326): как у пола выше.
           this.ceilClip = clip > this.ceilClip ? clip : this.ceilClip;
-          ceilNow = this.ceilClip;
+          ceilNow = Math.max(ceilNow, this.ceilClip);
         }
         // Открытый вид на дальней границе клетки: верх — не выше края потолка
         // (он идёт к горизонту), низ — не ниже края пола; пустой — столбец закрыт.

@@ -91,6 +91,14 @@
  *      подступёнок проходной ступени (Δ = ВЫ-1) рисуется листом по высоте
  *      мира с N/S-затенением и при пересечении границы по −оси; до фикса
  *      выборка на границе читала оставленную клетку — грань исчезала.
+ *  H21. Срез базовых строк и узкие спаны (SUMWOLF-325): глубина ближних граней
+ *      срезу не подлежит, кламм выборок сливера, адаптер = sim на кромках.
+ *  H22. Спрайт за преградой (SUMWOLF-326): кадр строк ближней грани не зависит
+ *      от геометрии за ней, движок не пишет вне вида, стена пишет глубину.
+ *  H23. Полная монотонность закрытий вида (SUMWOLF-326, хвост): ленивый край
+ *      входа переживает пустой подступёнок — пол (зеркально потолок) за
+ *      кромкой не рисует поверх ближней плоскости; спрайт за кромкой ниже
+ *      её линии скрыт.
  * Дампы PNG — tmp/render-f1/heights-*.png.
  *
  * ПЕРЕДАЧА (ADR-0008 «План внедрения»: смоуки — test-devops): написан engine-dev
@@ -1705,6 +1713,134 @@ console.log('\n== H22. Спрайт за преградой и комплект�
   for (let i = 0; i < W * 160; i++) if (wG22.px[i] !== w22.px[i]) diffG22++;
   check(diffG22 > 100, 'H22 (в3) спрайт в проёме виден (за проёмом стены оба теста его пропускают)', `${diffG22} текселов`);
   dump('heights-occl326', [{ width: W, height: H, pixels: copy(a22.px) }]);
+}
+
+console.log('\n== H23. Полная монотонность закрытий вида: ленивый край входа (SUMWOLF-326, хвост — «10 текселов поверх ближнего пола») ==');
+{
+  // Корень (хвост 326): ceilClip/floorClip хранят только ЯВНЫЕ закрытия (грани
+  // и края сегментов); ЛЕНИВЫЙ кандидат — кромка предыдущей клетки на ВХОДЕ
+  // (clipBottom/clipTop → floorNow/ceilNow), базовые клетки её в клипы не
+  // пишут. Присваивание «floorNow = floorClip» после ПУСТОГО подступёнка
+  // (его кромка ниже ленивого края) отбрасывало ленивого кандидата: окно
+  // открывалось, и сегмент пола той же клетки рисовал ПОВЕРХ ближнего пола —
+  // в кадр и в по-пиксельную глубину; спрайт за кромкой проходил тест.
+  // Сцена — Краков, пол вышки 32 (клетки 19..20 × 2..3), за кромкой y = 4 —
+  // нижний пол 16: камера (19,5; 2,5), взгляд +y, Наклон −64. Кромка (дистанция
+  // 1,5) закрывает строки от 101 вниз (ленивый край); клетка (20,6)
+  // начинается со сливера Рампы (15,79 → 16): пустой подступёнок ставил
+  // floorClip = 122, и нижний пол писал строки 101..121 с глубиной 4,47…3,60
+  // поверх ближнего пола (истина — 1,49…1,20).
+  const kw = m.createKrakowRaidMap();
+  const kwWorld = new e.SnapshotWorld(new Map(), ZONES);
+  const kwRc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: ZONES });
+  const kwFrame = new e.FrameBuffer(W, H);
+  const kwCamera = new e.Camera();
+  const setMap23 = (map) => {
+    kwWorld.setMap(map);
+    kwWorld.setDoors(kw.doors.map((d) => ({ ...d, openness: 1, state: 'open' })));
+  };
+  const render23 = (pitch, sprites = []) => {
+    kwCamera.set(19.5, 2.5, Math.PI / 2, kwWorld.floorAt(19, 2) / U + HEIGHTS.eyeHeightUnits / U);
+    kwRc.setHorizonShift((kwRc.focal * pitch) / m.SIM_PITCH_UNITS_PER_SLOPE);
+    kwRc.render(kwFrame, kwWorld, kwCamera, sprites, kwRc.style, 100);
+    // Живые буфера кадра и глубины: значения снимаются сразу после вызова.
+    return { px: copy(kwFrame.pixels), pd: new Float32Array(kwRc.pixelDepth) };
+  };
+  const at = (x, y) => y * kw.map.width + x;
+  // Горизонт при Наклоне (ADR-0010 §Е): 80 + focal·pitch/256. Кромка пола вышки —
+  // край предыдущей клетки (пол 32/16 = 2) на дистанции 1,5 от глаза 2,5.
+  const horizonDown = HORIZON + (FOCAL * -64) / m.SIM_PITCH_UNITS_PER_SLOPE;
+  const edge23 = Math.ceil(horizonDown + (FOCAL * 0.5) / 1.5); // 101: строки от неё закрыты кромкой
+
+  // (а) Строки ближнего пола за кромкой не зависят от геометрии ЗА ней. Эталон —
+  // та же карта, где нижний пол клетки (20,6) опущен до 0: ниже линии кромки
+  // в столбцах 120..140 глаз видит только пол вышки, кадр и по-пиксельная
+  // глубина обязаны совпасть с эталоном. До фикса сегмент нижнего пола писал
+  // поверх пола вышки (строки 101..121, глубина дальней геометрии).
+  setMap23(kw.map);
+  const a23 = render23(-64);
+  const noLowerFloor = { ...kw.map, floorH: Uint8Array.from(kw.map.floorH) };
+  noLowerFloor.floorH[at(20, 6)] = 0;
+  setMap23(noLowerFloor);
+  const a23ref = render23(-64);
+  setMap23(kw.map);
+  let bad23 = 0;
+  let badCols23 = 0;
+  for (let col = 120; col <= 140; col++) {
+    let colBad = false;
+    for (let row = edge23; row < 160; row++) {
+      const i = row * W + col;
+      if (a23.px[i] !== a23ref.px[i] || a23.pd[i] !== a23ref.pd[i]) {
+        bad23++;
+        colBad = true;
+      }
+    }
+    if (colBad) badCols23++;
+  }
+  check(bad23 === 0, 'H23 (а) пол за кромкой не рисует поверх ближнего пола: ниже линии кромки кадр и глубина совпадают с картой без нижнего пола (20,6)', `${bad23} чужих пикселей/глубин в ${badCols23} столбцах (строки ${edge23}..159, столбцы 120..140)`);
+  const dTop23 = a23.pd[edge23 * W + 125];
+  const dBot23 = a23.pd[(edge23 + 20) * W + 125];
+  check(Math.abs(dTop23 - 1.49) < 0.02 && Math.abs(dBot23 - 1.2) < 0.02, 'H23 (а, числа) столбец 125, строки 101..121: глубина строк — БЛИЖНИЙ ПОЛ (пол вышки) 1,49…1,20 (до фикса — нижний пол за кромкой 4,47…3,60)', `${dTop23.toFixed(4)}…${dBot23.toFixed(4)}`);
+
+  // (б) Спрайт на нижнем полу за кромкой (пол клетки (19,6) = 16/16): ниже
+  // линии кромки скрыт полом вышки, выше — виден. Репро ревью: до фикса 10
+  // текселов (столбцы 133..135) стояли поверх пола вышки.
+  const onLowerFloor = { x: 19.8, y: 6.6, texture: 1, width: 0.75, height: 0.75, vMove: e.onFloor(0.75), z: kwWorld.floorAt(19, 6) / U };
+  const b23 = render23(-64, [onLowerFloor]);
+  let below23 = 0;
+  let above23 = 0;
+  for (let row = 0; row < 160; row++) {
+    for (let col = 120; col <= 140; col++) {
+      if (b23.px[row * W + col] !== a23.px[row * W + col]) {
+        if (row >= edge23) below23++;
+        else above23++;
+      }
+    }
+  }
+  check(below23 === 0 && above23 > 100, 'H23 (б) спрайт за кромкой ниже её линии скрыт (глубина строк — ближний пол, не нижний), выше линии — виден', `${below23} текселов ниже строки ${edge23} (до фикса — 10, столбцы 133..135), ${above23} выше`);
+
+  // (в) Зеркально — ПОТОЛОК (закрытия ceilClip, та же правка): высоты Кракова
+  // отражены относительно плоскости глаза 2,5 (z' = 5 − z, рамп нет), потолок
+  // клетки (19,6) на 2 Единицы выше — на входе в (20,6) ПУСТОЙ низ перемычки.
+  // Наклон +64: кромка потолка (y = 4) закрывает строки до 60; до фикса
+  // сегмент потолка (20,6) писал строки 39..59 с глубиной 4,53…3,64 поверх
+  // ближнего потолка (истина — 1,51…1,21).
+  const cellsN = kw.map.width * kw.map.height;
+  const mirror = { ...kw.map, floorH: new Uint8Array(cellsN), ceilH: new Uint8Array(cellsN), rampId: new Uint8Array(cellsN), ramps: [] };
+  for (let i = 0; i < cellsN; i++) {
+    if (kw.map.cells[i] !== 0) {
+      mirror.ceilH[i] = U; // стена — всегда (0, 16), как компилятор карты
+      continue;
+    }
+    mirror.floorH[i] = 80 - kw.map.ceilH[i];
+    mirror.ceilH[i] = 80 - kw.map.floorH[i];
+  }
+  mirror.ceilH[at(19, 6)] += 2;
+  setMap23(mirror);
+  const c23 = render23(64);
+  const noSoffit = { ...mirror, ceilH: Uint8Array.from(mirror.ceilH) };
+  noSoffit.ceilH[at(20, 6)] = noSoffit.ceilH[at(19, 2)]; // потолок клетки камеры: низкого потолка в (20,6) нет
+  setMap23(noSoffit);
+  const c23ref = render23(64);
+  setMap23(kw.map);
+  const horizonUp = HORIZON + (FOCAL * 64) / m.SIM_PITCH_UNITS_PER_SLOPE;
+  const ceilEdge23 = Math.ceil(horizonUp - (FOCAL * 0.5) / 1.5); // 60: строки выше закрыты кромкой потолка
+  let badCeil23 = 0;
+  for (let row = 0; row < ceilEdge23; row++) {
+    for (let col = 120; col <= 140; col++) {
+      const i = row * W + col;
+      if (c23.px[i] !== c23ref.px[i] || c23.pd[i] !== c23ref.pd[i]) badCeil23++;
+    }
+  }
+  const dCeilTop23 = c23.pd[(ceilEdge23 - 21) * W + 125];
+  const dCeilBot23 = c23.pd[(ceilEdge23 - 1) * W + 125];
+  check(badCeil23 === 0 && Math.abs(dCeilTop23 - 1.21) < 0.02 && Math.abs(dCeilBot23 - 1.51) < 0.02, 'H23 (в) зеркально потолок: выше линии кромки кадр и глубина совпадают с картой без низкого потолка (20,6); столбец 125, строки 39..59 — БЛИЖНИЙ ПОТОЛОК 1,21…1,51 (до фикса — 3,64…4,53)', `${badCeil23} чужих пикселей/глубин (строки 0..${ceilEdge23 - 1}, столбцы 120..140), ${dCeilTop23.toFixed(4)}…${dCeilBot23.toFixed(4)}`);
+  dump('heights-mono326', [
+    { width: W, height: H, pixels: copy(a23.px) },
+    { width: W, height: H, pixels: copy(a23ref.px) },
+    { width: W, height: H, pixels: copy(b23.px) },
+    { width: W, height: H, pixels: copy(c23.px) },
+  ]);
 }
 
 console.log('\nДампы: tmp/render-f1/heights-*.png');
