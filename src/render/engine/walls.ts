@@ -103,6 +103,20 @@ import type { RenderStyle, ZonePlaneStyle } from './style';
  */
 const MIN_WALL_DIST = 1e-6;
 
+/**
+ * Отступ выборки пола внутрь КЛЕТКИ (SUMWOLF-323, «вижу всё сквозь текстуры»
+ * с прода): floorHeightAt опрашивается в точке входа/выхода луча, которая при
+ * пересечении границы по −оси лежит РОВНО на сетке, где floor() читает
+ * ОСТАВЛЕННУЮ клетку — выборка зависела от направления луча: подъём с юга
+ * (−y) давал floor входа = пол оставленной клетки. Итог: честные
+ * подступёнки на проходимых перепадах (≤ Ступени) не рисовались, плоские
+ * клетки рендерились фальшивыми спанами-склонами, в окне падения низкая
+ * клетка рисовала наклонный лист («провалился за текстуры»). Отступ 1e-4
+ * клетки (0,1 мм сетки) смещает выборку внутрь вошедшей/покидаемой клетки,
+ * не меняя её значения ни в одной другой точке.
+ */
+const RAY_SAMPLE_EPS = 1e-4;
+
 /** Материал грани высоты не задан (ZonePlaneStyle.riser / soffit): грань цветом плоскости зоны. */
 const NO_FACE_TEXTURE = -1;
 
@@ -536,8 +550,11 @@ export class WallRenderer {
         let floorH = world.floorAt(cellX, cellY);
         let hOut = floorH;
         if (hasRamps) {
-          floorH = world.floorHeightAt?.(ray.x + seg.enter * ray.dx, ray.y + seg.enter * ray.dy) ?? floorH;
-          hOut = world.floorHeightAt?.(ray.x + seg.exit * ray.dx, ray.y + seg.exit * ray.dy) ?? floorH;
+          // Выборка внутрь клетки (RAY_SAMPLE_EPS, SUMWOLF-323): точка входа
+          // на границе по −оси читала оставленную клетку — фальшивые спаны и
+          // пропавшие подступёнки (см. константу).
+          floorH = world.floorHeightAt?.(ray.x + (seg.enter + RAY_SAMPLE_EPS) * ray.dx, ray.y + (seg.enter + RAY_SAMPLE_EPS) * ray.dy) ?? floorH;
+          hOut = world.floorHeightAt?.(ray.x + (seg.exit - RAY_SAMPLE_EPS) * ray.dx, ray.y + (seg.exit - RAY_SAMPLE_EPS) * ray.dy) ?? floorH;
         }
         const ceilH = world.ceilAt(cellX, cellY);
         draws = floorH !== camFloor || ceilH !== camCeil || hOut !== floorH || (!first && (floorH > prevFloor || ceilH < prevCeil));
@@ -663,8 +680,10 @@ export class WallRenderer {
     let hOut = floorH;
     let rampAxis = 0;
     if (hasRamps) {
-      floorH = world.floorHeightAt?.(ray.x + tIn * ray.dx, ray.y + tIn * ray.dy) ?? floorH;
-      hOut = world.floorHeightAt?.(ray.x + this.cellExit * ray.dx, ray.y + this.cellExit * ray.dy) ?? floorH;
+      // Выборка внутрь клетки (RAY_SAMPLE_EPS, SUMWOLF-323): точка входа на
+      // границе по −оси читала оставленную клетку (см. константу).
+      floorH = world.floorHeightAt?.(ray.x + (tIn + RAY_SAMPLE_EPS) * ray.dx, ray.y + (tIn + RAY_SAMPLE_EPS) * ray.dy) ?? floorH;
+      hOut = world.floorHeightAt?.(ray.x + (this.cellExit - RAY_SAMPLE_EPS) * ray.dx, ray.y + (this.cellExit - RAY_SAMPLE_EPS) * ray.dy) ?? floorH;
       rampAxis = world.rampAxisAt?.(cellX, cellY) ?? 0;
     }
     const ceilH = hasHeights ? world.ceilAt(cellX, cellY) : HEIGHT_UNITS_PER_CELL;

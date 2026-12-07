@@ -86,6 +86,11 @@
  *      (окно падения и вид на полку снизу) — верхней стороны листа не видно;
  *      кадр над силуэтом грани совпадает с той же сценой без полки (за кромкой
  *      — дальняя стена и фон, не лист).
+ *  H20. Честный торец при взгляде с −y (SUMWOLF-323, «вижу всё сквозь» —
+ *      фидбек с прода): выборка пола внутрь клетки (RAY_SAMPLE_EPS) —
+ *      подступёнок проходной ступени (Δ = ВЫ-1) рисуется листом по высоте
+ *      мира с N/S-затенением и при пересечении границы по −оси; до фикса
+ *      выборка на границе читала оставленную клетку — грань исчезала.
  * Дампы PNG — tmp/render-f1/heights-*.png.
  *
  * ПЕРЕДАЧА (ADR-0008 «План внедрения»: смоуки — test-devops): написан engine-dev
@@ -1406,8 +1411,11 @@ console.log('\n== H19. Окно падения и видимость пола (S
   const colNoRamp = column(pxNoRamp, 160);
   const rampRows = rowsOf(col19, yProfile, HORIZON).filter((p, i) => p !== colNoRamp[i + yProfile]).length;
   check(rampRows > 5, 'H19 рампа от глаза снизу: поверхность склона ВИДНА над горизонтом (вид «вверх по рампе» не срезается)', `${rampRows} строк отличий в [${yProfile}..${HORIZON})`);
-  const wallRows19 = rowsOf(col19, 0, Math.max(1, yProfile)).filter((p, i) => p !== colNoRamp[i]).length;
-  check(wallRows19 === 0, 'H19 …над профилем рампы — дальняя стена: кадр тот же, что без рампы', `${wallRows19} отличий в [0..${yProfile})`);
+  // Строка профиля (yProfile) — граница верхнего края рампы: выборка края
+  // (tOut − ε внутрь клетки, SUMWOLF-323) даёт на ней субпиксельное отличие
+  // от стены — сравниваем строго НАД ней.
+  const wallRows19 = rowsOf(col19, 0, Math.max(1, yProfile - 1)).filter((p, i) => p !== colNoRamp[i]).length;
+  check(wallRows19 === 0, 'H19 …над профилем рампы — дальняя стена: кадр тот же, что без рампы (строка профиля — субпиксельная граница края, вне сравнения)', `${wallRows19} отличий в [0..${yProfile - 1})`);
   dump('heights-fall-window', [{ width: W, height: H, pixels: copy(px19) }, { width: W, height: H, pixels: copy(pxNoRamp) }]);
 
   // (г) Полка выше глаз: верхняя сторона листа не рисуется — кадр с полкой над
@@ -1437,6 +1445,67 @@ console.log('\n== H19. Окно падения и видимость пола (S
   check(checkedRows > 5000, 'H19 сцена полки собирается: над силуэтом полки есть проверенные строки', `${checkedRows} строк, силуэт ${silhouette}`);
   check(diffAbove === 0, 'H19 плоский пол выше глаз не меняет кадр над своим силуэтом: полка (12) при глазе 0,5 — за кромкой дальняя стена, как в сцене без полки', `${diffAbove} отличий из ${checkedRows}`);
   dump('heights-floor-above-eye', [{ width: W, height: H, pixels: copy(a.px) }, { width: W, height: H, pixels: copy(b.px) }]);
+}
+
+console.log('\n== H20. Честный торец на проходной ступени при взгляде с −y (SUMWOLF-323): «вижу всё сквозь» с прода ==');
+{
+  // Корень 323: floorHeightAt в walls.ts опрашивался ТОЧНО на границе клетки;
+  // пересечение границы по −оси читало ОСТАВЛЕННУЮ клетку (floor() на сетке даёт
+  // клетку «выше/левее») — выборка пола зависела от направления луча: подъём с
+  // юга видел floor входа = 0. Итог: подступёнок на проходной ступени (Δ = ВЫ-1)
+  // не рисовался, плоская клетка рисовала фальшивый спан-склон, у кромки кадр
+  // «просвечивал» (фон базового пола вместо грани). Отступ RAY_SAMPLE_EPS внутрь
+  // клетки делает выборку честной для любого направления. Сцена — ступень 3
+  // (Δ = Ступени, обе клетки проходимы), камера ЮЖНЕЕ ступени, взгляд на север
+  // (−y): до фикса грань исчезала именно в этом направлении.
+  const SHEETS20 = m.createHorizontalTextures();
+  const ASPHALT20 = SHEETS20[m.FLOOR_KRAKOW_ASPHALT];
+  const TS20 = e.TEX_SIZE;
+  const ZONES_R20 = [
+    ...ZONES,
+    { zone: 'R', floor: P.ASH2, ceiling: P.ASH1, riser: RISER_A, floorSheet: ASPHALT20 },
+  ];
+  // Слой рамп ОБЯЗАТЕЛЕН (иначе hasRamps = false и клетки идут через floorAt —
+  // баг не воспроизводится): на картах с рампами ВСЕ клетки, включая плоские,
+  // опрашиваются floorHeightAt в точках входа/выхода луча. Рампа в сцене —
+  // далеко от взгляда, на ступень не влияет.
+  const stepMap20 = heightMap(
+    ['#######', '#.....#', '#.....#', '#.....#', '#######'],
+    [{ floorH: 3, ceilH: 16, rects: [rect(3, 2, 2, 1)] }],
+    [{ zone: 'R', rects: [rect(0, 0, 7, 5)] }],
+  );
+  stepMap20.rampId = new Uint8Array(7 * 5);
+  stepMap20.rampId[4 * 7 + 1] = 1;
+  stepMap20.ramps = [{ axis: 'x', from: 0, to: 3, x: 1, y: 4, w: 1, h: 1 }];
+  const world20 = new e.SnapshotWorld(new Map(), ZONES_R20);
+  world20.setMap(stepMap20);
+  const rc20 = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: ZONES_R20 });
+  const frame20 = new e.FrameBuffer(W, H);
+  const cam20 = new e.Camera();
+  const camY20 = 4.5; // дистанция до грани y = 3 равна 1,5 — как в H2A
+  cam20.set(3.5, camY20, -Math.PI / 2, HEIGHTS.eyeHeightUnits / U);
+  rc20.render(frame20, world20, cam20, [], rc20.style, -1);
+  const px20 = frame20.pixels;
+  const dIn20 = 1.5;
+  const yF20 = yScreen(3 / 16, dIn20);
+  const stepSheet20 = (TS20 * dIn20) / FOCAL;
+  const base20 = TS20 - ((3 * 4) & (TS20 - 1)); // строка листа на верхней кромке = 52 (world-lock, как H2A)
+  // texX: центральный столбец, along = frac(x грани) = 0,5 → 32 (u — мировая вдоль грани).
+  const texX20 = 32;
+  const yTop20 = Math.ceil(yF20);
+  const yBottom20 = Math.min(160, Math.ceil(yScreen(0, dIn20)));
+  let checked20 = 0;
+  let okTexels20 = 0;
+  for (let y = yTop20; y < yBottom20; y++) {
+    const texY = (base20 + (y - yF20) * stepSheet20) | 0;
+    if ((texY & (TS20 - 1)) !== texY) continue;
+    // Пересечение по −y: грань видна с юга — боковое затемнение «грань N/S темнее» (side = 1).
+    const expect = rgb(e.shadePixel(ASPHALT20.pixels[(texY & (TS20 - 1)) * TS20 + texX20], shadingOf(dIn20, 1)));
+    checked20++;
+    if (rgb(px20[y * W + 160]) === expect) okTexels20++;
+  }
+  check(checked20 >= 10 && okTexels20 >= checked20 - 1, 'H20 торец 0→3/16 при взгляде с −y: грань нарисована листом по высоте мира с N/S-затенением (до фикса выборка на границе читала оставленную клетку — грань исчезала)', `${okTexels20}/${checked20} текселей, строки ${yTop20}..${yBottom20 - 1}, базовая строка ${base20}`);
+  dump('heights-edge-clip', [{ width: W, height: H, pixels: copy(px20) }]);
 }
 
 console.log('\nДампы: tmp/render-f1/heights-*.png');
