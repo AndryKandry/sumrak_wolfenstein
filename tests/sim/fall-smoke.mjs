@@ -881,7 +881,7 @@ R.section('D. Данные: raid-1 плоский (регресс), R1 Крак�
   // Е5. Все кромки насыпи/настила — сход одним тиком, приземление без «провала»
   // (SUMWOLF-323: сим-контракт падения — z меняется мгновенно и ровно на
   // перепад; визуальный докат — рендер, H19/H20). Пины кромок R1:
-  //   юг:  (33,20)=3 → (33,21)=0 (drop 3), (34,20)=6 → (34,21)=0 (drop 6);
+  //   юг:  (33..34,20)=3 → (·,21)=0 (drop 3 — кромка-ступень);
   //   север: (33,14)=3 → (33,13)=0 (drop 3);
   //   настил: (25,3)=16 → (25,4)=0 (drop 16 — ранящий, ПАД-1).
   const krakow5 = createKrakowRaidMap().map;
@@ -902,9 +902,96 @@ R.section('D. Данные: raid-1 плоский (регресс), R1 Крак�
     const after = floorUnder(krakow5, b.x, b.y);
     R.ok(label, dropTick >= 0 && Math.round(drop) === Math.round(before - expectFloor) && after === expectFloor, `срыв на тике ${dropTick}, drop ${drop.toFixed(1)} ед (${(before - expectFloor).toFixed(0)} ожидался), пол ${after.toFixed(2)}`);
   };
-  fallCase('Е5 сход с южной кромки насыпи (33,20)=3 → 0, drop 3 (не ранящий)', 33.5, 20.6, 0, 0.05, 0);
-  fallCase('Е5 сход с южной кромки насыпи (34,20)=6 → 0, drop 6 (не ранящий)', 34.5, 20.6, 0, 0.05, 0);
+  fallCase('Е5 сход с южной кромки-ступени насыпи (33,20)=3 → 0, drop 3 (не ранящий)', 33.5, 20.6, 0, 0.05, 0);
+  fallCase('Е5 сход с южной кромки-ступени насыпи (34,20)=3 → 0, drop 3 (не ранящий)', 34.5, 20.6, 0, 0.05, 0);
   fallCase('Е5 сход с северной кромки насыпи (33,14)=3 → 0, drop 3', 33.5, 14.4, 0, -0.05, 0);
   fallCase('Е5 сход с кромки настила (25,3)=16 → 0, drop 16 (ранящий, ПАД-1)', 25.5, 3.6, 0, 0.05, 0);
+
+// Е6. ПОСАДКА после падения — тело в законном положении (SUMWOLF-324, «застрял
+// в текстуре» — фидбек с прода после фикса 322). Сход с кромки переступает
+// центр за границу, но круг тела ещё накрывает след клетки, с которой сошло;
+// для нового пола та клетка — стена (подъём больше Ступени), а slide проверяет
+// только ЦЕЛЬ шага: любая цель рядом, в том числе ПРОЧЬ от кромки, пересекает
+// тот же след — тело закисало у кромки навсегда (и оперативник, и спрыгнувший
+// к цели враг). Чинит depenetrate (collision.ts): посадка выталкивается из
+// следа по кратчайшему выходу. Кейсы: посадка законна (isFree на новом полу),
+// шаг прочь работает, назад (Восхождение) — стена; спуск по СТУПЕНИ (≤ ВЫ-1)
+// без выталкивания — бит в бит прежний.
+{
+  const krakow6 = createKrakowRaidMap().map;
+  const walkOff = (x0, y0, dx, dy) => {
+    const b = { x: x0, y: y0, radius: BODY_RADIUS };
+    let landed = -1;
+    for (let t = 0; t < 40 && landed < 0; t++) {
+      const z0 = floorUnder(krakow6, b.x, b.y);
+      slide(b, dx, dy, krakow6, [], null, true);
+      if (z0 - floorUnder(krakow6, b.x, b.y) > 1e-9) landed = t;
+    }
+    return { b, landed, floor: floorUnder(krakow6, b.x, b.y) };
+  };
+  const steps = (b, dx, dy) => {
+    const c = { x: b.x, y: b.y, radius: BODY_RADIUS };
+    let n = 0;
+    for (let i = 0; i < 8; i++) if (slide(c, dx, dy, krakow6, [], null, true) !== MOVED_NONE) n++;
+    return { n, c };
+  };
+  // 1. Восточная кромка насыпи (37,17)=6 → (38,17)=0, drop 6.
+  {
+    const f = walkOff(37.5, 17.5, 0.05, 0);
+    const freeAt = isFree(krakow6, f.b.x, f.b.y, BODY_RADIUS, [], null, null, f.floor, true);
+    const away = steps(f.b, 0.05, 0);
+    const back = steps(f.b, -0.05, 0);
+    R.ok(`Е6 насыпь drop 6: посадка у восточной кромки законна — isFree на новом полу (тик ${f.landed}), шаг ПРОЧЬ 8/8, шаг НАЗАД на насыпь — стена (Восхождение больше Ступени)`, f.landed >= 0 && f.floor === 0 && freeAt && away.n === 8 && back.n === 0, `x=${f.b.x.toFixed(3)}, прочь ${away.n}/8, назад ${back.n}/8`);
+    const side = steps(f.b, 0, 0.05);
+    R.ok('Е6 …боковой шаг у кромки свободен (клин был во ВСЕ четыре стороны)', side.n === 8, `${side.n}/8, y=${side.c.y.toFixed(3)}`);
+  }
+  // 2. Кромка настила (25,3)=16 → (25,4)=0, drop 16 (ранящий): посадка так же
+  //    законна — глубина падения клин не меняет, след стены тот же.
+  {
+    const f = walkOff(25.5, 3.5, 0, 0.05);
+    const freeAt = isFree(krakow6, f.b.x, f.b.y, BODY_RADIUS, [], null, null, f.floor, true);
+    const away = steps(f.b, 0, 0.05);
+    R.ok(`Е6 настил drop 16: посадка у южной кромки законна (isFree), шаг прочь на юг 8/8 — тело не в следе настила`, f.landed >= 0 && f.floor === 0 && freeAt && away.n === 8, `y=${f.b.y.toFixed(3)}, прочь ${away.n}/8`);
+  }
+  // 3. Ступень 3 (кромка-ступень насыпи (34,20)=3 → (34,21)=0) — БЕЗ
+  //    выталкивания: старая клетка проходима с нового пола (перепад ≤ ВЫ-1),
+  //    посадка там, где центр пересёк границу, — поведение бит в бит прежнее.
+  {
+    const f = walkOff(34.5, 20.5, 0, 0.05);
+    R.ok(`Е6 ступень drop 3: посадка без выталкивания — центр на границе (y ≈ 21,0), как и до фикса (клин создаёт только перепад > ВЫ-1)`, f.landed >= 0 && f.floor === 0 && Math.abs(f.b.y - 21) < 1e-9, `y=${f.b.y.toFixed(3)}`);
+  }
+  // 4. Спрыгнувший к цели враг доходит: кукла с плато 16 прыгает к цели внизу
+  //    (ПАД-4) — до фикса приземлялась в след кромки и стояла там вечно
+  //    (шаг прочь отказывал), теперь доходит до ближнего боя и бьёт.
+  {
+    const w = 16;
+    const h = 8;
+    const cells = grid(['################', '#..............#', '#..............#', '#..............#', '#..............#', '#..............#', '#..............#', '################'], w, h);
+    const floorH = new Uint8Array(w * h);
+    const ceilH = new Uint8Array(w * h).fill(48);
+    for (let y = 1; y <= 3; y++) for (let x = 1; x <= 4; x++) { floorH[y * w + x] = 16; ceilH[y * w + x] = 96; }
+    const map6 = { width: w, height: h, cells, zones: [], floorH, ceilH };
+    const s6 = createSimState(11, raid(map6, [{ kind: 'puppet', x: 2.5, y: 2.5, insurance: true }], { x: 8.5, y: 2.5, angle: Math.PI }), '', []);
+    const puppet = s6.entities.find((e) => e.kind === 'puppet');
+    puppet.puppetState = 'active';
+    alertByPain(puppet, puppet.ai, 0, 0, 8.5, 2.5);
+    let landed6 = -1;
+    let melee6 = -1;
+    let stuck6 = 0;
+    let last = '';
+    for (let t = 0; t < 240; t++) {
+      stepSim(s6, []);
+      const f = floorUnder(map6, puppet.x, puppet.y);
+      if (landed6 < 0 && f === 0) landed6 = t;
+      if (melee6 < 0 && Math.hypot(puppet.x - 8.5, puppet.y - 2.5) <= 1.2) melee6 = t;
+      if (landed6 >= 0 && f === 0 && puppet.x < 5.25) {
+        const key = puppet.x.toFixed(3) + ',' + puppet.y.toFixed(3);
+        if (key === last) stuck6++;
+        last = key;
+      }
+    }
+    R.ok(`Е6 спрыг врага (ПАД-4): кукла приземлилась (тик ${landed6}) и ДОШЛА до ближнего боя (тик ${melee6}) — ни одного тика у кромки, цель бита (HP ${s6.players[0].hp})`, landed6 > 0 && melee6 > landed6 && stuck6 === 0 && s6.players[0].hp < 100, `посадка x=${puppet.x.toFixed(3)}, тиков у кромки ${stuck6}, HP игрока ${s6.players[0].hp}`);
+  }
+}
 
 R.finish();
