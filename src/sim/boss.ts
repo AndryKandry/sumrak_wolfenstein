@@ -79,6 +79,21 @@
  *  - Волны dormant на R1 не действуют: охрана — обычные активные враги, теги
  *    волн остаются маркерами групп; мгновенной гибели от «дождя» в v1 НЕТ
  *    (решение владельца, v2 — с тушением очагов).
+ *
+ * ─── ЩИТ ПО СТРАЖАМ: КОЛЛЕКЦИОНЕР R3 И КОРОЛЬ R4 (SUMWOLF-341; [К]-спека Ф4
+ * §6.4–6.5) ───
+ *
+ * Два новых босс-вида («Горная стоянка Северных горцев», «Уральский бункер
+ * Скар’ло Дей») идут по общему каркасу — поводок, пост, запрет кромки, СЛ-2/
+ * ОТ-7, тревога от своего ранения — без новых веток: все точки выбора читают
+ * isBossKind (BOSS_KINDS, types.ts). Видоспецифичное — одно: защита «щит по
+ * стражам» (guardShieldPct ниже) — обобщение Ауры жара: −10 % за живого
+ * стража-узла (тег `guard`), до 50 %, «Персей» пробивает; числа — GUARD_SHIELD
+ * (stats.ts). Чего у них НЕТ: волн и dormant (охрана активна с первого кадра),
+ * «чуяния боли своих» (alertBossOnSparkHit — правило Проповедника; урон
+ * стражу будит только его самого, вопрос game-designer — спека §6.5
+ * «Guard-call не вводится»), струи и канала fx, альт-килла (не Кукловод:
+ * гибель всех стражей щит лишь обнуляет — R4-КР-3).
  */
 import type { EntityState } from './entities';
 import { alertByPain, createAiState, nearestVisibleTarget, type AiTarget } from './ai';
@@ -88,7 +103,7 @@ import type { FxSnapshot } from './types';
 import { startDormant, startRise } from './anim';
 import { isSparkKind } from './fire';
 import { cos, sin } from './math';
-import { FIRE, PREACHER, PUPPETEER, PUPPET_WAVES } from './data/stats';
+import { FIRE, GUARD_SHIELD, PREACHER, PUPPETEER, PUPPET_WAVES } from './data/stats';
 import { killEnemy, type BossDeathCause, killEnemyBody } from './combat';
 import { isBossKind, type PuppetWaveId } from './entities';
 import type { SimState } from './state';
@@ -234,6 +249,53 @@ export function heatAuraPct(s: SimState): number {
   for (const e of s.entities) if (isSparkGuard(e)) guards++;
   const cap = Math.max(0, PREACHER.heatAuraMaxPct - PREACHER.hearthCapPenaltyPct * unpoweredHearths(s));
   return Math.min(cap, PREACHER.heatAuraPerGuardPct * guards);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Щит по стражам — обобщение Ауры жара на боссов R3/R4 (SUMWOLF-341, [К]-спека
+// Ф4 §6.5; GLOSSARY «Щит по стражам», «Страж-узел»)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Живой страж-узел: тело с тегом спавна `guard` (EnemySpawn.guard), не погибшее. */
+function isLiveGuardNode(e: EntityState): boolean {
+  return e.guard && !e.dead && !e.removed;
+}
+
+/** Вид босса входит в список GUARD_SHIELD.kinds (stats.ts; дубль ключей без импорта — там же). */
+function hasGuardShield(kind: EntityState['kind']): boolean {
+  return (GUARD_SHIELD.kinds as readonly string[]).includes(kind);
+}
+
+/**
+ * Щит по стражам босса Рейда, % входящего урона, — обобщение Ауры жара
+ * (SUMWOLF-341): одно правило на всех боссов, чья защита держится на живых
+ * стражах логова. Читает combat.ts при уроне боссу (вместо жёсткого выбора
+ * «не Кукловод ⇒ heatAuraPct»); «Персей» пробивает (HitOptions.piercesSlaveShield).
+ *
+ * КТО СЧИТАЕТСЯ СТРАЖЕМ — зависит от вида босса, числа — от его профиля:
+ *  - Проповедник R1 — Аура жара: Искры-охранницы с тегом волны, потолок режется
+ *    за очаги без подпитки (heatAuraPct выше — та же функция, поведение R1
+ *    бит в бит прежнее, R1-ПР-9);
+ *  - Долгожитель-коллекционер R3 («Аура трофеев») и Король Скар’ло Дей R4
+ *    («щит короны») — виды из GUARD_SHIELD.kinds: живые стражи-узлы с тегом
+ *    `guard`, perGuardPct за тело до maxPct, без «дождя» (очагов на R3/R4 нет —
+ *    правило Проповедника, не их);
+ *  - прочие (Кукловод — Щит рабов по куклам, slaveShieldPct; босса нет) — 0.
+ *
+ * Радиуса нет: страж считается, где бы ни стоял ([К]-спека 302 §2.2 и Ф4
+ * §6.5) — «страхующих»-узлов content вдали от логова не ставит. Счёт — ЧИСТАЯ
+ * функция списка сущностей: состояния нет, ослабление монотонно (стражи не
+ * возрождаются), rng нет (ADR-0002). Будущий босс со щитом — вид в GUARD_SHIELD.kinds
+ * (game-designer), кода ноль.
+ */
+export function guardShieldPct(s: SimState): number {
+  const boss = s.boss;
+  if (boss === null) return 0;
+  if (boss.kind === 'preacher') return heatAuraPct(s);
+  if (!hasGuardShield(boss.kind)) return 0;
+  let guards = 0;
+  for (const e of s.entities) if (isLiveGuardNode(e)) guards++;
+  return Math.min(GUARD_SHIELD.maxPct, GUARD_SHIELD.perGuardPct * guards);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

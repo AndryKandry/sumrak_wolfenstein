@@ -17,8 +17,17 @@
 
 /** Виды анимаций — контракт EntityAnim (src/sim/types.ts). */
 export const ANIMS = ['idle', 'walk', 'attack', 'pain', 'death'];
-/** Виды врагов — контракт EntityKind: field и item — сущности sim, но не враги. */
-export const ENEMY_KINDS = ['raider', 'soldier', 'puppet', 'puppeteer'];
+/**
+ * Виды врагов — контракт EnemyKind (src/sim/types.ts): field и item — сущности
+ * sim, но не враги. Дубль без импорта (смоки без бандла); Проповедник — 302,
+ * семь видов R3/R4 — 341. Новый вид — правка EnemyKind и ЭТОГО списка одним
+ * коммитом (правило BOSS_KINDS, types.ts).
+ */
+export const ENEMY_KINDS = [
+  'raider', 'soldier', 'puppet', 'puppeteer', 'preacher',
+  'highlander', 'highlander-gunner', 'collector',
+  'skarlo', 'skarlo-bruiser', 'skarlo-rail', 'skarlo-king',
+];
 /** Частота тиков sim (ADR-0002): анимация и скорости считаются в тиках. */
 export const TICK_HZ = 60;
 /** Допуск сравнений вещественных инвариантов кадра. */

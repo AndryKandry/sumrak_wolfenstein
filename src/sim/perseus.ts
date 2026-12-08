@@ -69,7 +69,7 @@ import type { SimState } from './state';
 import { TICK_SEC } from './tick';
 import { eyeAt, floorHeightAt, isBlockedCell } from './world';
 import { HEIGHT_UNITS_PER_CELL, PITCH_UNITS_PER_SLOPE, type PlayerId, type ProjectileSnapshot } from './types';
-import { COMBAT, PERSEUS, PERSEUS_SCHEMES, PREACHER, PUPPETEER, type SchemeBalance, type SchemeId } from './data/stats';
+import { COMBAT, PERSEUS, PERSEUS_SCHEMES, type SchemeBalance, type SchemeId } from './data/stats';
 
 /** Градус в радиан. */
 const DEG_TO_RAD = Math.PI / 180;
@@ -80,11 +80,18 @@ const SCHEME_IDS: readonly SchemeId[] = Object.keys(PERSEUS_SCHEMES) as SchemeId
 /** Стартовая Схема — «Болт», базовая конфигурация канона (ст. 1096). */
 const START_SCHEME: SchemeId = 'bolt';
 
-/** Попадание «Персея»: пробитие 15 (канон) и щит босса ему не помеха — Щит
- * рабов Кукловода (В-3) и Аура жара Проповедника (SUMWOLF-302, перенос ТТХ). */
+/** Попадание «Персея»: пробитие 15 (канон) и «Персей» — пробивающий снаряд:
+ * щит босса ему не помеха ПО [К]-РЫЧАГУ ВИДА ЦЕЛИ — Щит рабов Кукловода
+ * (PUPPETEER.shieldPiercedByPerseus, В-3), Аура жара Проповедника
+ * (PREACHER.auraPiercedByPerseus, SUMWOLF-302), щит по стражам
+ * коллекционера/короля (GUARD_SHIELD.piercedByPerseus, SUMWOLF-341). Здесь —
+ * только намерение снаряда; какой рычаг читать, решает combat.ts
+ * (shieldPiercedFor) по виду цели. Прежде здесь стояла дизъюнкция трёх
+ * рычагов — при false у любого из них результат оставался true, и рычаг был
+ * нерабочим (ревью Ф4-2, SUMWOLF-341). */
 const PERSEUS_HIT: HitOptions = {
   piercing: PERSEUS.piercing,
-  piercesSlaveShield: PUPPETEER.shieldPiercedByPerseus || PREACHER.auraPiercedByPerseus,
+  piercesSlaveShield: true,
   painBonusPct: 0,
 };
 

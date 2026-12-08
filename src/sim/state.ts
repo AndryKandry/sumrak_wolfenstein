@@ -58,6 +58,7 @@ import type { AiContext } from './ai';
 import { gainAdrenalineOnKill, inAura } from './abilities';
 import { arsenalSnapshot, PERSEUS_ACTIVE } from './arsenal';
 import {
+  guardShieldPct,
   heatAuraPct,
   nudgePuppet as puppetNudged,
   onEnemyDamaged as puppetOnDamaged,
@@ -225,9 +226,10 @@ export interface SimState extends AiContext {
   outcome: RaidOutcome | undefined;
   /**
    * Босс Рейда; null — в данных его нет (фикстуры смоуков: «тихий» Рейд
-   * без врагов). Вид — Кукловод (raid-1) или Проповедник (R1, SUMWOLF-302),
-   * isBossKind. Больше одного — ошибка старта (createSimState): цель одна,
-   * а гибель «лишнего» этап Рейда не открывает.
+   * без врагов). Вид — из BOSS_KINDS (types.ts): Кукловод (raid-1),
+   * Проповедник (R1, SUMWOLF-302), Долгожитель-коллекционер (R3) и Король
+   * Скар’ло Дей (R4, SUMWOLF-341) — isBossKind. Больше одного — ошибка старта
+   * (createSimState): цель одна, а гибель «лишнего» этап Рейда не открывает.
    */
   readonly boss: EntityState | null;
   /**
@@ -243,10 +245,27 @@ export interface SimState extends AiContext {
   bossDamaged: boolean;
   /** Босс погиб: Точка эвакуации открыта, волны больше не активируются. */
   bossDead: boolean;
+  /**
+   * Имена ключей по ярусам — из данных Рейда (`RaidMapData.passNames`,
+   * SUMWOLF-341): «трофейный знак дозорного», «шифр-таблица дозора», «пропуск
+   * МИСП». Читают только события passPicked / doorLocked (player.ts useDoor,
+   * collectPass — поле `name` для плашки). Пусто — имён в данных нет, события
+   * уходят без `name`, потребитель показывает свой прежний текст. В снапшот
+   * не идёт и в хеш не входит: имя — данные Рейда, общие у всех клиентов
+   * (ADR-0002), не состояние.
+   */
+  readonly passNames: Readonly<Record<number, string>>;
   /** Щит рабов, % (boss.ts) — читает combat.ts при уроне Кукловоду. */
   slaveShieldPct(): number;
   /** Аура жара, % (boss.ts, SUMWOLF-302) — читает combat.ts при уроне Проповеднику. */
   heatAuraPct(): number;
+  /**
+   * Щит по стражам босса, % (boss.ts guardShieldPct, SUMWOLF-341) — читает
+   * combat.ts при уроне боссу, кроме Кукловода (Щит рабов): Проповеднику
+   * возвращает Ауру жара (та же heatAuraPct), коллекционеру и королю — счёт
+   * по стражам-узлам (GUARD_SHIELD), прочим — 0.
+   */
+  guardShieldPct(): number;
   /** Хук combat.ts: враг получил урон от `attacker` и выжил. */
   onEnemyDamaged(target: EntityState, attacker: PlayerState): void;
   /**
@@ -266,14 +285,42 @@ export interface SimState extends AiContext {
 }
 
 /**
+ * Имена ключей Рейда (RaidMapData.passNames, SUMWOLF-341): ярус — из словаря
+ * ключей `passTiers` (у яруса без ключа имени нет), имя — непустая строка
+ * (пустая плашка «Заперто — нужен …» осталась бы без слова). Проверяется ЗДЕСЬ,
+ * по самому объекту данных, при сборке Рейда — не в validateRaidData: там
+ * словарь пришлось бы копировать в env вручную, и забытая копия пускала бы
+ * ошибку до плашки (ревью Ф4-2). Поля нет — имён нет, проверять нечего
+ * (raid-1, R1, синтетика смоуков). Данные могли прийти JSON-ом — типы не
+ * спасают, поэтому проверяется и typeof.
+ */
+export function validatePassNames(
+  passNames: Readonly<Record<number, string>> | undefined,
+  passTiers: Readonly<Record<number, string>>,
+): void {
+  if (passNames === undefined) return;
+  for (const [tierText, name] of Object.entries(passNames)) {
+    const tier = Number(tierText);
+    if (passTiers[tier] === undefined) {
+      throw new Error(`Словарь имён ключей: ярус ${tierText} («${String(name)}») вне словаря ключей passTiers — у яруса без ключа имени нет`);
+    }
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      throw new Error(`Словарь имён ключей: ярус ${tierText} с пустым именем — плашка «Заперто — нужен …» останется без слова`);
+    }
+  }
+}
+
+/**
  * Собрать Рейд: мир из данных, Отряд на Точках входа, сущности по записям.
  * Ошибка данных роняет старт исключением (spawnEntities, RaidDoors), а не
  * подменяется: повторяемость важнее «тихо починить».
  *
  * Валидации Рейда целиком (SUMWOLF-48), кроме записей спавна (spawnEntities):
- *  - босс (Кукловод raid-1 / Проповедник R1, isBossKind) не больше одного; ни
+ *  - босс (вид из BOSS_KINDS, isBossKind) не больше одного; ни
  *    одного — Рейд без цели, допустим для
  *    фикстур смоуков (boss = null, этап 'evacuate' недостижим);
+ *  - имена ключей (passNames) — ярусы из passTiers, имена непустые
+ *    (validatePassNames, SUMWOLF-341);
  *  - Точка эвакуации есть, и её позиция проходима (placeEvacPoint);
  *  - слой Ауры огня — производный: строится здесь из fire (fire.ts
  *    withFireAura); fireAura в данных без fire — ошибка (SUMWOLF-267).
@@ -310,6 +357,8 @@ export function createSimState(
       `Сложность Рейда «${String(difficulty)}» неизвестна: допустимы ${DIFFICULTY_ORDER.join(', ')} (types.ts, SUMWOLF-260)`,
     );
   }
+  // Имена ключей (SUMWOLF-341): по самому объекту данных, до сборки мира.
+  validatePassNames(raid.passNames, raid.passTiers);
   // Производный слой Ауры огня (SUMWOLF-267): sim строит его из fire при сборке
   // Рейда. Без огня — та же карта (ссылка стабильна, плоская регресс); с огнём —
   // новый объект с fireAura, прочие слои — те же ссылки (fire.ts withFireAura).
@@ -321,10 +370,11 @@ export function createSimState(
   const players = activateSquad(raid, classId, squad, map, doors);
   const solids: Body[] = [...players];
   const entities = spawnEntities(raid.spawns, map, solids, rng, doors);
-  // Босс Рейда — один: Кукловод (raid-1) или Проповедник (R1, SUMWOLF-302).
+  // Босс Рейда — один: вид из BOSS_KINDS (Кукловод raid-1, Проповедник R1,
+  // Долгожитель-коллекционер R3, Король Скар’ло Дей R4 — SUMWOLF-302/341).
   const bosses = entities.filter((e) => isBossKind(e.kind));
   if (bosses.length > 1) {
-    throw new Error(`Боссов в данных Рейда ${bosses.length} (Кукловод/Проповедник) — допустим только один`);
+    throw new Error(`Боссов в данных Рейда ${bosses.length} (виды BOSS_KINDS: Кукловод, Проповедник, Долгожитель-коллекционер, Король Скар’ло Дей) — допустим только один`);
   }
   // СЛ-2 (SUMWOLF-301; SUMWOLF-302 — применяется к обоим боссам-видам):
   // Сложность Рейда ставит запас БОССА один раз здесь, при сборке, поверх
@@ -376,6 +426,7 @@ export function createSimState(
     wavesOrdered: new Set<PuppetWaveId>(),
     bossDamaged: false,
     bossDead: false,
+    passNames: raid.passNames ?? {},
     // Стены и закрытые двери — лучом; Силовое поле МЕЖДУ врагом и целью
     // закрывает взгляд (fields.ts). Клетка под целью взгляд не закрывает:
     // иначе любой луч к цели кончался бы в её же клетке. Луч — от глаза врага
@@ -413,6 +464,7 @@ export function createSimState(
     },
     slaveShieldPct: () => slaveShieldPct(state),
     heatAuraPct: () => heatAuraPct(state),
+    guardShieldPct: () => guardShieldPct(state),
     onEnemyDamaged: (target, attacker) => {
       puppetOnDamaged(state, target, attacker);
     },

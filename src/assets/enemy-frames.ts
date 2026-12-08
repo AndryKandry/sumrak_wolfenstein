@@ -4,10 +4,14 @@
  * повреждённого кадра из позы и слоёв ран.
  *
  * Зачем отдельным модулем: sprites.ts держит canonical-ключи и таблицу, здесь —
- * только рисунок пяти врагов по шесть шаблонов. Все шаблоны — те же знаки
- * «П-32», что и базовые кадры (легенда — raster.ts, SIGN_TOKENS; глаза X
- * подписывает sprites.ts), точка — прозрачный тексель. Координаты — столбцы
- * 0..31 слева направо, ряды 0..31 сверху вниз; пол — нижний ряд холста.
+ * только рисунок пяти врагов базовой игры по шесть шаблонов и общие правила
+ * набора. Семь видов Ф4 (R3/R4, SUMWOLF-348) — тем же правилам, отдельным
+ * модулем волны enemy-frames-f4.ts; их словарь ENEMY_FRAMES_F4 входит сюда
+ * составной частью, и sprites.ts по-прежнему читает одну таблицу ENEMY_FRAMES.
+ * Все шаблоны — те же знаки «П-32», что и базовые кадры (легенда — raster.ts,
+ * SIGN_TOKENS; глаза X подписывает sprites.ts), точка — прозрачный тексель.
+ * Координаты — столбцы 0..31 слева направо, ряды 0..31 сверху вниз; пол —
+ * нижний ряд холста.
  *
  * СОСТАВ НАБОРА (на каждый вид):
  *  - HURT — поза «ранен»: база стадии 2. Голова опущена (утоплена в плечи —
@@ -50,28 +54,16 @@
  * всех кадрах: ранения и поза смерти не стирают то, по чему вид узнают.
  * Шаблоны — статические данные, без случайности: один и тот же рисунок при
  * каждом запуске (ADR-0003).
+ *
+ * СЛОИ РАН (разреженный слой из меток) собирает layer — raster.ts: тот же
+ * примитив читает модуль кадров Ф4 (enemy-frames-f4.ts), а этот модуль читает
+ * его словарь; в enemy-frames.ts примитив был бы кольцом импортов.
  */
-import { parseTemplate } from './raster';
+import { layer, parseTemplate } from './raster';
+import { ENEMY_FRAMES_F4 } from './enemy-frames-f4';
 
 /** Сторона холста кадров врага, текселов. */
 const SIZE = 32;
-
-/**
- * Разреженный слой (рана): метки [ряд, столбец, знаки] на прозрачном холсте
- * SIZE×SIZE. Остальное — точки. Куда слой лёг, проверяет wounded: только на
- * тело позы.
- */
-function layer(marks: readonly (readonly [number, number, string])[]): string {
-  const lines: string[][] = [];
-  for (let y = 0; y < SIZE; y++) lines.push(new Array<string>(SIZE).fill('.'));
-  for (const [y, x, signs] of marks) {
-    if (y < 0 || y >= SIZE || x < 0 || x + signs.length > SIZE) {
-      throw new Error(`слой раны за краем холста: (${x}, ${y}) «${signs}»`);
-    }
-    for (let i = 0; i < signs.length; i++) lines[y]![x + i] = signs[i]!;
-  }
-  return lines.map((line) => line.join('')).join('\n');
-}
 
 /**
  * Раненый кадр: поза и слои ран поверх неё. Знак слоя заменяет знак позы,
@@ -1011,8 +1003,8 @@ const PREACHER_WOUND2 = layer([
   [21, 12, 'zZz'],
 ]);
 
-/** Рисунок кадров по ключу вида (ключ — EntityKind врага). */
-export const ENEMY_FRAMES: Readonly<Record<string, EnemyFrameArt>> = {
+/** Рисунок кадров пяти видов базовой игры по ключу вида (ключ — EntityKind врага). */
+const BASE_ENEMY_FRAMES: Readonly<Record<string, EnemyFrameArt>> = {
   raider: {
     hurt: RAIDER_HURT,
     wounds: [RAIDER_WOUND1, RAIDER_WOUND2],
@@ -1039,3 +1031,16 @@ export const ENEMY_FRAMES: Readonly<Record<string, EnemyFrameArt>> = {
     death: [PREACHER_DEATH0, PREACHER_DEATH1, PREACHER_CORPSE],
   },
 };
+
+/**
+ * Рисунок кадров по ключу вида (ключ — EntityKind врага): базовые пять видов и
+ * семь видов Ф4 (enemy-frames-f4.ts, SUMWOLF-348). Одна таблица для sprites.ts:
+ * запись вида получает кадры состояний, когда её ключ есть здесь. Вид в двух
+ * частях — ошибка автора (волна довешивает новых врагов, а не правит прежних
+ * молчком): падает при загрузке модуля, а не дает один набор кадров тайно
+ * подменить другой.
+ */
+export const ENEMY_FRAMES: Readonly<Record<string, EnemyFrameArt>> = { ...BASE_ENEMY_FRAMES, ...ENEMY_FRAMES_F4 };
+for (const key of Object.keys(ENEMY_FRAMES_F4)) {
+  if (key in BASE_ENEMY_FRAMES) throw new Error(`кадры врага «${key}» объявлены дважды: базовая игра и волна Ф4`);
+}

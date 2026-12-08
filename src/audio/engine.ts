@@ -61,7 +61,7 @@ import {
   type SoundSpec,
   type SynthEnv,
 } from './synth';
-import { leadOf, type EntitySnapshot, type PlayerId, type PlayerSnapshot, type RaidOutcome, type SimEvent, type Snapshot } from '../sim/types';
+import { isBossKind, leadOf, type EntitySnapshot, type PlayerId, type PlayerSnapshot, type RaidOutcome, type SimEvent, type Snapshot } from '../sim/types';
 
 /** Общая громкость до mute: по умолчанию, ui меняет ползунком. */
 const DEFAULT_VOLUME = 0.8;
@@ -710,18 +710,20 @@ export class AudioEngine implements AudioHandle {
     }
   }
 
-  /** Сущности: подъём куклы, крик-тревога, появление босса (Кукловод | Проповедник). */
+  /** Сущности: подъём куклы, крик-тревога, появление босса (BOSS_KINDS: Кукловод, Проповедник, Долгожитель-коллекционер, Король Скар’ло Дей). */
   private trackEntities(snap: Snapshot): void {
     const ctx = this.ctx;
     if (ctx === null) return;
     const frame = this.frameNo;
     for (const entity of snap.entities) {
       const entry = this.entityWatch.get(entity.id);
-      // Босс логова — вид Рейда (SUMWOLF-302: preacher к raid-1 puppeteer):
-      // sting появления один на оба вида (появление босса, не особи).
-      const isBoss = (kind: string): boolean => kind === 'puppeteer' || kind === 'preacher';
+      // Босс логова — вид Рейда (SUMWOLF-302: preacher к raid-1 puppeteer;
+      // SUMWOLF-341: коллекционер R3 и король R4): sting появления один на все
+      // виды (появление босса, не особи). Признак — контракт BOSS_KINDS
+      // (sim/types.ts isBossKind), не локальная копия списка: с четвёртым
+      // боссом копии разошлись бы.
       if (entry === undefined) {
-        const boss = isBoss(entity.kind) && !entity.dead;
+        const boss = isBossKind(entity.kind) && !entity.dead;
         this.entityWatch.set(entity.id, {
           frame,
           puppet: entity.puppetState,
@@ -734,7 +736,7 @@ export class AudioEngine implements AudioHandle {
       entry.frame = frame;
       const rising = entity.puppetState === 'rising' && entry.puppet === 'dormant';
       const alarmed = entity.alerted === true && entry.alerted === false && !entity.dead;
-      const boss = isBoss(entity.kind) && !entity.dead && !entry.seen;
+      const boss = isBossKind(entity.kind) && !entity.dead && !entry.seen;
       if (rising) this.play(PUPPET_RISING, this.positionParams(entity.x, entity.y));
       if (alarmed) this.play(ENEMY_ALERT, this.positionParams(entity.x, entity.y));
       if (boss) {

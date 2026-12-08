@@ -59,9 +59,9 @@
  * ни шанса, ни длительности.
  */
 import type { EntityState } from './entities';
-import { isBossKind } from './entities';
+import { isBossKind, isRankAndFile } from './entities';
 import { startAnim } from './anim';
-import { ALARM, AURA, COMBAT, DIFFICULTY, FALL, SHIELD_OF_POWER } from './data/stats';
+import { ALARM, AURA, COMBAT, DIFFICULTY, FALL, GUARD_SHIELD, PREACHER, PUPPETEER, SHIELD_OF_POWER } from './data/stats';
 import { alertByPain, scheduleWake } from './ai';
 import { absorbAttack } from './fields';
 import { lineClear, rayHitsCircle } from './rays';
@@ -80,10 +80,14 @@ export interface HitOptions {
   /** Пробитие: снимает показатель брони цели (канон, гл. 3). */
   readonly piercing: number;
   /**
-   * Пробивает щит босса — Щит рабов Кукловода И Ауру жара Проповедника
-   * (SUMWOLF-302: перенос shieldPiercedByPerseus; «Персей»: 15 пробитий,
-   * канон ст. 1096). Имя поля оставлено со времён Щита рабов — второй щит
-   * появился позже; смена имени — правка контракта, не этой задачи.
+   * Снаряд — пробивающий щит босса (сегодня только «Персей»: 15 пробитий,
+   * канон ст. 1096). Намерение снаряда: Щит рабов Кукловода (В-3), Аура жара
+   * Проповедника (SUMWOLF-302) и щит по стражам коллекционера/короля
+   * (SUMWOLF-341) он пробивает, ЕСЛИ [К]-рычаг ВИДА ЦЕЛИ разрешает —
+   * shieldPiercedFor ниже (PUPPETEER.shieldPiercedByPerseus /
+   * PREACHER.auraPiercedByPerseus / GUARD_SHIELD.piercedByPerseus). Имя поля
+   * оставлено со времён Щита рабов — второй щит появился позже; смена имени —
+   * правка контракта, не этой задачи.
    */
   readonly piercesSlaveShield: boolean;
   /** Прибавка к шансу боли цели, процентные пункты (WEAPONS.painBonusPct). */
@@ -93,6 +97,23 @@ export interface HitOptions {
 /** Живая цель на карте: враг, который ещё стоит — не убит и не убран с карты. Трупы и предметы луч не ловят. */
 export function isEnemyTarget(e: EntityState): boolean {
   return e.enemy !== null && !e.dead && !e.removed;
+}
+
+/**
+ * [К]-рычаг «„Персей“ пробивает щит ЭТОГО босса» — по виду цели, одно чтение
+ * на щит (SUMWOLF-341, ревью Ф4-2): Кукловод — Щит рабов
+ * (PUPPETEER.shieldPiercedByPerseus, В-3), Проповедник — Аура жара
+ * (PREACHER.auraPiercedByPerseus, SUMWOLF-302), виды из GUARD_SHIELD.kinds —
+ * щит по стражам (GUARD_SHIELD.piercedByPerseus). Прежде три рычага
+ * дизъюнкцией стояли в самом снаряде (perseus.ts) — при false у любого
+ * результат оставался true: рычаг был нерабочим. Босс без рычага (вид не из
+ * списков) пробитием не пробивается — false.
+ */
+function shieldPiercedFor(kind: EntityState['kind']): boolean {
+  if (kind === 'puppeteer') return PUPPETEER.shieldPiercedByPerseus;
+  if (kind === 'preacher') return PREACHER.auraPiercedByPerseus;
+  if ((GUARD_SHIELD.kinds as readonly string[]).includes(kind)) return GUARD_SHIELD.piercedByPerseus;
+  return false;
 }
 
 /**
@@ -237,9 +258,12 @@ export function damageEnemyByWorld(s: SimState, target: EntityState, drop: numbe
  * (0 — попадание не было: цель уже мертва или Рейд закончен).
  *
  * Спека §3.3: dmg − max(0, armor − piercing), не менее 1; боссу затем
- * × (100 − щит) / 100, кроме «Персея» — Щит рабов Кукловода (ст. 1699) или
- * Аура жара Проповедника (SUMWOLF-302, зеркало). Все доли — целые проценты,
- * урон — целые числа: никакого float-накопления в состоянии (ADR-0002).
+ * × (100 − щит) / 100, кроме «Персея» — Щит рабов Кукловода (ст. 1699),
+ * Аура жара Проповедника (SUMWOLF-302, зеркало) или щит по стражам
+ * коллекционера и короля (SUMWOLF-341, то же обобщение). Пробитие «Персея»
+ * действует только при [К]-рычаге вида цели (shieldPiercedFor). Все доли —
+ * целые проценты, урон — целые числа: никакого float-накопления в состоянии
+ * (ADR-0002).
  *
  * Порядок при смертельном ударе: сначала смерть (killEnemy и её хук
  * onEnemyKilled), хук onEnemyDamaged — только выжившему.
@@ -251,10 +275,13 @@ export function damageEnemy(s: SimState, shooter: PlayerState, target: EntitySta
   if (target.enemy === null || target.dead || target.removed || s.outcome !== undefined) return 0;
   const armor = Math.max(0, target.enemy.armor - hit.piercing);
   let applied = Math.max(COMBAT.minDamage, damage - armor);
-  if (isBossKind(target.kind) && !hit.piercesSlaveShield) {
-    // Щит босса: Щит рабов (куклы логова, ст. 1699) либо Аура жара (Искры-
-    // охранницы, «дождь на базу» — SUMWOLF-302); оба по 10 % за тело до 50 %.
-    const shieldPct = target.kind === 'puppeteer' ? s.slaveShieldPct() : s.heatAuraPct();
+  if (isBossKind(target.kind) && !(hit.piercesSlaveShield && shieldPiercedFor(target.kind))) {
+    // Щит босса: Щит рабов (куклы логова, ст. 1699) либо щит по стражам
+    // (boss.ts guardShieldPct): Аура жара Проповедника — Искры-охранницы
+    // и «дождь на базу» (SUMWOLF-302); «Аура трофеев» коллекционера и «щит
+    // короны» короля — стражи-узлы с тегом guard (SUMWOLF-341). Все по 10 %
+    // за тело до 50 %.
+    const shieldPct = target.kind === 'puppeteer' ? s.slaveShieldPct() : s.guardShieldPct();
     applied = Math.max(COMBAT.minDamage, Math.floor((applied * (100 - shieldPct)) / 100));
   }
   target.hp -= applied;
@@ -476,12 +503,11 @@ export function healPlayer(s: SimState, p: PlayerState, amount: number): number 
   return healed;
 }
 
-/** Рядовой — рейдер или солдат: только они кричат и слышат крик. Куклы глухи, Кукловод не кричит. */
-function isRankAndFile(e: EntityState): boolean {
-  return e.kind === 'raider' || e.kind === 'soldier';
-}
+// Рядовой — entities.ts isRankAndFile (SUMWOLF-341: класс «не босс и не кукла»,
+// а не список `'raider' || 'soldier'`): только рядовые кричат и слышат крик.
+// Куклы глухи, боссы не кричат. Для пяти прежних видов множество то же.
 
-/** Слышит ли враг шум и крик: живой рейдер, солдат или Кукловод. */
+/** Слышит ли враг шум и крик: живой враг, кроме куклы (куклы глухи — их ведёт Кукловод). */
 function canHear(e: EntityState): boolean {
   return e.enemy !== null && e.ai !== null && !e.dead && !e.removed && e.kind !== 'puppet';
 }

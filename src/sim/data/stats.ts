@@ -1146,9 +1146,29 @@ export const SCOUT = {
 /**
  * Враги — ключи EntityKind (types.ts). `preacher` — босс R1 «Пламенный
  * проповедник» (SUMWOLF-302; вид — контракт types.ts, число-правила — PREACHER
- * ниже).
+ * ниже). Ф4 (SUMWOLF-341): семь видов R3/R4 — `highlander`, `highlander-gunner`,
+ * `collector` (босс R3), `skarlo`, `skarlo-bruiser`, `skarlo-rail`,
+ * `skarlo-king` (босс R4); профили — [К]-спека Ф4 §6.2–6.3.
+ *
+ * ДУБЛЬ объединения EnemyKind (types.ts) — сознательный: файл баланса ничего
+ * не импортирует (правила файла), а типом `import type` пользоваться нельзя
+ * без нарушения этого правила. Равенство двух списков держит balance-smoke
+ * (ID-4: ключи ENEMIES = литералы EnemyKind по тексту types.ts). Новый вид —
+ * обе правки одним коммитом.
  */
-export type EnemyId = 'raider' | 'soldier' | 'puppet' | 'puppeteer' | 'preacher';
+export type EnemyId =
+  | 'raider'
+  | 'soldier'
+  | 'puppet'
+  | 'puppeteer'
+  | 'preacher'
+  | 'highlander'
+  | 'highlander-gunner'
+  | 'collector'
+  | 'skarlo'
+  | 'skarlo-bruiser'
+  | 'skarlo-rail'
+  | 'skarlo-king';
 
 export interface AttackBalance {
   /** [К] Урон за снаряд (пулю, удар). */
@@ -1276,6 +1296,135 @@ export const ENEMIES = {
     maxShooters: 0,
     melee: null,
     ranged: { damage: 18, windupTicks: 48, recoveryTicks: 144, burst: 1, burstIntervalTicks: 0, spreadDeg: 0, rangeCells: 18 },
+  },
+  /**
+   * Горец — рядовой R3 «Горная стоянка Северных горцев» (SUMWOLF-341, [К]-спека
+   * Ф4 §6.2; канон — ст. 1794–1796: «выучка и навыки имеют куда большее
+   * значение, чем самое передовое снаряжение», трофейная пехотная броня
+   * Инициативы). Идентичность — точный стрелок: разброс 2,0° против 3,5° у
+   * солдата, урон ниже (6 против 9), живучесть вместо численности (70 HP,
+   * броня 3). Ближнего боя канон не описывает. Числа внесены architect по
+   * [К]-спеке (прецедент Ф0 ADR-0008: отступление от зоны game-designer);
+   * рычаг после плейтеста — game-designer.
+   */
+  highlander: {
+    /** [К] R3-ГР-1…R3-ГР-5. */
+    hp: 70, armor: 3, speedPerSec: 2.0, hitRadius: 0.3, painChancePct: 30,
+    sightRangeCells: 16, fovDeg: 110, alertFovDeg: 220, reactionTicks: 30,
+    /** [К] R3-ГР-4: два горца на цель (В-15b). */
+    maxShooters: 2,
+    melee: null,
+    ranged: { damage: 6, windupTicks: 36, recoveryTicks: 100, burst: 3, burstIntervalTicks: 7, spreadDeg: 2, rangeCells: 16 },
+  },
+  /**
+   * Пулемётчик — рядовой R3 (SUMWOLF-341, Ф4 §6.2): «горцы не имеют проблем с
+   * тяжелым вооружением и часто применяют его» (ст. 1796); «Вальхалла» (ст.
+   * 1086) — «Неточное» → разброс 4,0°, «Большая отдача» → телеграф 1,0 с
+   * (замах 60 т). «Подавление» в real-time не моделируется (спека §1).
+   */
+  'highlander-gunner': {
+    /** [К] R3-ГР-1…R3-ГР-5. */
+    hp: 110, armor: 4, speedPerSec: 1.6, hitRadius: 0.35, painChancePct: 20,
+    sightRangeCells: 18, fovDeg: 110, alertFovDeg: 220, reactionTicks: 45,
+    /** [К] R3-ГР-4: один пулемётчик на цель. */
+    maxShooters: 1,
+    melee: null,
+    ranged: { damage: 5, windupTicks: 60, recoveryTicks: 110, burst: 6, burstIntervalTicks: 5, spreadDeg: 4, rangeCells: 18 },
+  },
+  /**
+   * Долгожитель-коллекционер — босс R3 (SUMWOLF-341, Ф4 §6.2/§6.4; канон —
+   * ст. 1796: «миссии по устранению долгожителей среди горцев, которые собрали
+   * весьма внушительную коллекцию трофеев»). Рейдер-мутант, НЕ тварь Пелены:
+   * никого не порабощает, альт-килла нет. Профиль тела — перенос Кукловода и
+   * Проповедника 1:1 (1200 × СЛ-2 × ОТ-7, броня 4, 1,2 кл/с, боли нет);
+   * «тяжёлое оружие» (ст. 1796) — очередь 3 по 5, цикл 3,07 с (та же константа
+   * телеграфа боссов). Защита — щит по стражам (GUARD_SHIELD ниже): «Аура
+   * трофеев», [game]-трактовка «авторитет… от количества и качества добытого
+   * в бою оружия» (ст. 1797).
+   */
+  collector: {
+    /** [К] R3-ГР-1, R3-ДС-1. */
+    hp: 1200, armor: 4, speedPerSec: 1.2, hitRadius: 0.45, painChancePct: 0,
+    sightRangeCells: 18, fovDeg: 360, alertFovDeg: 360, reactionTicks: 0,
+    maxShooters: 0,
+    melee: null,
+    ranged: { damage: 5, windupTicks: 48, recoveryTicks: 124, burst: 3, burstIntervalTicks: 6, spreadDeg: 1.5, rangeCells: 18 },
+  },
+  /**
+   * Стрелок Скар’ло Дей — рядовой R4 «Уральский бункер Скар’ло Дей»
+   * (SUMWOLF-341, Ф4 §6.3; канон — ст. 1695 «один боец стреляет из винтовки»,
+   * подпись 1694 «Пехотинец королевства»). Тело — как солдат (55 HP), точнее
+   * него (2,2° против 3,5°): «технологически оснащенные воины королевства
+   * куда более опасные противники» (ст. 1696).
+   *
+   * Поля, которых [К]-спека §6.3 не задаёт, — по прецеденту солдата
+   * (hitRadius 0,3, fovDeg 110, alertFovDeg 220); подтверждение — game-designer
+   * в BALANCE-смоуке (SUMWOLF-343).
+   */
+  skarlo: {
+    /** [К] R4-СК-1…R4-СК-5. */
+    hp: 55, armor: 2, speedPerSec: 1.9, hitRadius: 0.3, painChancePct: 35,
+    sightRangeCells: 14, fovDeg: 110, alertFovDeg: 220, reactionTicks: 36,
+    /** [К] R4-СК-3: два стрелка на цель. */
+    maxShooters: 2,
+    melee: null,
+    ranged: { damage: 8, windupTicks: 30, recoveryTicks: 90, burst: 2, burstIntervalTicks: 8, spreadDeg: 2.2, rangeCells: 16 },
+  },
+  /**
+   * Ближник Скар’ло Дей — рядовой R4 (SUMWOLF-341, Ф4 §6.3; канон — ст. 1695
+   * «второй сражается в ближнем бою»): легче и быстрее стрелка, 2,6 кл/с —
+   * между куклой (3,3) и рейдером (2,2), порядок В-4 держится. Дальней атаки
+   * нет — в очередь стрелков не входит.
+   *
+   * ПОЛЯ ВНЕ СПЕКИ §6.3 (подтверждение game-designer — SUMWOLF-343/347):
+   * hitRadius 0,3, fovDeg 110, alertFovDeg 220 — по прецеденту солдата;
+   * melee.rangeCells 1,2 — радиус удара как у рейдера и куклы (спека даёт
+   * урон 11, замах 20 и восстановление 44, дальность не задаёт).
+   */
+  'skarlo-bruiser': {
+    /** [К] R4-СК-2, R4-СК-4. */
+    hp: 45, armor: 1, speedPerSec: 2.6, hitRadius: 0.3, painChancePct: 50,
+    sightRangeCells: 12, fovDeg: 110, alertFovDeg: 220, reactionTicks: 24,
+    maxShooters: 0,
+    melee: { damage: 11, windupTicks: 20, recoveryTicks: 44, burst: 1, burstIntervalTicks: 0, spreadDeg: 0, rangeCells: 1.2 },
+    ranged: null,
+  },
+  /**
+   * «Рельса» Скар’ло Дей — рядовой R4 (SUMWOLF-341, Ф4 §6.3; канон — ст. 1695
+   * «стреляет из рогатки разрывными камнями используя прототипы рельсотрона»):
+   * дальнобойный пост (зрение 18 кл, разброс 0,5°), редкий тяжёлый выстрел 15 —
+   * телеграф 1,1 с (замах 66 т). Взрывная область (ст. 1091) не моделируется —
+   * одно попадание. Пост на вышке радара (R4-ВС-4/ВС-5). Поля вне спеки — по
+   * прецеденту солдата (hitRadius 0,3, fovDeg 110, alertFovDeg 220), 343.
+   */
+  'skarlo-rail': {
+    /** [К] R4-СК-3, R4-СК-5. */
+    hp: 55, armor: 3, speedPerSec: 1.8, hitRadius: 0.3, painChancePct: 35,
+    sightRangeCells: 18, fovDeg: 110, alertFovDeg: 220, reactionTicks: 36,
+    /** [К] R4-СК-3: одна «рельса» на цель. */
+    maxShooters: 1,
+    melee: null,
+    ranged: { damage: 15, windupTicks: 66, recoveryTicks: 114, burst: 1, burstIntervalTicks: 0, spreadDeg: 0.5, rangeCells: 18 },
+  },
+  /**
+   * Король Скар’ло Дей — босс R4 (SUMWOLF-341, Ф4 §6.3/§6.4; канон — ст. 1693:
+   * «нынешнего короля», подпись «Корона со встроенным силовым щитом»; ст. 1694
+   * — «так называемый король имеет гораздо больше авторитета и власти»).
+   * Рейдер с авторитетом, НЕ тварь: не порабощает, альт-килла нет. Профиль
+   * тела — перенос Кукловода/Проповедника/Коллекционера 1:1; защита — щит
+   * короны по стражам-узлам (GUARD_SHIELD ниже).
+   *
+   * ПОЛЯ ВНЕ СПЕКИ §6.3 (подтверждение game-designer — SUMWOLF-343/347):
+   * fovDeg 360, alertFovDeg 360 — поле зрения всегда полное, как у трёх
+   * боссов (спека задаёт только sightRangeCells 18).
+   */
+  'skarlo-king': {
+    /** [К] R4-СК-1, R4-КР-1…R4-КР-3. */
+    hp: 1200, armor: 4, speedPerSec: 1.2, hitRadius: 0.45, painChancePct: 0,
+    sightRangeCells: 18, fovDeg: 360, alertFovDeg: 360, reactionTicks: 0,
+    maxShooters: 0,
+    melee: null,
+    ranged: { damage: 5, windupTicks: 48, recoveryTicks: 126, burst: 3, burstIntervalTicks: 6, spreadDeg: 1.5, rangeCells: 18 },
   },
 } as const satisfies Readonly<Record<EnemyId, EnemyBalance>>;
 
@@ -1454,6 +1603,38 @@ export const PREACHER = {
 } as const;
 
 /**
+ * ЩИТ ПО СТРАЖАМ (SUMWOLF-341, [К]-спека Ф4 §6.5; GLOSSARY «Щит по стражам»,
+ * «Страж-узел») — общее правило боссов, чья защита держится на живых стражах
+ * логова: −perGuardPct входящего урона за каждого живого стража-узла (тег
+ * спавна `guard`, entities.ts), до maxPct; «Персей» пробивает (piercedByPerseus
+ * → HitOptions.piercesSlaveShield, тот же флаг, что у Щита рабов и Ауры жара).
+ *
+ * ОБОБЩЕНИЕ Ауры жара (SUMWOLF-302 §2.2): Проповедник R1 — тот же счёт по
+ * живым стражам (Искры-охранницы с тегом волны), его числа остаются в PREACHER
+ * (heatAura*): у Ауры жара свой потолок с вычетом за очаги без подпитки
+ * («дождь на базу»). Новые боссы со щитом по стражам-узлам — `kinds`:
+ * Долгожитель-коллекционер R3 («Аура трофеев») и Король Скар’ло Дей R4
+ * («щит короны», канон — ст. 1693 «Корона со встроенным силовым щитом», ст. 1489
+ * — силовое поле поглощает атаку). Чисел новых нет: те же 10 % / 50 % / пробитие
+ * «Персеем». Читает boss.ts (guardShieldPct) через SimState; combat.ts —
+ * при уроне боссу.
+ *
+ * Кукловод в `kinds` не входит: его защита — Щит рабов по куклам логова
+ * (PUPPETEER.shieldPerPuppetPct), другое правило. Будущий босс со щитом по
+ * стражам — одна строка в `kinds` (game-designer), кода ноль.
+ */
+export const GUARD_SHIELD = {
+  /** [К] 302 §2.2 / Ф4 §6.5: снижение входящего урона за каждого живого стража-узла, %. */
+  perGuardPct: 10,
+  /** [К] 302 §2.2 / Ф4 §6.5: потолок щита, %. */
+  maxPct: 50,
+  /** [К] 302 §2.2 / Ф4 §6.5: «Персей» пробивает щит по стражам. */
+  piercedByPerseus: true,
+  /** Виды боссов со щитом по стражам-узлам (тег `guard`); ключи — EnemyKind (types.ts), дубль без импорта (прецедент EnemyId). */
+  kinds: ['collector', 'skarlo-king'],
+} as const;
+
+/**
  * Волна агра кукол — активация заранее расставленных кукол (новые в бою не появляются — канон).
  * `id` — ключ контракта: тег спавна куклы в raid-map.ts (проверяет entities.ts)
  * и метка условия в boss.ts. Смена ключа — ломающая правка для content, sim и
@@ -1612,7 +1793,12 @@ export const PICKUPS = {
   ammoCrate: {
     appliesToOwned: true,
   },
-  /** [К] Э-5: ключи-пропуска МИСП: число ярусов замков Рейда. Ярус 1 — склад, ярус 2 — логово. */
+  /**
+   * [К] Э-5: ключи (itemId 'pass'): число ярусов замков Рейда. Ярус 1 — склад,
+   * ярус 2 — логово. Имя ключа — данных Рейда (SUMWOLF-341, GLOSSARY
+   * «Ключ-трофей»): в raid-1 это пропуск МИСП, в R3/R4 — Ключ-трофей; механика
+   * одна — ярус открывает дверь своего lockTier.
+   */
   pass: {
     tiers: 2,
   },

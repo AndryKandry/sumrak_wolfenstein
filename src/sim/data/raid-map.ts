@@ -189,7 +189,12 @@ export interface RaidDoorDef {
   readonly axis: DoorAxis;
   /** id текстуры полотна из src/assets/texture-ids.ts. */
   readonly texture: number;
-  /** Ярус ключа-пропуска МИСП: 0 — не заперта, n ≥ 1 — нужен пропуск яруса n. */
+  /**
+   * Ярус ключа: 0 — не заперта, n ≥ 1 — нужен ключ яруса n (пропуск МИСП или
+   * Ключ-трофей — что именно, решает словарь ключей Рейда `passTiers`/`passNames`;
+   * SUMWOLF-341). Подбираемый ключ этого яруса обязан лежать в данных —
+   * проверяет validateRaidData (замок без ключа — ошибка данных).
+   */
   readonly lockTier: number;
 }
 
@@ -270,11 +275,31 @@ export interface RaidMapData {
    */
   readonly evacPos: EvacPos;
   /**
-   * Словарь пропусков Рейда по ярусам: ярус замка → id ключа-пропуска МИСП
-   * (он же canonical-ключ спрайта предмета). Ярусы — та же единица, что
-   * DoorSnapshot.lockTier и PlayerSnapshot.passTiers.
+   * Словарь ключей Рейда по ярусам: ярус замка → id ключа (он же canonical-ключ
+   * спрайта предмета). Ярусы — та же единица, что DoorSnapshot.lockTier и
+   * PlayerSnapshot.passTiers. ЧТО за ключ — данных Рейда (SUMWOLF-341,
+   * GLOSSARY «Ключ-трофей»): в raid-1 — пропуск МИСП, в R3/R4 — Ключ-трофей
+   * (трофейный знак дозорного, шифр-таблица, корона претендента). Валидация
+   * (validateRaidData) проверяет два соответствия: каждой запертой двери —
+   * подбираемый ключ её яруса в `spawns` (запись item с `itemId: 'pass'` и
+   * `passTier` яруса — «ключ без подбора», декор вместо предмета, отвергается
+   * сборкой карты), а каждый такой ключ — ярус из этого словаря и spriteKey,
+   * равный словарю. Ярус словаря, ни одной двери не запирающий, ключа в spawns
+   * не требует (синтетика смоуков, скелеты content).
    */
   readonly passTiers: Readonly<Record<number, string>>;
+  /**
+   * Имена ключей по ярусам — слова для плашек (SUMWOLF-341): «пропуск МИСП
+   * погибшей группы», «трофейный знак дозорного», «шифр-таблица дозора».
+   * Читают только события passPicked / doorLocked (поле `name`, types.ts);
+   * sim хранит словарь как есть (SimState.passNames), в снапшот и хеш не
+   * отдаёт. Необязательное: поля нет — события уходят без имени и ui
+   * показывает свой прежний текст («Пропуск МИСП» — raid-1, R1). Ярус без
+   * имени в словаре — то же, что без поля. Проверяет сама сборка Рейда по
+   * объекту данных — state.ts validatePassNames (createSimState): ярус вне
+   * passTiers и пустое имя — ошибка старта.
+   */
+  readonly passNames?: Readonly<Record<number, string>>;
   readonly secrets: readonly RaidSecret[];
 }
 
@@ -930,7 +955,7 @@ export interface RaidValidationEnv {
   readonly width: number;
   /** Высота сетки, клеток. */
   readonly height: number;
-  /** Ярус замка → id ключа-пропуска (та же единица, что lockTier дверей). */
+  /** Ярус замка → id ключа (та же единица, что lockTier дверей): пропуск МИСП или Ключ-трофей (SUMWOLF-341). */
   readonly passTiers: Readonly<Record<number, string>>;
   /** Очаги огня (SUMWOLF-267): без поля — Рейд без огня. */
   readonly fireRects?: readonly CellRect[];
@@ -944,7 +969,9 @@ export interface RaidValidationEnv {
  * с координатами).
  *
  * Проверки: список DOORS обязан совпадать со знаками дверей в шаблоне, косяки
- * двери — стены, створы — пустые проходы, спавны — на пустых клетках, Точки
+ * двери — стены, створы — пустые проходы, каждой запертой двери — подбираемый
+ * ключ её яруса в spawns, а каждый ключ — ярус и spriteKey из словаря ключей
+ * (SUMWOLF-341), спавны — на пустых клетках, Точки
  * входа отряда (SUMWOLF-149) — ровно SQUAD_MAX на свободных не-дверных клетках
  * без повторов и зазором между телами, Точка эвакуации — на пустой не-дверной
  * клетке, регионы зон (SUMWOLF-116) — в карте и без пересечений разных зон;
@@ -1181,6 +1208,42 @@ export function validateRaidData(
   for (const key of doorCells) {
     if (!signCells.has(key)) throw new Error(`Дверь (${key}) из DOORS не помечена в шаблоне`);
   }
+  // Ключи и замки (SUMWOLF-341; GLOSSARY «Ключ-трофей»; Э-5): каждой запертой
+  // двери — ПОДБИРАЕМЫЙ ключ её яруса в spawns (itemId 'pass' + passTier +
+  // spriteKey из словаря ключей). АНТИ-ПАТТЕРН R1 «ключ без подбора»: запись
+  // ключа без itemId — декор, не предмет; замок без подбираемого ключа делал
+  // бы Рейд непроходимым — теперь это ошибка данных при сборке карты. Каким
+  // ключом открывается (пропуск МИСП / трофей / шифр-таблица) — решает словарь
+  // Рейда; проверяется только соответствие записей словарю. Порядок
+  // «ключ лежит ДО своей двери» — BALANCE-смоук (Э-5, Ф4-ИНВ-2: замок не
+  // обходится падением): здесь BFS двери считает открытыми.
+  const keyTiers = new Set<number>();
+  for (const spawn of spawns) {
+    if (spawn.kind !== 'item' || spawn.itemId !== 'pass') continue;
+    const tier = spawn.passTier;
+    if (tier === undefined) {
+      throw new Error(`Ключ «${spawn.spriteKey}» (${spawn.x}, ${spawn.y}): itemId 'pass' без passTier — ярус задаётся только вместе (entities.ts)`);
+    }
+    const expected = env.passTiers[tier];
+    if (expected === undefined) {
+      throw new Error(`Ключ «${spawn.spriteKey}» (${spawn.x}, ${spawn.y}): ярус ${tier} вне словаря ключей env.passTiers — замки и ключи одного Рейда считают одними ярусами`);
+    }
+    if (spawn.spriteKey !== expected) {
+      throw new Error(`Ключ яруса ${tier} (${spawn.x}, ${spawn.y}): spriteKey «${spawn.spriteKey}» расходится со словарём ключей («${expected}») — вид ключа одного яруса один`);
+    }
+    keyTiers.add(tier);
+  }
+  for (const door of doors) {
+    if (door.lockTier !== 0 && !keyTiers.has(door.lockTier)) {
+      throw new Error(
+        `Дверь (${door.x},${door.y}): замок яруса ${door.lockTier}, а подбираемого ключа этого яруса в spawns нет (нужна запись item с itemId 'pass' и passTier ${door.lockTier}) — дверь не открыть`,
+      );
+    }
+  }
+  // Имена ключей (RaidMapData.passNames) здесь НЕ проверяются: валидация
+  // получает только словарь passTiers, а копировать passNames в env вручную —
+  // забытая копия пускала бы пустые имена до плашки. Их проверяет сама сборка
+  // Рейда по объекту данных — state.ts validatePassNames (createSimState).
   const entityCells = new Set<string>();
   for (const spawn of spawns) {
     const cx = Math.floor(spawn.x);
