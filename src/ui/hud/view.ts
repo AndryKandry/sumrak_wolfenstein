@@ -35,7 +35,7 @@ import type { FrameBuffer, Viewport } from '../../render/engine/frame';
 import { toPixel, type Rgb } from '../../render/engine/pixel';
 import { P } from '../../render/palette';
 import { SEAT_ACCENTS } from '../../assets/operatives';
-import { leadOf, type PlayerId, type PlayerSnapshot, type SimEvent, type Snapshot } from '../../sim/types';
+import { isBossKind, leadOf, type PlayerId, type PlayerSnapshot, type SimEvent, type Snapshot } from '../../sim/types';
 import type { FrameText } from '../../render/canvas-renderer';
 import { fillRect } from './geometry';
 import { hudOpts } from './options';
@@ -154,6 +154,21 @@ const SCHEME_NAME: Readonly<Record<string, string>> = {
   ball: 'Шар',
 };
 
+/**
+ * Канон-подписи боссов полосы (§4.9.6) по виду из BOSS_KINDS (SUMWOLF-341,
+ * GLOSSARY): «Кукловод», «Пламенный проповедник» (короткое «Проповедник» —
+ * Avoid: подкласс Храмовника), «Долгожитель-коллекционер» («коллекционер» без
+ * «Долгожитель» — Avoid), «Король Скар’ло Дей» (по заголовку ст. 1692).
+ * Имени в снапшоте нет — сущность несёт только kind, текст — дело ui, как у
+ * SCHEME_NAME. Литералы: конкатенаций на кадре нет (аллокационный бюджет, A11).
+ */
+const BOSS_LABEL: Readonly<Record<string, string>> = {
+  puppeteer: 'Кукловод',
+  preacher: 'Пламенный проповедник',
+  collector: 'Долгожитель-коллекционер',
+  'skarlo-king': 'Король Скар’ло Дей',
+};
+
 /** Цвет замка/плашки по ярусу пропуска (§2.8: misp2 / amber / pelena4). */
 const TIER_COLOR: Readonly<Record<number, Rgb>> = {
   1: P.MISP2,
@@ -221,32 +236,33 @@ export function drawTargetLine(
 }
 
 /**
- * Полоса босса: под целью, когда он насторожен (§4.9.6) — обоих видов,
- * `puppeteer` raid-1 и `preacher` R1 (SUMWOLF-302). Подпись — по виду
- * найденного босса (SUMWOLF-310, GLOSSARY): «Кукловод» / «Пламенный
- * проповедник»; короткое «Проповедник» Avoid — так зовут подкласс Храмовника.
- * Строки — литералы: конкатенации на кадре нет (аллокационный бюджет, A11).
- * Блок для keep-out каймы (§2.8) — подпись вместе с полосой, одним
- * прямоугольником: у подписи нет подложки, и точки каймы между её глифами —
- * тот же мигающий текст, что и затёртые первые буквы плашек. Подпись шире
- * полосы («Пламенный проповедник» > 96 px) — правый край блока уже считается
- * по max(подпись, полоса), левый остаётся от полосы.
- * Имя функции — прежнее: каркас полосы у обоих боссов общий (SUMWOLF-302).
+ * Полоса босса: под целью, когда он насторожен (§4.9.6) — босс-виды BOSS_KINDS
+ * (SUMWOLF-341): `puppeteer` raid-1, `preacher` R1 (SUMWOLF-302), `collector`
+ * R3 и `skarlo-king` R4. Вид босса — предикат isBossKind (контракт types.ts,
+ * один источник: прежде потребитель держал свою копию «puppeteer || preacher»,
+ * с третьим и четвёртым боссом копии разошлись бы). Подпись — BOSS_LABEL по
+ * виду (GLOSSARY, SUMWOLF-310); строки — литералы, конкатенации на кадре нет
+ * (аллокационный бюджет, A11). Блок для keep-out каймы (§2.8) — подпись вместе
+ * с полосой, одним прямоугольником: у подписи нет подложки, и точки каймы
+ * между её глифами — тот же мигающий текст, что и затёртые первые буквы
+ * плашек. Подпись шире полосы («Долгожитель-коллекционер» > 96 px) — правый
+ * край блока считается по max(подпись, полоса), левый остаётся от полосы.
+ * Имя функции — прежнее: каркас полосы у боссов общий (SUMWOLF-302).
  */
 export function drawPuppeteerBar(frame: FrameBuffer, ft: FrameText, snap: Snapshot, blocks: HudBlockSink): void {
   let bossHp = -1;
   let bossMaxHp = -1;
-  let bossLabel = 'Кукловод';
+  let bossLabel = '';
   const entities = snap.entities;
   for (let i = 0; i < entities.length; i++) {
     const e = entities[i]!;
     if (
-      (e.kind === 'puppeteer' || e.kind === 'preacher') && !e.dead && e.alerted === true &&
+      isBossKind(e.kind) && !e.dead && e.alerted === true &&
       e.hp !== undefined && e.maxHp !== undefined && e.maxHp > 0
     ) {
       bossHp = e.hp;
       bossMaxHp = e.maxHp;
-      bossLabel = e.kind === 'preacher' ? 'Пламенный проповедник' : 'Кукловод';
+      bossLabel = BOSS_LABEL[e.kind] ?? e.kind; // ?? — как у SCHEME_NAME: вид вне словаря виден, не врёт
       break;
     }
   }
@@ -337,26 +353,74 @@ export function messageOf(e: SimEvent, coop = false): MsgRow | null {
       return coop
         ? playerRow(e.playerId, ` подобрал аптечку +${e.heal}`, P.G7, { icon: 'icon:medkit', iconColor: P.G7 })
         : { text: `Аптечка +${e.heal}`, color: P.G7, icon: 'icon:medkit', iconColor: P.G7 };
-    case 'passPicked':
-      return coop
-        ? playerRow(e.playerId, ' подобрал пропуск МИСП', P.MISP2, { icon: 'icon:pass', iconColor: P.MISP2 })
-        : { text: 'Пропуск МИСП', color: P.MISP2, icon: 'icon:pass', iconColor: P.MISP2 };
+    case 'passPicked': {
+      // Ключ-трофей (GLOSSARY, SUMWOLF-346): имя — данные Рейда (passNames);
+      // в объектах Инициативы (raid-1, R1) имени нет — прежняя плашка
+      // «пропуск МИСП» бит в бит. §4.9.6 v1.5.21: текст — g7, цвет подбора и
+      // нейтрали канала (как аптечка и инъектор): трофей — предмет подбора;
+      // amber-hi занят «Секретом 1/2» — два смысла в одном цвете запрещены.
+      // Ярус ключа — иконкой: icon:pass цветом яруса, то же правило, что у
+      // icon:lock (§2.8). Глиф — предметный глиф слота «Пропуска» (§4.11):
+      // отдельного глифа ключа в закрытом наборе нет. Слово «подобрал» — по
+      // шаблону подбора (в плашке Отряда род предмета опущен, §4.9.6); имя
+      // предмета — в кавычках, как в GLOSSARY. Текст coop — до 50 знаков
+      // (шаг М-8 6 px, вид 320): «подобрал ключ-трофей «трофейный знак
+      // дозорного»» с приставкой «Игрок 2» — 55 знаков, правый край плашки
+      // выходит за вид.
+      return e.name === undefined
+        ? coop
+          ? playerRow(e.playerId, ' подобрал пропуск МИСП', P.MISP2, { icon: 'icon:pass', iconColor: P.MISP2 })
+          : { text: 'Пропуск МИСП', color: P.MISP2, icon: 'icon:pass', iconColor: P.MISP2 }
+        : coop
+          ? playerRow(e.playerId, ` подобрал «${e.name}»`, P.G7, {
+              icon: 'icon:pass',
+              iconColor: TIER_COLOR[e.tier] ?? P.MISP2,
+            })
+          : {
+              text: `Ключ-трофей «${e.name}»`,
+              color: P.G7,
+              icon: 'icon:pass',
+              iconColor: TIER_COLOR[e.tier] ?? P.MISP2,
+            };
+    }
     case 'secretFound':
       return coop
         ? playerRow(e.playerId, ` нашёл Секрет ${e.found}/${e.total}`, P.AMBER_HI, { marker: true })
         : { text: `Секрет ${e.found}/${e.total}`, color: P.AMBER_HI, marker: true };
     case 'doorLocked':
-      return coop
-        ? playerRow(e.playerId, ': заперто — нужен пропуск', P.PELENA4, {
-            icon: 'icon:lock',
-            iconColor: TIER_COLOR[e.tier] ?? P.MISP2,
-          })
-        : {
-            text: 'Заперто — нужен пропуск',
-            color: P.PELENA4,
-            icon: 'icon:lock',
-            iconColor: TIER_COLOR[e.tier] ?? P.MISP2,
-          };
+      // Имя ключа — в плашке (GLOSSARY Avoid: «в плашке — имя предмета из
+      // данных Рейда»; контракт 341). Формула «нужен {name}» рассогласована
+      // по роду — имена R4 женского рода: «нужен корона претендента»,
+      // «нужен шифр-таблица дозора». Родо-нейтральная формула ревью 346 —
+      // «ключ: {name}»: coop «: заперто — ключ: {name}», соло «Заперто —
+      // ключ: {name}»; длиннейший coop-текст «Игрок 2: заперто — ключ:
+      // трофейный знак дозорного» — 49 знаков = 294 px, плашка от
+      // VIEW_3D.x + 4 умещается в вид (пин H13b). В объектах Инициативы
+      // (без имени) — прежний текст бит в бит. Цвет текста — pelena4
+      // (§4.9.6), замок — ярусу замка (§2.8).
+      return e.name === undefined
+        ? coop
+          ? playerRow(e.playerId, ': заперто — нужен пропуск', P.PELENA4, {
+              icon: 'icon:lock',
+              iconColor: TIER_COLOR[e.tier] ?? P.MISP2,
+            })
+          : {
+              text: 'Заперто — нужен пропуск',
+              color: P.PELENA4,
+              icon: 'icon:lock',
+              iconColor: TIER_COLOR[e.tier] ?? P.MISP2,
+            }
+        : coop
+          ? playerRow(e.playerId, `: заперто — ключ: ${e.name}`, P.PELENA4, {
+              icon: 'icon:lock',
+              iconColor: TIER_COLOR[e.tier] ?? P.MISP2,
+            })
+          : {
+              text: `Заперто — ключ: ${e.name}`,
+              color: P.PELENA4,
+              icon: 'icon:lock',
+              iconColor: TIER_COLOR[e.tier] ?? P.MISP2,
+            };
     case 'schemeSwitched':
       return coop
         ? playerRow(e.playerId, ` пересобрал Схему: ${SCHEME_NAME[e.schemeId] ?? e.schemeId}`, P.PLASMA2, { marker: true })

@@ -1199,7 +1199,11 @@ const textFramePixels = (() => {
   const shared = left.filter(([x, y]) => right.some(([rx, ry]) => rx === x && ry === y));
   equal('T12 …два ромба соприкасаются вершинами: общая точка одна — (2, 3)', `${shared.length}/${shared[0]?.join(',')}`, '1/2,3');
   isTrue('T12 …все восемь вершин обоих ромбов — чернила', [...left, ...right].every(([x, y]) => has(x, y)));
-  equal('T12 …закрытый набор знаков в строке §4.11: ▲ ● ▪ ∞ — все в атласе', ['▲', '●', '▪', INF].map((s) => atlas.glyphs.has(s)).join('/'), 'true/true/true/true');
+  equal('T12 …закрытый набор знаков в строке §4.11: ▲ ● ▪ ∞ ’ — все в атласе', ['▲', '●', '▪', INF, font.M8_APOSTROPHE].map((s) => atlas.glyphs.has(s)).join('/'), 'true/true/true/true/true');
+  // ’ U+2019 (SUMWOLF-341): канон-бит-карта в DESIGN §3.1 не задана — пин
+  // presence и клетка; вид ловится пиксельно в H13b (подпись Короля).
+  const apostropheGlyph = atlas.glyphs.get(font.M8_APOSTROPHE);
+  equal('T12 …клетка ’ U+2019 — 6×7, семь рядов', apostropheGlyph === undefined ? 'нет' : `${apostropheGlyph.width}x${apostropheGlyph.height}/${apostropheGlyph.rows.length}`, '6x7/7');
   // drawText — не иконка: одна клетка, шаг 6, точные тексели, цвет задаёт вызывающий.
   equal('T12 measureText «∞» = 6 (одна клетка)', frameText.measure(INF), 6);
   const f1 = new FrameBuffer(W, H);
@@ -1814,6 +1818,96 @@ const hudPlaque = [];
     g2.draw({ ...jammed(96), events: [] });
     equal('H13 …тик 96: плашка ушла', mismatches(shown(c2.state), plaqueRef, ...PLAQUE) > 0, true);
   }
+}
+
+// ============================================================================
+console.log('\n== H13b. Плашки ключей и полоса боссов (SUMWOLF-346, контракт 341): имя из данных Рейда, isBossKind ==');
+// passPicked/doorLocked несут name (RaidMapData.passNames): «пропуск МИСП» —
+// только объект Инициативы (raid-1, R1 — без name), у горцев и Скар’ло Дей —
+// ключ-трофей, плашка называет предмет (GLOSSARY Avoid). §4.9.6 v1.5.21:
+// текст подбора g7, ярус ключа — иконкой (icon:pass цветом яруса, как
+// icon:lock §2.8); misp2 на трофее запрещён (§2.5). Вид босса полосы —
+// isBossKind (BOSS_KINDS).
+const keyPlaques = []; // кадры для арт-директора (см. раздел «Кадры для арт-директора»)
+{
+  const row = (event, coop) => hudView.messageOf(event, coop);
+  const p1 = row({ kind: 'passPicked', playerId: 0, tier: 1, tick: 0, seq: 1 }, false);
+  equal('H13b passPicked без name (raid-1): соло — прежняя плашка бит в бит', `${p1.text}/${p1.color === P.MISP2}/${p1.icon}`, 'Пропуск МИСП/true/icon:pass');
+  const p1c = row({ kind: 'passPicked', playerId: 1, tier: 1, tick: 0, seq: 2 }, true);
+  equal('H13b …coop — «Игрок 2 подобрал пропуск МИСП»', p1c.text, 'Игрок 2 подобрал пропуск МИСП');
+  const t1 = row({ kind: 'passPicked', playerId: 0, tier: 1, name: 'трофейный знак дозорного', tick: 0, seq: 3 }, false);
+  equal('H13b passPicked с name (R3): текст g7 (цвет подбора, §4.9.6 v1.5.21), icon:pass ярусом', `${t1.text}/${t1.color === P.G7}/${t1.color === P.AMBER_HI}/${t1.iconColor === P.MISP2}`, 'Ключ-трофей «трофейный знак дозорного»/true/false/true');
+  const t2 = row({ kind: 'passPicked', playerId: 0, tier: 2, name: 'корона претендента', tick: 0, seq: 4 }, false);
+  equal('H13b …ярус 2 (R4): текст тот же g7, иконка — amber яруса', `${t2.text}/${t2.color === P.G7}/${t2.color === P.AMBER_HI}/${t2.iconColor === P.AMBER}`, 'Ключ-трофей «корона претендента»/true/false/true');
+  const t1c = row({ kind: 'passPicked', playerId: 1, tier: 1, name: 'трофейный знак дозорного', tick: 0, seq: 5 }, true);
+  equal('H13b …coop — имя предмета в кавычках, 43 знака (шаг М-8 6 px)', t1c.text, 'Игрок 2 подобрал «трофейный знак дозорного»');
+  const d2 = row({ kind: 'doorLocked', playerId: 0, x: 17, y: 10, tier: 2, name: 'корона претендента', tick: 0, seq: 6 }, false);
+  equal('H13b doorLocked с name (R4 ярус 2): родо-нейтральное «Заперто — ключ: {name}» pelena4, замок amber', `${d2.text}/${d2.color === P.PELENA4}/${d2.iconColor === P.AMBER}`, 'Заперто — ключ: корона претендента/true/true');
+  const d2b = row({ kind: 'doorLocked', playerId: 0, x: 26, y: 31, tier: 1, name: 'шифр-таблица дозора', tick: 0, seq: 10 }, false);
+  equal('H13b …R4 ярус 1: «Заперто — ключ: шифр-таблица дозора», замок misp2', `${d2b.text}/${d2.iconColor === P.AMBER}/${d2b.iconColor === P.MISP2}`, 'Заперто — ключ: шифр-таблица дозора/true/true');
+  const d2c = row({ kind: 'doorLocked', playerId: 1, x: 9, y: 29, tier: 1, name: 'трофейный знак дозорного', tick: 0, seq: 7 }, true);
+  equal('H13b …coop, длиннейшее имя — 49 знаков', d2c.text, 'Игрок 2: заперто — ключ: трофейный знак дозорного');
+  const d1 = row({ kind: 'doorLocked', playerId: 0, x: 8, y: 5, tier: 1, tick: 0, seq: 8 }, false);
+  equal('H13b doorLocked без name (raid-1, R1): соло — прежний текст бит в бит', `${d1.text}/${d1.iconColor === P.MISP2}`, 'Заперто — нужен пропуск/true');
+  const d1c = row({ kind: 'doorLocked', playerId: 1, x: 8, y: 5, tier: 1, tick: 0, seq: 9 }, true);
+  equal('H13b …coop без name — прежний текст бит в бит', d1c.text, 'Игрок 2: заперто — нужен пропуск');
+}
+// Полоса босса: рядовые виды полосы не дают (isBossKind, контракт 341 — прежде
+// зашитые «puppeteer || preacher»), четыре босса подписаны канон-именами.
+// Ширина блока = max(подпись, полоса 96) с рамкой g4 (§4.9.6): подпись
+// «Долгожитель-коллекционер» (24 знака × 6 px) шире полосы.
+{
+  const boss = (kind) => ({ entities: [{ kind, dead: false, alerted: true, hp: 5, maxHp: 100 }] });
+  const drawBar = (kind) => {
+    const frame = new FrameBuffer(W, H);
+    const blocks = new hudView.HudBlocks();
+    hudView.drawPuppeteerBar(frame, frameText, boss(kind), blocks);
+    return { frame, blocks };
+  };
+  equal('H13b полоса босса: рядовой вид («raider») полосы не даёт', drawBar('raider').blocks.drawn.length, 0);
+  const barWidth = (kind) => {
+    const { blocks } = drawBar(kind);
+    return blocks.drawn.length === 0 ? 0 : blocks.drawn[0].width;
+  };
+  equal('H13b полоса по BOSS_KINDS: «Кукловод» 98, «Пламенный проповедник» 127, «Долгожитель-коллекционер» 145, «Король Скар’ло Дей» 109', `${barWidth('puppeteer')}/${barWidth('preacher')}/${barWidth('collector')}/${barWidth('skarlo-king')}`, '98/127/145/109');
+  // Подпись Короля — канон-имя, не fallback-латиница: кадр полосы против
+  // ручной отрисовки канон-имени тем же атласом, пиксель-в-пиксель в полосе
+  // подписи (y 16..22, ширина «Король Скар’ло Дей» 108 px от x = 112).
+  // Апостроф эталона — константа атласа M8_APOSTROPHE (U+2019, §3.1): подмена
+  // её на U+0027 в словаре подписи (view.ts) ловится пиксельно — атлас не
+  // знает U+0027 и рисует заглушку.
+  const kingFrame = drawBar('skarlo-king').frame;
+  const kingRef = new FrameBuffer(W, H);
+  frameText.draw(kingRef, 'Король Скар' + font.M8_APOSTROPHE + 'ло Дей', 112, 16, { color: P.G5 });
+  let kingDiff = 0;
+  for (let y = 15; y <= 23; y++)
+    for (let x = 111; x <= 221; x++)
+      if (kingFrame.pixels[y * W + x] !== kingRef.pixels[y * W + x]) kingDiff++;
+  equal('H13b подпись Короля — канон-имя с ’ U+2019 (в подписи нет fallback-латиницы «skarlo-king»)', kingDiff, 0);
+  isTrue('H13b глиф ’ U+2019 в закрытом наборе (§3.1)', frameText.atlas.glyphs.has('’'), true);
+  // Кадры для арт-директора: coop-плашки ключей R3 и полосы боссов — срезом
+  // 40 строк. Возвращает блоки плашек: реальный сдвиг от VIEW_3D.x + 4 —
+  // для пина ширины (формула «маркер+шаг» сдвиг не видит).
+  const drawPlaque = (rows, bar) => {
+    const frame = new FrameBuffer(W, H);
+    const blocks = new hudView.HudBlocks();
+    if (bar !== undefined) hudView.drawPuppeteerBar(frame, frameText, bar, blocks);
+    if (rows.length > 0) hudView.drawMessages(frame, frameText, rows, blocks);
+    const crop = new Uint32Array(W * 40);
+    const y0 = bar === undefined ? 32 : 12;
+    crop.set(frame.pixels.subarray(y0 * W, (y0 + 40) * W));
+    keyPlaques.push(crop);
+    return [...blocks.drawn].map((b) => ({ x: b.x, width: b.width }));
+  };
+  const plaqueBlocks = drawPlaque([
+    hudView.messageOf({ kind: 'passPicked', playerId: 0, tier: 1, name: 'трофейный знак дозорного', tick: 0, seq: 1 }, true),
+    hudView.messageOf({ kind: 'doorLocked', playerId: 0, x: 9, y: 29, tier: 1, name: 'трофейный знак дозорного', tick: 0, seq: 2 }, true),
+  ]);
+  equal('H13b coop-плашка подбора: реальный блок 4+272=276 ≤ 320', `${plaqueBlocks[0].x}+${plaqueBlocks[0].width}`, '4+272');
+  equal('H13b coop-плашка замка (длиннейшее имя): реальный блок 4+308=312 ≤ 320', `${plaqueBlocks[1].x}+${plaqueBlocks[1].width}`, '4+308');
+  isTrue('H13b …оба блока целиком в виде (x + width ≤ 320)', plaqueBlocks.every((b) => b.x + b.width <= W), true);
+  drawPlaque([], boss('collector'));
+  drawPlaque([], boss('skarlo-king'));
 }
 
 // ============================================================================
@@ -3550,7 +3644,7 @@ if (frames229.length > 0) dump('squad-229-coop-view-132', frames229);
     });
     return sheet;
   };
-  for (const [name, frames] of [['hud-v155-ammo-states', hudFrames], ['hud-v155-refusal-plaque', hudPlaque]]) {
+  for (const [name, frames] of [['hud-v155-ammo-states', hudFrames], ['hud-v155-refusal-plaque', hudPlaque], ['hud-v346-key-plaques', keyPlaques]]) {
     if (frames.length === 0) continue;
     const file = resolve(PNG_DIR, `${name}.png`);
     writeFileSync(file, framesToPng([stack(frames)], pixelToRgb, 3));
