@@ -434,12 +434,44 @@ eq('S4 без Рейда цикл не рисует: 30 кадров → putImag
 console.log('\n== N0. Сетевой Рейд: выбор режима не ломает локальный путь (SUMWOLF-160) ==');
 const netEntry = button('Сетевой Рейд');
 check('N0a в меню пункт «Сетевой Рейд» доступен', netEntry !== undefined && !netEntry.disabled);
+// Ленивый чанк лобби — ПО ВХОДУ (SUMWOLF-331, ADR-0009 п. Е.14): стартовое
+// окно его не запрашивает. Свидетель того, что стартовый прогрев вообще
+// работал, — «Сложность»: экран остался в прогреве (idle → таймер простоя
+// мини-DOM, импорт чанка — I/O), ждём его сборки оборотами. Затем: строк
+// пресетов 4, а содержимого лобби в DOM нет — его собирает только показ
+// экрана (N0b → settle). Клик по пункту меню — тот же show('netlobby'), что и
+// showNetLobby() точки сборки.
+{
+  const diffRowCount = () => all((el) => el.classList.contains('sw-diff-row')).length;
+  const lobbyRootCount = () => all((el) => el.classList.contains('sw-netlobby-view')).length;
+  for (let i = 0; i < 20 && diffRowCount() < 4; i++) await settle();
+  check(
+    'N0a1 стартовое окно не грузит чанк лобби: «Сложность» прогрета (4 строки пресетов), экрана лобби в DOM нет',
+    diffRowCount() === 4 && lobbyRootCount() === 0,
+    `строк пресетов ${diffRowCount()}, корней лобби ${lobbyRootCount()}`,
+  );
+}
+// Двойной клик по пункту меню (SUMWOLF-331): показ до сборки дважды зовёт
+// загрузчик — once-гвардия обязана дать один промис и один экран (N0a2).
+netEntry.click();
 netEntry.click();
 eq('N0b «Сетевой Рейд» → сетевое лобби', state(), 'sw-screen sw-netlobby');
-// Ленивый чанк лобби (ADR-0009 п. Е.7–Е.11): оболочка показана сразу (N0b),
-// содержимое экрана собирает динамический импорт — прогрев idle после меню
-// и сам показ гонят макрозадачи; дренаж settle закрывает и их (как async-старт).
+// Окно загрузки: чанк грузит первый показ (SUMWOLF-331, ADR-0009 п. Е.14);
+// пока идёт импорт, игрок видит оболочку со строкой ожидания (§5 — текст,
+// без спиннера). Содержимого экрана в этот момент в DOM нет.
+check(
+  'N0b1 пока чанк грузится — оболочка со строкой ожидания, содержимого лобби нет',
+  uiText().includes('Сборка лобби…') && all((el) => el.classList.contains('sw-netlobby-view')).length === 0,
+  `текст ${JSON.stringify(uiText().slice(0, 60))}, корней лобби ${all((el) => el.classList.contains('sw-netlobby-view')).length}`,
+);
+// Содержимое экрана собирает динамический импорт (ADR-0009 п. Е.7–Е.11) —
+// макрозадача; дренаж settle закрывает её (как async-старт).
 await settle();
+check(
+  'N0a2 первый показ загрузил чанк: экран лобби собран в оболочке (корень sw-netlobby-view один — двойной клик не собрал второй)',
+  all((el) => el.classList.contains('sw-netlobby-view')).length === 1,
+  `корней лобби ${all((el) => el.classList.contains('sw-netlobby-view')).length}`,
+);
 const netlobbyEl = screenEls().find((el) => el.classList.contains('sw-netlobby'));
 check('N0c сетевое лобби прикреплено к оверлею (как остальные экраны)', netlobbyEl !== undefined && attached(netlobbyEl));
 const relayField = all((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === 'Адрес релея')[0];
@@ -458,6 +490,9 @@ button('Сетевой Рейд').click();
 document.body.dispatchEvent(key('keydown', 'Escape'));
 document.body.dispatchEvent(key('keyup', 'Escape'));
 eq('N0h Esc в сетевом лобби → меню', state(), 'sw-screen sw-menu');
+// Третий показ (SUMWOLF-331): чанк в кэше модулей, экран пересобран не был —
+// тот же корень, что собрал первый показ.
+eq('N0i повторные показы не пересобирают экран (once-гвардия): корень лобби по-прежнему один', all((el) => el.classList.contains('sw-netlobby-view')).length, 1);
 
 console.log('\n== N. Экранная машина: меню → выбор Рейда → выбор класса → брифинг (SUMWOLF-257 §4.4; ADR-0009 п. Е) ==');
 // Порядок пунктов фиксирован каноном: «Одиночная игра», «Сетевой Рейд», «Об игре».

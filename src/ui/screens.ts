@@ -46,6 +46,10 @@
  *   // Сетевой Рейд (SUMWOLF-160, волна 5 — каркас; экран — SUMWOLF-246):
  *   screens.netLobby.setRelayUrl('ws://host:8099/relay');  // дефолт поля — точка сборки
  *   screens.showNetLobby();                                // из меню: «Сетевой Рейд»
+ *   // Экран лобби — ленивый чанк по входу (SUMWOLF-331): первый показ грузит
+ *   // модуль, до сборки видна оболочка со строкой ожидания; сеттеры (включая
+ *   // setRelayUrl) встают в очередь и применяются после. Промисов у вызова нет
+ *   // — точка сборки ничего не ждёт.
  *   screens.onNetCreate((relayUrl, seats, classId) => { ...WsRoomHost... });
  *   screens.onNetJoin((relayUrl, code, classId) => { ...WsRoomGuest... });
  *   screens.onNetStart(() => { ...startRaid у хоста... });
@@ -407,9 +411,13 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   });
   // ── Ленивые экраны (ADR-0009 п. Е.7–Е.11) ────────────────────────────────
   /**
-   * Экраны вне boot-набора (difficulty, netlobby) — динамические чанки: модули
-   * прогреваются idle-колбэком после меню (warmLazyScreens ниже), до сборки
-   * экраны видит sync-оболочка. Машина состояний и Esc-гвард промисов не ждут:
+   * Экраны вне boot-набора (difficulty, netlobby) — динамические чанки: до
+   * сборки экраны видит sync-оболочка. Момент загрузки у них разный
+   * (SUMWOLF-331, ADR-0009 п. Е.14): difficulty прогревается idle-колбэком
+   * после меню (warmLazyScreens ниже) — шаг сингл-маршрута, его видит каждый;
+   * netlobby НЕ прогревается — грузится первым показом (netLobbyView.onShow),
+   * стартовое окно (boot до меню) чанка не запрашивает. Машина состояний и
+   * Esc-гвард промисов не ждут:
    * оболочка — полноценный ScreenView, класс видимости и каркас §4.13 на ней
    * (root экрана — не `.sw-screen`, иначе state показывал класс дважды), при
    * показе до сборки — статичная строка ожидания (§5, без спиннеров), после —
@@ -479,6 +487,13 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
    * сборки отвечают дефолтами экрана (по путям main.ts до сборки не читаются:
    * геттеры живут на кнопках собранного экрана). Единственный вход в кооп
    * (SUMWOLF-257, §4.4).
+   *
+   * Момент загрузки (SUMWOLF-331, ADR-0009 п. Е.14): чанк грузит первый
+   * показ экрана — «Сетевой Рейд» в меню (go('netlobby')) или showNetLobby()
+   * точки сборки; пока идёт загрузка, игрок видит строку ожидания оболочки.
+   * Once-гвардия одна на страницу (netLobbyChunk): повторные показы, в том
+   * числе двойной клик по пункту меню, ждут тот же промис — второй загрузки
+   * нет; отказ сбрасывает промис — следующий показ повторяет.
    */
   let netLobbyScreen: NetLobbyScreen | null = null;
   let netLobbyChunk: Promise<void> | null = null;
@@ -725,11 +740,15 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
    * без idle (мини-DOM смоуков) — таймер простоя, как у preloadRaids
    * (main.ts scheduleRaidWarmup). Отказ прогрева — не ошибка страницы:
    * перевод экрана повторит загрузку (warn — внутри ensure).
+   *
+   * Прогревается только «Сложность»: экран «Сложности» — шаг сингл-маршрута,
+   * его открывает каждый игрок. Сетевое лобби из прогрева выведено
+   * (SUMWOLF-331, ADR-0009 п. Е.14): в кооп идёт не каждый, а чанк грузит
+   * первый показ экрана — стартовое окно его не запрашивает.
    */
   const warmLazyScreens = (): void => {
     const warm = (): void => {
       void ensureDifficultyScreen().catch(() => {});
-      void ensureNetLobbyScreen().catch(() => {});
     };
     const idle = (window as Window & { requestIdleCallback?: (callback: () => void) => number }).requestIdleCallback;
     if (typeof idle === 'function') {

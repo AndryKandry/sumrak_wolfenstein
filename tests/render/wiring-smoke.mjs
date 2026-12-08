@@ -3217,8 +3217,17 @@ export class CanvasRenderer extends Base {
     equal('S11 бросили Рейд «Глубокой Пелены» → меню', A.state(), 'sw-screen sw-menu');
   }
   const localRaids = probe.raids.length; // брошенные локальные Рейды A (оба в памяти, ADR-0006 п. 3)
+  // Чанк лобби — по входу (SUMWOLF-331, ADR-0009 п. Е.14): за весь сингл-путь
+  // (меню → … → Рейд → меню) экран лобби ни разу не собран. Здесь это не
+  // свидетельство прогрева: «Сложность» строится и показом (onShow, S-серия),
+  // поэтому «прогрев работает, а лобби вне него» доказывает integration N0a1
+  // (меню без навигации).
+  isTrue('N1 до «Сетевого Рейда» чанк лобби не собран (в DOM нет корня sw-netlobby-view)', A.dom.created.every((el) => !el.classList.contains('sw-netlobby-view')), `корней лобби ${A.dom.created.filter((el) => el.classList.contains('sw-netlobby-view')).length}`);
   A.button('Сетевой Рейд').click();
   equal('N1 «Сетевой Рейд» → сетевое лобби', A.state(), 'sw-screen sw-netlobby');
+  // Оболочка показана сразу; содержимое собирает динамический импорт первого
+  // показа — ждём оборотами событий, затем читаем поле.
+  isTrue('N1 первый показ собрал экран лобби в оболочке (корень sw-netlobby-view один)', await until(A, () => A.dom.created.filter((el) => el.classList.contains('sw-netlobby-view')).length === 1, 50) && A.input('Адрес релея') !== undefined);
   equal('N1 дефолт «Адрес релея» — relay-url по странице http://localhost:5173/ (ЛВС: hostname + :8099/relay)', A.input('Адрес релея').value, 'ws://localhost:8099/relay');
   A.input('Адрес релея').value = relay.url; // поле редактируемое; здесь — релей смоука
   // Селектор Сложности Хоста (SUMWOLF-300 Ф4, v4 StartMsg.difficulty): по
@@ -3344,6 +3353,7 @@ export class CanvasRenderer extends Base {
   await until(B, () => h2.room.room !== null, 200);
   const code2 = h2.room.room.code;
   B.button('Сетевой Рейд').click();
+  await until(B, () => B.input('Адрес релея') !== undefined, 50); // чанк лобби — по входу (SUMWOLF-331): содержимое собирает первый показ
   equal('N2 страница ЛВС http://192.168.1.10:5173/ → дефолт релея ws://192.168.1.10:8099/relay (порт страницы не наследуется)', B.input('Адрес релея').value, 'ws://192.168.1.10:8099/relay');
   B.input('Адрес релея').value = relay.url;
   B.input('Код комнаты').value = `${code2.slice(0, 3).toLowerCase()}-${code2.slice(3)}`; // «abc-DEF» — как диктуют голосом
@@ -3469,6 +3479,7 @@ export class CanvasRenderer extends Base {
     const C = await browser('http://localhost:5173/', 'main-b');
     await until(C, () => h.room.room !== null, 200);
     C.button('Сетевой Рейд').click();
+    await until(C, () => C.input('Адрес релея') !== undefined, 50); // чанк лобби — по входу (SUMWOLF-331): содержимое собирает первый показ
     C.input('Адрес релея').value = relay.url;
     C.input('Код комнаты').value = h.room.room.code;
     C.button('Войти по коду').click();
