@@ -160,3 +160,25 @@ export function parseTemplate(text: string, width: number, height: number, what:
   }
   return rows;
 }
+
+/**
+ * Разреженный слой (рана, метка поверх позы): метки [ряд, столбец, знаки] на
+ * прозрачном холсте `size`×`size` — обратный ход к parseTemplate: шаблон
+ * собирается из нескольких меток, и художник правит рану, не выписывая 32
+ * строки точек. По умолчанию — холст кадра врага, 32 тексела (все слои ран
+ * enemy-frames.ts и enemy-frames-f4.ts — 32×32). Куда слой лёг, проверяет тот,
+ * кто его накладывает (wounded в enemy-frames.ts: только на тело позы).
+ * Живёт здесь, а не в enemy-frames.ts: модуль кадров Ф4 собирает свои слои тем
+ * же примитивом, а enemy-frames.ts читает его словарь — импорт был бы кольцом.
+ */
+export function layer(marks: readonly (readonly [number, number, string])[], size = 32): string {
+  const lines: string[][] = [];
+  for (let y = 0; y < size; y++) lines.push(new Array<string>(size).fill('.'));
+  for (const [y, x, signs] of marks) {
+    if (y < 0 || y >= size || x < 0 || x + signs.length > size) {
+      throw new Error(`слой раны за краем холста: (${x}, ${y}) «${signs}»`);
+    }
+    for (let i = 0; i < signs.length; i++) lines[y]![x + i] = signs[i]!;
+  }
+  return lines.map((line) => line.join('')).join('\n');
+}
