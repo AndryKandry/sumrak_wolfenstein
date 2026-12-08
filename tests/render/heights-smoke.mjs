@@ -99,6 +99,13 @@
  *      входа переживает пустой подступёнок — пол (зеркально потолок) за
  *      кромкой не рисует поверх ближней плоскости; спрайт за кромкой ниже
  *      её линии скрыт.
+ *  H24. Обратимый срез базовых строк (SUMWOLF-327): пол/потолок уровня
+ *      камеры ВОЗОБНОВЛЯЕТСЯ за перепадом — ещё-срезанные строки получают
+ *      фоновую глубину (до граней/сегментов), спрайт за поверхностью
+ *      возобновившегося пола скрыт; инварианты 325 (глубина ближней грани) и
+ *      326 (глубина стены == z-буфер, спрайт за стеной) на той же позе;
+ *      без данных фона (walls.draw без baseDepth) возврата нет, и срез
+ *      остаётся одним на столбец — второй уход не режет грани первого.
  * Дампы PNG — tmp/render-f1/heights-*.png.
  *
  * ПЕРЕДАЧА (ADR-0008 «План внедрения»: смоуки — test-devops): написан engine-dev
@@ -1840,6 +1847,258 @@ console.log('\n== H23. Полная монотонность закрытий в
     { width: W, height: H, pixels: copy(a23ref.px) },
     { width: W, height: H, pixels: copy(b23.px) },
     { width: W, height: H, pixels: copy(c23.px) },
+  ]);
+}
+
+console.log('\n== H24. Обратимый срез базовых строк: возврат на уровень камеры за перепадом (SUMWOLF-327) ==');
+{
+  // Корень 327: срез глубины базовых строк (H21) ложился у ПЕРВОЙ клетки с
+  // другим полом/потолком и не снимался, когда плоскость уровня камеры
+  // ВОЗОБНОВЛЯЛАСЬ за перепадом: строки возобновившегося пола оставались в
+  // +Infinity до конца столбца — спрайт за его поверхностью проходил
+  // по-пиксельный тест («сквозь пол»). Сцена — Краков, посёлок: камера на
+  // балконе A дома 1 (7..8 × 5..8: пол 16, потолок 32), взгляд +y через
+  // марш-ступени 6/3 (y = 9) на улицу (пол 0, небо 48; y = 10..12) — и на
+  // балкон B дома 3 (7..8 × 13..16: пол 16, потолок 32): уровень камеры
+  // возобновляется на дистанции 7,5, срез у ступеней (3,5) снят.
+  // Репро владельца/ревью: столбцы 113..175, строки 30..34 (пол) и 2..8
+  // (потолок) — +Infinity вместо 10,6…7,9 (пол уровня) и 8,0…13,1 (потолок).
+  const kw = m.createKrakowRaidMap();
+  const kwWorld = new e.SnapshotWorld(new Map(), ZONES);
+  kwWorld.setMap(kw.map);
+  const kwRc = new e.Raycaster({ width: W, height: H, viewport: { x: 0, y: 0, width: W, height: 160 }, style: STYLE, textures: wallTex, spriteTextures: spriteTex, zoneStyles: ZONES });
+  const kwFrame = new e.FrameBuffer(W, H);
+  const kwCamera = new e.Camera();
+  const PITCH24 = -64;
+  const camFloor24 = kwWorld.floorAt(7, 5);
+  const camCeil24 = kwWorld.ceilAt(7, 5);
+  const eye24 = camFloor24 / U + HEIGHTS.eyeHeightUnits / U;
+  const render24 = (sprites = []) => {
+    kwCamera.set(7.5, 5.5, Math.PI / 2, eye24);
+    kwRc.setHorizonShift((kwRc.focal * PITCH24) / m.SIM_PITCH_UNITS_PER_SLOPE);
+    kwRc.render(kwFrame, kwWorld, kwCamera, sprites, kwRc.style, 100);
+    // Живые буфера кадра и глубины: значения снимаются сразу после вызова.
+    return { px: copy(kwFrame.pixels), pd: new Float32Array(kwRc.pixelDepth), zb: new Float32Array(kwRc.zBuffer) };
+  };
+  const horizon24 = HORIZON + (FOCAL * PITCH24) / m.SIM_PITCH_UNITS_PER_SLOPE;
+
+  // Оракул поверхности пикселя (как у независимого оракула ревью 326/327):
+  // честный марш луча столбца по клеткам (тот же RayWalk, что у движка) до
+  // первой поверхности — пол/потолок клетки (рампы — непрерывной высотой),
+  // грань на входе (стена, подступёнок выше луча, низ перемычки), полотно
+  // двери. Край строки — верхний (выборка принадлежности движка).
+  const walk24 = e.createRayWalk();
+  const ray24 = e.createRay();
+  const surface24 = (dx, dy, shift) => {
+    ray24.x = kwCamera.x;
+    ray24.y = kwCamera.y;
+    ray24.dx = dx;
+    ray24.dy = dy;
+    walk24.start(kwWorld, ray24);
+    const zAt = (t) => eye24 - (shift * t) / FOCAL;
+    const flAt = (t) => kwWorld.floorHeightAt(kwCamera.x + dx * t, kwCamera.y + dy * t) / U;
+    let first = true;
+    for (;;) {
+      const seg = walk24.next();
+      if (seg === null) return { d: Infinity, kind: 'maxsteps', atEntry: false, cellX: -1, cellY: -1 };
+      const tIn = seg.enter;
+      const tOut = seg.exit;
+      const eps = Math.min(1e-4, (tOut - tIn) / 2);
+      if (!first && kwWorld.cellAt(seg.cellX, seg.cellY) !== 0) return { d: tIn, kind: 'wall', atEntry: true, cellX: seg.cellX, cellY: seg.cellY };
+      const t1 = tIn + eps;
+      const t2 = tOut - eps;
+      const fl1 = flAt(t1);
+      const fl2 = flAt(t2);
+      const ceil1 = kwWorld.ceilAt(seg.cellX, seg.cellY) / U;
+      const f1 = zAt(t1) - fl1;
+      const f2 = zAt(t2) - fl2;
+      const g1 = ceil1 - zAt(t1);
+      const g2 = ceil1 - zAt(t2);
+      let tFloor = Infinity;
+      let tCeil = Infinity;
+      if (f1 < -1e-9) tFloor = tIn;
+      else if (f2 < -1e-9) tFloor = t1 + ((t2 - t1) * f1) / (f1 - f2);
+      if (g1 < -1e-9) tCeil = tIn;
+      else if (g2 < -1e-9) tCeil = t1 + ((t2 - t1) * g1) / (g1 - g2);
+      let tDoor = Infinity;
+      if (seg.doorPlane !== undefined) {
+        const door = kwWorld.doorAt(seg.cellX, seg.cellY);
+        if (door !== null && door.openness < 1) {
+          const alongX = door.axis === 'x';
+          const w = alongX ? ray24.y + seg.doorPlane * ray24.dy : ray24.x + seg.doorPlane * ray24.dx;
+          if (w - Math.floor(w) >= door.openness) tDoor = seg.doorPlane;
+        }
+      }
+      const cellX = seg.cellX;
+      const cellY = seg.cellY;
+      if (tDoor < tFloor && tDoor < tCeil) return { d: tDoor, kind: 'door', atEntry: true, cellX, cellY };
+      if (tFloor < tCeil) return { d: tFloor, kind: 'floor', atEntry: f1 < -1e-9, cellX, cellY };
+      if (Number.isFinite(tCeil)) return { d: tCeil, kind: 'ceil', atEntry: g1 < -1e-9, cellX, cellY };
+      first = false;
+    }
+  };
+  // «Дыра среза»: глубина +Infinity, а луч строки впервые встречает
+  // ПОВЕРХНОСТЬ пола/потолка (не грань на входе) уровня камеры — клетка с
+  // той же высотой, что у клетки камеры (возобновившийся уровень).
+  const holes24 = (f) => {
+    let floor = 0;
+    let ceil = 0;
+    let inf = 0;
+    for (let row = 0; row < 160; row++) {
+      for (let col = 0; col < W; col++) {
+        if (Number.isFinite(f.pd[row * W + col])) continue;
+        inf++;
+        const cx = (2 * (col + 0.5)) / W - 1;
+        const h = surface24(kwCamera.dirX + kwCamera.planeX * cx, kwCamera.dirY + kwCamera.planeY * cx, row - horizon24);
+        if (!Number.isFinite(h.d) || h.atEntry || (h.kind !== 'floor' && h.kind !== 'ceil')) continue;
+        if (h.kind === 'floor' ? kwWorld.floorAt(h.cellX, h.cellY) === camFloor24 : kwWorld.ceilAt(h.cellX, h.cellY) === camCeil24) {
+          if (h.kind === 'floor') floor++;
+          else ceil++;
+        }
+      }
+    }
+    return { floor, ceil, inf };
+  };
+  const a24 = render24();
+  const hole24 = holes24(a24);
+  check(hole24.floor === 0 && hole24.ceil === 0 && hole24.inf === 0, 'H24 (а) срез обратим: за перепадом пол и потолок уровня камеры возобновились (балкон B) — ни одной строки в +Infinity там, где луч встречает их поверхность', `пол ${hole24.floor} px (до фикса 275, строки 30..34, столбцы 113..175), потолок ${hole24.ceil} px (до фикса 365, строки 2..8, столбцы 114..175); +Infinity в виде: ${hole24.inf} (до фикса 640)`);
+  // Числа: фоновая глубина строки — та же запись, что пишет фон (planes:
+  // глаз до плоскости уровня × фокус / сдвиг дальнего края пикселя), бит в бит.
+  const kFloor24 = (eye24 - camFloor24 / U) * FOCAL;
+  const kCeil24 = (camCeil24 / U - eye24) * FOCAL;
+  let bgOk24 = 0;
+  const probe24 = [];
+  for (let row = 30; row <= 34; row++) {
+    const v = a24.pd[row * W + 160];
+    if (v === Math.fround(kFloor24 / (row - horizon24))) bgOk24++;
+    probe24.push(v.toFixed(3));
+  }
+  let bgOkCeil24 = 0;
+  const probeCeil24 = [];
+  for (let row = 2; row <= 4; row++) {
+    const v = a24.pd[row * W + 160];
+    if (v === Math.fround(kCeil24 / (horizon24 - (row + 1)))) bgOkCeil24++;
+    probeCeil24.push(v.toFixed(3));
+  }
+  check(bgOk24 === 5 && bgOkCeil24 === 3, 'H24 (а, числа) столбец 160: строки 30..34 — глубина строк ПОЛА уровня (фон, дальний край пикселя), до фикса +Infinity; строки 2..4 — потолок уровня', `пол ${probe24.join(' ')}; потолок ${probeCeil24.join(' ')}`);
+
+  // (б) Инвариант 325: возврат не трогает написанное ближе — подступёнок
+  // балкона B (0 → 16 на 7,5) в строках 35..53 несёт свою дистанцию, пол
+  // уровня перед кромкой (строки ≥ 54, срезу не подлежал) — прежнюю глубину.
+  let riserOk24 = 0;
+  for (let row = 35; row < 54; row++) if (a24.pd[row * W + 160] === 7.5) riserOk24++;
+  let nearOk24 = 0;
+  for (let row = 56; row < 160; row++) if (a24.pd[row * W + 160] === Math.fround(kFloor24 / (row - horizon24))) nearOk24++;
+  check(riserOk24 === 19 && nearOk24 === 104, 'H24 (б) возврат на уровень — до граней и сегментов: глубина подступёнка балкона B (7,5, строки 35..53) и ближнего пола уровня (строки 56..159) не изменена (инвариант 325)', `подступёнок ${riserOk24}/19, ближний пол ${nearOk24}/104`);
+
+  // (в1) Инвариант 326 на той же позе: стена пишет глубину — строка грани ==
+  // z-буфер столбца. Столбец 173: дальняя стена дома на 17,5, строки 10..30.
+  let wallOk24 = 0;
+  for (let row = 10; row <= 30; row++) if (a24.pd[row * W + 173] === a24.zb[173]) wallOk24++;
+  check(Number.isFinite(a24.zb[173]) && wallOk24 === 21, 'H24 (в1) глубина строки стены == z-буферу столбца 173 (строки 10..30) — комплектность буфера 326 не деградировала', `${wallOk24}/21, z-буфер ${a24.zb[173].toFixed(3)}`);
+  // (в2) Спрайт ЗА той стеной (за гранью на 0,75 клетки дальше) — ни одного
+  // тексела; спрайт на ВОЗОБНОВИВШЕМСЯ полу (балкон B, z = 16/16) виден как
+  // прежде (возврат не прячет того, кто стоит на уровне).
+  const cx173 = (2 * (173 + 0.5)) / W - 1;
+  const dx173 = kwCamera.dirX + kwCamera.planeX * cx173;
+  const dy173 = kwCamera.dirY + kwCamera.planeY * cx173;
+  const t173 = a24.zb[173] + 0.75;
+  const behindWall24 = { x: 7.5 + dx173 * t173, y: 5.5 + dy173 * t173, texture: 1, width: 0.75, height: 0.75, vMove: e.onFloor(0.75), z: 0 };
+  const b24 = render24([behindWall24]);
+  let diffWall24 = 0;
+  for (let i = 0; i < W * 160; i++) if (b24.px[i] !== a24.px[i]) diffWall24++;
+  const onDeck24 = { x: 7.9, y: 14.0, texture: 1, width: 0.75, height: 0.75, vMove: e.onFloor(0.75), z: 1 };
+  const c24 = render24([onDeck24]);
+  let diffDeck24 = 0;
+  for (let i = 0; i < W * 160; i++) if (c24.px[i] !== a24.px[i]) diffDeck24++;
+  check(diffWall24 === 0 && diffDeck24 === 144, 'H24 (в2) спрайт за стеной не виден ни одним текселом; спрайт на возобновившемся полу балкона B виден как прежде (144 тексела)', `за стеной ${diffWall24}, на полу ${diffDeck24} (до/после фикса alike)`);
+  // (в3) Репро 327 со спрайтом: тело на земле ЗА балконом B (z = 0, верх
+  // 0,9 ниже пола балкона 1,0) — скрыто поверхностью возобновившегося пола:
+  // столбцы 148..152, строки 32..34 несут 9,06…7,90 < глубины тела 11,0.
+  // До фикса: 13 текселов головы сквозь пол.
+  const buried24 = { x: 7.9, y: 16.5, texture: 1, width: 0.9, height: 0.9, vMove: e.onFloor(0.9), z: 0 };
+  const d24 = render24([buried24]);
+  let diffBuried24 = 0;
+  const buriedRows24 = new Set();
+  for (let row = 0; row < 160; row++) for (let col = 0; col < W; col++) if (d24.px[row * W + col] !== a24.px[row * W + col]) { diffBuried24++; buriedRows24.add(row); }
+  check(diffBuried24 === 0, 'H24 (в3) спрайт за поверхностью возобновившегося пола скрыт по-пиксельной глубиной (срез у ступеней снят возвратом на уровень)', `${diffBuried24} текселов (до фикса 13, строки 32..34, столбцы 148..152), строки ${[...buriedRows24].join(',')}`);
+
+  // (г) Возврат на уровень СПУСКОМ — без грани (пустая базовая клетка за
+  // перепадом): коридор 23 клетки, камера (1,5; 2,5) на базовом полу, клетка
+  // (3,2) — ступень 6 под низким потолком 10, за ней уровень камеры снова
+  // базовый (спуск пола, подъём потолка — граней нет), стена на 20,5.
+  // Луч строк 87..92 (пол) и 68..72 (потолок) проходит СВОБОДНО над ступенью
+  // и под её потолком и встречает плоскость уровня за ней прежде стены —
+  // глубина строк фоновая; до фикса срез у ступени оставлял их в +Infinity.
+  const rowG24 = `#${'.'.repeat(21)}#`;
+  const mapG24 = heightMap(
+    ['#'.repeat(23), rowG24, rowG24, rowG24, '#'.repeat(23)],
+    [{ floorH: 6, ceilH: 10, rects: [rect(3, 2, 1, 1)] }],
+    [zoneRect(0, 0, 23, 5)],
+  );
+  const rG24 = rig(mapG24);
+  rG24.render(1.5, 2.5, 0, []); // глубина читается живой из rc.pixelDepth — сразу после кадра
+  const kG24 = 0.5 * FOCAL;
+  let gFloor24 = 0;
+  const gFloorVals24 = [];
+  for (let row = 87; row <= 92; row++) {
+    const v = rG24.rc.pixelDepth[row * W + 160];
+    if (v === Math.fround(kG24 / (row - HORIZON))) gFloor24++;
+    gFloorVals24.push(Number.isFinite(v) ? v.toFixed(2) : 'Inf');
+  }
+  let gCeil24 = 0;
+  const gCeilVals24 = [];
+  for (let row = 68; row <= 72; row++) {
+    const v = rG24.rc.pixelDepth[row * W + 160];
+    if (v === Math.fround(kG24 / (HORIZON - (row + 1)))) gCeil24++;
+    gCeilVals24.push(Number.isFinite(v) ? v.toFixed(2) : 'Inf');
+  }
+  // Грани и сегменты ступени возврат не трогает: торец 0→6 на 1,5 (строки
+  // 101..159) и низ перемычки (строки 0..59); стена (строки 73..86) — 20,5.
+  let gRiser24 = 0;
+  for (let row = 101; row < 160; row++) if (rG24.rc.pixelDepth[row * W + 160] === 1.5) gRiser24++;
+  let gSoffit24 = 0;
+  for (let row = 0; row < 60; row++) if (rG24.rc.pixelDepth[row * W + 160] === 1.5) gSoffit24++;
+  check(gFloor24 === 6 && gCeil24 === 5 && gRiser24 === 59 && gSoffit24 === 60, 'H24 (г) возврат спуском (без грани): за ступенью пол и потолок уровня камеры снова видны — строки 87..92 (пол) и 68..72 (потолок) несут фоновую глубину, до фикса +Infinity; торец и перемычка не тронуты', `пол ${gFloor24}/6 [${gFloorVals24.join(' ')}], потолок ${gCeil24}/5 [${gCeilVals24.join(' ')}], торец ${gRiser24}/59, перемычка ${gSoffit24}/60`);
+
+  // (д) Контракт «без данных фона срез ОДИН на столбец» (ревью 327): вызов
+  // walls.draw без baseDepth (bg === null) — срез безусловный, возврат
+  // невозможен, и флаг «за пределами уровня» НЕ снимается. Иначе второй уход
+  // с уровня резал бы снова безусловно — поверх торца и сегмента пола первого
+  // перепада (глубина ближней грани — та же семья, что 325). Сцена: камера на
+  // полке 16 под потолком 32 (глаз 1,5), ступень ВВЕРХ 22 (x = 3: торец
+  // 16→22 на 1,5 — строки 101..159, пол ступени — строки 93..100), спуск на
+  // уровень без грани (x = 4), второй перепад — спуск до 10 (x = 6, граней
+  // нет): диапазон второго среза [80..108) накрыл бы строки 93..107.
+  const rowD24 = `#${'.'.repeat(21)}#`;
+  const mapD24 = heightMap(
+    ['#'.repeat(23), rowD24, rowD24, rowD24, '#'.repeat(23)],
+    [
+      { floorH: 16, ceilH: 32, rects: [rect(1, 1, 21, 3)] }, // полка камеры
+      { floorH: 22, ceilH: 32, rects: [rect(3, 2, 1, 1)] }, // ступень вверх
+      { floorH: 10, ceilH: 32, rects: [rect(6, 2, 1, 1)] }, // второй перепад — спуск
+    ],
+    [zoneRect(0, 0, 23, 5)],
+  );
+  const rD24 = rig(mapD24);
+  const eyeD24 = rD24.place(1.5, 2.5, 0);
+  // Как Raycaster.render, но стены — без седьмого аргумента (нет данных фона).
+  rD24.rc.planes.draw(rD24.frame, rD24.world, rD24.camera, rD24.rc.pixelDepth, true);
+  rD24.rc.walls.draw(rD24.frame, rD24.world, rD24.camera, rD24.rc.shading, -1, rD24.rc.pixelDepth, undefined);
+  let dRiser24 = 0;
+  for (let row = 101; row < 160; row++) if (rD24.rc.pixelDepth[row * W + 160] === 1.5) dRiser24++;
+  let dStep24 = 0;
+  const dStepVals24 = [];
+  for (let row = 93; row <= 100; row++) {
+    const v = rD24.rc.pixelDepth[row * W + 160];
+    if (Number.isFinite(v) && v > 1.5 && v < 3) dStep24++;
+    dStepVals24.push(Number.isFinite(v) ? v.toFixed(2) : 'Inf');
+  }
+  check(eyeD24 === 1.5 && dRiser24 === 59 && dStep24 === 8, 'H24 (д) без данных фона срез один на столбец: после второго перепада торец ступени (1,5, строки 101..159) и пол ступени (строки 93..100) держат свои глубины — второй уход не режет (флаг снимается только при фактическом возврате)', `стёрто торца ${59 - dRiser24}/59 (до фикса 7/59), стёрто сегмента ${8 - dStep24}/8 (до фикса 8/8) [${dStepVals24.join(' ')}]`);
+  dump('heights-resume327', [
+    { width: W, height: H, pixels: copy(a24.px) },
+    { width: W, height: H, pixels: copy(c24.px) },
+    { width: W, height: H, pixels: copy(d24.px) },
   ]);
 }
 

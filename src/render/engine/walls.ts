@@ -57,6 +57,12 @@
  * пишет свою дистанцию в свои строки, сегмент — гиперболой строки (k / сдвиг
  * от горизонта, k — высота поверхности над глазом в px; дальний край пикселя —
  * частичная строка ног спрайта остаётся нарисованной, как до высот).
+ * За концом уровня камеры (первая клетка с другим полом/потолком) фоновая
+ * глубина строк СРЕЗАЕТСЯ в +Infinity — и ВОЗВРАЩАЕТСЯ, когда уровень
+ * возобновляется за перепадом (SUMWOLF-327: необратимый срез оставлял пол
+ * настила за ямой без глубины до конца столбца — спрайт сквозь пол). Оба
+ * прохода — до граней и сегментов: срез стирает только ещё-фон (SUMWOLF-325),
+ * возврат пишет только ещё-срезанное.
  * КОМПЛЕКТНОСТЬ БУФЕРА (SUMWOLF-326, «вижу сквозь преграду» с прода): на
  * картах с высотами свою дистанцию пишут и СТЕНА с ДВЕРЬЮ. Столбцовый
  * z-буфер закрывает спрайт только ПЕРВОЙ стеной столбца; за проёмом (открытая
@@ -265,8 +271,10 @@ export class WallRenderer {
    * буфере по-пиксельной глубины (double из planes, округлённый записью —
    * SUMWOLF-325): срез базовых строк (cutBaseDepth) стирает строку, только
    * если её глубина ещё фоновая, и не трогает грани/спаны, написанные ближе
-   * по этому столбцу. null — фона не задано (draw без baseDepth): срез
-   * безусловный, как до 325. Пересобирается раз в кадр на картах с высотами.
+   * по этому столбцу; возврат на уровень (resumeBaseDepth, SUMWOLF-327)
+   * записывает её же в ещё-срезанные строки. null — фона не задано (draw без
+   * baseDepth): срез безусловный, как до 325, и необратимый. Пересобирается
+   * раз в кадр на картах с высотами.
    */
   private bgFloor32: Float32Array | null = null;
   private bgCeil32: Float32Array | null = null;
@@ -285,6 +293,15 @@ export class WallRenderer {
   private cellT = Number.NaN;
   private cellExit = Number.NaN;
   private cellDoorT: number | undefined = undefined;
+  /**
+   * Номинальные высоты текущей клетки (floorAt / ceilAt, Единицы высоты —
+   * Smi): traceColumn спрашивает мир один раз на клетку (карта с высотами) и
+   * читает их сам (решение о рисовании, срез/возврат уровня) и cell — без
+   * второго вопроса к миру (SUMWOLF-327). На плоской карте не пишутся: cell
+   * их не читает (hasHeights).
+   */
+  private cellFloor = 0;
+  private cellCeil = HEIGHT_UNITS_PER_CELL;
 
   constructor(width: number, focal: number, viewport: Viewport, missing: Texture) {
     this.width = width;
@@ -447,9 +464,10 @@ export class WallRenderer {
    * @param baseDepth фоновая глубина строк базового уровня (planes.ts
    *        backgroundDepth — те же массивы, что фон пишет в pixelDepth на
    *        картах с высотами): срез базовых строк (cutBaseDepth) стирает
-   *        только строки, где глубина ещё фоновая (SUMWOLF-325). Не задан —
-   *        срез ведёт себя по-прежнему (безусловно), как у вызовов без
-   *        по-пиксельной глубины
+   *        только строки, где глубина ещё фоновая (SUMWOLF-325), возврат на
+   *        уровень (resumeBaseDepth) пишет её же в ещё-срезанные строки
+   *        (SUMWOLF-327). Не задан — срез ведёт себя по-прежнему
+   *        (безусловно и необратимо), как у вызовов без по-пиксельной глубины
    */
   draw(
     frame: FrameBuffer,
@@ -586,10 +604,14 @@ export class WallRenderer {
     let prevFloor = camFloor;
     let prevCeil = camCeil;
     let first = true;
-    // Глубина базовых строк за концом уровня камеры срезана (по одному разу
-    // на столбец — для пола и для потолка).
-    let floorCut = false;
-    let ceilCut = false;
+    // Луч ЗА пределами уровня камеры (SUMWOLF-327): пол/потолок текущей
+    // рисующей клетки отличается от базового — глубина базовых строк за этой
+    // клеткой срезана. Ложится у первой клетки с другой высотой и СНИМАЕТСЯ,
+    // когда высота возобновляется (клетка за перепадом снова на уровне камеры):
+    // срез обратим, иначе возобновившийся пол терял фоновую глубину до конца
+    // столбца (Краков: настил за рампой — спрайт сквозь пол).
+    let floorAway = false;
+    let ceilAway = false;
 
     // Шаг пустой базовой клетки — здесь, без вызова: луч, стена, высота и
     // полотно двери; клетка, которая рисует (стена, дверь, грань, небазовая
@@ -602,11 +624,23 @@ export class WallRenderer {
       const cellY = seg.cellY;
       const texture = first ? 0 : world.cellAt(cellX, cellY);
       let draws = texture !== 0 || seg.doorPlane !== undefined;
+      // Номинальные высоты клетки (floorAt / ceilAt) — один вопрос к миру на
+      // клетку: их читают решение о рисовании, срез/возврат уровня (ниже) и
+      // cell (поля cellFloor / cellCeil — Smi, без бокса, SUMWOLF-28) вместо
+      // второго вопроса к миру внутри cell.
+      let cellFloor = 0;
+      let cellCeil = HEIGHT_UNITS_PER_CELL;
+      if (hasHeights) {
+        cellFloor = world.floorAt(cellX, cellY);
+        cellCeil = world.ceilAt(cellX, cellY);
+        this.cellFloor = cellFloor;
+        this.cellCeil = cellCeil;
+      }
       if (!draws && hasHeights) {
         // Пол клетки: с рампами — непрерывная высота на ВХОДЕ и ВЫХОДЕ сегмента
         // (рамповая клетка с hOut ≠ hIn рисует спан, даже если оба конца на
         // базовой высоте); без рамп — прежнее чтение floorAt, бит в бит.
-        let floorH = world.floorAt(cellX, cellY);
+        let floorH = cellFloor;
         let hOut = floorH;
         if (hasRamps) {
           // Выборка внутрь клетки (RAY_SAMPLE_EPS, SUMWOLF-323): точка входа
@@ -620,9 +654,21 @@ export class WallRenderer {
           floorH = world.floorHeightAt?.(ray.x + (seg.enter + eps) * ray.dx, ray.y + (seg.enter + eps) * ray.dy) ?? floorH;
           hOut = world.floorHeightAt?.(ray.x + (seg.exit - eps) * ray.dx, ray.y + (seg.exit - eps) * ray.dy) ?? floorH;
         }
-        const ceilH = world.ceilAt(cellX, cellY);
+        const ceilH = cellCeil;
         draws = floorH !== camFloor || ceilH !== camCeil || hOut !== floorH || (!first && (floorH > prevFloor || ceilH < prevCeil));
         if (!draws) {
+          // ВОЗВРАТ НА УРОВЕНЬ СПУСКОМ (SUMWOLF-327): за перепадом высоты пол
+          // (потолок) снова базовый, но ГРАНИ нет — спуск не рисуется (задник),
+          // клетка пустая. Срез всё равно снимается: дальше луч снова видит
+          // плоскость уровня, её строкам возвращается фоновая глубина.
+          // Флаг снимается ТОЛЬКО при фактическом возврате (ответ метода): без
+          // данных фона возврат невозможен, и срез остаётся одним на столбец,
+          // как до 327, — иначе второй уход резал бы безусловно (bg === null)
+          // поверх граней и сегментов первого перепада.
+          if ((floorAway || ceilAway) && pdepth !== null) {
+            if (floorAway && floorH === camFloor && this.resumeBaseDepth(true, camFloor, seg.enter, pdepth)) floorAway = false;
+            if (ceilAway && ceilH === camCeil && this.resumeBaseDepth(false, camCeil, seg.enter, pdepth)) ceilAway = false;
+          }
           prevFloor = floorH;
           prevCeil = ceilH;
           first = false;
@@ -639,13 +685,24 @@ export class WallRenderer {
       // высотой этой плоскости нет (яма, зал под балконом), и спрайт на нижнем
       // полу не должен ею закрываться. Срез — до граней и сегментов этой
       // клетки: они впишут свою глубину. Только на картах с высотами.
-      if (hasHeights && pdepth !== null && (!floorCut || !ceilCut)) {
-        if (!floorCut && world.floorAt(cellX, cellY) !== camFloor) {
-          floorCut = true;
+      // ОБРАТИМОСТЬ (SUMWOLF-327): уход с уровня (высота клетки ≠ базовой) и
+      // возврат на него (высота клетки = базовой, луч был за перепадом) —
+      // два события одной пары флагов; возврат возвращает ещё-срезанные строки
+      // (до граней и сегментов: написанное ближе не трогается), и срез
+      // срабатывает снова у следующего перепада. Флаг снимается только при
+      // ФАКТИЧЕСКОМ возврате (ответ resumeBaseDepth): без данных фона возврат
+      // невозможен, второй уход тогда не режет — срез одним на столбец, как до 327.
+      if (hasHeights && pdepth !== null) {
+        if (cellFloor === camFloor) {
+          if (floorAway && this.resumeBaseDepth(true, camFloor, seg.enter, pdepth)) floorAway = false;
+        } else if (!floorAway) {
+          floorAway = true;
           this.cutBaseDepth(true, camFloor, seg.enter, pdepth);
         }
-        if (!ceilCut && world.ceilAt(cellX, cellY) !== camCeil) {
-          ceilCut = true;
+        if (cellCeil === camCeil) {
+          if (ceilAway && this.resumeBaseDepth(false, camCeil, seg.enter, pdepth)) ceilAway = false;
+        } else if (!ceilAway) {
+          ceilAway = true;
           this.cutBaseDepth(false, camCeil, seg.enter, pdepth);
         }
       }
@@ -679,6 +736,10 @@ export class WallRenderer {
    * совпадает с фоновой записью этой строки (bgFloor32/bgCeil32 — та же
    * запись, что planes.put в буфер); фон (planes.draw) уже написал кадр, и
    * колонки этого столбца шли до среза — совпадение бит в бит.
+   *
+   * ОБРАТИМ (SUMWOLF-327): срез ложится на каждом уходе с уровня, а возврат
+   * на уровень (resumeBaseDepth) возвращает строкам их фоновую глубину —
+   * срез одного столбца не «один раз навсегда».
    */
   private cutBaseDepth(floor: boolean, baseUnits: number, t: number, pdepth: Float32Array): void {
     const horizon = this.horizon | 0;
@@ -720,6 +781,46 @@ export class WallRenderer {
         }
       }
     }
+  }
+
+  /**
+   * Вернуть глубину базовых строк столбца, когда плоскость уровня камеры
+   * ВОЗОБНОВЛЯЕТСЯ на дистанции t (клетка за перепадом снова на уровне
+   * камеры — SUMWOLF-327, «срез необратим»): строки, которые срез оставил
+   * в +Infinity (пол — от горизонта до yScreen(пол, t), потолок — симметрично),
+   * снова видят плоскость уровня — их владелец она, и глубина строки — её
+   * фоновая запись (bgFloor32/bgCeil32), та же, что писал фон.
+   *
+   * ВОЗВРАЩАЮТСЯ ТОЛЬКО ЕЩЁ-СРЕЗАННЫЕ СТРОКИ — до граней и сегментов: строка
+   * с конечной глубиной принадлежит написавшей её ближней геометрии (подступёнок
+   * кромки, сегмент, стена — SUMWOLF-325/326), возврат её не трогает. Кадр
+   * фон уже нарисовал: меняется только глубина.
+   *
+   * Отвечает true — возврат состоялся (данные фона есть); false — данных фона
+   * нет (draw без baseDepth): возврат невозможен, срез остаётся прежним,
+   * необратимым, и вызывающий флаг «за пределами уровня» НЕ снимает — иначе
+   * второй уход резал бы безусловно поверх граней первого перепада.
+   */
+  private resumeBaseDepth(floor: boolean, baseUnits: number, t: number, pdepth: Float32Array): boolean {
+    const bg = floor ? this.bgFloor32 : this.bgCeil32;
+    if (bg === null) return false;
+    const horizon = this.horizon | 0;
+    const y =
+      Math.ceil(this.horizon + (this.focal * (this.eyeUnits / HEIGHT_UNITS_PER_CELL - baseUnits / HEIGHT_UNITS_PER_CELL)) / Math.max(t, MIN_WALL_DIST)) | 0;
+    const rowStart = this.viewport.y;
+    const rowEnd = rowStart + this.viewport.height;
+    const width = this.width;
+    const col = this.columnCol;
+    // Диапазон — тот же, что у среза (cutBaseDepth) на той же дистанции:
+    // возврат в точности отменяет срез, строка в строку.
+    const from = floor ? Math.max(rowStart, horizon) : Math.max(rowStart, y);
+    const end = floor ? Math.min(rowEnd, y) : Math.min(rowEnd, horizon);
+    const inf = Number.POSITIVE_INFINITY;
+    for (let r = from; r < end; r++) {
+      const at = r * width + col;
+      if (pdepth[at] === inf) pdepth[at] = bg[r] ?? inf;
+    }
+    return true;
   }
 
   /**
@@ -774,7 +875,7 @@ export class WallRenderer {
     // пер-колоночный СПАН поверхности вместо плоского сегмента. Все решения
     // клетки (подступёнок, «не базовый», открытый вид) — от высоты ВХОДА:
     // перепад внутри клетки несёт сам спан.
-    let floorH = hasHeights ? world.floorAt(cellX, cellY) : 0;
+    let floorH = hasHeights ? this.cellFloor : 0;
     let hOut = floorH;
     let rampAxis = 0;
     if (hasRamps) {
@@ -786,7 +887,7 @@ export class WallRenderer {
       hOut = world.floorHeightAt?.(ray.x + (this.cellExit - eps) * ray.dx, ray.y + (this.cellExit - eps) * ray.dy) ?? floorH;
       rampAxis = world.rampAxisAt?.(cellX, cellY) ?? 0;
     }
-    const ceilH = hasHeights ? world.ceilAt(cellX, cellY) : HEIGHT_UNITS_PER_CELL;
+    const ceilH = hasHeights ? this.cellCeil : HEIGHT_UNITS_PER_CELL;
     // Стена: любая непустая ячейка — луч вошёл в неё через грань (стартовую
     // не проверяем). Id текстуры может быть негодным: стена от этого не
     // исчезает, в кадр она попадает заглушкой-ошибкой.
