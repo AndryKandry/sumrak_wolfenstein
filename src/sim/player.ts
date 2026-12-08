@@ -345,16 +345,23 @@ export function stepPlayer(s: SimState, p: PlayerState): void {
 }
 
 /**
- * USE: ближайшая дверь в радиусе PLAYER.useRangeCells. Заперта и пропуска нет
+ * USE: ближайшая дверь в радиусе PLAYER.useRangeCells. Заперта и ключа нет
  * — событие doorLocked (плашка «Заперто — нужен пропуск»); иначе — открытие.
- * Пропуск проверяется у того, кто нажал USE: в Отряде дверь открывает любой
- * с ярусом в кармане.
+ * Ключ проверяется у того, кто нажал USE: в Отряде дверь открывает любой
+ * с ярусом в кармане. Имя ключа для плашки (`name`) — из данных Рейда
+ * (SimState.passNames, SUMWOLF-341): пропуском МИСП трофей рейдера не называют.
  */
 export function useDoor(s: SimState, p: PlayerState): void {
   const door = s.doors.nearestWithin(p.x, p.y, PLAYER.useRangeCells);
   if (door === null || door.state !== 'closed') return;
   if (door.lockTier > 0 && !p.passTiers.includes(door.lockTier)) {
-    s.events.emit(s.tick + 1, { kind: 'doorLocked', playerId: p.id, x: door.x, y: door.y, tier: door.lockTier });
+    const name = s.passNames[door.lockTier];
+    s.events.emit(
+      s.tick + 1,
+      name === undefined
+        ? { kind: 'doorLocked', playerId: p.id, x: door.x, y: door.y, tier: door.lockTier }
+        : { kind: 'doorLocked', playerId: p.id, x: door.x, y: door.y, tier: door.lockTier, name },
+    );
     return;
   }
   s.doors.open(door, s.tick);
@@ -398,7 +405,11 @@ export function collectItems(s: SimState, p: PlayerState): void {
   }
 }
 
-/** Пропуск МИСП: ярус в карман, событие passPicked. */
+/**
+ * Ключ (пропуск МИСП или Ключ-трофей — что именно, знают данные Рейда,
+ * SUMWOLF-341): ярус в карман, событие passPicked с именем ключа из
+ * SimState.passNames (`name`; поля нет — потребитель показывает свой текст).
+ */
 function collectPass(s: SimState, p: PlayerState, e: EntityState): void {
   const tier = e.passTier;
   if (tier === null) return;
@@ -408,7 +419,11 @@ function collectPass(s: SimState, p: PlayerState, e: EntityState): void {
   let at = 0;
   while (at < p.passTiers.length && (p.passTiers[at] ?? 0) < tier) at++;
   p.passTiers.splice(at, 0, tier);
-  s.events.emit(s.tick + 1, { kind: 'passPicked', playerId: p.id, tier });
+  const name = s.passNames[tier];
+  s.events.emit(
+    s.tick + 1,
+    name === undefined ? { kind: 'passPicked', playerId: p.id, tier } : { kind: 'passPicked', playerId: p.id, tier, name },
+  );
 }
 
 /**

@@ -68,10 +68,14 @@ const raidSrc = readFileSync(new URL('../../src/sim/data/raid-map.ts', import.me
 // SUMWOLF-302: множество видов задаёт EnemyKind (types.ts); ENEMIES держит
 // баланс каждого; карты рейдов используют подмножество (raid-1 — без preacher,
 // его bringит content R1). Формула «враги = EntityKind, спавны — из ENEMIES».
+// SUMWOLF-341: id видов бывают с дефисом ('highlander-gunner', 'skarlo-king') —
+// класс [a-z-]; прежний [a-z] такие литералы пропускал бы и ID-4 падал. Само
+// объединение с 341 многострочное (одно имя в строке) — после «=» идёт перевод
+// строки, поэтому \s* перед телом.
 const typesSrc = readFileSync(new URL('../../src/sim/types.ts', import.meta.url), 'utf8');
 const krakowSrc = readFileSync(new URL('../../src/sim/data/krakow-map.ts', import.meta.url), 'utf8');
-const enemyKinds = [...typesSrc.matchAll(/export type EnemyKind = ([^;]+);/g)].flatMap((m) => [...m[1].matchAll(/'([a-z]+)'/g)].map((q) => q[1])).sort();
-const spawnedKinds = [...new Set([...raidSrc.matchAll(/kind: '([a-z]+)'/g), ...krakowSrc.matchAll(/kind: '([a-z]+)'/g)].map((m) => m[1]))].filter((k) => k !== 'item').sort();
+const enemyKinds = [...typesSrc.matchAll(/export type EnemyKind =\s*([^;]+);/g)].flatMap((m) => [...m[1].matchAll(/'([a-z-]+)'/g)].map((q) => q[1])).sort();
+const spawnedKinds = [...new Set([...raidSrc.matchAll(/kind: '([a-z-]+)'/g), ...krakowSrc.matchAll(/kind: '([a-z-]+)'/g)].map((m) => m[1]))].filter((k) => k !== 'item').sort();
 ok('ID-4', same(Object.keys(ENEMIES).slice().sort(), enemyKinds) && spawnedKinds.every((k) => enemyKinds.includes(k)), `враги = EntityKind (${enemyKinds.join(', ')}); спавны обеих карт — из ENEMIES (${spawnedKinds.join(', ')})`);
 
 console.log('\n== Т. Таймер необратимости ==');

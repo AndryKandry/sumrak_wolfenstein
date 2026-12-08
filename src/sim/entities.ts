@@ -10,7 +10,7 @@
  *
  * Анимация считается в тиках sim, а не по времени кадра (ADR-0002) — anim.ts.
  */
-import type { EnemyKind, EntityKind, EntitySnapshot, MapSnapshot } from './types';
+import { isBossKind as isBossKindOf, type EnemyKind, type EntityKind, type EntitySnapshot, type MapSnapshot } from './types';
 import type { Rng } from './rng';
 import type { Body } from './collision';
 import { BODY_RADIUS, isFree } from './collision';
@@ -71,6 +71,30 @@ export interface EnemySpawn {
    * Флаг на другом виде или на предмете — ошибка данных Рейда (spawnEntities).
    */
   readonly spark?: true;
+  /**
+   * СТРАЖ-УЗЕЛ (SUMWOLF-341, [К]-спека Ф4 §6.5; GLOSSARY «Страж-узел»): тег
+   * группы стражей логова босса, чья защита держится на живых стражах
+   * («щит короны» Короля Скар’ло Дей R4, «Аура трофеев» Долгожителя-
+   * коллекционера R3; правило — GUARD_SHIELD, stats.ts). Каждый живой страж-узел
+   * снимает 10 % входящего урона боссу, до 50 % (boss.ts guardShieldPct).
+   *
+   * МАРКЕР ГРУППЫ, НЕ ПРИКАЗ — прецедент тегов волн Искр-охранниц Проповедника
+   * R1 (SUMWOLF-302: `wave` у Искр — счёт Ауры жара, журнал, приёмка): стражи
+   * активны с первого кадра как обычные рядовые (патруль, зрение, крик),
+   * ничего не «встаёт» и не приказывается; тег читает ТОЛЬКО счёт щита, журнал
+   * и приёмку. Радиуса у счёта нет: страж-узел считается, где бы ни стоял —
+   * «страхующих»-узлов content не ставит вдали от логова (иначе дальняя охрана
+   * кормила бы босса). Новых состояний ИИ нет (тип А).
+   *
+   * Разрешён любому врагу, КРОМЕ босс-вида (босс сам себе не страж — ошибка
+   * данных, spawnEntities) и предмета. У Проповедника R1 роль стражей несут
+   * Искры-охранницы с тегом `wave` — их данные не меняются, `guard` на R1 не
+   * ставится. В снапшот НЕ идёт и в хеш не входит (как `spark` и `wave`): для
+   * кадра страж-узел — свой вид; счёт щита — внутреннее дело sim. Понадобится
+   * HUD-строка «Стражи: N/M» — поле объявляется здесь через architect (хеш —
+   * по правилам ADR-0008 п. 10).
+   */
+  readonly guard?: true;
 }
 
 /**
@@ -108,10 +132,18 @@ export interface ItemSpawn {
    */
   readonly itemId?: string;
   /**
-   * Ярус ключа-пропуска МИСП — только вместе с itemId 'pass', той же единицей,
-   * что DoorSnapshot.lockTier и PlayerSnapshot.passTiers. 'pass' без passTier
-   * и passTier без 'pass' — ошибка данных Рейда: sim не стартует (проверка в
+   * Ярус КЛЮЧА — только вместе с itemId 'pass', той же единицей, что
+   * DoorSnapshot.lockTier и PlayerSnapshot.passTiers. 'pass' без passTier и
+   * passTier без 'pass' — ошибка данных Рейда: sim не стартует (проверка в
    * spawnEntities — SUMWOLF-9).
+   *
+   * ЧТО ЗА КЛЮЧ — решает пара (spriteKey, имя в `RaidMapData.passNames`):
+   * «пропуск МИСП» (объекты Инициативы) или «Ключ-трофей» (логова рейдеров
+   * R3/R4 — трофейный знак, шифр-таблица, корона; SUMWOLF-341, GLOSSARY
+   * «Ключ-трофей»). Механика одна. АНТИ-ПАТТЕРН R1 «ключ без подбора»: запись
+   * ключа БЕЗ itemId/passTier — декор, не подбирается; замок без подбираемого
+   * ключа своего яруса отвергает validateRaidData (data/raid-map.ts), а не
+   * делает Рейд непроходимым.
    */
   readonly passTier?: number;
 }
@@ -264,6 +296,14 @@ export interface EntityState extends Body, AnimState {
    */
   readonly spark: boolean;
   /**
+   * Страж-узел (EnemySpawn.guard, SUMWOLF-341): живой носитель тега входит в
+   * счёт щита босса по стражам (boss.ts guardShieldPct) — пока не погиб
+   * (dead проверяет счёт, removed у врагов не бывает). false — прочий враг;
+   * у предмета, поля и Точки эвакуации всегда false. В снапшот не идёт:
+   * для кадра страж-узел — тот же вид, что его kind.
+   */
+  readonly guard: boolean;
+  /**
    * Полезная нагрузка предмета (ItemSpawn.itemId); null — нет (сцена, враг).
    * Меняется на месте вместе с видом — только при обмене в занятом слоте
    * (Э-10c, player.ts dropSwappedWeapon).
@@ -308,15 +348,43 @@ export function isSolidBody(e: EntityState): boolean {
 }
 
 /**
- * Босс Рейда — Кукловод (raid-1, механика §6.2–6.3) или Проповедник (R1,
- * «Пламенный проповедник» — SUMWOLF-302). Один на Рейд (createSimState):
- * обе ветки босс-каркаса ai.ts/boss.ts/combat.ts читают вид через этот
- * предикат, видоспецифичные числа — PUPPETEER и PREACHER (data/stats.ts).
- * Живёт в entities.ts, а не в boss.ts: boss.ts импортирует combat.ts
- * (killEnemy) — обратная зависимость дала бы цикл модулей.
+ * Босс Рейда — вид из BOSS_KINDS (types.ts; SUMWOLF-341): Кукловод (raid-1,
+ * механика §6.2–6.3), Проповедник (R1, SUMWOLF-302), Долгожитель-коллекционер
+ * (R3) и Король Скар’ло Дей (R4). Один на Рейд (createSimState): все ветки
+ * босс-каркаса ai.ts/boss.ts/combat.ts/state.ts читают вид через этот
+ * предикат, видоспецифичные числа — PUPPETEER, PREACHER и GUARD_SHIELD
+ * (data/stats.ts).
+ *
+ * Реализация — в types.ts (лист): предикат нужен и вне sim (audio, ui), а
+ * entities.ts им не импортировать. Отсюда — re-export: sim-код по-прежнему
+ * берёт его здесь, одна функция на проект (прежде каждая сторона держала свою
+ * копию `'puppeteer' || 'preacher'`). boss.ts импортирует combat.ts
+ * (killEnemy) — поэтому предикат и живёт не в boss.ts.
  */
-export function isBossKind(kind: EntityKind): boolean {
-  return kind === 'puppeteer' || kind === 'preacher';
+export const isBossKind: (kind: EntityKind) => boolean = isBossKindOf;
+
+/**
+ * Рядовой — враг вне правил босса и куклы: обычный солдат логова и крыльев
+ * (рейдер, солдат, пять рядовых видов R3/R4 — SUMWOLF-341). Рядовые бродят в патруле
+ * (ai.ts moveByMode), кричат и слышат крик (combat.ts), встают в очередь
+ * стрелков (ai.ts isGunner / fireTurn). Кукла — не рядовая: её ведёт
+ * Кукловод, она глуха и не бродит; босс — не рядовой: поводок и пост.
+ *
+ * ЧТО ЗДЕСЬ РЕШЕНО. Прежде «рядовой» в трёх местах значил буквальный список
+ * `'raider' || 'soldier'` — новые виды R3/R4 мимо списков были бы телами без
+ * патруля и крика. Список заменён классом: «есть баланс, не босс, не кукла».
+ * Для пяти прежних видов класс даёт ровно прежнее множество {raider, soldier}
+ * — поведение raid-1 и R1 бит в бит. Новый рядовой вид получает общий ИИ без
+ * правок ai.ts/combat.ts (тип А, [К]-спека Ф4 §6.5). Видоспецифичные правила
+ * (солдат держит дистанцию, струя Проповедника) остаются ветками по `kind`.
+ */
+export function isRankAndFileKind(kind: EntityKind): boolean {
+  return kind !== 'item' && kind !== 'field' && kind !== 'puppet' && !isBossKindOf(kind);
+}
+
+/** Рядовой — живое тело рядового вида с балансом (предметы и поля отсекает). */
+export function isRankAndFile(e: EntityState): boolean {
+  return e.enemy !== null && isRankAndFileKind(e.kind);
 }
 
 /**
@@ -354,6 +422,9 @@ type SnapshotDraft = { -readonly [K in keyof EntitySnapshot]: EntitySnapshot[K] 
  *    (SUMWOLF-302: raider/soldier со `spark: true`, тег из PUPPET_WAVES);
  *  - Искра (`spark`): только рейдер и солдат ([К] FIRE.affects, SUMWOLF-267);
  *    у куклы, Кукловода, Проповедника и предмета флага быть не может;
+ *  - страж-узел (`guard`, SUMWOLF-341): любой враг, кроме босс-вида (босс сам
+ *    себе не страж) и предмета; у Проповедника R1 стражи считаются по тегу
+ *    `wave`, `guard` там не нужен;
  *  - предмет: itemId 'pass' ⇔ passTier (целое ≥ 1); itemId — из PICKUPS или
  *    WEAPONS;
  *  - у врага не бывает itemId/passTier (карта может прийти JSON-ом — типы
@@ -377,9 +448,13 @@ export function spawnEntities(
     let itemId: string | null = null;
     let passTier: number | null = null;
     let spark = false;
+    let guard = false;
     if (spawn.kind === 'item') {
       if (raw['spark'] !== undefined) {
         throw new Error(`Спавн предмета #${id} (${spawn.x}, ${spawn.y}) несёт spark — это поле врага (Искра, SUMWOLF-267)`);
+      }
+      if (raw['guard'] !== undefined) {
+        throw new Error(`Спавн предмета #${id} (${spawn.x}, ${spawn.y}) несёт guard — это поле врага (страж-узел, SUMWOLF-341)`);
       }
       if (!isItemKey(spawn.spriteKey)) {
         throw new Error(
@@ -446,6 +521,14 @@ export function spawnEntities(
           `Спавн врага #${id} «${spawn.kind}» (${spawn.x}, ${spawn.y}) несёт spark — Искры только ${FIRE.affects.join(', ')} (FIRE.affects)`,
         );
       }
+      // Страж-узел (SUMWOLF-341): босс сам себе не страж — счёт его щита идёт
+      // по другим телам (GUARD_SHIELD.kinds — виды боссов, не стражи).
+      guard = spawn.guard === true;
+      if (guard && isBossKindOf(spawn.kind)) {
+        throw new Error(
+          `Спавн врага #${id} «${spawn.kind}» (${spawn.x}, ${spawn.y}) несёт guard — страж-узел не босс: босс сам себе не страж (BOSS_KINDS, types.ts)`,
+        );
+      }
     }
     const enemy = spawn.kind !== 'item';
     // Радиус тела вида: враг — ENEMY_BODY_RADIUS ([К] В-16: в проём шириной в
@@ -486,6 +569,7 @@ export function spawnEntities(
       wave,
       insurance,
       spark,
+      guard,
       itemId,
       // Предмет из данных Рейда: обойма находки полная (Э-10), подбора не закрывали.
       itemAmmo: null,
@@ -542,6 +626,7 @@ export function createEvacPoint(id: number, x: number, y: number, spriteKey: str
     wave: null,
     insurance: false,
     spark: false,
+    guard: false,
     itemId: null,
     itemAmmo: null,
     pickupLocked: false,
@@ -597,6 +682,7 @@ export function createFieldEntity(id: number, cx: number, cy: number, tick: numb
     wave: null,
     insurance: false,
     spark: false,
+    guard: false,
     itemId: null,
     itemAmmo: null,
     pickupLocked: false,

@@ -153,7 +153,7 @@ import { TICK_SEC } from './tick';
 import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, FALL, FIRE, HEIGHTS, PLAYER, PREACHER, PUPPETEER, SOLDIER, type AttackBalance, type EnemyBalance } from './data/stats';
 import { STEP_NONE, stepDx, stepDy } from './path';
 import type { EntityState } from './entities';
-import { isBossKind, JET_BEAM_LIFE_TICKS } from './entities';
+import { isBossKind, isRankAndFile, JET_BEAM_LIFE_TICKS } from './entities';
 import { fireAttackDamage, sparkInFireAura } from './fire';
 
 /** Градус в радиан. */
@@ -585,7 +585,9 @@ function perceive(ai: AiState, seesHimself: AiTarget | null): void {
  * и солдата обрывается о стену. Психическому удару Кукловода — только пока
  * [К] PUPPETEER.psychicNeedsLineOfSight (В-1: укрытие защищает); Огненной
  * струе Проповедника — пока [К] PREACHER.beamNeedsLineOfSight (SUMWOLF-302,
- * перенос §2.1); с флагом false удар достаёт и из-за укрытия. ВСЕ проверки
+ * перенос §2.1); прочие виды — включая боссов R3/R4 (коллекционер, король:
+ * укрытие защищает и от них — [К]-спека Ф4 §6.5, новых флагов нет) — true;
+ * с флагом false удар достаёт и из-за укрытия. ВСЕ проверки
  * видимости дальней атаки (замах, срыв, выстрел, «стоять и бить») идут через
  * эти две функции — иначе флаг читался бы в одном месте и был зашит в
  * остальных. Союзники здесь не учтены: для рядовых их прибавляет
@@ -607,9 +609,16 @@ function rangedSightClear(e: EntityState, ctx: AiContext, target: AiTarget): boo
 // ENEMIES[kind].maxShooters — SUMWOLF-90)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Рядовой с дальней атакой: рейдер и солдат. Кукла бьёт только в ближнем бою, Кукловод — психическим ударом. */
+/**
+ * Рядовой с дальней атакой: рейдер, солдат и стрелки R3/R4 (горец,
+ * пулемётчик, стрелок и «рельса» Скар’ло Дей — SUMWOLF-341). Кукла и ближник
+ * бьют только в ближнем бою (ranged === null), боссы — не рядовые: их удар
+ * вне очереди. Класс, а не список видов (entities.ts isRankAndFile): новый
+ * стрелковый вид встаёт в очередь своего maxShooters без правки здесь; для
+ * пяти прежних видов множество то же.
+ */
 function isGunner(e: EntityState): boolean {
-  return e.kind === 'raider' || e.kind === 'soldier';
+  return e.enemy !== null && e.enemy.ranged !== null && isRankAndFile(e);
 }
 
 /**
@@ -1516,12 +1525,13 @@ function leashTarget(ai: AiState, ctx: AiContext): { x: number; y: number } {
  */
 function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   if (ai.mode === 'patrol') {
-    // Бродят только рейдеры и солдаты; активная кукла без цели и Кукловод в
-    // ожидании стоят на месте. Кукле без цели цель приносит Кукловод (boss.ts,
+    // Бродят только рядовые (рейдеры, солдаты, виды R3/R4 — класс
+    // isRankAndFile, SUMWOLF-341); активная кукла без цели и босс в ожидании
+    // стоят на месте. Кукле без цели цель приносит Кукловод (boss.ts,
     // stepPuppets, В-18): пока он жив и знает позицию оперативника, приказ
     // приходит до шага врагов — и кукла шагает тем же тиком.
     ai.goalSet = false;
-    if (e.kind !== 'raider' && e.kind !== 'soldier') return false;
+    if (!isRankAndFile(e)) return false;
     return stepWander(e, ai, ctx);
   }
   const balance = e.enemy;
