@@ -326,7 +326,7 @@ const unknownWall = { ...room, cells: room.cells.map((v, i) => (i === 4 * room.w
   game.draw(snap(room, playerAt(2.5, 4.5, 0), undefined, [unknown]));
   const list = world.sprites([unknown]);
   equal('W4 ключа нет в таблице: id текстуры не задан', list[0].texture, -1);
-  equal('W4 …размер — целая клетка на уровне глаз', `${list[0].width}x${list[0].height}/${list[0].vMove}`, '1x1/0');
+  equal('W4 …размер — целая клетка на высоте глаз', `${list[0].width}x${list[0].height}/${list[0].vMove}`, '1x1/0');
   equal('W4 …позиция сущности сохранена', `${list[0].x},${list[0].y}`, '4.5,4.5');
   // 1×1 с дистанции 2: 124×123 px, столбцы 98..221, строки 19..141 (горизонт 80).
   const frame = shown(state);
@@ -783,7 +783,7 @@ const poseFrames = [];
     const asset = assetOf(pose.key);
     const depth = cameraDepth(pose.target, pose.player);
     const view = asset ?? { texture: -1, width: 1, height: 1, vMove: 0 };
-    // Предмет стоит на полу: опорная строка — центр спрайта по вертикали, а не уровень глаз.
+    // Предмет стоит на полу: опорная строка — центр спрайта по вертикали, а не высота глаз.
     const { top, hpx } = spriteRows(view, depth);
     const row = Math.min(VIEW_END - 1, Math.max(VIEW_3D.y, Math.floor(top + hpx / 2)));
     near(`S5 ${pose.name} по взгляду: глубина 2`, depth, 2, 1e-9);
@@ -1862,7 +1862,7 @@ const squadFrames = [];
     const none = world.sprites([], [], undefined, undefined, [lead], 0);
     equal('Q1 сингл (Отряд из одного — сам Ведущий): список пуст', none.length, 0);
     const stub = world.sprites([], [], undefined, undefined, [lead, Mate(1, { classId: 'no-such-class' }), Mate(2, { classId: '' })], 0);
-    equal('Q2 чужой classId и класс без записи — заглушка-ошибка (id −1, клетка на уровне глаз), союзник не исчезает тихо', stub.map((s) => `${s.texture} ${s.width}x${s.height} v${s.vMove} seat${s.seat}`).join(' | '), '-1 1x1 v0 seat1 | -1 1x1 v0 seat2');
+    equal('Q2 чужой classId и класс без записи — заглушка-ошибка (id −1, клетка на высоте глаз), союзник не исчезает тихо', stub.map((s) => `${s.texture} ${s.width}x${s.height} v${s.vMove} seat${s.seat}`).join(' | '), '-1 1x1 v0 seat1 | -1 1x1 v0 seat2');
     const noTable = new engine.SnapshotWorld();
     noTable.setMap(room);
     const bare = noTable.sprites([], [], undefined, undefined, [lead, medic], 0);

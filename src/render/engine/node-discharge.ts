@@ -496,8 +496,8 @@ export class NodeDischarge {
   /** 3D-вид — окно кадра (ADR-0005): вне его разряд не пишет. */
   private readonly viewport: Viewport;
   /**
-   * Строка уровня глаз, px кадра: середина вида (как у спрайтов) плюс сдвиг
-   * Наклона взгляда (ADR-0010 §Е, setHorizonShift). Мутирует только
+   * Строка высоты глаз (горизонт), px кадра: середина вида (как у спрайтов)
+   * плюс сдвиг Наклона взгляда (ADR-0010 §Е, setHorizonShift). Мутирует только
    * setHorizonShift.
    */
   private horizon: number;

@@ -1,7 +1,8 @@
 // Смоук «живого мира» движка (SUMWOLF-116 → SUMWOLF-137): утверждения
 // ADR-0001 «Живой мир и время кадра» — время кадра приходит снаружи (snap.tick),
 // детерминизм тика, reduced-motion байт-в-байт, токены кадров пульсации,
-// расписание разрядов узлов (паузы 180–419 тиков) и keep-out ближнего узла.
+// расписание разрядов узлов (паузы 180–419 тиков) и keep-out ближнего узла;
+// разряд на карте с Секторами высоты — преграда-подступёнок (R9, SUMWOLF-339).
 //   npm run test:living   (или node tests/render/living-world.mjs)
 // Перенос из tmp/ratify-116/verify.mjs (ратификация SUMWOLF-116), хелперы —
 // ./lib.mjs; обращения движка к среде (часы/рандом/DOM) дополнительно держит
@@ -16,7 +17,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const m = await loadBundle('living');
 const {
   CanvasRenderer, createWallTextures, WALL_PELENA_SPARK, WALL_PELENA_SPARK2,
-  VIEW_3D, createRaidMap, createSpriteTable, createSpriteTextures, P, Sim, engine,
+  VIEW_3D, createRaidMap, createSpriteTable, createSpriteTextures, P, Sim, HEIGHTS, engine,
 } = m;
 
 const STYLE = { floor: P.G2, ceiling: P.G1, darkNear: 1, darkFar: 18, darkLevels: 16, darkSideFactor: 0.72 };
@@ -352,6 +353,66 @@ console.log('\n== R8. Сборщик: время кадра — snap.tick (Canva
   const f = new engine.FrameBuffer(W, H);
   plain.render(f, makeWorld(), cam, [], STYLE, -1);
   console.log(`  (кадр сборщика с tick = −1: ${diffCount(shown(cb), f.pixels)} px отличаются от статичного кадра движка — HUD и оружие в кадре сборщика добавляются)`);
+}
+
+console.log('\n== R9. Разряд узла на карте с Секторами высоты: преграда — подступёнок (SUMWOLF-339, хвост ревью 326/327) ==');
+{
+  // Отсечение разряда у NodeDischarge держится за столбцовый z-буфер стен
+  // (node-discharge.ts: выбор узла «ядро за стеной» и plot «пиксель за стеной
+  // не пишется»), а на карте с Секторами высоты столбец закрывают только
+  // первая стена/дверь — грани высот (подступёнок, кромка, перемычка) столбец
+  // НЕ закрывают. Спрайт узла рисует SpriteRenderer по ПЕР-ПИКСЕЛЬНОЙ глубине
+  // (ADR-0008 п. 16) и за подступёнком скрыт; разряд, если он держится только
+  // за столбец, пишется поверх преграды. Сцена: камера на базовом полу, глаз
+  // ниже пола настил-подобного сектора (пол 16) — кадр целиком подступёнок,
+  // стена за ним лучу не видна (столбцовый буфер пуст), узел стоит на поднятом
+  // полу за кромкой. Плоский контроль видимости разряда — R7.
+  const mapR9 = (() => {
+    const w = 7;
+    const h = 5;
+    const cells = [];
+    for (const row of ['#######', '#.....#', '#.....#', '#.....#', '#######']) for (const ch of row) cells.push(ch === '#' ? 1 : 0);
+    const floorH = new Uint8Array(w * h);
+    const ceilH = new Uint8Array(w * h).fill(16);
+    for (let y = 1; y <= 3; y++) for (let x = 3; x <= 4; x++) floorH[y * w + x] = 16, ceilH[y * w + x] = 32;
+    return { width: w, height: h, cells, zones: [], floorH, ceilH };
+  })();
+  const U9 = engine.HEIGHT_UNITS_PER_CELL;
+  const DROP9 = 16; // настил-подобный перепад: глаз на базовом полу ниже его пола
+  const world9 = new engine.SnapshotWorld(createSpriteTable(), ZONES);
+  world9.setMap(mapR9);
+  const rc9 = new engine.Raycaster({ width: W, height: H, viewport: VIEW_3D, style: STYLE, zoneStyles: ZONES, missingTexture: missing, textures: wallTextures, spriteTextures });
+  const frame9 = new engine.FrameBuffer(W, H);
+  const cam9 = new engine.Camera();
+  // Точка сборки (canvas-renderer): глаз = пол КЛЕТКИ камеры + ВЫ-2, не пол сектора.
+  cam9.set(1.5, 2.5, 0, world9.floorAt(1, 2) / U9 + HEIGHTS.eyeHeightUnits / U9);
+  rc9.render(frame9, world9, cam9, [], rc9.style, -1);
+  const base9 = new Uint32Array(frame9.pixels);
+  const depth9 = new Float32Array(rc9.pixelDepth); // контрактная поверхность кадра: грань подступёнка на 1,5
+  check(!Number.isFinite(rc9.zBuffer[160]), 'R9 сцена: столбец центра не закрыт ни стеной, ни дверью — единственный окклюдер сцены, подступёнок сектора, столбцовый буфер его не держит', String(rc9.zBuffer[160]));
+  // Спрайт узла (низ на полу своей клетки — так адаптер ставит тело, H0 heights-smoke)
+  // за подступёнком скрыт ЦЕЛИКОМ: пер-пиксельная глубина работает.
+  const asset9 = createSpriteTable().get('item:anomaly-node');
+  const nodeSprite9 = { x: 4.5, y: 2.5, texture: spriteTextures[asset9.texture], width: asset9.width, height: asset9.height, vMove: asset9.vMove, z: DROP9 / U9 };
+  rc9.render(frame9, world9, cam9, [nodeSprite9], rc9.style, -1);
+  check(diffCount(frame9.pixels, base9) === 0, 'R9 спрайт узла за подступёнком скрыт ни одним текселом (пер-пиксельная глубина, ADR-0008 п. 16)', `${diffCount(frame9.pixels, base9)} px`);
+  // Разряд: кадр целиком — подступёнок, поэтому ЛЮБОЙ пиксель разряда — поверх
+  // преграды. Сегодня разряд пишется (отсечение по столбцовому буферу, который
+  // грань высоты не закрывает) — пин ТЕКУЩЕГО дефекта SUMWOLF-339; фиксом
+  // (пер-пиксельная глубина, как у спрайтов) пин переворачивается в контракт:
+  // разряд за преградой не пишется НИ ОДНОГО пикселя (check на === 0).
+  const nodeOpt9 = { key: 'item:anomaly-node', width: asset9.width, height: asset9.height, vMove: asset9.vMove, texture: spriteTextures[asset9.texture] };
+  const nd9 = new engine.NodeDischarge({ width: W, height: H, viewport: VIEW_3D, focal: rc9.focal, node: nodeOpt9, style: NODE_STYLE });
+  let tick9 = -1;
+  for (let t = 0; t < 20000 && tick9 < 0; t++) if (nd9.ageAt(7, t) >= 0) tick9 = t;
+  nd9.draw(frame9, [{ id: 7, x: 4.5, y: 2.5, spriteKey: 'item:anomaly-node' }], cam9, rc9.zBuffer, rc9.shading, [], tick9);
+  const bleed9 = diffCount(frame9.pixels, base9);
+  // Каждая written-строка разряда — на грани подступёнка: базовая pixelDepth
+  // под ней ровно 1,5 (плоскость x = 3 с камеры 1,5). Рост кровотечения пин
+  // ловит так же, как и сам факт записи поверх преграды.
+  let offRiser9 = 0;
+  for (let i = 0; i < W * 160; i++) if (frame9.pixels[i] !== base9[i] && depth9[i] !== 1.5) offRiser9++;
+  check(bleed9 === 85 && offRiser9 === 0, 'R9 ПИН ДЕФЕКТА SUMWOLF-339 (снимается фиксом): разряд узла за подступёнком ПИШЕТСЯ поверх преграды — ровно 85 px, каждый на базовой pixelDepth 1,5 (грань подступёнка); отсечение ядра и пикселей по столбцовому z-буферу, грань высоты столбец не закрывает; после фикса здесь 0 px', `${bleed9} px поверх подступёнка (тик разряда ${tick9}), мимо грани ${offRiser9}`);
 }
 
 finish();

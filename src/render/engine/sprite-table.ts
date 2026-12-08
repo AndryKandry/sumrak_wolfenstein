@@ -37,7 +37,7 @@ export interface SpriteAsset {
   readonly width: number;
   /** Высота в клетках. */
   readonly height: number;
-  /** Вертикальный сдвиг центра, клетки: > 0 — вниз, 0 — центр на уровне глаз. */
+  /** Вертикальный сдвиг центра, клетки: > 0 — вниз, 0 — центр на высоте глаз. */
   readonly vMove: number;
 }
 

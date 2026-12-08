@@ -909,7 +909,7 @@ function bounds(color) {
   rc.render(frame, MAP_B, cam, [sprite(tex.SPRITE_MARKER, 5.5, 3.5, 1, 0.5, onFloor(0.5))]);
   const b = bounds(MARK2);
   equal('S5 onFloor(0.5): низ на линии пола (строка 161)', b.maxY, 161);
-  equal('S5 onFloor(0.5): верх на уровне глаз (строка 100)', b.minY, 100);
+  equal('S5 onFloor(0.5): верх на высоте глаз (строка 100)', b.minY, 100);
 }
 {
   cam.set(3.5, 3.5, 0);
@@ -1277,7 +1277,7 @@ console.log('\n== Viewport 3D-вида (V0–V8, ADR-0005) ==');
   /**
    * Расхождения вида со сдвинутым кадром-эталоном. Строка горизонта считается
    * отдельно: в ней номер текселя стены (31/32) определяется округлением
-   * накопления — граница текселей лежит ровно на уровне глаза (SUMWOLF-30).
+   * накопления — граница текселей лежит ровно на высоте глаза (SUMWOLF-30).
    */
   function shiftMismatches(frameBuf, ref, viewport, shift) {
     const horizon = viewport.y + viewport.height / 2;
@@ -1416,7 +1416,7 @@ console.log('\n== Viewport 3D-вида (V0–V8, ADR-0005) ==');
   isTrue('V3 …расхождения только в строке горизонта (80): тексель стены 31/32 — округление накопления', posesHorizon > 0, `${posesHorizon} пикселей в 400 ракурсах`);
 
   // Та же нестабильность есть и в полном кадре: строка 100 (прежний горизонт) —
-  // смесь текселей 31 и 32, граница текселей лежит ровно на уровне глаза.
+  // смесь текселей 31 и 32, граница текселей лежит ровно на высоте глаза.
   drawScene(rc, fullFrame, { ...scene('mapb-marker'), sprites: [] });
   const stone = wallTex[tex.WALL_STONE].pixels;
   let wrongTexel = 0;
@@ -1531,10 +1531,10 @@ console.log('\n== Viewport 3D-вида (V0–V8, ADR-0005) ==');
   viewFrame.fill(SENTINEL);
   drawScene(viewRc, viewFrame, { ...scene('mapb-marker'), sprites: [sp(tex.SPRITE_MARKER, 5.5, 3.5, 1, 0.5, onFloor(0.5))] });
   b = findPixels((v) => isMarker(v, 2));
-  equal('V6 onFloor(0.5) с дистанции 2: верх на уровне глаз (80), низ на линии пола (141)', `${b.minY}..${b.maxY}`, '80..141');
+  equal('V6 onFloor(0.5) с дистанции 2: верх на высоте глаз (80), низ на линии пола (141)', `${b.minY}..${b.maxY}`, '80..141');
 
   // Асимметричная текстура при обрезке: тексель считается от НЕобрезанного верха.
-  // Враг 0.7×2 на уровне глаз с дистанции 2: 200 px, верх = −20 → обрезан верхом вида.
+  // Враг 0.7×2 на высоте глаз с дистанции 2: 200 px, верх = −20 → обрезан верхом вида.
   viewFrame.fill(SENTINEL);
   const tallEnemy = { ...scene('mapb-marker'), sprites: [sp(tex.SPRITE_ENEMY, 5.5, 3.5, 0.7, 2, 0)] };
   drawScene(rc, fullFrame, tallEnemy);

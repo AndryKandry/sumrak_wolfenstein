@@ -112,7 +112,7 @@ import type { OperativeAssetSource, OperativeTable, SpriteAsset, SpriteFrameAsse
 const MISSING_TEXTURE_ID = -1;
 
 /**
- * Вид сущности, ключа которой нет в таблице: целая клетка на уровне глаз.
+ * Вид сущности, ключа которой нет в таблице: целая клетка на высоте глаз.
  * Ошибка видна сразу, а сущность не пропадает тихо (sprite-table.ts).
  */
 const MISSING_ASSET: SpriteAsset = Object.freeze({
@@ -1012,7 +1012,7 @@ export class SnapshotWorld implements EngineWorld {
     record.fieldDecayAge = undefined;
     record.seat = NO_SEAT;
     // Низ спрайта — визуальная высота тела (SUMWOLF-311): пол клетки тела,
-    // в докате кривой — между этажами. Снаряд (glide=false) — пол клетки
+    // в докате кривой — между высотами пола. Снаряд (glide=false) — пол клетки
     // напрямую, без записи в zGlide. Считается здесь, а не приходит
     // аргументом (double через границу вызова — HeapNumber на запись; плоская
     // карта — Smi 0).
