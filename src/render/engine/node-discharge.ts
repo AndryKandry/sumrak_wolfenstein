@@ -36,6 +36,17 @@
  *    затемняются по дистанции со всем кадром, вдали гаснут вместе с узлом;
  *  - пиксель за стеной не пишется: столбец закрыт — его держит z-буфер стен
  *    (Raycaster.zBuffer), как у спрайтов;
+ *  - пиксель за преградой высоты не пишется (SUMWOLF-339): на рейде с Секторами
+ *    высоты столбец закрывают только первая стена и дверь — подступёнок, кромка
+ *    и перемычка его НЕ закрывают, — поэтому разряд, как и спрайты, режется о
+ *    ПЕР-ПИКСЕЛЬНУЮ глубину кадра (Raycaster.pixelDepth, ADR-0008 п. 16):
+ *    пиксель пишется ⇔ глубина узла < глубина его строки. Ею же решено, за
+ *    преградой ли ядро (узел «за стеной» — не выбирается). Плоский рейд кадр
+ *    побитно прежний: там колонки глубину не пишут, столбцового теста довольно;
+ *  - разряд стоит на месте УЗЛА в кадре, а не на базовой плоскости: спрайт
+ *    узла поднят на пол своей клетки (EngineSprite.z, ADR-0008 п. 16), и ядро
+ *    разряда уходит на тот же подъём — иначе на поднятом полу разряд бил из
+ *    пустоты ниже узла. Низ узла берётся из спрайта узла в списке кадра;
  *  - пиксель не пишется поверх ближнего спрайта: список спрайтов кадра даёт
  *    «кроющие» спрайты — ближе узла по глубине. Кроет непрозрачный ТЕКСЕЛ
  *    кадра спрайта — тот же, что рисует SpriteRenderer в этом пикселе (таблица
@@ -190,6 +201,8 @@ interface ResolvedNode {
   readonly height: number;
   readonly vMove: number;
   readonly core: CoreAnchor;
+  /** Текстура узла — опознает спрайт узла в списке кадра (тот же объект, что в таблице спрайтов). */
+  readonly texture: Texture;
 }
 
 /** Проверенный стиль: токены — пиксели кадра в int32-виде (SUMWOLF-28). */
@@ -278,7 +291,7 @@ function resolveNode(node: NodeDischargeNode): ResolvedNode {
   if (!(width > 0 && height > 0 && Number.isFinite(vMove))) {
     throw new Error(`${EFFECT}: узел — ${width}×${height} клеток со сдвигом ${vMove}; размер положителен, сдвиг конечен`);
   }
-  return { key: node.key, width, height, vMove, core: coreOf(node.texture) };
+  return { key: node.key, width, height, vMove, core: coreOf(node.texture), texture: node.texture };
 }
 
 function resolveStyle(style: NodeDischargeStyle): ResolvedStyle {
@@ -523,6 +536,18 @@ export class NodeDischarge {
   private frameWidth = 0;
   private depth = 0;
   private zBuffer: Float32Array | null = null;
+  /**
+   * Пер-пиксельная глубина кадра (ADR-0008 п. 16, Raycaster.pixelDepth), строка
+   * за строкой; null — кадр без неё (плоский рейд, ручная сборка): довольно
+   * столбцового z-буфера. Обнуляется в конце кадра, как zBuffer.
+   */
+  private pixelDepth: Float32Array | null = null;
+  /** Столбцы кадра, где колонки писали глубину (1 — да); null — нет. */
+  private depthColumns: Uint8Array | null = null;
+  /** Рейд с Секторами высоты: глубина есть в каждой строке вида (фон пишет строки базовой плоскости). */
+  private depthEverywhere = false;
+  /** Подъём узла над базовой плоскостью, клетки (findLift): результат — в поле, не в возврате. */
+  private lift = 0;
   private minX = 0;
   private maxX = 0;
   private minY = 0;
@@ -647,8 +672,18 @@ export class NodeDischarge {
    * @param zBuffer z-буфер стен текущего кадра (Raycaster.zBuffer)
    * @param shading затемнение кадра (Raycaster.shading)
    * @param sprites спрайты, нарисованные в этом кадре (тот же список, что ушёл
-   *                в Raycaster.render): ближе узла — закрывают разряд
+   *                в Raycaster.render): ближе узла — закрывают разряд; спрайт
+   *                самого узла задаёт разряду его место в кадре (низ на полу
+   *                клетки, EngineSprite.z)
    * @param tick номер тика снапшота; отрицательный — время не задано, разряда нет
+   * @param pixelDepth пер-пиксельная глубина кадра (ADR-0008 п. 16,
+   *        Raycaster.pixelDepth) — та же, о которую режутся спрайты. Задана —
+   *        пиксель разряда пишется ⇔ глубина узла < глубина его строки (за
+   *        подступёнком, кромкой и сегментом высоты разряд не пишется, как
+   *        спрайт); не задана — прежняя обрезка о z-буфер по столбцу
+   * @param depthColumns столбцы, где колонки писали глубину (Raycaster.
+   *        depthColumns): вне их на плоском рейде довольно z-буфера
+   * @param heights рейд с Секторами высоты: глубина есть в каждой строке вида
    */
   draw(
     frame: FrameBuffer,
@@ -658,6 +693,9 @@ export class NodeDischarge {
     shading: DistanceShading,
     sprites: readonly EngineSprite[],
     tick: number,
+    pixelDepth?: Float32Array,
+    depthColumns?: Uint8Array,
+    heights = false,
   ): void {
     const style = this.style;
     const node = this.node;
@@ -676,6 +714,14 @@ export class NodeDischarge {
     const invDet = 1 / (camera.planeX * camera.dirY - camera.dirX * camera.planeY);
     this.inverseDet = invDet;
     const horizon = this.horizon;
+    // Глубина кадра — поля на время отрисовки: выбор узла и пиксель спрашивают
+    // её одним методом (covered), без двойной точности в аргументах.
+    const useDepth = pixelDepth !== undefined;
+    this.frameWidth = width;
+    this.depth = Number.POSITIVE_INFINITY;
+    this.pixelDepth = useDepth ? pixelDepth : null;
+    this.depthColumns = useDepth ? (depthColumns ?? null) : null;
+    this.depthEverywhere = useDepth && heights;
 
     // 1. Узел кадра: разряжается, ядро в виду и не за стеной — ближайший из таких.
     let found = false;
@@ -683,6 +729,7 @@ export class NodeDischarge {
     let bestId = 0;
     let bestDepth = Number.POSITIVE_INFINITY;
     let bestLateral = 0;
+    let bestLift = 0;
     for (let i = 0; i < entitiesList.length; i++) {
       const entity = entitiesList[i]!;
       if (entity.spriteKey !== key) continue;
@@ -694,24 +741,43 @@ export class NodeDischarge {
       if (!(depth >= MIN_DEPTH) || (found && !(depth < bestDepth))) continue;
       const lateral = (camera.dirY * sx - camera.dirX * sy) * invDet;
       const size = (focal * node.height) / depth;
-      const coreX = Math.floor((width * (lateral / depth + 1)) / 2 - 0.5 + core.cu * focal * node.width / depth);
-      const coreY = Math.floor(horizon + (node.vMove * focal) / depth + (core.cv - 0.5) * size);
+      const sizeX = (focal * node.width) / depth;
+      // Подъём узла над базовой плоскостью — как у его спрайта (sprites.ts):
+      // lift = высота глаз − низ спрайта − 0,5; на плоском рейде ровно 0.
+      this.findLift(camera, sprites, entity);
+      const lift = this.lift;
+      // Столбец ядра — тот же, что рисует шаг 2 (п. 2): центр холста минус
+      // полхолста плюс cu·ширина. Без «− sizeX / 2» точка проверок «ядро в виду /
+      // за стеной / за преградой» стояла на полхолста узла правее ядра (SUMWOLF-339,
+      // ревью): у стены разряд пропадал при открытом ядре.
+      const coreX = Math.floor((width * (lateral / depth + 1)) / 2 - 0.5 - sizeX / 2 + core.cu * sizeX);
+      const coreY = Math.floor(horizon + ((node.vMove + lift) * focal) / depth + (core.cv - 0.5) * size);
       if (coreX < view.x || coreX >= viewRight || coreY < view.y || coreY >= viewBottom) continue;
       if (depth >= (zBuffer[coreX] ?? 0)) continue; // ядро за стеной
+      this.depth = depth;
+      if (this.covered(coreX, coreY)) continue; // ядро за преградой высоты
       found = true;
       bestAge = age;
       bestId = entity.id;
       bestDepth = depth;
       bestLateral = lateral;
+      bestLift = lift;
     }
-    if (!found) return;
+    if (!found) {
+      this.pixelDepth = null;
+      this.depthColumns = null;
+      return;
+    }
 
     // 2. Проекция узла и разряда (та же обратная матрица камеры, что у спрайтов).
+    // Глубина выбранного узла — в поле: кроющие спрайты сравнивают с ней (последний
+    // просмотренный кандидат мог оказаться за преградой и оставить свою).
     const depth = bestDepth;
+    this.depth = depth;
     const size = (focal * node.height) / depth;
     const sizeX = (focal * node.width) / depth;
     const left = (width * (bestLateral / depth + 1)) / 2 - 0.5 - sizeX / 2;
-    const top = horizon + (node.vMove * focal) / depth - size / 2;
+    const top = horizon + ((node.vMove + bestLift) * focal) / depth - size / 2;
     const coreX = Math.floor(left + core.cu * sizeX);
     const coreY = Math.floor(top + core.cv * size);
     const reach = Math.min(style.reachMax, Math.max(style.reachMin, size * style.reach));
@@ -728,10 +794,9 @@ export class NodeDischarge {
     const channel = shadeInt32(style.stepPixels[step]!, factor);
     const branch = shadeInt32(style.branchPixel, factor);
 
-    // 4. Куда писать: вид, z-буфер стен и кроющие прямоугольники.
+    // 4. Куда писать: вид, z-буфер стен, пер-пиксельная глубина и кроющие
+    //    прямоугольники (глубина узла и ширина кадра уже в полях — п. 1).
     this.buf = frame.pixels;
-    this.frameWidth = width;
-    this.depth = depth;
     this.zBuffer = zBuffer;
     this.minX = view.x;
     this.maxX = viewRight;
@@ -775,6 +840,50 @@ export class NodeDischarge {
     }
     this.buf = null;
     this.zBuffer = null;
+    this.pixelDepth = null;
+    this.depthColumns = null;
+  }
+
+  /**
+   * Подъём узла над базовой плоскостью для проекции разряда, клетки (ADR-0008
+   * п. 16): тот же lift, что у его спрайта в SpriteRenderer, — разряд стоит
+   * на месте узла в кадре. Низ спрайта узла (EngineSprite.z) ставит адаптер
+   * снапшота (пол клетки с докатом, рампы); id сущности у EngineSprite нет,
+   * поэтому спрайт узла ищется в списке кадра по позиции сущности, габаритам
+   * вида и текстуре (тот же объект, что в таблице спрайтов; таблицы нет —
+   * по позиции и габаритам). Нет спрайта (список без узла — ручная сборка) —
+   * 0: разряд на базовой плоскости, как прежде. Без аллокаций; через границу
+   * вызова идут только ссылки, результат — в поле lift (double в аргументе или
+   * возврате боксится, SUMWOLF-28), координаты читаются внутри.
+   */
+  private findLift(camera: Camera, sprites: readonly EngineSprite[], entity: EntitySnapshot): void {
+    const node = this.node;
+    this.lift = 0;
+    if (node === null) return;
+    const textures = this.spriteTextures;
+    const x = entity.x;
+    const y = entity.y;
+    for (let i = 0; i < sprites.length; i++) {
+      const sprite = sprites[i]!;
+      if (sprite.x !== x || sprite.y !== y || sprite.width !== node.width || sprite.height !== node.height) continue;
+      if (textures !== null && textures[sprite.texture] !== node.texture) continue;
+      this.lift = camera.z - (sprite.z ?? 0) - 0.5;
+      return;
+    }
+  }
+
+  /**
+   * Пиксель (x, y) закрыт ближней геометрией по пер-пиксельной глубине кадра
+   * (ADR-0008 п. 16): глубина узла ≥ глубины строки. Действует на рейде с
+   * Секторами высоты (глубина есть в каждой строке) и в столбцах, где колонки
+   * её писали; иначе — на плоском рейде — false: довольно z-буфера столбца.
+   */
+  private covered(x: number, y: number): boolean {
+    const depth = this.pixelDepth;
+    if (depth === null) return false;
+    const columns = this.depthColumns;
+    if (!this.depthEverywhere && (columns === null || (columns[x] ?? 0) === 0)) return false;
+    return this.depth >= (depth[x + y * this.frameWidth] ?? 0);
   }
 
   /** Добавить кроющий прямоугольник кадра (px кадра), обрезанный видом; пустой — пропуск. Растёт только с числом спрайтов ближе узла. */
@@ -848,7 +957,11 @@ export class NodeDischarge {
       const hpx = (focal * sprite.height) / depth;
       const wpx = (focal * sprite.width) / depth;
       const left = (width * (lateral / depth + 1)) / 2 - 0.5 - wpx / 2;
-      const top = this.horizon + (sprite.vMove * focal) / depth - hpx / 2;
+      // Кроющий прямоугольник стоит там, где SpriteRenderer рисует спрайт:
+      // с подъёмом за низ спрайта (EngineSprite.z, ADR-0008 п. 16); на плоском
+      // рейде lift = 0 и формула прежняя.
+      const lift = camera.z - (sprite.z ?? 0) - 0.5;
+      const top = this.horizon + ((sprite.vMove + lift) * focal) / depth - hpx / 2;
       this.coverLeft = left;
       this.coverTop = top;
       this.coverRight = left + wpx;
@@ -896,11 +1009,16 @@ export class NodeDischarge {
     }
   }
 
-  /** Пиксель разряда: внутри вида, не за стеной (z-буфер столбца) и не поверх непрозрачного тексела ближнего спрайта. */
+  /**
+   * Пиксель разряда: внутри вида, не за стеной (z-буфер столбца), не за
+   * преградой высоты (пер-пиксельная глубина строки, ADR-0008 п. 16) и не
+   * поверх непрозрачного тексела ближнего спрайта.
+   */
   private plot(x: number, y: number, pixel: number): void {
     if (x < this.minX || x >= this.maxX || y < this.minY || y >= this.maxY) return;
     const zBuffer = this.zBuffer;
     if (zBuffer === null || this.depth >= (zBuffer[x] ?? 0)) return;
+    if (this.covered(x, y)) return;
     const count = this.coverCount;
     for (let c = 0; c < count; c++) {
       if (x < (this.coverX0[c] ?? 0) || x >= (this.coverX1[c] ?? 0) || y < (this.coverY0[c] ?? 0) || y >= (this.coverY1[c] ?? 0)) continue;

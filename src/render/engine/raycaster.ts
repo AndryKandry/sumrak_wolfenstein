@@ -168,10 +168,12 @@ export class Raycaster {
    * базовой плоскости фон оставляет в +Infinity — planes.ts), спрайты
    * рисуют тексел ⇔ глубина спрайта < глубина строки И столбец не закрыт
    * стеной (sprites.draw). Один буфер на все кадры: колонки сбрасывают вид
-   * в +Infinity на каждом кадре. z-буфер по столбцам (zBuffer) — первая стена
-   * или дверь, прежняя семантика для node-discharge, оверлея и спрайтов.
+   * в +Infinity на каждом кадре. Наружу — только чтение (геттер pixelDepth,
+   * SUMWOLF-339): его читают разряды узлов (node-discharge.ts) после render.
+   * z-буфер по столбцам (zBuffer) — первая стена или дверь, прежняя
+   * семантика для оверлея и спрайтов.
    */
-  private readonly pixelDepth: Float32Array;
+  private readonly pixelDepthBuffer: Float32Array;
   /**
    * Фоновая глубина строк базовой плоскости действующего PlaneRenderer
    * (backgroundDepth) — аргумент среза базовых строк в walls.draw: срезать
@@ -196,7 +198,7 @@ export class Raycaster {
     // styleValue, shadingValue и planes назначает applyStyle.
     this.applyStyle(options.style ?? NEUTRAL_STYLE);
     this.sprites = new SpriteRenderer(this.focal, this.viewport, missing);
-    this.pixelDepth = new Float32Array(this.width * this.height).fill(Number.POSITIVE_INFINITY);
+    this.pixelDepthBuffer = new Float32Array(this.width * this.height).fill(Number.POSITIVE_INFINITY);
     if (options.textures) this.walls.setTextures(options.textures);
     if (options.spriteTextures) this.sprites.setTextures(options.spriteTextures);
     if (options.hitFlash !== undefined) this.sprites.setHitFlash(options.hitFlash);
@@ -319,6 +321,27 @@ export class Raycaster {
   }
 
   /**
+   * Глубина по пикселям последнего кадра (ADR-0008 п. 16), Float32Array
+   * width × height, строка за строкой: та же поверхность, о которую режутся
+   * текселы спрайтов. Читают эффекты самого 3D-вида после render — разряды
+   * узлов (node-discharge.ts, SUMWOLF-339): пиксель пишется ⇔ глубина
+   * источника < глубина его строки. Действительна до следующего render.
+   */
+  get pixelDepth(): Float32Array {
+    return this.pixelDepthBuffer;
+  }
+
+  /**
+   * Столбцы последнего кадра, где колонки писали по-пиксельную глубину
+   * (1 — да; walls.depthColumns): на плоском рейде пер-пиксельный тест
+   * действует только в них, в остальных столбцах довольно z-буфера. Читают
+   * разряды узлов вместе с pixelDepth — тот же контракт, что у спрайтов.
+   */
+  get depthColumns(): Uint8Array {
+    return this.walls.depthColumns;
+  }
+
+  /**
    * Силуэты видимых текселов спрайтов последнего кадра (sprites.ts), по
    * индексу в списке четвёртого аргумента render(): [верх, лево, право] на
    * спрайт, верх SILHOUETTE_HIDDEN — не нарисован. Читает бейдж места
@@ -355,9 +378,9 @@ export class Raycaster {
     // Глубина вида на кадр: плоская карта — +Infinity (колонки её не пишут,
     // спрайты режутся столбцовым z-буфером, как до высот); карта с высотами —
     // фон заполняет строки базовой плоскости дистанцией строки (planes.draw).
-    if (!heights) this.pixelDepth.fill(Number.POSITIVE_INFINITY);
-    this.planes.draw(frame, world, camera, this.pixelDepth, heights);
-    this.walls.draw(frame, world, camera, this.shadingValue, tick, this.pixelDepth, this.backgroundDepth);
-    this.sprites.draw(frame, camera, sprites, this.walls.zBuffer, this.shadingValue, this.pixelDepth, this.walls.depthColumns, heights);
+    if (!heights) this.pixelDepthBuffer.fill(Number.POSITIVE_INFINITY);
+    this.planes.draw(frame, world, camera, this.pixelDepthBuffer, heights);
+    this.walls.draw(frame, world, camera, this.shadingValue, tick, this.pixelDepthBuffer, this.backgroundDepth);
+    this.sprites.draw(frame, camera, sprites, this.walls.zBuffer, this.shadingValue, this.pixelDepthBuffer, this.walls.depthColumns, heights);
   }
 }

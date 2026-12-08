@@ -2,7 +2,8 @@
 // ADR-0001 «Живой мир и время кадра» — время кадра приходит снаружи (snap.tick),
 // детерминизм тика, reduced-motion байт-в-байт, токены кадров пульсации,
 // расписание разрядов узлов (паузы 180–419 тиков) и keep-out ближнего узла;
-// разряд на карте с Секторами высоты — преграда-подступёнок (R9, SUMWOLF-339).
+// разряд на карте с Секторами высоты — преграда-подступёнок и место узла в кадре
+// (R9, SUMWOLF-339: пер-пиксельная глубина, ADR-0008 п. 16).
 //   npm run test:living   (или node tests/render/living-world.mjs)
 // Перенос из tmp/ratify-116/verify.mjs (ратификация SUMWOLF-116), хелперы —
 // ./lib.mjs; обращения движка к среде (часы/рандом/DOM) дополнительно держит
@@ -308,6 +309,92 @@ console.log('\n== R7. Разряд узла: расписание — чиста
   const fb = alone(ent(pair.b, farX, scene.ny));
   const both = alone([...ent(pair.a, scene.nx, scene.ny), ...ent(pair.b, farX, scene.ny)]);
   check(same(both, fa) && !same(both, fb), `R7 два узла в один тик (${pair.t}): нарисован один — ближний`, `id ${pair.a}/${pair.b}`);
+
+  // Фикс SUMWOLF-339: сборщик передаёт разряду пер-пиксельную глубину кадра
+  // (pixelDepth, depthColumns и признак рейда с Секторами высоты) и список
+  // спрайтов кадра — в нём спрайт самого узла, по нему разряд берёт подъём за
+  // низ (findLift), — и на плоском рейде тоже. Кадр побитно прежний: колонки
+  // плоского рейда глубину не пишут (столбцы глубины пусты), довольно столбцового
+  // z-буфера; подъём за низ спрайта узла (z = 0 на базовом полу, глаз 0,5) —
+  // ровно 0. Тот же тик и узел: ручной вызов против вызова сборщика — с таблицей
+  // текстур спрайтов (по ней спрайт узла и опознаётся).
+  const ndTable = new engine.NodeDischarge({ width: W, height: H, viewport: VIEW_3D, focal: pulsed.focal, node: nodeOpt, style: NODE_STYLE, spriteTextures });
+  const nodeFlat = { x: scene.nx, y: scene.ny, texture: asset.texture, width: asset.width, height: asset.height, vMove: asset.vMove, z: 0 };
+  const nodeFlatEnt = ent(7, scene.nx, scene.ny);
+  f.pixels.set(base.pixels);
+  draw(nodeFlatEnt, found);
+  const flatFrame = new Uint32Array(f.pixels);
+  plain.render(base, world, camN, [], STYLE, 0);
+  f.pixels.set(base.pixels);
+  ndTable.draw(f, nodeFlatEnt, camN, plain.zBuffer, plain.shading, [nodeFlat], found, plain.pixelDepth, plain.depthColumns, world.hasHeightSectors());
+  check(same(flatFrame, f.pixels), 'R7 плоский рейд: разряд с пер-пиксельной глубиной кадра и спрайтом узла в списке (аргументы сборщика) — кадр побитно тот же', `${diffCount(flatFrame, f.pixels)} px различаются`);
+  check(diffCount(flatFrame, base.pixels) > 0, 'R7 плоский рейд: контроль сцены — разряд в этом тике реально рисуется', `${diffCount(flatFrame, base.pixels)} px`);
+  // Опора: путь подъёма на плоском рейде реально исполнен — спрайт узла в списке
+  // найден (по позиции, габаритам и текстуре из таблицы). Тот же спрайт с низом
+  // выше пола (z = 0,25 — не как ставит адаптер плоского рейда) уводит разряд
+  // вверх на 0,25·focal/2 ≈ 31 px (узел в 2 клетках): кадры различаются, и весь
+  // разряд — выше разряда без подъёма.
+  f.pixels.set(base.pixels);
+  ndTable.draw(f, nodeFlatEnt, camN, plain.zBuffer, plain.shading, [{ ...nodeFlat, z: 0.25 }], found, plain.pixelDepth, plain.depthColumns, world.hasHeightSectors());
+  const liftedFrame = new Uint32Array(f.pixels);
+  let flatMin = VIEW_3D.height;
+  let liftedMin = VIEW_3D.height;
+  for (let i = 0; i < W * VIEW_3D.height; i++) {
+    if (flatFrame[i] !== base.pixels[i] && Math.floor(i / W) < flatMin) flatMin = Math.floor(i / W);
+    if (liftedFrame[i] !== base.pixels[i] && Math.floor(i / W) < liftedMin) liftedMin = Math.floor(i / W);
+  }
+  check(!same(liftedFrame, flatFrame) && liftedMin < flatMin - 20, 'R7 плоский рейд: опора lift-пути — спрайт узла в списке найден, подъём за его низ уводит разряд вверх', `верх разряда ${flatMin} → ${liftedMin}, различаются ${diffCount(liftedFrame, flatFrame)} px`);
+
+  // Точка проверок «ядро в виду / за стеной / за преградой» — столбец ЯДРА шага 2
+  // (центр холста − полхолста + cu·ширина). Ревью 339: выбор узла считал его без
+  // «− sizeX/2», на полхолста узла правее ядра. Сцена ревьюера: камера (1,5; 2,5),
+  // узел (4,5; 2,9), стена (4,3) — её угол закрывает СДВИНУТЫЙ столбец (206),
+  // столбец ядра (192) открыт: ядро видно — разряд обязан выйти.
+  const map7 = (() => {
+    const w = 7;
+    const h = 5;
+    const cells = [];
+    for (const row of ['#######', '#.....#', '#.....#', '#...###', '#######']) for (const ch of row) cells.push(ch === '#' ? 1 : 0);
+    return { width: w, height: h, cells, zones: [], floorH: new Uint8Array(w * h), ceilH: new Uint8Array(w * h).fill(16) };
+  })();
+  const world7 = new engine.SnapshotWorld(createSpriteTable(), ZONES);
+  world7.setMap(map7);
+  const rc7 = new engine.Raycaster({ width: W, height: H, viewport: VIEW_3D, style: STYLE, zoneStyles: ZONES, missingTexture: missing, textures: wallTextures, spriteTextures });
+  const f7 = new engine.FrameBuffer(W, H);
+  const cam7 = new engine.Camera();
+  cam7.set(1.5, 2.5, 0, 0.5);
+  const node7 = { x: 4.5, y: 2.9, texture: asset.texture, width: asset.width, height: asset.height, vMove: asset.vMove, z: 0 };
+  const ent7 = [{ id: 7, x: 4.5, y: 2.9, spriteKey: 'item:anomaly-node' }];
+  rc7.render(f7, world7, cam7, [], rc7.style, 0);
+  const base7 = new Uint32Array(f7.pixels);
+  const zb7 = new Float32Array(rc7.zBuffer);
+  rc7.render(f7, world7, cam7, [node7], rc7.style, 0);
+  const sprite7 = diffCount(f7.pixels, base7);
+  const withNode7 = new Uint32Array(f7.pixels);
+  // Проекция узла — формулы шага 2 node-discharge.ts (та же обратная матрица камеры).
+  const depth7 = 3; // взгляд вдоль +x, узел на 3 клетки впереди
+  const lateral7 = (cam7.dirY * (node7.x - cam7.x) - cam7.dirX * (node7.y - cam7.y)) / (cam7.planeX * cam7.dirY - cam7.dirX * cam7.planeY);
+  const sizeX7 = (rc7.focal * asset.width) / depth7;
+  const tex7 = spriteTextures[asset.texture];
+  const mask7 = tex7.fullbright;
+  let cu7min = tex7.width;
+  let cu7max = -1;
+  for (let y = 0; y < tex7.height; y++) {
+    for (let x = 0; x < tex7.width; x++) {
+      if (mask7[y * tex7.width + x] === 0) continue;
+      if (x < cu7min) cu7min = x;
+      if (x > cu7max) cu7max = x;
+    }
+  }
+  const cu7 = (cu7min + cu7max + 1) / (2 * tex7.width);
+  const coreX7 = Math.floor((W * (lateral7 / depth7 + 1)) / 2 - 0.5 - sizeX7 / 2 + cu7 * sizeX7);
+  const shiftedX7 = Math.floor((W * (lateral7 / depth7 + 1)) / 2 - 0.5 + cu7 * sizeX7); // выбор узла до фикса: без − sizeX/2
+  f7.pixels.set(withNode7);
+  ndTable.draw(f7, ent7, cam7, rc7.zBuffer, rc7.shading, [node7], found, rc7.pixelDepth, rc7.depthColumns, world7.hasHeightSectors());
+  const discharge7 = diffCount(f7.pixels, withNode7);
+  check(sprite7 > 0 && zb7[coreX7] > depth7, 'R7 сцена у стены: спрайт узла виден, столбец ядра открыт (z-буфер дальше узла)', `спрайт ${sprite7} px, столбец ядра ${coreX7}, z-буфер ${zb7[coreX7].toFixed(3)} при глубине узла ${depth7}`);
+  check(shiftedX7 > coreX7 && zb7[shiftedX7] < depth7, 'R7 сцена у стены значимая: СДВИНУТЫЙ на полхолста столбец закрыт углом стены (4,3)', `столбец ${shiftedX7}, z-буфер ${zb7[shiftedX7].toFixed(3)}`);
+  check(discharge7 > 0, 'R7 КОНТРАКТ (ревью SUMWOLF-339): точка проверок — столбец ядра: у стены с открытым ядром разряд выходит', `${discharge7} px`);
 }
 
 console.log('\n== R8. Сборщик: время кадра — snap.tick (CanvasRenderer.draw) ==');
@@ -357,21 +444,24 @@ console.log('\n== R8. Сборщик: время кадра — snap.tick (Canva
 
 console.log('\n== R9. Разряд узла на карте с Секторами высоты: преграда — подступёнок (SUMWOLF-339, хвост ревью 326/327) ==');
 {
-  // Отсечение разряда у NodeDischarge держится за столбцовый z-буфер стен
-  // (node-discharge.ts: выбор узла «ядро за стеной» и plot «пиксель за стеной
-  // не пишется»), а на карте с Секторами высоты столбец закрывают только
-  // первая стена/дверь — грани высот (подступёнок, кромка, перемычка) столбец
-  // НЕ закрывают. Спрайт узла рисует SpriteRenderer по ПЕР-ПИКСЕЛЬНОЙ глубине
-  // (ADR-0008 п. 16) и за подступёнком скрыт; разряд, если он держится только
-  // за столбец, пишется поверх преграды. Сцена: камера на базовом полу, глаз
-  // ниже пола настил-подобного сектора (пол 16) — кадр целиком подступёнок,
-  // стена за ним лучу не видна (столбцовый буфер пуст), узел стоит на поднятом
-  // полу за кромкой. Плоский контроль видимости разряда — R7.
+  // Отсечение разряда у NodeDischarge — ДВЕ проверки, как у текселов спрайта
+  // (node-discharge.ts, ADR-0008 п. 16): столбцовый z-буфер стен (первая
+  // стена/дверь) и ПЕР-ПИКСЕЛЬНАЯ глубина кадра (Raycaster.pixelDepth со
+  // столбцами глубины и признаком рейда с Секторами высоты — её передаёт
+  // сборщик). На карте с Секторами высоты столбец закрывают только первая
+  // стена/дверь — грани высот (подступёнок, кромка, перемычка) и сегменты
+  // столбец НЕ закрывают, их держит только пер-пиксельная глубина. Ею же
+  // решено, за преградой ли ядро: узел с закрытым ядром не выбирается.
+  // Сцена: камера на базовом полу, глаз ниже пола настил-подобного сектора
+  // (пол 16) — кадр целиком подступёнок, стена за ним лучу не видна
+  // (столбцовый буфер пуст), узел стоит на поднятом полу за кромкой.
+  // Плоский контроль (с глубиной кадра и без — кадр тот же) — R7.
+  const rows9 = ['#######', '#.....#', '#.....#', '#.....#', '#######'];
   const mapR9 = (() => {
     const w = 7;
     const h = 5;
     const cells = [];
-    for (const row of ['#######', '#.....#', '#.....#', '#.....#', '#######']) for (const ch of row) cells.push(ch === '#' ? 1 : 0);
+    for (const row of rows9) for (const ch of row) cells.push(ch === '#' ? 1 : 0);
     const floorH = new Uint8Array(w * h);
     const ceilH = new Uint8Array(w * h).fill(16);
     for (let y = 1; y <= 3; y++) for (let x = 3; x <= 4; x++) floorH[y * w + x] = 16, ceilH[y * w + x] = 32;
@@ -393,26 +483,174 @@ console.log('\n== R9. Разряд узла на карте с Секторам�
   // Спрайт узла (низ на полу своей клетки — так адаптер ставит тело, H0 heights-smoke)
   // за подступёнком скрыт ЦЕЛИКОМ: пер-пиксельная глубина работает.
   const asset9 = createSpriteTable().get('item:anomaly-node');
-  const nodeSprite9 = { x: 4.5, y: 2.5, texture: spriteTextures[asset9.texture], width: asset9.width, height: asset9.height, vMove: asset9.vMove, z: DROP9 / U9 };
+  const nodeSprite9 = { x: 4.5, y: 2.5, texture: asset9.texture, width: asset9.width, height: asset9.height, vMove: asset9.vMove, z: DROP9 / U9 };
   rc9.render(frame9, world9, cam9, [nodeSprite9], rc9.style, -1);
   check(diffCount(frame9.pixels, base9) === 0, 'R9 спрайт узла за подступёнком скрыт ни одним текселом (пер-пиксельная глубина, ADR-0008 п. 16)', `${diffCount(frame9.pixels, base9)} px`);
   // Разряд: кадр целиком — подступёнок, поэтому ЛЮБОЙ пиксель разряда — поверх
-  // преграды. Сегодня разряд пишется (отсечение по столбцовому буферу, который
-  // грань высоты не закрывает) — пин ТЕКУЩЕГО дефекта SUMWOLF-339; фиксом
-  // (пер-пиксельная глубина, как у спрайтов) пин переворачивается в контракт:
-  // разряд за преградой не пишется НИ ОДНОГО пикселя (check на === 0).
+  // преграды. Разряд вызывается как в сборщике (canvas-renderer): спрайты кадра,
+  // пер-пиксельная глубина, столбцы глубины и признак рейда с Секторами высоты.
   const nodeOpt9 = { key: 'item:anomaly-node', width: asset9.width, height: asset9.height, vMove: asset9.vMove, texture: spriteTextures[asset9.texture] };
-  const nd9 = new engine.NodeDischarge({ width: W, height: H, viewport: VIEW_3D, focal: rc9.focal, node: nodeOpt9, style: NODE_STYLE });
+  const nd9 = new engine.NodeDischarge({ width: W, height: H, viewport: VIEW_3D, focal: rc9.focal, node: nodeOpt9, style: NODE_STYLE, spriteTextures });
+  const ent9 = [{ id: 7, x: 4.5, y: 2.5, spriteKey: 'item:anomaly-node' }];
   let tick9 = -1;
   for (let t = 0; t < 20000 && tick9 < 0; t++) if (nd9.ageAt(7, t) >= 0) tick9 = t;
-  nd9.draw(frame9, [{ id: 7, x: 4.5, y: 2.5, spriteKey: 'item:anomaly-node' }], cam9, rc9.zBuffer, rc9.shading, [], tick9);
+  check(tick9 >= 0 && nd9.ageAt(7, tick9) === 0, 'R9 сцена: тик разряда узла id 7 найден по расписанию (первая ступень — полная форма)', String(tick9));
+  frame9.pixels.set(base9);
+  nd9.draw(frame9, ent9, cam9, rc9.zBuffer, rc9.shading, [nodeSprite9], tick9, rc9.pixelDepth, rc9.depthColumns, world9.hasHeightSectors());
   const bleed9 = diffCount(frame9.pixels, base9);
-  // Каждая written-строка разряда — на грани подступёнка: базовая pixelDepth
-  // под ней ровно 1,5 (плоскость x = 3 с камеры 1,5). Рост кровотечения пин
-  // ловит так же, как и сам факт записи поверх преграды.
+  // Каждая строка разряда была бы на грани подступёнка: базовая pixelDepth под
+  // ней ровно 1,5 (плоскость x = 3 с камеры 1,5). Инвариант роста: если запись
+  // вернётся, она вернётся поверх преграды — мимо грани не бывает.
   let offRiser9 = 0;
   for (let i = 0; i < W * 160; i++) if (frame9.pixels[i] !== base9[i] && depth9[i] !== 1.5) offRiser9++;
-  check(bleed9 === 85 && offRiser9 === 0, 'R9 ПИН ДЕФЕКТА SUMWOLF-339 (снимается фиксом): разряд узла за подступёнком ПИШЕТСЯ поверх преграды — ровно 85 px, каждый на базовой pixelDepth 1,5 (грань подступёнка); отсечение ядра и пикселей по столбцовому z-буферу, грань высоты столбец не закрывает; после фикса здесь 0 px', `${bleed9} px поверх подступёнка (тик разряда ${tick9}), мимо грани ${offRiser9}`);
+  check(bleed9 === 0 && offRiser9 === 0, 'R9 КОНТРАКТ (фикс SUMWOLF-339): разряд узла за подступёнком не пишется НИ ОДНОГО пикселя — ядро узла и каждый пиксель отсекаются пер-пиксельной глубиной кадра (ADR-0008 п. 16), как текселы спрайта; до фикса — 85 px поверх преграды', `${bleed9} px поверх подступёнка (тик разряда ${tick9}), мимо грани ${offRiser9}`);
+  // Контроль сцены: 0 px выше — заслуга глубины, а не пустой сцены. Без
+  // пер-пиксельной глубины (ручная сборка: аргументы не заданы) тот же разряд
+  // того же тика столбцовый буфер не останавливает — пишется поверх преграды.
+  frame9.pixels.set(base9);
+  nd9.draw(frame9, ent9, cam9, rc9.zBuffer, rc9.shading, [nodeSprite9], tick9);
+  const legacy9 = diffCount(frame9.pixels, base9);
+  check(legacy9 > 0, 'R9 контроль сцены: без пер-пиксельной глубины (аргументы не заданы) тот же разряд пишется поверх подступёнка', `${legacy9} px`);
+
+  // R9b. Место разряда — место УЗЛА в кадре (per-entity z): разряд поднят на низ
+  // спрайта узла (EngineSprite.z, ADR-0008 п. 16) — lift = глаз − низ − 0,5, как
+  // в SpriteRenderer, — а не стоит на базовой плоскости по ассетному сдвигу.
+  // Сцена-детектор: узел на полу 8/16, кромка подступёнка ровно на горизонте
+  // (строка 80; глубина строк ниже — 1,5, дистанция грани). Ядро спрайта над
+  // кромкой — открыто; ассетное ядро без подъёма — на 0,5·focal/3 ≈ 41 px ниже,
+  // за кромкой. Разряд обязан выйти из ядра УЗЛА и не писать ниже кромки.
+  const mapR9b = (() => {
+    const w = 7;
+    const h = 5;
+    const cells = [];
+    for (const row of rows9) for (const ch of row) cells.push(ch === '#' ? 1 : 0);
+    const floorH = new Uint8Array(w * h);
+    const ceilH = new Uint8Array(w * h).fill(16);
+    for (let y = 1; y <= 3; y++) for (let x = 3; x <= 4; x++) floorH[y * w + x] = 8;
+    return { width: w, height: h, cells, zones: [], floorH, ceilH };
+  })();
+  world9.setMap(mapR9b);
+  rc9.render(frame9, world9, cam9, [], rc9.style, -1);
+  const base9b = new Uint32Array(frame9.pixels);
+  const HORIZON9 = VIEW_3D.y + VIEW_3D.height / 2;
+  const sprite9b = { x: 4.5, y: 2.5, texture: asset9.texture, width: asset9.width, height: asset9.height, vMove: asset9.vMove, z: 8 / U9 };
+  rc9.render(frame9, world9, cam9, [sprite9b], rc9.style, -1);
+  check(diffCount(frame9.pixels, base9b) > 0, 'R9b сцена: спрайт узла на полу 8/16 над кромкой виден', `${diffCount(frame9.pixels, base9b)} px`);
+  const withSprite9b = new Uint32Array(frame9.pixels);
+  // Опора и границы — как R9c. Ядро УЗЛА по факту: светящиеся текселы спрайта
+  // (знак X = P.PELENA4, DESIGN §2.7 — без затемнения) среди пикселей, которые
+  // спрайт добавил к базе; строка y показывает тексел floor((y + 0,5 − top)·texH/hpx)
+  // — выборка SpriteRenderer. Разряд выходит из ядра вверх не дальше reach (1,6
+  // высоты узла, reachPx) и вниз — только короткой дугой в пол (≤ 2 звеньев по
+  // 0,12·reach под 45°).
+  const rowsOf9 = (base, value) => {
+    let n = 0;
+    let minY = VIEW_3D.height;
+    let maxY = -1;
+    for (let y = 0; y < VIEW_3D.height; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        if (frame9.pixels[i] === base[i]) continue;
+        if (value !== undefined && (frame9.pixels[i] | 0) !== value) continue;
+        n++;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+    return { n, minY, maxY };
+  };
+  const span9 = (r) => (r.n ? `${r.n} px, строки ${r.minY}..${r.maxY}` : 'пусто');
+  // Ядро по формуле SpriteRenderer для спрайта узла с низом z на глубине depth:
+  // top = horizon + (vMove + lift)·focal/depth − hpx/2, lift = глаз − низ − 0,5.
+  const tex9 = spriteTextures[asset9.texture];
+  const mask9 = tex9.fullbright;
+  let coreMin9 = tex9.height;
+  let coreMax9 = -1;
+  for (let y = 0; y < tex9.height; y++) {
+    for (let x = 0; x < tex9.width; x++) {
+      if (mask9[y * tex9.width + x] === 0) continue;
+      if (y < coreMin9) coreMin9 = y;
+      if (y > coreMax9) coreMax9 = y;
+    }
+  }
+  const coreOf9 = (z, depth) => {
+    const hpx = (rc9.focal * asset9.height) / depth;
+    const top = HORIZON9 + ((asset9.vMove + (cam9.z - z - 0.5)) * rc9.focal) / depth - hpx / 2;
+    return {
+      topRow: Math.ceil(top + (coreMin9 * hpx) / tex9.height - 0.5),
+      bottomRow: Math.ceil(top + ((coreMax9 + 1) * hpx) / tex9.height - 0.5) - 1,
+      reach: Math.min(NODE_STYLE.reachPx[1], Math.max(NODE_STYLE.reachPx[0], hpx * NODE_STYLE.reach)),
+    };
+  };
+  const core9b = coreOf9(8 / U9, 3);
+  const coreFact9b = rowsOf9(base9b, engine.toPixel(P.PELENA4) | 0);
+  check(coreFact9b.n > 0 && coreFact9b.minY === core9b.topRow && coreFact9b.maxY === core9b.bottomRow, 'R9b опора: ядро по факту (светящиеся текселы спрайта) — ровно строки формулы SpriteRenderer (vMove + lift, lift = −0,25)', `факт ${span9(coreFact9b)}, формула ${core9b.topRow}..${core9b.bottomRow}`);
+  nd9.draw(frame9, ent9, cam9, rc9.zBuffer, rc9.shading, [sprite9b], tick9, rc9.pixelDepth, rc9.depthColumns, world9.hasHeightSectors());
+  const lift9b = rowsOf9(withSprite9b);
+  const floorArc9 = Math.ceil(2 * 0.12 * core9b.reach * Math.SQRT1_2) + 1; // дуга в пол: ≤ 2 звеньев по 0,12·reach под 45°
+  check(lift9b.n > 0 && lift9b.maxY >= core9b.topRow - 1 && lift9b.maxY <= core9b.bottomRow + floorArc9, 'R9b КОНТРАКТ (фикс SUMWOLF-339): разряд выходит из ядра УЗЛА — низ разряда у ядра (подъём за низ спрайта, lift < 0)', `разряд ${span9(lift9b)}, ядро ${core9b.topRow}..${core9b.bottomRow}, допустимо до ${core9b.bottomRow + floorArc9}`);
+  check(lift9b.minY >= core9b.topRow - core9b.reach - 2, 'R9b КОНТРАКТ: весь разряд — не выше reach над ядром УЗЛА (по ассетной плоскости он был бы ниже кромки)', `разряд ${span9(lift9b)}, порог ${core9b.topRow - core9b.reach - 2}`);
+  check(lift9b.maxY < HORIZON9, 'R9b КОНТРАКТ: ниже кромки подступёнка (строка горизонта, глубина строк ниже — 1,5) разряд не пишется', `разряд ${span9(lift9b)}, кромка — строка ${HORIZON9}`);
+  // Контроль per-entity z: тот же узел и тик, но в списке кадра нет спрайта узла
+  // (ручная сборка) — ядро остаётся на базовой плоскости, за кромкой, и разряда
+  // нет: место разряда называет низ спрайта узла, а не ассетный сдвиг vMove.
+  frame9.pixels.set(withSprite9b);
+  nd9.draw(frame9, ent9, cam9, rc9.zBuffer, rc9.shading, [], tick9, rc9.pixelDepth, rc9.depthColumns, world9.hasHeightSectors());
+  const noLift9b = diffCount(frame9.pixels, withSprite9b);
+  check(noLift9b === 0, 'R9b контроль per-entity z: без спрайта узла в списке кадра ядро на базовой плоскости — за кромкой, разряда нет', `${noLift9b} px`);
+
+  // R9c. lift > 0 — камера НАД узлом (балкон H4 heights-smoke): узел на базовом полу
+  // зала ниже, спрайт уходит вниз на lift·focal/depth (sprites.ts:
+  // top = horizon + (vMove + lift)·focal/depth − hpx/2, lift = глаз − низ − 0,5),
+  // разряд — за ним. Путь реального геймплея: с настила или балкона — узел внизу.
+  // Опора — ядро узла по ФАКТУ: светящиеся текселы спрайта (знак X = P.PELENA4,
+  // DESIGN §2.7 — без затемнения) среди пикселей, которые спрайт добавил в кадр;
+  // строка y показывает тексел floor((y + 0,5 − top)·texH/hpx) — выборка
+  // SpriteRenderer. Разряд выходит из ядра ВВЕРХ не дальше reach (1,6 высоты узла,
+  // reachPx) и вниз — только короткой дугой в пол (≤ 2 звеньев по 0,12·reach под
+  // 45°): спрайт с балкона мелкий (≈ 11 px), разряд выше его верха — по конструкции.
+  // Поэтому контракты — «низ разряда у ядра» и «весь разряд не выше reach над ядром».
+  const mapR9c = (() => {
+    const w = 13;
+    const h = 5;
+    const cells = [];
+    for (const row of ['#############', '#...........#', '#...........#', '#...........#', '#############']) for (const ch of row) cells.push(ch === '#' ? 1 : 0);
+    const floorH = new Uint8Array(w * h);
+    const ceilH = new Uint8Array(w * h).fill(16);
+    floorH[2 * w + 1] = 16; // балкон (1,2): пол 16 при потолке 32
+    ceilH[2 * w + 1] = 32;
+    for (let y = 1; y <= 3; y++) for (let x = 2; x <= 11; x++) ceilH[y * w + x] = 32; // зал: потолок 32, базовый пол
+    return { width: w, height: h, cells, zones: [], floorH, ceilH };
+  })();
+  world9.setMap(mapR9c);
+  cam9.set(1.5, 2.5, 0, world9.floorAt(1, 2) / U9 + HEIGHTS.eyeHeightUnits / U9);
+  rc9.render(frame9, world9, cam9, [], rc9.style, -1);
+  const base9c = new Uint32Array(frame9.pixels);
+  const D9c = 8; // узел (9,5; 2,5), камера (1,5; 2,5)
+  const lift9c = cam9.z - 0 - 0.5;
+  const core9c = coreOf9(0, D9c);
+  const coreTop9c = core9c.topRow;
+  const coreBottom9c = core9c.bottomRow;
+  const reach9c = core9c.reach;
+  const floorArc9c = Math.ceil(2 * 0.12 * reach9c * Math.SQRT1_2) + 1;
+  const sprite9c = { x: 9.5, y: 2.5, texture: asset9.texture, width: asset9.width, height: asset9.height, vMove: asset9.vMove, z: 0 };
+  rc9.render(frame9, world9, cam9, [sprite9c], rc9.style, -1);
+  const spriteRows9c = rowsOf9(base9c);
+  check(lift9c > 0 && spriteRows9c.n > 0, 'R9c сцена (балкон): глаз выше узла — lift > 0, спрайт узла на базовом полу зала виден', `lift ${lift9c}, спрайт ${span9(spriteRows9c)}`);
+  const coreFact9c = rowsOf9(base9c, engine.toPixel(P.PELENA4) | 0);
+  check(coreFact9c.n > 0 && coreFact9c.minY === coreTop9c && coreFact9c.maxY === coreBottom9c, 'R9c опора: ядро по факту (светящиеся текселы спрайта) — ровно строки формулы SpriteRenderer (vMove + lift)', `факт ${span9(coreFact9c)}, формула ${coreTop9c}..${coreBottom9c}`);
+  const withSprite9c = new Uint32Array(frame9.pixels);
+  const ent9c = [{ id: 7, x: 9.5, y: 2.5, spriteKey: 'item:anomaly-node' }];
+  nd9.draw(frame9, ent9c, cam9, rc9.zBuffer, rc9.shading, [sprite9c], tick9, rc9.pixelDepth, rc9.depthColumns, world9.hasHeightSectors());
+  const liftRows9c = rowsOf9(withSprite9c);
+  check(liftRows9c.n > 0 && liftRows9c.minY >= coreTop9c - reach9c - 2, 'R9c КОНТРАКТ (фикс SUMWOLF-339): с балкона разряд ушёл вниз вместе со спрайтом — весь разряд не выше reach над ядром УЗЛА (по ассетной плоскости он был бы у горизонта)', `разряд ${span9(liftRows9c)}, ядро ${coreTop9c}..${coreBottom9c}, порог ${coreTop9c - reach9c - 2}`);
+  check(liftRows9c.n > 0 && liftRows9c.maxY >= coreTop9c - 1 && liftRows9c.maxY <= coreBottom9c + floorArc9c, 'R9c КОНТРАКТ: низ разряда — у ядра УЗЛА (lift > 0)', `разряд ${span9(liftRows9c)}, ядро ${coreTop9c}..${coreBottom9c}, допустимо до ${coreBottom9c + floorArc9c}`);
+  // Контроль механизма: без спрайта узла в списке кадра (ручная сборка) подъёма нет —
+  // разряд на ассетной плоскости, у горизонта: место разряда называет низ спрайта узла.
+  frame9.pixels.set(withSprite9c);
+  nd9.draw(frame9, ent9c, cam9, rc9.zBuffer, rc9.shading, [], tick9, rc9.pixelDepth, rc9.depthColumns, world9.hasHeightSectors());
+  const noLiftRows9c = rowsOf9(withSprite9c);
+  check(noLiftRows9c.n > 0 && noLiftRows9c.minY < coreTop9c - reach9c - 2, 'R9c контроль механизма: без спрайта узла в списке кадра разряд остаётся на ассетной плоскости (выше ядра УЗЛА)', `разряд ${span9(noLiftRows9c)}, порог ${coreTop9c - reach9c - 2}`);
 }
 
 finish();

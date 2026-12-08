@@ -1457,6 +1457,9 @@ export class CanvasRenderer implements Renderer {
     // Разряд аномального узла — событие мира в самом 3D-виде: после стен и
     // спрайтов (z-буфер готов), до оружия и HUD; не больше одного в поле
     // зрения. Спрайты кадра — кроющие: разряд не рисуется поверх ближнего врага.
+    // Пер-пиксельная глубина кадра (ADR-0008 п. 16, SUMWOLF-339) — та же, о
+    // которую режутся спрайты: на рейде с Секторами высоты подступёнок и
+    // кромка столбец не закрывают, разряд за ними не пишется.
     this.nodeDischarge.draw(
       this.frame,
       snap.entities,
@@ -1465,6 +1468,9 @@ export class CanvasRenderer implements Renderer {
       this.raycaster.shading,
       sprites,
       snap.tick,
+      this.raycaster.pixelDepth,
+      this.raycaster.depthColumns,
+      this.world.hasHeightSectors(),
     );
     // Оружие от первого лица — сразу за 3D-видом, до оверлея (§2.8): оно не
     // блок HUD, каймы попадания и Деградация ложатся и на него, а HUD читается
