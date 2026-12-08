@@ -67,6 +67,8 @@ const ENTRIES = {
   stats: 'src/sim/data/stats.ts',
   raidMap: 'src/sim/data/raid-map.ts',
   krakowMap: 'src/sim/data/krakow-map.ts',
+  highlandMap: 'src/sim/data/highland-map.ts',
+  uralMap: 'src/sim/data/ural-map.ts',
   raids: 'src/sim/data/raids.ts',
   types: 'src/sim/types.ts',
 };
@@ -1287,10 +1289,13 @@ R.section('K. Компилятор Секторов высот и валидац
     `клеток огня ${r1FireOnes}, очагов ${r1.fireSectors?.length}`,
   );
   R.ok(
-    'реестр RAID_MAPS (SUMWOLF-160, data-сторона; ADR-0009 п. А — фабрики ленивые): два Рейда — raid-1 и «krakow-bubble», ленивая фабрика R1 собирает данные createKrakowRaidMap, raid-1 — createRaidMap',
-    Object.keys(RAID_MAPS).length === 2 &&
+    'реестр RAID_MAPS (SUMWOLF-160, data-сторона; ADR-0009 п. А — фабрики ленивые; SUMWOLF-342 — R3/R4 в реестре): четыре Рейда — raid-1, «krakow-bubble», R3 «sumwolf-raid-3», R4 «sumwolf-raid-4»; ленивая фабрика каждой записи собирает данные своей фабрики: R1 — createKrakowRaidMap, raid-1 — createRaidMap, R3 — createHighlandRaidMap, R4 — createUralRaidMap',
+    Object.keys(RAID_MAPS).length === 4 &&
+      Object.keys(RAID_MAPS).join(',') === 'sumwolf-raid-1,krakow-bubble,sumwolf-raid-3,sumwolf-raid-4' &&
       JSON.stringify(await RAID_MAPS['krakow-bubble']()) === JSON.stringify(m.krakowMap.createKrakowRaidMap()) &&
-      JSON.stringify(await RAID_MAPS['sumwolf-raid-1']()) === JSON.stringify(m.raidMap.createRaidMap()),
+      JSON.stringify(await RAID_MAPS['sumwolf-raid-1']()) === JSON.stringify(m.raidMap.createRaidMap()) &&
+      JSON.stringify(await RAID_MAPS['sumwolf-raid-3']()) === JSON.stringify(m.highlandMap.createHighlandRaidMap()) &&
+      JSON.stringify(await RAID_MAPS['sumwolf-raid-4']()) === JSON.stringify(m.uralMap.createUralRaidMap()),
     Object.keys(RAID_MAPS).join(', '),
   );
 }

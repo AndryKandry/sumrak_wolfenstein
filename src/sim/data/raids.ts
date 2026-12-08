@@ -26,7 +26,7 @@
  * (правило SUMWOLF-160).
  *
  * ДАННЫЕ, БЕЗ ЛОГИКИ: только структуры и ссылки на ленивые фабрики карт
- * (src/sim/data — raid-map.ts, krakow-map.ts).
+ * (src/sim/data — raid-map.ts, krakow-map.ts, highland-map.ts, ural-map.ts).
  */
 import type { RaidMapData } from './raid-map';
 
@@ -34,6 +34,10 @@ import type { RaidMapData } from './raid-map';
 export const RAID1_ID = 'sumwolf-raid-1';
 /** id Рейда R1 «Краковский пузырь — база Искр» ([К]-спека §7Б) [game]. */
 export const KRAKOW_RAID_ID = 'krakow-bubble';
+/** id Рейда R3 «Горная стоянка Северных горцев» ([К]-спека Ф4 §4, SUMWOLF-247). */
+export const RAID3_ID = 'sumwolf-raid-3';
+/** id Рейда R4 «Уральский бункер Скар’ло Дей» ([К]-спека Ф4 §5, SUMWOLF-247). */
+export const RAID4_ID = 'sumwolf-raid-4';
 
 /**
  * Метаданные Рейда для списков UI (ADR-0009 п. А.2): экран выбора Рейда читает
@@ -96,6 +100,26 @@ export const RAID_ENTRIES: readonly RaidEntry[] = [
       goal: 'Уничтожить Пламенного проповедника',
     },
     load: () => import('./krakow-map').then((m) => m.createKrakowRaidMap()),
+  },
+  {
+    meta: {
+      id: RAID3_ID,
+      name: 'Горная стоянка Северных горцев',
+      order: 3,
+      brief: 'Стоянка-базар в Пелене: террасы-ряды с трофеями, остовы техники и овраг под гребнем',
+      goal: 'Уничтожить Долгожителя-коллекционера',
+    },
+    load: () => import('./highland-map').then((m) => m.createHighlandRaidMap()),
+  },
+  {
+    meta: {
+      id: RAID4_ID,
+      name: 'Уральский бункер Скар’ло Дей',
+      order: 4,
+      brief: 'Вертикальный бункер у границы пузыря: поверхность с сараями-обманками, мастерские и бомбоубежище',
+      goal: 'Уничтожить Короля Скар’ло Дей',
+    },
+    load: () => import('./ural-map').then((m) => m.createUralRaidMap()),
   },
 ] as const;
 
