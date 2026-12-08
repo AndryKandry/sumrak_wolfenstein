@@ -6,10 +6,10 @@
  *  - «Смерть» (здоровье = 0): последний кадр Рейда под затемнением 70 % — тот
  *    же разрешённый приём color-mix, что у паузы (§2.4 п. 4; ревью UI-05:
  *    экран смерти показывает Рейд, а не глухое чёрное поле). H1 «Оперативник
- *    погиб» pelena4, строка причины (deathCause из данных исхода; снапшот
- *    пока причины не отдаёт — общая строка «Огонь противника»), строки
- *    «Класс / Время / Убито» (числа 32/36, UI-06), кнопки «Повторить Рейд»
- *    (основная), «В меню».
+ *    погиб» pelena4, строка причины (deathCause — КОД события playerHit,
+ *    SUMWOLF-320: deathCauseText переводит его в строку исхода; без кода —
+ *    общая строка «Огонь противника»), строки «Класс / Время / Убито»
+ *    (числа 32/36, UI-06), кнопки «Повторить Рейд» (основная), «В меню».
  *  - «Провал» (Таймер необратимости истёк — канон-инвариант): чёрный экран со
  *    статичным дизером Пелены по краям (§4.10 — этим провал отличается от
  *    смерти) и отчёт МИСП о последнем пакете: причина «00:00» — главная
@@ -40,8 +40,43 @@ import { el } from './dom';
 import { attachHoverSounds, denyOnBlockedPointer, type UiSounds } from './sounds';
 import type { OutcomeAction, OutcomeData, OutcomePlayer } from './types';
 
-/** Общая строка причины смерти, пока снапшот не отдаёт причину (запрос architect). */
+/**
+ * Общая строка причины смерти, пока кода нет (запрос architect): события
+ * playerHit без `cause` (путь ещё не проводит коды — волна 320) и коды вне
+ * таблицы показывают её же — прежний вид Рейда бит в бит.
+ */
 const DEATH_CAUSE_FALLBACK = 'Огонь противника';
+
+/**
+ * Коды причины смерти → строки исхода (SUMWOLF-320, контракт architect):
+ * `cause` — строка-enum события playerHit (src/sim/types.ts), текст — дело ui
+ * (GLOSSARY без синонимов). Вид врага в кодах `shot:<kind>`/`melee:<kind>` —
+ * данные сим, в строку исхода он не раскрывается: «Огонь противника» и
+ * «Ближний бой противника». Термины: «Аура огня» — правило карты `FIRE`
+ * (GLOSSARY «Аура жара»: не путать с щитом босса), «Психический удар
+ * Кукловода» (ст. 1467; «психоудар» — Avoid), «Отказ «Персея»» (GLOSSARY
+ * «Отказ»), «Падение с высоты» ([К] §3Б.1, FALL).
+ */
+const DEATH_CAUSES: Readonly<Record<string, string>> = {
+  fall: 'Падение с высоты',
+  'fire-aura': 'Аура огня',
+  puppeteer: 'Психический удар Кукловода',
+  'perseus-refusal': 'Отказ «Персея»',
+};
+
+/**
+ * Строка причины по коду события playerHit: префиксные виды боя врага
+ * (`shot:`/`melee:`) — до таблицы, вид врага срезается; нет кода или код
+ * неизвестен — общая строка «Огонь противника» (та же, что до SUMWOLF-320).
+ */
+export function deathCauseText(code: string | undefined): string {
+  if (code !== undefined) {
+    if (code.startsWith('shot:')) return DEATH_CAUSE_FALLBACK;
+    if (code.startsWith('melee:')) return 'Ближний бой противника';
+    return DEATH_CAUSES[code] ?? DEATH_CAUSE_FALLBACK;
+  }
+  return DEATH_CAUSE_FALLBACK;
+}
 
 /** Обрыв телеметрии: 24 ячейки данных, 4 ступени по 300 мс = 1200 мс (--t-consume). */
 const BIT_COUNT = 24;
@@ -73,8 +108,8 @@ export function buildDeathScreen(cards: readonly ClassCard[], handlers: OutcomeH
   const col = el('div', 'sw-outcome-col');
   col.append(el('h1', 'sw-h1 sw-outcome-title', 'Оперативник погиб'));
 
-  // Причина гибели — второй акцент экрана (ревью UI-05): из данных исхода,
-  // пока снапшот причины не отдаёт — общая строка, не лорная простыня.
+  // Причина гибели — второй акцент экрана (ревью UI-05): код события playerHit
+  // в строку исхода переводит deathCauseText — не лорная простыня.
   const causeValue = el('span', 'sw-death-cause-value', DEATH_CAUSE_FALLBACK);
   const cause = el('p', 'sw-death-cause');
   cause.append(el('span', 'sw-tag', 'Причина'), causeValue);
@@ -112,7 +147,7 @@ export function buildDeathScreen(cards: readonly ClassCard[], handlers: OutcomeH
       slots.kills.set(String(data.kills));
       slots.kills.row.hidden = squadMode;
       rows.classList.toggle('sw-rows--squad', squadMode);
-      causeValue.textContent = data.deathCause ?? DEATH_CAUSE_FALLBACK;
+      causeValue.textContent = deathCauseText(data.deathCause);
       focusTarget = actions.primary;
     },
     setActionsReady(ready): void {

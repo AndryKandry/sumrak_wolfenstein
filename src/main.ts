@@ -435,6 +435,26 @@ function viewOf(raid: Raid, snap: Snapshot): Snapshot {
 }
 
 /**
+ * Код причины смерти Ведущего — из ОКНА событий снапшота (SUMWOLF-320,
+ * контракт architect: причина — поле СОБЫТИЯ playerHit, не снапшота; события
+ * вне хеша, поле без бампа тега `sumwolf/state/N` и PROTOCOL_VERSION).
+ * Последний playerHit места Ведущего — тот самый удар: при исходе 'death'
+ * Рейд остановлен на тике гибели (sim.update выходит), окно событий заморожено
+ * вместе с ним. Код ставит производитель удара; у ещё не проведённых
+ * производителей (волна 320) его нет — тогда поле в данных исхода не
+ * заполняется и экран смерти показывает общую строку «Огонь противника».
+ * Строку по коду переводит ui (deathCauseText, outcome-screen) — здесь только
+ * проводка, без текстов.
+ */
+function deathCauseOf(snap: Snapshot, leadId: PlayerId): string | undefined {
+  let cause: string | undefined;
+  for (const event of snap.events) {
+    if (event.kind === 'playerHit' && event.playerId === leadId) cause = event.cause;
+  }
+  return cause;
+}
+
+/**
  * Данные экрана исхода — из снапшота последнего тика Рейда (OutcomeData, ui).
  * Общее на Отряд (ADR-0007 п. 9): время — по Таймеру необратимости, сколько из
  * него истекло; секреты — из корня снапшота; пропуска — объединение личных
@@ -446,6 +466,9 @@ function viewOf(raid: Raid, snap: Snapshot): Snapshot {
  * конца Рейда, ADR-0007 п. 2). В сингле players не передаётся: экраны
  * показывают прежний вид по Ведущему, players[leadPlayerId] (ADR-0007 п. 4,
  * «сингл-путь не меняется») — он же players[0].
+ *
+ * Причина смерти — из окна событий (deathCauseOf выше), КОДОМ: строки кодов —
+ * дело ui (SUMWOLF-320).
  */
 function outcomeDataOf(snap: Snapshot, outcome: RaidOutcome): OutcomeData {
   const lead = leadOf(snap);
@@ -467,6 +490,7 @@ function outcomeDataOf(snap: Snapshot, outcome: RaidOutcome): OutcomeData {
     secretsTotal: snap.secretsTotal,
     passTiers: [...tiers].sort((a, b) => a - b),
     players,
+    deathCause: deathCauseOf(snap, lead.id),
   };
 }
 

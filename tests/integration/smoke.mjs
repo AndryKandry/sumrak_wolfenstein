@@ -70,7 +70,7 @@ writeFileSync(
   resolve(PROBE, 'sim-probe.ts'),
   `export * from '${ROOT}/src/sim/sim';
 import { Sim as BaseSim } from '${ROOT}/src/sim/sim';
-import { damagePlayer } from '${ROOT}/src/sim/combat';
+import { damagePlayer, damagePlayerByWorld } from '${ROOT}/src/sim/combat';
 import { createRaidMap } from '${ROOT}/src/sim/data/raid-map';
 import { createKrakowRaidMap } from '${ROOT}/src/sim/data/krakow-map';
 const log = globalThis.__smoke;
@@ -90,6 +90,13 @@ log.hitSeat = (sim, seat, damage) => {
   const s = sim.s; // private в TS, в рантиме — обычное поле
   const p = s.players[seat];
   return damagePlayer(s, p, damage, false, p.x + 1, p.y, false);
+};
+/** FALL-урон месту (SUMWOLF-320): конвейер среды damagePlayerByWorld —
+ * единственный на этом бандле производитель кода cause ('fall'). */
+log.dropSeat = (sim, seat, drop) => {
+  const s = sim.s;
+  const p = s.players[seat];
+  return damagePlayerByWorld(s, p, drop);
 };
 `,
 );
@@ -385,6 +392,10 @@ const outcomeValueOf = (label) => {
   const row = outcomeRowOf(label);
   return row === undefined || row.hidden ? null : row.children[row.children.length - 1].textContent.trim();
 };
+/** Значение строки «Причина» ВИДИМОГО экрана смерти (SUMWOLF-320). */
+const deathCauseValue = () =>
+  all((el) => el.classList.contains('sw-death-cause-value'))
+    .filter(inVisibleScreen)[0]?.textContent.trim() ?? null;
 /** Строка внутри поддерева (фикстурные экраны L2 не в документе). */
 const inTree = (root, element) => {
   for (let n = element; n !== null && n !== undefined; n = n._parent) if (n === root) return true;
@@ -1053,6 +1064,9 @@ step(3);
 eq('D8 гибель места 0 → outcome', String(snap(3).outcome), 'death');
 eq('D9 маршрут исхода → экран «Оперативник погиб»', state(), 'sw-screen sw-outcome sw-death');
 check('D10 заголовок экрана', uiText().includes('Оперативник погиб'));
+// Смерть от боя противника (hitSeat → damagePlayer): `cause` у пути ещё нет
+// (волна 320) — прежняя общая строка бит в бит (регресс-пин SUMWOLF-320).
+eq('D10b «Причина» без кода события — прежняя общая строка', deathCauseValue(), 'Огонь противника');
 eq(`D11 «Класс» — ${hostCard.shortName}`, reportValue('Класс'), hostCard.shortName);
 check(
   'D11b сингл: строк игроков нет, общие «Класс»/«Убито» видны (SUMWOLF-221, «сингл-путь не меняется»)',
@@ -1420,6 +1434,40 @@ check(
   `getGamepads: ${typeof navigator.getGamepads}`,
 );
 
+// ============================================================================
+// SUMWOLF-320. Причина смерти в исходе: код `cause` события playerHit →
+// строка «Причина» экрана смерти. Проводка: sim (код на событии) →
+// outcomeDataOf/deathCauseOf (точка сборки, КОД в OutcomeData.deathCause) →
+// deathCauseText (ui, строка). FALL-конвейер (damagePlayerByWorld) —
+// единственный производитель кода на этом бандле: смерть от перепада высоты
+// называет причину («Падение с высоты»); бой противника (hitSeat →
+// damagePlayer без `cause`) показывает прежнюю общую строку бит в бит.
+// ============================================================================
+console.log('\n== DF. Причина смерти в исходе: FALL → «Падение с высоты», бой противника — прежняя строка (SUMWOLF-320) ==');
+{
+  // Смертельный перепад: ПАД-2 floor((200 − 12) × 3 / 2) = 282 HP до Брони —
+  // гибель с запасом на любой класс; приземление — точка тела (fromX/fromY).
+  log.dropSeat(log.raids[RAID_H2].sim, 0, 200);
+  step(3);
+  eq('DF1 FALL-смерть места 0 → outcome', String(snap(RAID_H2).outcome), 'death');
+  check(
+    'DF2 playerHit несёт код причины fall — поле СОБЫТИЯ, не снапшота (контракт 320)',
+    snap(RAID_H2).events.some((e) => e.kind === 'playerHit' && e.cause === 'fall'),
+    snap(RAID_H2).events.filter((e) => e.kind === 'playerHit').map((e) => String(e.cause)).join(','),
+  );
+  eq('DF3 маршрут исхода → экран «Оперативник погиб»', state(), 'sw-screen sw-outcome sw-death');
+  eq('DF4 «Причина» — «Падение с высоты» (строка кода fall)', deathCauseValue(), 'Падение с высоты');
+  button('Повторить Рейд').click();
+  await settle(); // асинхронная точка старта (ADR-0009 п. В.3)
+  const RAID_DF = log.raids.length - 1;
+  step(5);
+  eq('DF5 «Повторить Рейд» → новый Sim, машина в game', `${state()}/${snap(RAID_DF).players.length}`, 'game/1');
+  killSeat(RAID_DF, 0);
+  step(3);
+  eq('DF6 смерть от боя противника (hitSeat, без cause) → экран смерти', state(), 'sw-screen sw-outcome sw-death');
+  eq('DF7 «Причина» — прежняя общая строка бит в бит (регресс-пин)', deathCauseValue(), 'Огонь противника');
+}
+
 console.log('\n== V. Вентиль вне сборки (unit) ==');
 const transport = () => {
   const got = [];
@@ -1634,6 +1682,31 @@ const checkSquadScreen = (screen, label, expectations) => {
       treeRowOf(death.root, 'Класс')?.hidden === false &&
       treeRowOf(death.root, 'Убито')?.hidden === false,
     `видимых строк игроков ${treeRows(death.root).filter((row) => row.classList.contains('sw-squad-row') && !row.hidden).length}`,
+  );
+  // SUMWOLF-320: КОД причины события playerHit → строка исхода (deathCauseText).
+  // Вид врага в shot:/melee: в строку не раскрывается; нет кода/код неизвестен —
+  // прежняя общая строка бит в бит.
+  const causeTextOf = (code) => {
+    death.setData({ ...squadData('death'), players: undefined, deathCause: code });
+    return (
+      all((el) => el.classList.contains('sw-death-cause-value'))
+        .filter((el) => inTree(death.root, el))[0]?.textContent.trim() ?? null
+    );
+  };
+  check(
+    'L14 коды причин → строки исхода: fall, shot:, melee:, fire-aura, puppeteer, perseus-refusal (SUMWOLF-320)',
+    causeTextOf('fall') === 'Падение с высоты' &&
+      causeTextOf('shot:soldier') === 'Огонь противника' &&
+      causeTextOf('melee:raider') === 'Ближний бой противника' &&
+      causeTextOf('fire-aura') === 'Аура огня' &&
+      causeTextOf('puppeteer') === 'Психический удар Кукловода' &&
+      causeTextOf('perseus-refusal') === 'Отказ «Персея»',
+    `fall «${causeTextOf('fall')}», shot «${causeTextOf('shot:soldier')}», melee «${causeTextOf('melee:raider')}», fire-aura «${causeTextOf('fire-aura')}», puppeteer «${causeTextOf('puppeteer')}», perseus «${causeTextOf('perseus-refusal')}»`,
+  );
+  check(
+    'L15 без кода и неизвестный код — прежняя общая строка бит в бит («Огонь противника»)',
+    causeTextOf(undefined) === 'Огонь противника' && causeTextOf('laser') === 'Огонь противника',
+    `нет кода «${causeTextOf(undefined)}», чужой код «${causeTextOf('laser')}»`,
   );
   death.root.hidden = true;
 }
