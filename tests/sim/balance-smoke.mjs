@@ -41,6 +41,7 @@ import { TICKS_PER_SEC, TIMER, PLAYER, COMBAT, AMMO, WEAPONS, PERSEUS, PERSEUS_S
   HEIGHTS, FALL, RAMPS, DOORS, DIFFICULTY, GUARD_SHIELD } from '../../src/sim/data/stats.ts';
 import { TICK_HZ } from '../../src/sim/tick.ts';
 import { perseusFailTicks } from './ai/tools.mjs';
+import { ENEMY_KINDS } from './frame-invariants.mjs';
 
 let fails = 0, oks = 0;
 const ok = (id, cond, text) => { if (cond) oks++; else fails++; console.log(`${cond ? '  ok  ' : ' FAIL '} ${id}: ${text}`); };
@@ -91,9 +92,14 @@ const raidSrc = readFileSync(new URL('../../src/sim/data/raid-map.ts', import.me
 // строки, поэтому \s* перед телом.
 const typesSrc = readFileSync(new URL('../../src/sim/types.ts', import.meta.url), 'utf8');
 const krakowSrc = readFileSync(new URL('../../src/sim/data/krakow-map.ts', import.meta.url), 'utf8');
+const highlandSrc = readFileSync(new URL('../../src/sim/data/highland-map.ts', import.meta.url), 'utf8');
+const uralSrc = readFileSync(new URL('../../src/sim/data/ural-map.ts', import.meta.url), 'utf8');
 const enemyKinds = [...typesSrc.matchAll(/export type EnemyKind =\s*([^;]+);/g)].flatMap((m) => [...m[1].matchAll(/'([a-z-]+)'/g)].map((q) => q[1])).sort();
-const spawnedKinds = [...new Set([...raidSrc.matchAll(/kind: '([a-z-]+)'/g), ...krakowSrc.matchAll(/kind: '([a-z-]+)'/g)].map((m) => m[1]))].filter((k) => k !== 'item').sort();
-ok('ID-4', same(Object.keys(ENEMIES).slice().sort(), enemyKinds) && spawnedKinds.every((k) => enemyKinds.includes(k)), `враги = EntityKind (${enemyKinds.join(', ')}); спавны обеих карт — из ENEMIES (${spawnedKinds.join(', ')})`);
+// Дубль контракта в frame-invariants.mjs (ENEMY_KINDS, без импорта типов) — под
+// гардом: расползётся молча — упадёт здесь (ревью 343).
+const spawnedKinds = [...new Set([...raidSrc.matchAll(/kind: '([a-z-]+)'/g), ...krakowSrc.matchAll(/kind: '([a-z-]+)'/g),
+  ...highlandSrc.matchAll(/kind: '([a-z-]+)'/g), ...uralSrc.matchAll(/kind: '([a-z-]+)'/g)].map((m) => m[1]))].filter((k) => k !== 'item').sort();
+ok('ID-4', same(Object.keys(ENEMIES).slice().sort(), enemyKinds) && same(enemyKinds, ENEMY_KINDS.slice().sort()) && spawnedKinds.every((k) => enemyKinds.includes(k)), `враги = EntityKind (${enemyKinds.join(', ')}): ENEMIES, типы (types.ts) и дубль смоуков (frame-invariants ENEMY_KINDS) совпадают; спавны всех четырёх карт реестра (raid-1, R1, R3, R4) — из ENEMIES (${spawnedKinds.join(', ')})`);
 
 console.log('\n== Т. Таймер необратимости ==');
 ok('Т-0', TICK_HZ === TICKS_PER_SEC, `частота тиков едина: TICK_HZ (sim/tick.ts) = TICKS_PER_SEC (sim/data/stats.ts) = ${TICKS_PER_SEC} Гц`);
@@ -543,7 +549,7 @@ const r34 = {};
 for (const name of ['world', 'rays', 'highlandMap', 'uralMap']) {
   r34[name] = await import(pathToFileURL(resolve(R34_OUT, `${name}.mjs`)).href);
 }
-const { isPassableCell, floorLowAt, floorHighAt, floorHAt, ceilHAt } = r34.world;
+const { isPassableCell, isBlockedCell, floorLowAt, floorHAt, ceilHAt } = r34.world;
 const { lineClear, rayHitsCircle } = r34.rays;
 const H3 = r34.highlandMap.createHighlandRaidMap();
 const U4 = r34.uralMap.createUralRaidMap();
@@ -554,11 +560,16 @@ const fallDmg = (drop) => Math.max(0, Math.floor(((drop - FALL.damageThresholdUn
  * BFS по правилу пути (world.isPassableCell, Ступень 3, пол клетки — интервалом).
  * `allowFall` — кромки-падения ≤ ПАД-4 (24 ед.) к клетке с просветом (спрыгивание
  * ИИ и прыжки оперативника); запертая дверь (lockTier > openTier) — стена.
+ * Кромка — ребро между ДВУМЯ СВОБОДНЫМИ клетками (ревью 343: у стены слои
+ * всегда (0, 16), без гарда «перепад до стены» открывал проход сквозь неё) и
+ * не с рампы (рампа непрерывна — сход со склона даёт Ступень, не падение).
+ * Возвращает { dist, prev } — prev для пересчёта пересечений дверей маршрута.
  */
 function bfsH(data, sx, sy, openTier, allowFall = false) {
   const m = data.map, W = m.width, H = m.height;
   const tierOf = new Map(data.doors.map((d) => [d.y * W + d.x, d.lockTier]));
   const dist = new Int32Array(W * H).fill(-1);
+  const prev = new Int32Array(W * H).fill(-1);
   const rampAt = (i) => m.rampId?.[i] ?? 0;
   const q = [[sx, sy]];
   dist[sy * W + sx] = 0;
@@ -572,19 +583,34 @@ function bfsH(data, sx, sy, openTier, allowFall = false) {
       const n = ny * W + nx;
       if (dist[n] >= 0 || (tierOf.get(n) ?? 0) > openTier) continue;
       let pass = isPassableCell(m, nx, ny, fLow, null, false, fLow);
-      if (!pass && allowFall && rampAt(n) === 0 && rampAt(i) === 0) {
+      if (!pass && allowFall && !isBlockedCell(m, nx, ny, null) && rampAt(n) === 0 && rampAt(i) === 0) {
         const drop = fLow - floorHAt(m, nx, ny);
         if (drop > HEIGHTS.stepHeightUnits && drop <= FALL.aiDescendMaxDropUnits &&
             ceilHAt(m, nx, ny) - floorHAt(m, nx, ny) >= HEIGHTS.minClearanceUnits) pass = true;
       }
       if (!pass) continue;
       dist[n] = dist[i] + 1;
+      prev[n] = i;
       q.push([nx, ny]);
     }
   }
-  return dist;
+  return { dist, prev };
 }
-const legH = (data, a, b, openTier = 2, allowFall = false) => bfsH(data, a[0], a[1], openTier, allowFall)[b[1] * data.map.width + b[0]];
+const legH = (data, a, b, openTier = 2, allowFall = false) => bfsH(data, a[0], a[1], openTier, allowFall).dist[b[1] * data.map.width + b[0]];
+/**
+ * Пересечения дверей на восстановленной ноге маршрута: дверь пересекается ВХОДОМ
+ * в её клетку, стартовая клетка ноги не считается (из неё выходят) — ревью 343
+ * (ворота поста на R3 и шлюз на R4 считаются и на входе, и на выходе).
+ */
+const doorSetOf = (data) => new Set(data.doors.map((d) => d.y * data.map.width + d.x));
+const legDoors = (data, doorSet, a, b, openTier = 2, allowFall = false) => {
+  const bfs = bfsH(data, a[0], a[1], openTier, allowFall);
+  const end = b[1] * data.map.width + b[0];
+  if (bfs.dist[end] < 0) return 0;
+  const path = [];
+  for (let i = end; i >= 0; i = bfs.prev[i]) path.push(i);
+  return path.slice(0, -1).filter((i) => doorSet.has(i)).length;
+};
 /** Факты карты: состав, стражи, HP крыльев/логова, груз, кромки-падения, рампы, клетки спавнов. */
 const r34Scan = (data, bossKind) => {
   const m = data.map, W = m.width;
@@ -639,26 +665,28 @@ const re34 = (dist, P, k, W) => dist[P[k][1] * W + P[k][0]] >= 0;
 const los34 = (m, x0, y0, x1, y1) => lineClear(m, null, x0, y0, x1, y1);
 const v = (x) => x.toFixed(1);
 const minSpeed34 = Math.min(...Object.values(CLASSES).map((c) => c.speedPerSec)); // Воин Ордена, [К]
-const highlandSrc34 = readFileSync(new URL('../../src/sim/data/highland-map.ts', import.meta.url), 'utf8');
-const uralSrc34 = readFileSync(new URL('../../src/sim/data/ural-map.ts', import.meta.url), 'utf8');
 
 // ── модели [К] §5.4/§6 (риг tmp/gd-f4/balance.mjs; данные — ENEMIES/WEAPONS) ──
 // Попадание: угол отклонения равномерен в ±σ; силуэт цели — оперативник 0,2 кл.
 const pHit34 = (d, spreadDeg) => Math.min(1, ((Math.atan(PLAYER.hitRadius / d) * 180) / Math.PI) / spreadDeg);
-/** Время до смерти стоящего оперативника classId от атаки вида kind, с (спека §5.4). */
+/** Время до смерти стоящего оперативника classId от атаки вида kind, с (спека §5.4).
+ * Кламп снизу — временем первого выстрела: цель может умереть за один цикл
+ * (exp > HP), отрицательный хвост циклов время не укорачивает (ревью 343). */
 const ttdClass = (classId, kind, dist, dmgPct = 100) => {
   const c = CLASSES[classId], e = ENEMIES[kind];
   const net = (dmg) => Math.max(1, Math.floor(dmg * (100 - c.armorPct) / 100));
   if (e.melee) {
     const d = Math.max(1, Math.round(e.melee.damage * dmgPct / 100));
+    const first = (e.reactionTicks + e.melee.windupTicks) / TICKS_PER_SEC;
     const cyc = (e.melee.windupTicks + e.melee.recoveryTicks) / TICKS_PER_SEC;
-    return (e.reactionTicks + e.melee.windupTicks) / TICKS_PER_SEC + (Math.ceil(c.maxHp / net(d)) - 1) * cyc;
+    return Math.max(first, first + (Math.ceil(c.maxHp / net(d)) - 1) * cyc);
   }
   const r = e.ranged;
   const d = Math.max(1, Math.round(r.damage * dmgPct / 100));
   const exp = r.burst * pHit34(dist, r.spreadDeg) * net(d);
   const cyc = (r.windupTicks + r.burstIntervalTicks * (r.burst - 1) + r.recoveryTicks) / TICKS_PER_SEC;
-  return (e.reactionTicks + r.windupTicks) / TICKS_PER_SEC + (c.maxHp / exp - 1) * cyc;
+  const first = (e.reactionTicks + r.windupTicks) / TICKS_PER_SEC;
+  return Math.max(first, first + (c.maxHp / exp - 1) * cyc);
 };
 const ttdMin = (kind, dist, dmgPct = 100) => Math.min(...Object.keys(CLASSES).map((k) => ttdClass(k, kind, dist, dmgPct)));
 /** Чистое время обоймы ствола по телу (hp, armor) — 100 % попаданий, О-19b: max(cd, reload). */
@@ -674,16 +702,17 @@ const judgeAll34 = (data) => {
   return Object.entries(counts).reduce((t, [k, n]) => t + n * magTime34(WEAPONS.judge, ENEMIES[k].hp, ENEMIES[k].armor), 0);
 };
 /** [К] В-3: логово «Персивалем» при 40 % огня по цели — босс + охрана (HP), с. */
-const lairPers34 = (guardsHp) => {
+const lairPers34 = (guardsHp, bossKind) => {
   const w = WEAPONS.persival;
-  const boss = magTime34(w, ENEMIES.collector.hp, ENEMIES.collector.armor);
-  const guards = (guardsHp / eff(w.damage, w.piercing, ENEMIES.collector.armor)) * (w.cooldownTicks / TICKS_PER_SEC);
-  return (boss + guards) / 0.4;
+  const boss = ENEMIES[bossKind];
+  const bossT = magTime34(w, boss.hp, boss.armor);
+  const guardsT = (guardsHp / eff(w.damage, w.piercing, boss.armor)) * (w.cooldownTicks / TICKS_PER_SEC);
+  return (bossT + guardsT) / 0.4;
 };
 
 ok('Ф4-ИНВ-1', HEIGHTS.stepHeightUnits === 3 && RAMPS.maxRisePerCellUnits === 3 && RAMPS.maxJointStepUnits === 3 &&
   /const STEP_UNITS = 3;/.test(raidSrc) && /const RAMP_MAX_RISE = 3;/.test(raidSrc) && /const RAMP_MAX_JOINT = 3;/.test(raidSrc) &&
-  !/stepHeightUnits/.test(highlandSrc34 + uralSrc34),
+  !/stepHeightUnits/.test(highlandSrc + uralSrc),
   'Ступень одна на все карты ([К] §8.2: per-map override не вводится — 0 новых клеток и 19 боковых срезов рамп, R1 уже пересчитан): HEIGHTS.stepHeightUnits = RAMPS.maxRisePerCellUnits = RAMPS.maxJointStepUnits = дубль STEP_UNITS/RAMP_* в raid-map.ts = 3; поля override в картах R3/R4 — 0');
 ok('Ф4-ИНВ-4', h3.lowClear === 0 && u4.lowClear === 0 &&
   H3.map.floorH[2 * h3.W + 24] === 52 && H3.map.ceilH[2 * h3.W + 24] === 72 &&
@@ -712,16 +741,21 @@ ok('Ф4-В-1', v1Rows.every(([k, d, lo]) => ttdMin(k, d, DIFFICULTY.depth.enemyD
   `время до смерти (минимум по классам — Разведчик 70 HP без брони), «Глубина»: горец 8 кл ${ttdMin('highlander', 8).toFixed(1)} ≥ 12 (R3-ГР-5), пулемётчик 6 кл ${ttdMin('highlander-gunner', 6).toFixed(1)} ≥ 12, стрелок 8 кл ${ttdMin('skarlo', 8).toFixed(1)} ≥ 12 (R4-СК-5), рельса 12 кл ${ttdMin('skarlo-rail', 12).toFixed(1)} ≥ 12 — dmg 15 по поправке спеки (модель 16 давала 11,8), ближник ${ttdMin('skarlo-bruiser', 1).toFixed(1)} ≥ 6, коллекционер 6 кл ${ttdMin('collector', 6).toFixed(1)} ≥ 10 (R3-ДС-1), король ${ttdMin('skarlo-king', 6).toFixed(1)} ≥ 10 (R4-КР-1) — все = таблицам §6.2/§6.3`);
 ok('Ф4-В-1b', v1Rows.every(([k, d]) => ttdMin(k, d, DIFFICULTY.eclipse.enemyDamagePct) >= 4.0),
   `нижняя граница «Затмения» (СЛ-1 150 %) ≥ 4,0 с: ${v1Rows.map(([k, d]) => `${k} ${ttdMin(k, d, DIFFICULTY.eclipse.enemyDamagePct).toFixed(1)}`).join(', ')}`);
-ok('Ф4-В-3', lairPers34(h3.guardsHp) >= 45 && lairPers34(h3.guardsHp) <= 75 && lairPers34(u4.guardsHp) >= 45 && lairPers34(u4.guardsHp) <= 75 &&
-  magTime34(WEAPONS.judge, 1200, 4) <= 120 && near(lairPers34(h3.guardsHp), 47.9, 0.1) && near(lairPers34(u4.guardsHp), 46.7, 0.1),
-  `бой с боссом ([К] §6.3, модель «Персиваля» при 40 % огня по цели): R3 босс ${((magTime34(WEAPONS.persival, 1200, 4)) / 0.4).toFixed(1)} с, с охраной (${h3.guardsHp} HP) ${lairPers34(h3.guardsHp).toFixed(1)} с; R4 с охраной (${u4.guardsHp} HP) ${lairPers34(u4.guardsHp).toFixed(1)} с — рамка 45–75; «Судьёй» ${magTime34(WEAPONS.judge, 1200, 4).toFixed(1)} с ≤ 120 (обе)`);
-const need34 = (guardsHp) => ENEMIES.collector.hp / 0.9 + guardsHp / 0.6;
+ok('Ф4-В-3', lairPers34(h3.guardsHp, 'collector') >= 45 && lairPers34(h3.guardsHp, 'collector') <= 75 &&
+  lairPers34(u4.guardsHp, 'skarlo-king') >= 45 && lairPers34(u4.guardsHp, 'skarlo-king') <= 75 &&
+  magTime34(WEAPONS.judge, ENEMIES.collector.hp, ENEMIES.collector.armor) <= 120 &&
+  magTime34(WEAPONS.judge, ENEMIES['skarlo-king'].hp, ENEMIES['skarlo-king'].armor) <= 120 &&
+  near(lairPers34(h3.guardsHp, 'collector'), 47.9, 0.1) && near(lairPers34(u4.guardsHp, 'skarlo-king'), 46.7, 0.1),
+  `бой с боссом ([К] §6.3, модель «Персиваля» при 40 % огня по цели): R3 босс ${(magTime34(WEAPONS.persival, ENEMIES.collector.hp, ENEMIES.collector.armor) / 0.4).toFixed(1)} с, с охраной (${h3.guardsHp} HP) ${lairPers34(h3.guardsHp, 'collector').toFixed(1)} с; R4 с охраной (${u4.guardsHp} HP) ${lairPers34(u4.guardsHp, 'skarlo-king').toFixed(1)} с — рамка 45–75; «Судьёй» R3 ${magTime34(WEAPONS.judge, ENEMIES.collector.hp, ENEMIES.collector.armor).toFixed(1)} с / R4 ${magTime34(WEAPONS.judge, ENEMIES['skarlo-king'].hp, ENEMIES['skarlo-king'].armor).toFixed(1)} с ≤ 120 (тела боссов — перенос 1:1)`);
+const need34 = (guardsHp, bossKind) => ENEMIES[bossKind].hp / 0.9 + guardsHp / 0.6;
 const persBullets34 = WEAPONS.persival.magazine + AMMO.rifle.maxReserve + 2 * AMMO.rifle.crate;
 const shells34 = WEAPONS.marseleza.magazine + AMMO.shells.maxReserve + AMMO.shells.crate;
-const carried34 = persBullets34 * eff(WEAPONS.persival.damage, WEAPONS.persival.piercing, 4) * WEAPONS.persival.pellets +
-  shells34 * eff(WEAPONS.marseleza.damage, WEAPONS.marseleza.piercing, 4) * WEAPONS.marseleza.pellets;
-ok('Ф4-Э-2', carried34 >= 1.5 * need34(h3.guardsHp) && carried34 >= 1.5 * need34(u4.guardsHp) && near(carried34, 3708, 0.5),
-  `запас на входе в логово (обойма + кап + ящики: «Персиваль» ${persBullets34} × ${eff(WEAPONS.persival.damage, WEAPONS.persival.piercing, 4)} = ${persBullets34 * 13}, «Марсельеза» ${shells34} × ${eff(WEAPONS.marseleza.damage, WEAPONS.marseleza.piercing, 4) * WEAPONS.marseleza.pellets} = ${shells34 * 20}) = ${carried34} ≥ 1,5 × потребности: R3 ${need34(h3.guardsHp).toFixed(0)} → ${1.5 * need34(h3.guardsHp).toFixed(0)}, R4 ${need34(u4.guardsHp).toFixed(0)} → ${1.5 * need34(u4.guardsHp).toFixed(0)} ([К] §4.6/§5.6)`);
+const bossArmor34 = ENEMIES.collector.armor; // броня босса логова для запаса (R3/R4 — перенос 1:1, armor 4)
+const persHit34 = eff(WEAPONS.persival.damage, WEAPONS.persival.piercing, bossArmor34) * WEAPONS.persival.pellets;
+const shellHit34 = eff(WEAPONS.marseleza.damage, WEAPONS.marseleza.piercing, bossArmor34) * WEAPONS.marseleza.pellets;
+const carried34 = persBullets34 * persHit34 + shells34 * shellHit34;
+ok('Ф4-Э-2', carried34 >= 1.5 * need34(h3.guardsHp, 'collector') && carried34 >= 1.5 * need34(u4.guardsHp, 'skarlo-king') && near(carried34, 3708, 0.5),
+  `запас на входе в логово (обойма + кап + ящики: «Персиваль» ${persBullets34} × ${persHit34} = ${persBullets34 * persHit34}, «Марсельеза» ${shells34} × ${shellHit34} = ${shells34 * shellHit34}) = ${carried34} ≥ 1,5 × потребности (босс при 90 %, охрана при 60 %): R3 ${need34(h3.guardsHp, 'collector').toFixed(0)} → ${1.5 * need34(h3.guardsHp, 'collector').toFixed(0)}, R4 ${need34(u4.guardsHp, 'skarlo-king').toFixed(0)} → ${1.5 * need34(u4.guardsHp, 'skarlo-king').toFixed(0)} ([К] §4.6/§5.6)`);
 ok('Ф4-Э-3', judgeAll34(H3) <= 300 && judgeAll34(U4) <= 300,
   `чистое время огня «Судьёй» по всем врагам (100 % попаданий): R3 ${judgeAll34(H3).toFixed(1)} с, R4 ${judgeAll34(U4).toFixed(1)} с ≤ 300 — R4 = спеке 108,4; R3 125,6 против 122,8 спеки: риг-план §4.6 считал 16 горцев (строка 66 balance.mjs), в карте 17 — критерий держится`);
 const bossKinds34 = [...typesSrc.matchAll(/export const BOSS_KINDS: readonly EnemyKind\[\] = \[([^\]]+)\]/g)].flatMap((m) => [...m[1].matchAll(/'([a-z-]+)'/g)].map((q) => q[1]));
@@ -743,9 +777,9 @@ const R3_HOOKS = [['hall', 'drop3', true], ['drop3', 't2s', true], ['t2s', 't1s'
 let r3Cells = 0;
 for (let k = 0; k < R3_ROUTE.length - 1; k++) r3Cells += legH(H3, R3_P[R3_ROUTE[k]], R3_P[R3_ROUTE[k + 1]]);
 for (const [a, b, fall] of R3_HOOKS) r3Cells += legH(H3, R3_P[a], R3_P[b], 2, fall);
-const r3Full = bfsH(H3, ...R3_P.spawn, 2);
-const r3D0 = bfsH(H3, ...R3_P.spawn, 0), r3D0f = bfsH(H3, ...R3_P.spawn, 0, true);
-const r3D1 = bfsH(H3, ...R3_P.spawn, 1), r3D1f = bfsH(H3, ...R3_P.spawn, 1, true);
+const r3Full = bfsH(H3, ...R3_P.spawn, 2).dist;
+const r3D0 = bfsH(H3, ...R3_P.spawn, 0).dist, r3D0f = bfsH(H3, ...R3_P.spawn, 0, true).dist;
+const r3D1 = bfsH(H3, ...R3_P.spawn, 1).dist, r3D1f = bfsH(H3, ...R3_P.spawn, 1, true).dist;
 let r3Unreach = 0;
 for (let i = 0; i < H3.map.cells.length; i++) if (H3.map.cells[i] === 0 && H3.map.ceilH[i] - H3.map.floorH[i] >= HEIGHTS.minClearanceUnits && r3Full[i] < 0) r3Unreach++;
 const r3EvacCell = `${Math.floor(H3.evacPos.x)},${Math.floor(H3.evacPos.y)}`;
@@ -808,10 +842,18 @@ ok('R3-ГР', ENEMIES.highlander.hp === 70 && ENEMIES.highlander.armor === 3 && 
   ENEMIES.collector.ranged.damage === 5 && ENEMIES.collector.ranged.windupTicks === 48 && ENEMIES.collector.ranged.recoveryTicks === 124 &&
   ENEMIES.collector.ranged.burst === 3 && ENEMIES.collector.ranged.burstIntervalTicks === 6 && ENEMIES.collector.ranged.spreadDeg === 1.5,
   `профили [К] §6.2 (R3-ГР-1…4): горец 70 HP / броня 3 / 2,0 кл/с / разброс 2,0° (точнее солдата 3,5° — «выучка»), очередь 2; пулемётчик 110 / 4 / 1,6 / 4,0° («Вальхалла» — «Неточное», замах 60 т = 1,0 с «Большая отдача»), очередь 1; коллекционер 1200 × СЛ-2 × ОТ-7 / 4 / 1,2 / разброс 1,5°, боли нет; ближнего боя у горцев нет (melee null)`);
-const r3DoorCross = 8; // ворота поста, западная калитка, «ставка» ×2 (вход/выход), оружейная ×2, зал ×2
+// Пересечения дверей маршрута — по восстановленным путям BFS (ревью 343, не
+// литерал): дверь считается на ВХОДЕ в её клетку, стартовая клетка ноги — нет.
+// R3: ворота поста ×2 (туда и t0s→gate на обратном пути), западная калитка ×1
+// (выход с неё — старт ноги wGate→t1), «ставка» ×2, оружейная ×2, зал ×2
+// (вход t3→hall и выход hall→drop3) — итого 9.
+const r3DoorSet = doorSetOf(H3);
+let r3DoorCross = 0;
+for (let k = 0; k < R3_ROUTE.length - 1; k++) r3DoorCross += legDoors(H3, r3DoorSet, R3_P[R3_ROUTE[k]], R3_P[R3_ROUTE[k + 1]]);
+for (const [a, b, fall] of R3_HOOKS) r3DoorCross += legDoors(H3, r3DoorSet, R3_P[a], R3_P[b], 2, fall);
 const r3MoveSec = r3Cells / minSpeed34 + r3DoorCross * (DOORS.openTicks / TICKS_PER_SEC);
-ok('Ф4-Т-3 R3', r3Cells === 194 && r3Cells <= 290 && [DIFFICULTY.edge.raidSeconds, DIFFICULTY.depth.raidSeconds, DIFFICULTY.deep.raidSeconds, DIFFICULTY.eclipse.raidSeconds].every((s) => r3MoveSec / s <= 0.15),
-  `обязательный маршрут с секретами и дверями — ${r3Cells} кл: чистое движение самого медленного класса (Воин Ордена, ${minSpeed34} кл/с) = ${v(r3Cells / minSpeed34)} с, с ${r3DoorCross} пересечениями дверей (по ${DOORS.openTicks / TICKS_PER_SEC} с, [К] Д-1) ${v(r3MoveSec)} с = ${v(100 * r3MoveSec / DIFFICULTY.edge.raidSeconds)} / ${v(100 * r3MoveSec / DIFFICULTY.depth.raidSeconds)} / ${v(100 * r3MoveSec / DIFFICULTY.deep.raidSeconds)} / ${v(100 * r3MoveSec / DIFFICULTY.eclipse.raidSeconds)} % (Окраина/Глубина/Глубокая/Затмение) ≤ 15 %. ОТСТУПЛЕНИЕ от [К] 186 кл — стены «ставки» с севера (ревью Ф4-2, единственная дверь (18,14)): обход добавил 8 кл; критерий ≤ 15 % держится (оценка content с 1,08 с/дверь — 80,5 с = 11,2 %)`);
+ok('Ф4-Т-3 R3', r3Cells === 194 && r3Cells <= 290 && r3DoorCross === 9 && [DIFFICULTY.edge.raidSeconds, DIFFICULTY.depth.raidSeconds, DIFFICULTY.deep.raidSeconds, DIFFICULTY.eclipse.raidSeconds].every((s) => r3MoveSec / s <= 0.15),
+  `обязательный маршрут с секретами и дверями — ${r3Cells} кл: чистое движение самого медленного класса (Воин Ордена, ${minSpeed34} кл/с) = ${v(r3Cells / minSpeed34)} с, с ${r3DoorCross} пересечениями дверей (подсчёт по восстановленным путям BFS, по ${DOORS.openTicks / TICKS_PER_SEC} с на дверь — [К] Д-1) ${v(r3MoveSec)} с = ${v(100 * r3MoveSec / DIFFICULTY.edge.raidSeconds)} / ${v(100 * r3MoveSec / DIFFICULTY.depth.raidSeconds)} / ${v(100 * r3MoveSec / DIFFICULTY.deep.raidSeconds)} / ${v(100 * r3MoveSec / DIFFICULTY.eclipse.raidSeconds)} % (Окраина/Глубина/Глубокая/Затмение) ≤ 15 %. ОТСТУПЛЕНИЕ от [К] 186 кл — стены «ставки» с севера (ревью Ф4-2, единственная дверь (18,14)): обход добавил 8 кл; критерий ≤ 15 % держится (оценка content 80,5 с = 11,2 % считала 8 пересечений по 1,08 с)`);
 
 // ── R4. «Уральский бункер Скар’ло Дей» ([К] §5; карта content cc824cb + уступ 349) ──
 console.log('\n== R4. «Уральский бункер Скар’ло Дей» ([К] §5/§10; SUMWOLF-342/349) ==');
@@ -824,10 +866,10 @@ const R4_HOOKS = [['king', 'lair', true], ['lair', 'u0c', true], ['u0c', 'u0e', 
 let r4Cells = 0;
 for (let k = 0; k < R4_ROUTE.length - 1; k++) r4Cells += legH(U4, R4_P[R4_ROUTE[k]], R4_P[R4_ROUTE[k + 1]], 2, R4_ROUTE[k] === 'rift' && R4_ROUTE[k + 1] === 'pit');
 for (const [a, b, fall] of R4_HOOKS) r4Cells += legH(U4, R4_P[a], R4_P[b], 2, fall);
-const r4Full = bfsH(U4, ...R4_P.spawn, 2);
-const r4D0 = bfsH(U4, ...R4_P.spawn, 0), r4D0f = bfsH(U4, ...R4_P.spawn, 0, true);
-const r4D1 = bfsH(U4, ...R4_P.spawn, 1), r4D1f = bfsH(U4, ...R4_P.spawn, 1, true);
-const r4Rift = bfsH(U4, ...R4_P.rift, 1, true);
+const r4Full = bfsH(U4, ...R4_P.spawn, 2).dist;
+const r4D0 = bfsH(U4, ...R4_P.spawn, 0).dist, r4D0f = bfsH(U4, ...R4_P.spawn, 0, true).dist;
+const r4D1 = bfsH(U4, ...R4_P.spawn, 1).dist, r4D1f = bfsH(U4, ...R4_P.spawn, 1, true).dist;
+const r4Rift = bfsH(U4, ...R4_P.rift, 1, true).dist;
 let r4Unreach = 0;
 for (let i = 0; i < U4.map.cells.length; i++) if (U4.map.cells[i] === 0 && U4.map.ceilH[i] - U4.map.floorH[i] >= HEIGHTS.minClearanceUnits && r4Full[i] < 0) r4Unreach++;
 const r4EvacCell = `${Math.floor(U4.evacPos.x)},${Math.floor(U4.evacPos.y)}`;
@@ -858,8 +900,26 @@ ok('R4-4', U4.doors.length === 6 && U4.doors.filter((d) => d.lockTier === 1).map
   !re34(r4D1, R4_P, 'king', u4.W) && !re34(r4D1f, R4_P, 'king', u4.W) && re34(r4Full, R4_P, 'king', u4.W) &&
   !re34(r4D1, R4_P, 'arch', u4.W) && !re34(r4D1f, R4_P, 'arch', u4.W) && re34(r4Full, R4_P, 'arch', u4.W),
   `дверей 6, запертых 4 (R4-ЗМ, Э-5): ярус 1 — шлюзы (5,31) и (26,31) перед обоими спусками U2→U1; ярус 2 — архив (8,5) и палата щита (17,10); пропусков ${PICKUPS.pass.tiers} (Ключи-трофеи ${JSON.stringify(U4.passNames)}). Ф4-ИНВ-2: U1 и логово без яруса недостижимы — в том числе падением после уступа 349 (BFS с кромками ≤ 24: 0 обходов)`);
-ok('R4-349', u4FallCols.length === 0 && JSON.stringify(u4FlatCols) === JSON.stringify(['5:16/16', '26:16/16', '27:16/16']),
-  `кромка-уступ 349 (решение владельца): на границе U1/U2 (ряды y=23/24) кромок-падений 0 — 16 колонн падения 16…32 ед. закрыты стенами; плоские проходы — только подходы к шлюзам (столб западной лестницы x=5, язык восточного пандуса x=26..27, пол 16/16)`);
+// Ревью 343: половина R4-ВС-3 «подъёма нет» — направленных рёбер U2→U1 (32→16;
+// перепад 16 — это КРОМКА ВНИЗ, вверх такая разница непроходима) на всей карте
+// нет, в прямоугольнике разлома (14..16; 13..16) рамп нет: подъём из убежища —
+// только пандусы и западная лестница за шлюзами.
+let u4Dir3216 = 0;
+for (let y = 0; y < U4.map.height; y++) for (let x = 0; x < u4.W; x++) {
+  const i = y * u4.W + x;
+  if (U4.map.cells[i] !== 0 || (U4.map.rampId?.[i] ?? 0) !== 0 || U4.map.floorH[i] !== 32) continue;
+  for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+    if (nx < 0 || ny < 0 || nx >= u4.W || ny >= U4.map.height) continue;
+    const j = ny * u4.W + nx;
+    if (U4.map.cells[j] !== 0 || (U4.map.rampId?.[j] ?? 0) !== 0) continue;
+    if (U4.map.floorH[j] === 16) u4Dir3216++;
+  }
+}
+let u4RiftRamps = 0;
+for (let y = 13; y <= 16; y++) for (let x = 14; x <= 16; x++) if ((U4.map.rampId?.[y * u4.W + x] ?? 0) !== 0) u4RiftRamps++;
+ok('R4-349', u4FallCols.length === 0 && JSON.stringify(u4FlatCols) === JSON.stringify(['5:16/16', '26:16/16', '27:16/16']) &&
+  u4Dir3216 === 0 && u4RiftRamps === 0,
+  `кромка-уступ 349 (решение владельца): на границе U1/U2 (ряды y=23/24) кромок-падений 0 — 16 колонн падения 16…32 ед. закрыты стенами; плоские проходы — только подходы к шлюзам (столб западной лестницы x=5, язык восточного пандуса x=26..27, пол 16/16); направленных рёбер 32→16 на всей карте ${u4Dir3216}, рамп в прямоугольнике разлома (14..16; 13..16) ${u4RiftRamps} — подъёма из убежища мимо шлюзов нет (R4-ВС-3, вторая половина)`);
 ok('R4-5', u4.items('medkit') === 8 && u4.items('ammoCrate') === 22 && u4.items('pass') === 2 &&
   ['shkval', 'marseleza', 'persival', 'rukh', 'suleiman'].every((w) => u4.items(w) === 1),
   `груз [К] §5.6 (числа; раскладка по крыльям — факт данных, расхождение §5.5/§5.6 спеки — за game-designer): аптечек ${u4.items('medkit')} (U2 4, U1 2, коридор 1, палата 1), ящиков ${u4.items('ammoCrate')} (10 по крыльям + 12 маршрутных дропов SUMWOLF-176), пропусков 2, стволов 5 по одному («Сулейман» — кран-балка)`);
@@ -909,10 +969,16 @@ ok('R4-СК', ENEMIES.skarlo.hp === 55 && ENEMIES.skarlo.armor === 2 && ENEMIES.
   ENEMIES['skarlo-king'].ranged.recoveryTicks === 126 && ENEMIES['skarlo-king'].ranged.burst === 3 &&
   ENEMIES['skarlo-king'].ranged.burstIntervalTicks === 6 && ENEMIES['skarlo-king'].ranged.spreadDeg === 1.5,
   `профили [К] §6.3 (R4-СК-1…5): стрелок 55 / броня 2 / 1,9 кл/с / разброс 2,2° (точнее солдата — «куда более опасные»), очередь 2; ближник 45 / 1 / 2,6 (между куклой 3,3 и рейдером 2,2), удар 11 циклом 1,07 с, без очереди; «рельса» 55 / 3 / разброс 0,5°, тяжёлый выстрел 15 с телеграфом 1,1 с (замах 66 т), очередь 1; король 1200 × СЛ-2 × ОТ-7 / 4 / 1,2 / разброс 1,5°, боли нет`);
-const r4DoorCross = 7; // ворота поста, западный шлюз, архив ×2, палата ×2, восточный шлюз
+// Пересечения дверей маршрута — по восстановленным путям BFS (ревью 343): R4 —
+// ворота поста ×2 (туда и eLock→gate на обратном пути), западный шлюз ×1
+// (выход — старт ноги wLock→u1w), архив ×2, палата ×2, восточный шлюз ×1 = 8.
+const r4DoorSet = doorSetOf(U4);
+let r4DoorCross = 0;
+for (let k = 0; k < R4_ROUTE.length - 1; k++) r4DoorCross += legDoors(U4, r4DoorSet, R4_P[R4_ROUTE[k]], R4_P[R4_ROUTE[k + 1]], 2, R4_ROUTE[k] === 'rift' && R4_ROUTE[k + 1] === 'pit');
+for (const [a, b, fall] of R4_HOOKS) r4DoorCross += legDoors(U4, r4DoorSet, R4_P[a], R4_P[b], 2, fall);
 const r4MoveSec = r4Cells / minSpeed34 + r4DoorCross * (DOORS.openTicks / TICKS_PER_SEC);
-ok('Ф4-Т-3 R4', r4Cells === 201 && r4Cells <= 290 && [DIFFICULTY.edge.raidSeconds, DIFFICULTY.depth.raidSeconds, DIFFICULTY.deep.raidSeconds, DIFFICULTY.eclipse.raidSeconds].every((s) => r4MoveSec / s <= 0.15),
-  `обязательный маршрут с секретом 2 и дверями — ${r4Cells} кл (109 + 92 обратно по пандусам): чистое движение = ${v(r4Cells / minSpeed34)} с, с ${r4DoorCross} пересечениями дверей ${v(r4MoveSec)} с = ${v(100 * r4MoveSec / DIFFICULTY.edge.raidSeconds)} / ${v(100 * r4MoveSec / DIFFICULTY.depth.raidSeconds)} / ${v(100 * r4MoveSec / DIFFICULTY.deep.raidSeconds)} / ${v(100 * r4MoveSec / DIFFICULTY.eclipse.raidSeconds)} % (Окраина/Глубина/Глубокая/Затмение) ≤ 15 % — [К] §5.7 201 кл; уступ 349 маршрут не тронул`);
+ok('Ф4-Т-3 R4', r4Cells === 201 && r4Cells <= 290 && r4DoorCross === 8 && [DIFFICULTY.edge.raidSeconds, DIFFICULTY.depth.raidSeconds, DIFFICULTY.deep.raidSeconds, DIFFICULTY.eclipse.raidSeconds].every((s) => r4MoveSec / s <= 0.15),
+  `обязательный маршрут с секретом 2 и дверями — ${r4Cells} кл (109 + 92 обратно по пандусам): чистое движение = ${v(r4Cells / minSpeed34)} с, с ${r4DoorCross} пересечениями дверей (подсчёт по восстановленным путям BFS) ${v(r4MoveSec)} с = ${v(100 * r4MoveSec / DIFFICULTY.edge.raidSeconds)} / ${v(100 * r4MoveSec / DIFFICULTY.depth.raidSeconds)} / ${v(100 * r4MoveSec / DIFFICULTY.deep.raidSeconds)} / ${v(100 * r4MoveSec / DIFFICULTY.eclipse.raidSeconds)} % (Окраина/Глубина/Глубокая/Затмение) ≤ 15 % — [К] §5.7 201 кл; уступ 349 маршрут не тронул`);
 
 console.log(`\nBALANCE CHECK: ${fails === 0 ? 'PASS' : 'FAIL'} (${oks} ok, ${fails} failed)`);
 process.exit(fails === 0 ? 0 : 1);
