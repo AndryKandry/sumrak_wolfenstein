@@ -5,7 +5,8 @@
  * общих панелях (тот же, что .sw-class/.sw-raids, никакого второго kit): H1
  * «Сложность» с лентой-разметкой, слева рейл четырёх строк-пресетов, справа
  * панель деталей §4.5 с превью-лицом. Список — `listbox` с roving tabindex:
- * ↑/↓ — выбор, Enter — подтверждение (§4.11), Esc — назад (уровень screens.ts).
+ * ↑/↓ и W/S — выбор (SUMWOLF-134), Enter — подтверждение (§4.11), Esc — назад
+ * (уровень screens.ts).
  * hover/focus/выбранная — §4.5/§4.7, те же токены, что у строк Рейда и карточки
  * класса: hover — рамка g5 и имя g8 только на невыбранной, amber держится
  * строго за aria-selected.
@@ -180,11 +181,14 @@ export function buildDifficultyScreen(deps: DifficultySelectDeps): DifficultySel
     rail.append(row);
   });
 
-  // ↑/↓ — выбор, Enter — подтверждение, Esc — назад (уровень screens.ts).
+  // ↑/↓ (и W/S — те же физические клавиши, SUMWOLF-134) — выбор, Enter —
+  // подтверждение, Esc — назад (уровень screens.ts).
   rail.addEventListener('keydown', (event) => {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    const down = event.key === 'ArrowDown' || event.code === 'KeyS';
+    const up = event.key === 'ArrowUp' || event.code === 'KeyW';
+    if (down || up) {
       event.preventDefault();
-      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      const delta = down ? 1 : -1;
       const next = Math.min(Math.max(deps.selected() + delta, 0), DIFFICULTY_ENTRIES.length - 1);
       deps.select(next);
       sync();

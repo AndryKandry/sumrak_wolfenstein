@@ -451,7 +451,8 @@ export function messageOf(e: SimEvent, coop = false): MsgRow | null {
       // замку плашка называет род предмета целиком — «нужен ключ-трофей»
       // (trophy; соло 27 зн / coop 36 зн) или «нужен пропуск МИСП» (misp и
       // род не задан; 28 / 37 зн) — обе с запасом в канале (162/168 px
-      // текста, блок 180/186 px соло, 234/240 px coop). ИЗВЕСТНОЕ
+      // текста, блок 176/182 px соло, 230/236 px coop: иконка 8 + шаг 2 +
+      // поля 4 — drawMessages выше). ИЗВЕСТНОЕ
       // ОТКЛОНЕНИЕ: безымянный замок raid-1/R1 (род в данных не задан)
       // прежде печатал «нужен пропуск» — с v1.5.22 «нужен пропуск МИСП»,
       // бит-в-бит прежнего текста больше нет.
@@ -654,6 +655,21 @@ for (let row = 0; row < 4; row++) {
 }
 
 /**
+ * Полоса направления урона, реально написанная в кадре (SUMWOLF-76) —
+ * изменяемая запись-пул: оверлей держит одну и передаёт в drawDamageDirection,
+ * который её перезаписывает. «Активна» — индикатор в этом кадре рисовался;
+ * разность «полоса минус блоки HUD» (видимая часть, §4.9.6/§5.3) оверлей
+ * считает В КОНЦЕ draw — блоки добавляются позже индикатора.
+ */
+export interface DamageBand {
+  active: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
  * Направление урона (§4.9.6, простая версия): дизер pelena2/pelena3 полосой
  * ≤ 12 px по краю со стороны попадания, 120 мс. «Фронта» у вспышки нет —
  * полоса на одной кромке вида за раз: последняя из свежих.
@@ -666,13 +682,20 @@ for (let row = 0; row < 4; row++) {
  * Пишется только полоса своей кромки (SUMWOLF-84): условие onEdge прежнего
  * обхода всего вида (320×160 = 51 200 px на кадр попадания, ~40 мкс) выбирает
  * ровно эти же пиксели.
+ *
+ * band (SUMWOLF-76, PelenaKeepOutSource renderer.ts) — куда записать
+ * прямоугольник ТОГО, что нарисовано в этом кадре: тот же прямоугольник, что
+ * индикатор реально написал, — «полосу брать от того же прямоугольника, что
+ * индикатор написал». Не задан — запись не ведётся (вызовы вне оверлея).
  */
 export function drawDamageDirection(
   frame: FrameBuffer,
   events: readonly SimEvent[],
   snap: Snapshot,
   primeSeq: number,
+  band?: DamageBand,
 ): void {
+  if (band !== undefined) band.active = false; // в этом кадре пока не рисовался
   const lead = leadOf(snap);
   let side: 'front' | 'right' | 'back' | 'left' | undefined;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -689,18 +712,32 @@ export function drawDamageDirection(
   const buf = frame.pixels;
   const frameW = frame.width;
   if (side === 'front' || side === 'back') {
-    const band = side === 'front' ? y0 : y0 + VIEW_3D.height - DAMAGE_EDGE;
-    for (let y = band; y < band + DAMAGE_EDGE; y++) {
+    const bandAt = side === 'front' ? y0 : y0 + VIEW_3D.height - DAMAGE_EDGE;
+    for (let y = bandAt; y < bandAt + DAMAGE_EDGE; y++) {
       buf.set(DITHER_ROWS[y & 3]!, y * frameW + x0);
+    }
+    if (band !== undefined) {
+      band.active = true;
+      band.x = x0;
+      band.y = bandAt;
+      band.width = VIEW_3D.width;
+      band.height = DAMAGE_EDGE;
     }
     return;
   }
   const strip = side === 'left' ? DITHER_LEFT : DITHER_RIGHT;
-  const band = side === 'left' ? x0 : x0 + VIEW_3D.width - DAMAGE_EDGE;
+  const bandAt = side === 'left' ? x0 : x0 + VIEW_3D.width - DAMAGE_EDGE;
   for (let y = y0; y < y0 + VIEW_3D.height; y++) {
     const pattern = strip[y & 3]!;
-    const base = y * frameW + band;
+    const base = y * frameW + bandAt;
     for (let k = 0; k < DAMAGE_EDGE; k++) buf[base + k] = pattern[k]!;
+  }
+  if (band !== undefined) {
+    band.active = true;
+    band.x = bandAt;
+    band.y = y0;
+    band.width = DAMAGE_EDGE;
+    band.height = VIEW_3D.height;
   }
 }
 

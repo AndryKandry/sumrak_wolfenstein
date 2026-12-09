@@ -4,6 +4,7 @@
  */
 import { el } from './dom';
 import type { FullscreenButton } from './fullscreen-button';
+import { attachItemNavigation } from './menu-nav';
 import type { MuteButton } from './mute-button';
 import { attachHoverSounds, type UiSounds } from './sounds';
 import type { ScreenState } from './types';
@@ -74,6 +75,9 @@ export function buildMenuScreen(
   // «Во весь экран» (SUMWOLF-120/101, ADR-0006 п. 2) — рядом с mute, среди
   // настроек; режим вызывает точка сборки (жест игрока), подпись — по active.
   if (fullscreen !== undefined) items.append(fullscreen.root);
+  // ↑/↓/W/S по пунктам (SUMWOLF-134, §4.4): Tab остаётся нативным, Enter/Space
+  // активируют сами кнопки.
+  attachItemNavigation(items);
   col.append(items);
 
   // Модалка «Об игре»: панель §4.3, три строки о мире. Цель — из реестра

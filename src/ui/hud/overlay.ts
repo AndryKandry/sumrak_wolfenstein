@@ -49,11 +49,19 @@
  * сигнатурой оверлея не меняется. Записи — пул в замыкании, без аллокаций на
  * кадр; список — та же производная снапшота и очереди плашек, что и сам HUD.
  *
+ * НЕПРИКОСНОВЕННЫЕ ДЛЯ ПЕЛЕНЫ (§5.3, PelenaKeepOutSource renderer.ts;
+ * SUMWOLF-76/239): второй список, отдельный от блоков HUD — «Цель», полоса
+ * босса, плашки и подсказка в него НЕ входят (Пелена их пишет: язык
+ * интерфейса сбивает Пелена, не отклик боя). Входят: видимая часть полосы
+ * индикатора направления урона — разность «полоса минус блоки поверх»
+ * (считается В КОНЦЕ draw, блоки добавляются позже индикатора) — и указатели
+ * союзников вне кадра (§4.12.3), drawSquadPointers кладёт их в оба списка.
+ *
  * ПОРЯДОК СЛОЁВ (§4.9.6): ряд Отряда → статусбар → прицел → [номера
  * оперативников — движок, после оверлея] → указатели союзников → направление
  * урона → «Цель» → полоса Кукловода → сообщения → [подсказка действия].
  */
-import type { FrameOverlay } from '../../render/renderer';
+import type { FrameOverlay, PelenaKeepOutSource } from '../../render/renderer';
 import type { FrameText, HudBlocksSource } from '../../render/canvas-renderer';
 import type { Viewport } from '../../render/engine/frame';
 import { P } from '../../render/palette';
@@ -81,6 +89,7 @@ import {
   netReplayRow,
   pauseRequestRow,
   playerRow,
+  type DamageBand,
   type MsgRow,
   drawDamageDirection,
   drawMessages,
@@ -134,8 +143,11 @@ interface MsgEntry {
   left: number;
 }
 
-/** Оверлей HUD: рисование + блоки HUD + плашки Отряда и сети (§4.12.2). */
-export interface HudOverlay extends FrameOverlay, HudBlocksSource {
+/**
+ * Оверлей HUD: рисование + блоки HUD + «неприкосновенные для Пелены»
+ * (PelenaKeepOutSource, §5.3; SUMWOLF-76/239) + плашки Отряда и сети (§4.12.2).
+ */
+export interface HudOverlay extends FrameOverlay, HudBlocksSource, PelenaKeepOutSource {
   /** Пад места потерян: плашка «Игрок N отключился» (P2) — только на переходе. */
   seatLost(player: PlayerId): void;
   /** Пад места вернулся: плашка «Игрок N подключился» (P1) — только на переходе. */
@@ -201,6 +213,18 @@ export function createHudOverlay(
    * «Урона» — та обходит только нарисованное, без постоянных «окон».
    */
   const blocks = new HudBlocks();
+  /**
+   * «Неприкосновенные для Пелены» текущего кадра (§5.3; SUMWOLF-76/239):
+   * второй пул, отдельный от блоков HUD — «Цель», полоса босса, плашки и
+   * подсказка в него НЕ входят (их Пелена пишет: язык интерфейса сбивает
+   * Пелена, не отклик боя — §2.8 против §5.3). Входят: видимая часть полосы
+   * индикатора направления урона (разность «полоса минус блоки», ниже) и
+   * указатели союзников вне кадра (§4.12.3 — drawSquadPointers кладёт их в
+   * ОБА списка). Сборщик кадра забирает getPelenaKeepOut после отрисовки.
+   */
+  const pelena = new HudBlocks();
+  /** Полоса индикатора направления урона этого кадра — запись-пул (SUMWOLF-76). */
+  const damageBand: DamageBand = { active: false, x: 0, y: 0, width: 0, height: 0 };
   /** Строки видимых — тот же порядок, без копии на кадр (drawMessages). */
   const visibleRows: MsgRow[] = [];
   /** Синтетические плашки — свой счётчик порядка после всех seq событий. */
@@ -348,6 +372,130 @@ export function createHudOverlay(
     post(netDenyRow(), PRIO_LOW, MSG_TICKS);
   };
 
+  // ── Видимая часть полосы индикатора (SUMWOLF-76, §4.9.6/§5.3) ─────────────
+  // Разность «полоса минус блоки HUD поверх» — неприкосновенные прямоугольники
+  // Пелены: Пелена не пишет видимую часть индикатора, а под блоками («Цель»,
+  // полоса босса, плашки) пишет, как всегда. Считается В КОНЦЕ draw (после
+  // drawMessages): блоки добавляются позже индикатора — разность внутри нельзя.
+  // Сканлайн по 12 линиям полосы со слиянием одинаковых соседних линий
+  // (эталон architect: удар спереди сингл — три прямоугольника 320x3@0,0,
+  // 79x9@0,3, 79x9@241,3). Без аллокаций на кадре (SUMWOLF-84): порезы и
+  // свободные сегменты — типизированные scratch-массивы замыкания, сортировка
+  // порезов — вставками по месту.
+  const BAND_MAX_CUTS = 16; // порезов на линию полосы — с запасом поверх канона
+  /** Порезы линии: [начало, конец) по индексам пар — сортируются на месте. */
+  const cuts = new Int32Array(BAND_MAX_CUTS * 2);
+  /**
+   * Свободные сегменты текущей линии: [начало, конец) по индексам пар.
+   * Сегментов бывает на ОДИН больше порезов (хвост за последним), поэтому
+   * ёмкость BAND_MAX_CUTS + 1 пар — иначе хвостовой сегмент молча терялся бы.
+   */
+  const free = new Int32Array((BAND_MAX_CUTS + 1) * 2);
+  /** Свободные сегменты предыдущей линии — для слияния одинаковых; та же ёмкость. */
+  const prevFree = new Int32Array((BAND_MAX_CUTS + 1) * 2);
+  /** Предел сегментов линии — ёмкость free/prevFree (клэмп при сборе). */
+  const BAND_MAX_SEGS = BAND_MAX_CUTS + 1;
+  let prevCount = 0; // сегментов в prevFree
+  let runStart = 0; // первая линия текущего прогона (индекс в полосе)
+  let runLines = 0; // линий в текущем прогоне
+
+  /** Прогон одинаковых линий — прямоугольники в список Пелены (пул HudBlocks). */
+  const flushRun = (horizontal: boolean): void => {
+    for (let i = 0; i < prevCount; i++) {
+      const s0 = prevFree[i * 2]!;
+      const s1 = prevFree[i * 2 + 1]!;
+      if (s1 <= s0) continue;
+      if (horizontal) pelena.add(damageBand.x + s0, damageBand.y + runStart, s1 - s0, runLines);
+      else pelena.add(damageBand.x + runStart, damageBand.y + s0, runLines, s1 - s0);
+    }
+    runLines = 0;
+  };
+
+  /**
+   * Разность для полосы этого кадра: полоса inactive — индикатор не рисовался
+   * и списка от неё нет (указатели уже в pelena). Каждый вызов begin() новой
+   * записи с предыдущим прогоном: полоса одного кадра не смешивается со
+   * следующим.
+   */
+  const computePelenaKeepOut = (): void => {
+    if (!damageBand.active) return;
+    damageBand.active = false; // разность — по этому кадру, дальше запись заново
+    // Полоса — кромка 12 px: горизонтальная (строки) либо вертикальная (столбцы).
+    const horizontal = damageBand.height < damageBand.width;
+    const lines = horizontal ? damageBand.height : damageBand.width;
+    const len = horizontal ? damageBand.width : damageBand.height;
+    const origin = horizontal ? damageBand.x : damageBand.y;
+    const drawn = blocks.drawn;
+    prevCount = 0;
+    runLines = 0;
+    for (let l = 0; l < lines; l++) {
+      const lineAt = (horizontal ? damageBand.y : damageBand.x) + l;
+      // Порезы линии: блоки этого кадра, пересекающие линию внутри полосы.
+      let count = 0;
+      for (let i = 0; i < drawn.length && count < BAND_MAX_CUTS; i++) {
+        const r = drawn[i]!;
+        const from = horizontal ? r.y : r.x;
+        const across = horizontal ? r.height : r.width;
+        if (lineAt < from || lineAt >= from + across) continue;
+        const lo = horizontal ? Math.max(r.x, damageBand.x) : Math.max(r.y, damageBand.y);
+        const hi = horizontal
+          ? Math.min(r.x + r.width, damageBand.x + len)
+          : Math.min(r.y + r.height, damageBand.y + len);
+        if (hi <= lo) continue;
+        cuts[count * 2] = lo - origin;
+        cuts[count * 2 + 1] = hi - origin;
+        count++;
+      }
+      // Сортировка порезов вставками по началу — по месту, без аллокаций.
+      for (let i = 1; i < count; i++) {
+        const s0 = cuts[i * 2]!;
+        const s1 = cuts[i * 2 + 1]!;
+        let j = i - 1;
+        while (j >= 0 && cuts[j * 2]! > s0) {
+          cuts[j * 2 + 2] = cuts[j * 2]!;
+          cuts[j * 2 + 3] = cuts[j * 2 + 1]!;
+          j--;
+        }
+        cuts[j * 2 + 2] = s0;
+        cuts[j * 2 + 3] = s1;
+      }
+      // Свободные сегменты линии: зазоры между порезами в [0; len). Клэмп по
+      // ёмкости (BAND_MAX_CUTS + 1): перебор невозможен у канонических
+      // производителей, но запись за концом типизированного массива — мусор.
+      let segments = 0;
+      let at = 0;
+      for (let i = 0; i < count && segments < BAND_MAX_SEGS; i++) {
+        const s0 = cuts[i * 2]!;
+        const s1 = cuts[i * 2 + 1]!;
+        if (s1 <= 0 || s0 >= len) continue;
+        if (s0 > at) {
+          free[segments * 2] = at;
+          free[segments * 2 + 1] = Math.min(s0, len);
+          segments++;
+        }
+        if (s1 > at) at = s1;
+      }
+      if (at < len && segments < BAND_MAX_SEGS) {
+        free[segments * 2] = at;
+        free[segments * 2 + 1] = len;
+        segments++;
+      }
+      // Слияние: линия равна предыдущей — прогон продолжается.
+      let same = segments === prevCount;
+      for (let i = 0; i < segments * 2 && same; i++) same = free[i] === prevFree[i];
+      if (same) {
+        runLines++;
+        continue;
+      }
+      flushRun(horizontal);
+      for (let i = 0; i < segments * 2; i++) prevFree[i] = free[i]!;
+      prevCount = segments;
+      runStart = l;
+      runLines = 1;
+    }
+    flushRun(horizontal);
+  };
+
   const draw: FrameOverlay = (frame, snap) => {
     const p = leadOf(snap); // панель HUD и фронт ресурса — Ведущего (ADR-0007 п. 4)
     const tick = snap.tick;
@@ -431,7 +579,9 @@ export function createHudOverlay(
     prevResource = p.resource;
 
     // Блоки — только нарисованные в этом кадре: список начинается заново.
+    // Отдельный пул «неприкосновенных для Пелены» (§5.3) — тоже с начала кадра.
     blocks.begin();
+    pelena.begin();
     drawSquadRow(frame, ft, snap, seatsLost?.()); // ряд Отряда (§4.12.1) — вне 3D-вида
     if (coop) {
       // Ряд — поверхность HUD (§4.12.1: кайма его не пишет, как статусбар);
@@ -444,18 +594,25 @@ export function createHudOverlay(
     drawStatusBar(frame, ft, snap, regen, reducedMotion);
     drawReticle(frame);
     // Указатели союзников — после номеров (движок, позже оверлея — известное
-    // отклонение §4.9.6) и до направления урона; каждый — блок HUD (§4.12.3).
-    drawSquadPointers(frame, ft, snap, blocks);
+    // отклонение §4.9.6) и до направления урона; каждый — блок HUD (§4.12.3)
+    // и «неприкосновенный для Пелены» (SUMWOLF-239): один прямоугольник в оба.
+    drawSquadPointers(frame, ft, snap, blocks, pelena);
     // Направление урона — ДО текстовых блоков (§4.9.6): кромку вида занимает
     // индикатор, «Цель», подпись Кукловода и плашки стоят поверх. Последним он
     // стирал «Цель» и значки плашек на всё время отклика (~120 мс = 7 тиков).
-    drawDamageDirection(frame, snap.events, snap, primeSeq);
+    // Полоса, которую он написал, — запись damageBand (SUMWOLF-76): разность
+    // с блоками считается в конце кадра.
+    drawDamageDirection(frame, snap.events, snap, primeSeq, damageBand);
     drawTargetLine(frame, ft, snap, evacTick, blocks, goalLine);
     drawPuppeteerBar(frame, ft, snap, blocks);
     drawMessages(frame, ft, visibleRows, blocks); // живой канал, без копии на кадр
+    // Разность «полоса минус блоки» — последним делом кадра: все блоки уже
+    // отмечены, список Пелены полный (видимая часть индикатора + указатели).
+    computePelenaKeepOut();
   };
   return Object.assign(draw, {
     getHudBlocks: (): readonly Viewport[] => blocks.drawn,
+    getPelenaKeepOut: (): readonly Viewport[] => pelena.drawn,
     seatLost,
     seatBack,
     netLink,

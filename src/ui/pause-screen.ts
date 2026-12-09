@@ -21,6 +21,7 @@
 import { el } from './dom';
 import { controlsList } from './controls';
 import type { FullscreenButton } from './fullscreen-button';
+import { attachItemNavigation } from './menu-nav';
 import type { MuteButton } from './mute-button';
 import { attachHoverSounds, type UiSounds } from './sounds';
 
@@ -89,6 +90,9 @@ export function buildPauseScreen(deps: PauseDeps): PauseScreen {
   if (deps.mute !== undefined) items.append(deps.mute.root);
   if (deps.fullscreen !== undefined) items.append(deps.fullscreen.root);
   items.append(menuButton);
+  // ↑/↓/W/S по пунктам панели (SUMWOLF-134, §4.4/§4.10): Tab остаётся
+  // нативным; заблокированная «Продолжить» гостя стрелками не достигается.
+  attachItemNavigation(items);
 
   // Список управления — тот же, что в брифинге (controls.ts): скрыт по умолчанию.
   const controls = controlsList();

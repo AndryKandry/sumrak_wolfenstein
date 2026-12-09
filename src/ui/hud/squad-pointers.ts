@@ -109,12 +109,17 @@ const DIST_TEXT: readonly string[] = Array.from({ length: DIST_MAX + 1 }, (_, d)
 /**
  * Указатели всех живых союзников вне кадра. blocks — приёмник блоков HUD
  * (§2.8): каждый нарисованный маркер отмечается прямоугольником 38×12.
+ * pelena (SUMWOLF-239, PelenaKeepOutSource renderer.ts) — второй приёмник,
+ * «неприкосновенные для Пелены»: тот же прямоугольник 38×12 в ОБА списка —
+ * кайме маркер не пишется как блок HUD, Пелене — как неприкосновенный (§5.3).
+ * Не задан — отчёт Пелене не ведётся (вызовы без контракта 76).
  */
 export function drawSquadPointers(
   frame: FrameBuffer,
   ft: FrameText,
   snap: Snapshot,
   blocks: HudBlockSink,
+  pelena?: HudBlockSink,
 ): void {
   if (snap.players.length < 2) return; // сингл: указателей нет (§4.12)
   const height = squadViewHeight(frame, snap);
@@ -162,7 +167,7 @@ export function drawSquadPointers(
       const start = Math.max(want - half, prevLast + 1 + GAP);
       if (start + size - 1 > spanMaxEnd) break; // не помещается — скрывается и старшие места (§4.12.3)
       prevLast = start + size - 1;
-      drawMark(frame, ft, blocks, edge, horizontal, start, mark, width, height, innerB);
+      drawMark(frame, ft, blocks, pelena, edge, horizontal, start, mark, width, height, innerB);
     }
   }
 }
@@ -284,12 +289,14 @@ function projectMark(
 /**
  * Плашка маркера: лицо `g0`, рамка 1 px `g3`; стрелка 8×8 x 2, y 2 токеном
  * места; бейдж Игрока N 8×10 x 12, y 1; дистанция `g5` x 23..34, y 3.
- * Отмечает блок HUD (§2.8) — каймы и Деградация его не пишут.
+ * Отмечает блок HUD (§2.8) — каймы и Деградация его не пишут; и тот же
+ * прямоугольник — в список «неприкосновенные для Пелены» (SUMWOLF-239, §5.3).
  */
 function drawMark(
   frame: FrameBuffer,
   ft: FrameText,
   blocks: HudBlockSink,
+  pelena: HudBlockSink | undefined,
   edge: number,
   horizontal: boolean,
   start: number,
@@ -325,6 +332,7 @@ function drawMark(
   const dist = DIST_TEXT[Math.max(0, Math.min(DIST_MAX, mark.dist))]!;
   ft.draw(frame, dist, x + 35 - ft.measure(dist), y + 3, hudOpts(P.G5));
   blocks.add(x, y, MARK_W, MARK_H);
+  pelena?.add(x, y, MARK_W, MARK_H); // тот же 38×12 — и «неприкосновенный для Пелены» (SUMWOLF-239)
 }
 
 /** Цифровой бейдж Игрока N 8×10 по §2.10: лицо `g0`, рамка `g3`, цифра токеном места. */

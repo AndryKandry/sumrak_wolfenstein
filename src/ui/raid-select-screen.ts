@@ -5,7 +5,8 @@
  * §4.13, никакого второго kit): H1 «Выбор Рейда» с лентой-разметкой, панель со
  * списком Рейдов и подвалом действий (§4.3). Список — строки из RAID_META
  * (имя + подзаголовок brief, порядок по order), `listbox` с roving tabindex:
- * ↑/↓ — выбор, Enter — подтверждение (§4.11), Esc — назад (уровень screens.ts).
+ * ↑/↓ и W/S — выбор (SUMWOLF-134), Enter — подтверждение (§4.11), Esc — назад
+ * (уровень screens.ts).
  * hover/focus/выбранная — §4.5/§4.7: лицо g3, планка 4 px amber слева, рамка
  * amber — те же токены, что у карточки класса.
  *
@@ -96,11 +97,14 @@ export function buildRaidSelectScreen(deps: RaidSelectDeps): RaidSelectScreen {
     list.append(row);
   });
 
-  // ↑/↓ — выбор, Enter — подтверждение, Esc — назад (уровень screens.ts).
+  // ↑/↓ (и W/S — те же физические клавиши, SUMWOLF-134) — выбор, Enter —
+  // подтверждение, Esc — назад (уровень screens.ts).
   list.addEventListener('keydown', (event) => {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    const down = event.key === 'ArrowDown' || event.code === 'KeyS';
+    const up = event.key === 'ArrowUp' || event.code === 'KeyW';
+    if (down || up) {
       event.preventDefault();
-      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      const delta = down ? 1 : -1;
       const next = Math.min(Math.max(deps.selected() + delta, 0), deps.raids.length - 1);
       deps.select(next);
       sync();

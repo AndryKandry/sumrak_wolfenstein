@@ -259,10 +259,13 @@ export function buildNetLobbyScreen(deps: NetLobbyDeps): NetLobbyScreen {
     rail.append(cardButton);
   });
   rail.addEventListener('keydown', (event) => {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    // ↑/↓ и W/S — выбор строки (SUMWOLF-134: одна форма списков §4.5.1).
+    const down = event.key === 'ArrowDown' || event.code === 'KeyS';
+    const up = event.key === 'ArrowUp' || event.code === 'KeyW';
+    if (!down && !up) return;
     if (inRoom() || inFlight()) return; // заблокированный рейл не листается
     event.preventDefault();
-    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    const delta = down ? 1 : -1;
     classIndex = Math.min(Math.max(classIndex + delta, 0), deps.cards.length - 1);
     deps.sounds.click();
     sync();

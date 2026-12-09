@@ -152,6 +152,30 @@ const GAME_KEYS: ReadonlySet<string> = new Set([
 /** Экраны исхода Рейда: на них Esc — «назад» в меню (SUMWOLF-89). */
 const OUTCOME_STATES: ReadonlySet<ScreenState> = new Set(['death', 'fail', 'summary']);
 
+/**
+ * Переход смерти (SUMWOLF-105, DESIGN §4.10/§5.4): экран исхода НЕ закрывает
+ * кадр сразу — сначала кайма смертельного удара, затем падение камеры, затем
+ * гашение, и только потом экран. ХРОНОЛОГИЯ ОДНА — в точке сборки
+ * (deathStartedAt, DEATH_TICK_MS, main.ts): sim на исходе заморожен
+ * (ADR-0006 п. 6), возраст приходит в OutcomeData.deathAgeTicks с каждым
+ * showOutcome, тем же питается рендер (renderer.setDeathAge) — своих часов и
+ * rAF-отсчёта у ui нет.
+ *
+ * ОКНО КАЙМЫ И ПАДЕНИЯ держит state 'game': цикл точки сборки продолжает
+ * рисовать кадр, движок ведёт свою часть перехода в draw() — кайма «Урона»
+ * §2.8 по событию playerHit (9 тиков, гаснет ступенями) и горизонт +24 px за
+ * --t-drop. Стадии идут подряд по §5.4; длительность гашения канон не задаёт
+ * — тот же токен --t-drop (36 тиков).
+ */
+const DEATH_RIM_TICKS = 9; // кайма смертельного удара — 9 тиков (§2.8)
+const DEATH_DROP_TICKS = 36; // --t-drop 600 мс: падение камеры (§5.1 — 60 тик/с)
+const DEATH_HOLD_TICKS = DEATH_RIM_TICKS + DEATH_DROP_TICKS; // 45 — гашение с 45
+/** Гашение кадра к g0 — три ступени за --t-drop (§5.4 «тремя ступенями»). */
+const DEATH_FADE_TICKS = 36; // --t-drop 600 мс (§5.1)
+const DEATH_FADE_STEPS = 3;
+const DEATH_STEP_TICKS = DEATH_FADE_TICKS / DEATH_FADE_STEPS; // 12 тиков ступень
+const DEATH_TOTAL_TICKS = DEATH_HOLD_TICKS + DEATH_FADE_TICKS; // 81 — экран смерти
+
 interface ScreenView {
   readonly root: HTMLElement;
   onShow(): void;
@@ -653,6 +677,42 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
   };
   window.addEventListener('keydown', guard, true);
 
+  // ── Переход смерти (SUMWOLF-105, §4.10/§5.4) ──────────────────────────────
+  // Кайма и падение камеры — движок (draw() по возрасту из часов точки сборки,
+  // окно держит state 'game'); гашение — вуаль ui над кадром под экранами,
+  // лицо — то же затемнение, что у экрана смерти (§2.4 п. 4: --bg 70 %):
+  // ступени поднимают её opacity, в конце вуаль сменяется экраном без скачка
+  // цвета. Вуаль существует ⇔ переход идёт: ступени и показ экрана — функции
+  // OutcomeData.deathAgeTicks (липкие вызовы showOutcome каждый кадр), своих
+  // часов у ui нет.
+  let deathVeil: HTMLElement | null = null;
+
+  /**
+   * Ступень гашения и показ экрана по возрасту перехода. Возраст >= 81 (или
+   * не пришёл) — вуаль снята, экран смерти: его затемнение даёт тот же цвет,
+   * что вуаль в последней ступени, — скачка нет.
+   */
+  const stepDeathVeil = (age: number | undefined): void => {
+    if (deathVeil === null) return;
+    if (age === undefined || age >= DEATH_TOTAL_TICKS) {
+      deathVeil.remove();
+      deathVeil = null;
+      show('death');
+      return;
+    }
+    // Ступени гашения: значение i/3 держится целый свой отрезок (steps(3, end))
+    // — пороги 57 и 69 тиков, полная ступень на 81.
+    const step =
+      age < DEATH_HOLD_TICKS
+        ? 0
+        : Math.min(DEATH_FADE_STEPS, Math.floor((age - DEATH_HOLD_TICKS) / DEATH_STEP_TICKS));
+    deathVeil.style.opacity = String(step / DEATH_FADE_STEPS);
+  };
+
+  /** reduced-motion (§5.5): переход смерти без анимации — экран появляется сразу. */
+  const reducedMotion = (): boolean =>
+    typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
   // Esc — пауза/продолжение (§4.10) на capture-фазе: раньше слушателей окна
   // точки сборки (у которых Esc ведёт в меню — этот контракт заменён паузой).
   // На экранах исхода Esc — «назад», то есть в меню (§4.11, SUMWOLF-89): тот же
@@ -665,7 +725,11 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     if (state === 'game') {
       event.preventDefault();
       event.stopPropagation();
-      go('pause');
+      // Переход смерти (SUMWOLF-105): Рейд уже проигран — пауза не открывается.
+      // Инвариант трёх сторон: ui глотает Esc здесь, точка сборки держит
+      // pauseAllowed (потеря захвата, Start пада), сеть не ставит паузу на
+      // исходе; часам стопориться на паузе не нужно — состояния нет.
+      if (deathVeil === null) go('pause');
       return;
     }
     if (state === 'pause') {
@@ -782,6 +846,13 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
 
   function show(next: ScreenState): void {
     state = next;
+    // Вуаль перехода смерти живёт только в 'game' (и паузе поверх неё, если
+    // гвард обошли): любой другой экран — вуаль снять, переход не переживает
+    // уход из Рейда. show('death') вуаль снимает сам (stepDeathVeil).
+    if (deathVeil !== null && next !== 'game' && next !== 'pause') {
+      deathVeil.remove();
+      deathVeil = null;
+    }
     if (next === 'game') {
       root.hidden = true;
       (document.activeElement as HTMLElement | null)?.blur?.();
@@ -829,7 +900,21 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     showOutcome(data: OutcomeData): void {
       const screen: OutcomeScreen =
         data.outcome === 'death' ? death : data.outcome === 'fail' ? fail : summary;
+      // Смерть (SUMWOLF-105, §5.4): сначала переход кайма → падение → гашение,
+      // экран — последним; ступени и показ — функции OutcomeData.deathAgeTicks
+      // из часов точки сборки. Исход липкий: showOutcome приходит каждый кадр,
+      // пока машина в 'game', — каждый вызов ведёт возраст перехода.
+      if (data.outcome === 'death' && deathVeil !== null) {
+        stepDeathVeil(data.deathAgeTicks);
+        return;
+      }
       screen.setData(data);
+      if (data.outcome === 'death' && !reducedMotion() && data.deathAgeTicks !== undefined) {
+        deathVeil = el('div', 'sw-death-veil');
+        wrap.insertBefore(deathVeil, root);
+        stepDeathVeil(data.deathAgeTicks);
+        return;
+      }
       show(data.outcome === 'evacuation' ? 'summary' : (data.outcome as ScreenState));
     },
     onOutcomeAction(listener: (action: OutcomeAction) => void): void {
@@ -876,6 +961,11 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
       pause.setNote(text);
     },
     dispose(): void {
+      // Вуаль перехода смерти переживать dispose не должна.
+      if (deathVeil !== null) {
+        deathVeil.remove();
+        deathVeil = null;
+      }
       resizeObserver.disconnect();
       window.removeEventListener('keydown', guard, true);
       window.removeEventListener('keydown', escapeGuard, true);

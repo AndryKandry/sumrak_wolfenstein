@@ -1327,6 +1327,20 @@ const CSS = `
    приём color-mix, что у паузы (§2.4 п. 4); ревью UI-05: экран смерти должен
    показывать Рейд, а не глухое чёрное поле. */
 .sw-death { background: color-mix(in srgb, var(--bg) 70%, transparent); }
+/* Вуаль перехода смерти (SUMWOLF-105, §5.4): лицо — то же затемнение 70 %,
+   что у экрана смерти (§2.4 п. 4), ступени гашения поднимают её opacity
+   1/3 → 2/3 → 1 — stepDeathVeil в screens.ts, по тикам точки сборки
+   (OutcomeData.deathAgeTicks; своих часов у ui нет). В конце вуаль сменяется
+   экраном смерти: цвет и кадр под ними совпадают бит в бит — скачка нет.
+   Живёт в frame-wrap между кадром и оверлеем экранов, сам экраны не
+   перекрывает. */
+.sw-death-veil {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
 .sw-death-cause { display: flex; align-items: baseline; gap: 12px; }
 .sw-death-cause-value {
   font-family: var(--font-mono);
