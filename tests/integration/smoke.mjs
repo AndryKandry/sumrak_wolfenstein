@@ -704,7 +704,7 @@ document.body.dispatchEvent(key('keyup', 'KeyW'));
 // ============================================================================
 console.log('\n== RG. Реестр Рейдов: точка сборки берёт карты из данных (SUMWOLF-160/269; ADR-0009 — фабрики ленивые) ==');
 {
-  const { RAID_MAPS, RAID1_ID, KRAKOW_RAID_ID, RAID3_ID, RAID4_ID, RAID_META, preloadRaids } = await load('raids');
+  const { RAID_MAPS, RAID1_ID, KRAKOW_RAID_ID, RAID3_ID, RAID4_ID, RAID8_ID, RAID9_ID, RAID_META, preloadRaids } = await load('raids');
   const { createKrakowRaidMap } = await load('krakowmap');
   const { createHighlandRaidMap } = await load('highlandmap');
   const { createUralRaidMap } = await load('uralmap');
@@ -720,6 +720,10 @@ console.log('\n== RG. Реестр Рейдов: точка сборки бер�
   // как RG2/RG3 пинят прежние (id Рейда — то, что хост называет в start).
   eq('RG3a RAID3_ID — R3 «Горная стоянка Северных горцев» (SUMWOLF-342)', RAID3_ID, 'sumwolf-raid-3');
   eq('RG3b RAID4_ID — R4 «Уральский бункер Скар’ло Дей» (SUMWOLF-342)', RAID4_ID, 'sumwolf-raid-4');
+  // SUMWOLF-360: реестр вырос до 6 записей — R8/R9 пинятся литерально «в конец»
+  // (контракт «новые в конец» — прежние факты не ослаблять).
+  eq('RG3c RAID8_ID — R8 «Корабль Кровавых Корсаров» (SUMWOLF-360)', RAID8_ID, 'sumwolf-raid-8');
+  eq('RG3d RAID9_ID — R9 «Подземелья Хиросимы» (SUMWOLF-360)', RAID9_ID, 'sumwolf-raid-9');
   // Фабрики ленивые (ADR-0009 п. А.2): RAID_MAPS[id] — () => Promise<RaidMapData>,
   // тождество функции больше не смысл — сверяются СОБРАННЫЕ данные с фабриками напрямую.
   check('RG4 RAID_MAPS[RAID1_ID] — ленивая фабрика (динамический import), собранные данные — те же, что createRaidMap(): карта «Одиночной игры» побайтно прежняя (R3)',
@@ -758,18 +762,18 @@ console.log('\n== RG. Реестр Рейдов: точка сборки бер�
   const h3 = built.find((b) => b.id === RAID3_ID);
   const u4 = built.find((b) => b.id === RAID4_ID);
   check(
-    'RG6 все карты реестра (4, SUMWOLF-342) собираются и проходят валидацию; факты прежних карт пинятся как были: raid-1 32×32 плоская, 622 свободных, зоны A/B/C, без секторов, рамп и огня; R1 40×40, 960 свободных, 25 секторов высот (24 + плечо галереи (20,7), SUMWOLF-313-Ф) и 4 рампы (Ступень 3, пересчёт SUMWOLF-313; рампы SUMWOLF-314-Ф2), 8 очагов / 19 клеток огня, зоны D/E/F; R3 36×40, 952 свободных (скелет 957 — стены «ставки» ревью Ф4-2), 19 секторов и 6 рамп, зоны A/B/C; R4 32×36, 698 свободных (скелет 714 — уступ SUMWOLF-349), 23 сектора и 2 рампы, зоны A/B/C',
-    built.length === 4 &&
-      JSON.stringify(Object.keys(RAID_MAPS)) === JSON.stringify([RAID1_ID, KRAKOW_RAID_ID, RAID3_ID, RAID4_ID]) &&
+    'RG6 все карты реестра (6, SUMWOLF-342/360) собираются и проходят валидацию; факты прежних карт пинятся как были: raid-1 32×32 плоская, 622 свободных, зоны A/B/C, без секторов, рамп и огня; R1 40×40, 960 свободных, 25 секторов высот (24 + плечо галереи (20,7), SUMWOLF-313-Ф) и 4 рампы (Ступень 3, пересчёт SUMWOLF-313; рампы SUMWOLF-314-Ф2), 8 очагов / 19 клеток огня, зоны D/E/F; R3 36×40, 952 свободных (скелет 957 — стены «ставки» ревью Ф4-2), 19 секторов и 6 рамп, зоны A/B/C; R4 32×36, 698 свободных (скелет 714 — уступ SUMWOLF-349), 23 сектора и 2 рампы, зоны A/B/C; R8/R9 добавлены «в конец» (SUMWOLF-360) — их числа пинит BALANCE 364, здесь только сборка и валидация',
+    built.length === 6 &&
+      JSON.stringify(Object.keys(RAID_MAPS)) === JSON.stringify([RAID1_ID, KRAKOW_RAID_ID, RAID3_ID, RAID4_ID, RAID8_ID, RAID9_ID]) &&
       r1.w === 32 && r1.h === 32 && r1.flat && r1.letters === 'ABC' && r1.heights === 0 && r1.ramps === 0 && r1.fireSectors === 0 && r1.fire === 0 && r1.free === 622 &&
       k1.w === 40 && k1.h === 40 && k1.free === 960 && k1.heights === 25 && k1.ramps === 4 && k1.fireSectors === 8 && k1.fire === 19 && k1.letters === 'DEF' &&
       h3.w === 36 && h3.h === 40 && h3.free === 952 && h3.heights === 19 && h3.ramps === 6 && h3.letters === 'ABC' && !h3.flat &&
       u4.w === 32 && u4.h === 36 && u4.free === 698 && u4.heights === 23 && u4.ramps === 2 && u4.letters === 'ABC' && !u4.flat,
     built.map((b) => `${b.id}: ${b.w}×${b.h}, свободных ${b.free}, зоны ${b.letters}, секторов ${b.heights}, рамп ${b.ramps}, огонь ${b.fireSectors}/${b.fire}, плоская ${b.flat}`).join(' | '),
   );
-  check('RG7 прогрев и метаданные (ADR-0009 п. А.3/Г): preloadRaids() — Promise без отказа; RAID_META — синхронный список без фабрик по возрастанию order (SUMWOLF-342: записи R3/R4 — order 3/4)',
+  check('RG7 прогрев и метаданные (ADR-0009 п. А.3/Г): preloadRaids() — Promise без отказа; RAID_META — синхронный список без фабрик по возрастанию order (SUMWOLF-342: записи R3/R4 — order 3/4; SUMWOLF-360: записи R8/R9 — order 5/6 «в конец»)',
     typeof preloadRaids === 'function' && await preloadRaids() === undefined &&
-    JSON.stringify(RAID_META.map((m) => [m.id, m.order])) === JSON.stringify([[RAID1_ID, 1], [KRAKOW_RAID_ID, 2], [RAID3_ID, 3], [RAID4_ID, 4]]) &&
+    JSON.stringify(RAID_META.map((m) => [m.id, m.order])) === JSON.stringify([[RAID1_ID, 1], [KRAKOW_RAID_ID, 2], [RAID3_ID, 3], [RAID4_ID, 4], [RAID8_ID, 5], [RAID9_ID, 6]]) &&
     RAID_META.every((m) => typeof m.name === 'string' && typeof m.brief === 'string'),
     JSON.stringify(RAID_META.map((m) => m.id)));
 }
@@ -1214,7 +1218,7 @@ console.log('\n== RK. Не-дефолтный выбор Рейда доходи
 
   // ── Маршрут 1: КЛИК по строке R1 ──────────────────────────────────────────
   toRaidSelect('RK1');
-  eq('RK2 строк списка — 4 (реестр RAID_META: raid-1, R1, R3, R4 — SUMWOLF-342)', raidRows().length, 4);
+  eq('RK2 строк списка — 6 (реестр RAID_META: raid-1, R1, R3, R4, R8, R9 — SUMWOLF-342/360)', raidRows().length, 6);
   eq('RK3 до выбора выбрана строка raid-1 (умолчание)', selectedRowLabel(), raidRows()[0]?.textContent.trim());
   krakowRow()?.click();
   eq('RK4 клик по строке R1: aria-selected перешёл на Краков', selectedRowLabel(), krakowRow()?.textContent.trim());

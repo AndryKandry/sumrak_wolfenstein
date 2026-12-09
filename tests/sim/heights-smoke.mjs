@@ -69,6 +69,9 @@ const ENTRIES = {
   krakowMap: 'src/sim/data/krakow-map.ts',
   highlandMap: 'src/sim/data/highland-map.ts',
   uralMap: 'src/sim/data/ural-map.ts',
+  // SUMWOLF-360: карты R8/R9 в реестре — тождества фабрик пинит блок «реестр».
+  corsairMap: 'src/sim/data/corsair-ship-map.ts',
+  hiroshimaMap: 'src/sim/data/hiroshima-map.ts',
   raids: 'src/sim/data/raids.ts',
   types: 'src/sim/types.ts',
 };
@@ -1288,14 +1291,32 @@ R.section('K. Компилятор Секторов высот и валидац
       r1.map.fireAura === undefined && r1.fireSectors?.length === 8 && raidFlat.map.fire === undefined,
     `клеток огня ${r1FireOnes}, очагов ${r1.fireSectors?.length}`,
   );
+  // R1-ХЕШ (SUMWOLF-360): тихий прогон Рейда R1 — сид 20261209, класс Разведчик
+  // (scout), 3600 тиков = 60 с при 60 Гц, без команд. Пин держит хеш состояния
+  // на выходе прогона: 77e74acd (хеш R1 изменён общим фикс-ом коллизии
+  // locksOnNewFloor 363 — было 44f1bdb6; данные R1 не менялись; ратифицирует
+  // владелец). Менять литерал хеша вправе только задача с прогоном на
+  // двух деревьях (прецедент: tmp/arch-360/hash-cmp.mjs).
+  const r1Run = (() => {
+    const s = createSimState(20261209, m.krakowMap.createKrakowRaidMap(), 'scout');
+    for (let t = 0; t < 3600; t++) stepSim(s, []);
+    return { hash: stateHashOf(s), tick: s.tick, outcome: s.outcome ?? null };
+  })();
   R.ok(
-    'реестр RAID_MAPS (SUMWOLF-160, data-сторона; ADR-0009 п. А — фабрики ленивые; SUMWOLF-342 — R3/R4 в реестре): четыре Рейда — raid-1, «krakow-bubble», R3 «sumwolf-raid-3», R4 «sumwolf-raid-4»; ленивая фабрика каждой записи собирает данные своей фабрики: R1 — createKrakowRaidMap, raid-1 — createRaidMap, R3 — createHighlandRaidMap, R4 — createUralRaidMap',
-    Object.keys(RAID_MAPS).length === 4 &&
-      Object.keys(RAID_MAPS).join(',') === 'sumwolf-raid-1,krakow-bubble,sumwolf-raid-3,sumwolf-raid-4' &&
+    'R1-ХЕШ: тихий прогон R1 (сид 20261209, Разведчик, 3600 тиков = 60 с) — хеш состояния 77e74acd (хеш R1 изменён общим фикс-ом коллизии locksOnNewFloor 363 — данные R1 не менялись; ратифицирует владелец)',
+    r1Run.hash === '77e74acd' && r1Run.tick === 3600 && r1Run.outcome === null,
+    `${r1Run.hash}, тик ${r1Run.tick}, исход ${r1Run.outcome}`,
+  );
+  R.ok(
+    'реестр RAID_MAPS (SUMWOLF-160, data-сторона; ADR-0009 п. А — фабрики ленивые; SUMWOLF-342 — R3/R4 в реестре; SUMWOLF-360 — R8/R9 «в конец»): шесть Рейдов — raid-1, «krakow-bubble», R3 «sumwolf-raid-3», R4 «sumwolf-raid-4», R8 «sumwolf-raid-8», R9 «sumwolf-raid-9»; ленивая фабрика каждой записи собирает данные своей фабрики: R1 — createKrakowRaidMap, raid-1 — createRaidMap, R3 — createHighlandRaidMap, R4 — createUralRaidMap, R8 — createCorsairShipRaidMap, R9 — createHiroshimaRaidMap',
+    Object.keys(RAID_MAPS).length === 6 &&
+      Object.keys(RAID_MAPS).join(',') === 'sumwolf-raid-1,krakow-bubble,sumwolf-raid-3,sumwolf-raid-4,sumwolf-raid-8,sumwolf-raid-9' &&
       JSON.stringify(await RAID_MAPS['krakow-bubble']()) === JSON.stringify(m.krakowMap.createKrakowRaidMap()) &&
       JSON.stringify(await RAID_MAPS['sumwolf-raid-1']()) === JSON.stringify(m.raidMap.createRaidMap()) &&
       JSON.stringify(await RAID_MAPS['sumwolf-raid-3']()) === JSON.stringify(m.highlandMap.createHighlandRaidMap()) &&
-      JSON.stringify(await RAID_MAPS['sumwolf-raid-4']()) === JSON.stringify(m.uralMap.createUralRaidMap()),
+      JSON.stringify(await RAID_MAPS['sumwolf-raid-4']()) === JSON.stringify(m.uralMap.createUralRaidMap()) &&
+      JSON.stringify(await RAID_MAPS['sumwolf-raid-8']()) === JSON.stringify(m.corsairMap.createCorsairShipRaidMap()) &&
+      JSON.stringify(await RAID_MAPS['sumwolf-raid-9']()) === JSON.stringify(m.hiroshimaMap.createHiroshimaRaidMap()),
     Object.keys(RAID_MAPS).join(', '),
   );
 }

@@ -58,6 +58,8 @@ const ENTRIES = {
   stats: 'src/sim/data/stats.ts',
   raidMap: 'src/sim/data/raid-map.ts',
   krakowMap: 'src/sim/data/krakow-map.ts',
+  corsairMap: 'src/sim/data/corsair-ship-map.ts',
+  hiroshimaMap: 'src/sim/data/hiroshima-map.ts',
   types: 'src/sim/types.ts',
 };
 
@@ -92,6 +94,8 @@ const { alertByPain } = m.ai;
 const { FALL, HEIGHTS } = m.stats;
 const { createRaidMap } = m.raidMap;
 const { createKrakowRaidMap } = m.krakowMap;
+const { createCorsairShipRaidMap } = m.corsairMap;
+const { createHiroshimaRaidMap } = m.hiroshimaMap;
 const { HEIGHT_UNITS_PER_CELL } = m.types;
 
 // ---------- фабрики фикстур ----------
@@ -809,6 +813,55 @@ R.section('D. Данные: raid-1 плоский (регресс), R1 Крак�
   const h1 = snapshotHash(snapshotOf(s1), 9);
   const h2 = snapshotHash(snapshotOf(s2), 9);
   R.ok('raid-1 и R1 собираются и дают стабильный хеш (Краков — поток с секцией рамп)', h1 === snapshotHash(snapshotOf(s1), 9) && h2 === snapshotHash(snapshotOf(s2), 9) && h1 !== h2, `raid-1 ${h1}, R1 ${h2}`);
+}
+
+// ---------- F. Данные R8/R9: кромки-падения по ПАД-2 (SUMWOLF-364, [К] §10 R8-ВС-2/R9-ВС-2) ----------
+// Спека порции 2 ведёт кромки новых карт в fall-smoke (значения «fall-smoke» в
+// таблице §10). Проверка — по фактам данных карт (кромка = ребро между двумя
+// СВОБОДНЫМИ стоячими клетками, рампы кромками не считаются — непрерывный пол):
+// для каждого фактического перепада [К]-формула ПАД-2 floor((N−12)·3/2) даёт
+// ожидаемый урон, числа рёбер — пины content 361 (прогон рига r8/r9-probe.mjs).
+// Сим-урон самой формулы на фикстурах — раздел A (16 → 6, 24 → 18, 32 → 30,
+// 48 → 54); поведенческая часть R8-ВС-5 (гарпунщик не покидает кромку 32 > ПАД-4
+// = 24) — tests/sim/post-smoke.mjs (Пост, mayDescendByFall).
+{
+  const ship = createCorsairShipRaidMap();
+  const cave = createHiroshimaRaidMap();
+  const fallDmg = (drop) => Math.max(0, Math.floor(((drop - FALL.damageThresholdUnits) * FALL.damagePerTwoUnits) / 2));
+  const edges = (data) => {
+    const mm = data.map, w = mm.width;
+    const rampAt = (i) => mm.rampId?.[i] ?? 0;
+    const drops = new Map();
+    let maxDrop = 0;
+    for (let y = 0; y < mm.height; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (mm.cells[i] !== 0 || rampAt(i) !== 0 || mm.ceilH[i] - mm.floorH[i] < HEIGHTS.minClearanceUnits) continue;
+      for (const [nx, ny] of [[x + 1, y], [x, y + 1]]) {
+        if (nx >= w || ny >= mm.height) continue;
+        const j = ny * w + nx;
+        if (mm.cells[j] !== 0 || rampAt(j) !== 0 || mm.ceilH[j] - mm.floorH[j] < HEIGHTS.minClearanceUnits) continue;
+        const d = Math.abs(mm.floorH[j] - mm.floorH[i]);
+        if (d <= HEIGHTS.stepHeightUnits) continue;
+        drops.set(d, (drops.get(d) ?? 0) + 1);
+        if (d > maxDrop) maxDrop = d;
+      }
+    }
+    return { drops, maxDrop };
+  };
+  const shipE = edges(ship);
+  const caveE = edges(cave);
+  const str = (e) => [...e.drops.entries()].sort((a, b) => a[0] - b[0]).map(([d, n]) => `${d}→${n}×${fallDmg(d)}`).join(' | ');
+  R.ok('R8-ВС-2 кромки-падения «Корабля»: полуют 12 → 0 HP (каскад обратного пути), шахта и марс 16 → 6, воронье гнездо 32 → 30; максимум 32 < смертельных 48',
+    str(shipE) === '6→2×0 | 9→2×0 | 12→25×0 | 15→1×4 | 16→7×6 | 19→1×10 | 22→1×15 | 25→1×19 | 28→1×24 | 31→2×28 | 32→4×30' &&
+    shipE.maxDrop === 32 && shipE.maxDrop < FALL.deadlyDropUnits && fallDmg(12) === 0 && fallDmg(16) === 6 && fallDmg(32) === 30,
+    `рёбра по перепадам: ${str(shipE)} (прогон рига r8-probe: 12→25 | 15→1 | 16→7 | 19→1 | 22→1 | 25→1 | 28→1 | 31→2 | 32→4); боковые кромки маршей 6/9 ед. — 0 HP; перепадов ≥ 48 нет — репер FALL остаётся заделом`);
+  R.ok('R9-ВС-2 кромки-падения «Подземелий»: 8 → 0 HP (галерея → кольцо, кольцо → дно), «Провал» 16 → 6; максимум 16',
+    str(caveE) === '6→2×0 | 8→33×0 | 16→1×6' && caveE.maxDrop === 16 && caveE.maxDrop < FALL.deadlyDropUnits &&
+    fallDmg(8) === 0 && fallDmg(16) === 6,
+    `рёбра по перепадам: ${str(caveE)} (прогон рига r9-probe: 8→33 | 16→1 | 6→2); оба схода амфитеатра и боковые 6 ед. — без урона; перепадов ≥ 48 нет`);
+  R.ok('F: ПАД-2 на фактических перепадах порции 2 — 8 и 12 без урона, 16 → 6, 32 → 30 (шкала едина с фикстурами раздела A)',
+    fallDmg(8) === 0 && fallDmg(12) === 0 && fallDmg(16) === 6 && fallDmg(32) === 30 && fallDmg(48) === 54,
+    `floor((N−12)·3/2): 8 → ${fallDmg(8)}, 12 → ${fallDmg(12)}, 16 → ${fallDmg(16)}, 32 → ${fallDmg(32)}, репер ПАД-3 48 → ${fallDmg(48)}`);
 }
 
 // ---------- Е. Рампа-маршрут насквозь и согласие пути со slide (SUMWOLF-313-Ф) ----------
