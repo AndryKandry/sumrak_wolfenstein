@@ -116,6 +116,7 @@ import type { RaidMapData } from './sim/data/raid-map';
 import { RAID_MAPS, RAID_META, preloadRaids } from './sim/data/raids';
 import { CLASSES, type ClassId } from './sim/data/stats';
 import { SQUAD_MAX, isDifficultyId, leadOf, type DifficultyId, type PlayerId, type RaidOutcome, type Snapshot } from './sim/types';
+import { TICK_HZ } from './sim/tick';
 import type { HudOverlay } from './ui/hud/overlay';
 import { SQUAD_ROW_H } from './ui/hud/squad-row';
 import { mountScreens } from './ui/screens';
@@ -148,6 +149,15 @@ const RAID_SEED = 20261126;
 
 /** Защита от спирали смерти: кадр длиннее 250 мс считается как 250 мс. */
 const MAX_FRAME_MS = 250;
+
+/**
+ * Тик перехода смерти, мс — единица, в которой точка сборки подаёт возраст
+ * перехода рендеру (SUMWOLF-105; ADR-0006, дополнение о переходе смерти).
+ * Тот же TICK_HZ, что у sim (tick.ts — единственное место частоты): переход
+ * идёт в тиках, чтобы камера (hold 9 + drop 36 = 45 тиков) и кайма «Урона»
+ * (9 тиков) считались одной шкалой с battle-эффектами кадра.
+ */
+const DEATH_TICK_MS = 1000 / TICK_HZ;
 
 /**
  * Клавиша полноэкранного режима — V (`code`, физическая): не занята ни
@@ -476,8 +486,21 @@ function deathCauseOf(snap: Snapshot, leadId: PlayerId): string | undefined {
  *
  * Причина смерти — из окна событий (deathCauseOf выше), КОДОМ: строки кодов —
  * дело ui (SUMWOLF-320).
+ *
+ * Возраст перехода смерти — deathAgeTicks (SUMWOLF-105; ADR-0006, дополнение
+ * о переходе смерти): целые тики от первого кадра исхода 'death' по часам
+ * точки сборки (deathStartedAt), тем же, что питают renderer.setDeathAge.
+ * Передаётся с КАЖДЫМ вызовом, пока машина в 'game': ui ведёт по нему окно
+ * каймы и падения, гашение и показ экрана — своих часов у ui нет. Прочие
+ * исходы и reduced-motion путь получают undefined: у 'fail'/'evacuation'
+ * перехода нет, а экран смерти без возраста показывается сразу (контракт
+ * поля — OutcomeData, ui/types.ts).
  */
-function outcomeDataOf(snap: Snapshot, outcome: RaidOutcome): OutcomeData {
+function outcomeDataOf(
+  snap: Snapshot,
+  outcome: RaidOutcome,
+  deathAgeTicks: number | undefined,
+): OutcomeData {
   const lead = leadOf(snap);
   const squad = snap.players;
   const tiers = new Set<number>();
@@ -498,6 +521,7 @@ function outcomeDataOf(snap: Snapshot, outcome: RaidOutcome): OutcomeData {
     passTiers: [...tiers].sort((a, b) => a - b),
     players,
     deathCause: deathCauseOf(snap, lead.id),
+    deathAgeTicks,
   };
 }
 
@@ -574,7 +598,9 @@ function main(): void {
   // Рейд-стек — лениво (ADR-0009 п. Е.13): renderer/HUD-модули вне boot-графа,
   // собираются первым Рейдом (ensureRaidView в beginRaid); меню и экраны
   // работают без них. Тип держателя — конкретный: высоту вида на Рейд называет
-  // startRaid (setViewHeight), в контракте Renderer этого слота нет (SUMWOLF-229).
+  // startRaid (setViewHeight), в контракте Renderer этого слота нет (SUMWOLF-229);
+  // возраст перехода смерти подаёт цикл кадра (setDeathAge, SUMWOLF-105) — то же
+  // расширение поверхности класса, в контракт включается вместе с высотой вида.
   let renderer: CanvasRenderer | null = null;
   // Модули HUD и шрифт кадра («М-8») — тот же чанк, что renderer: beginRaid
   // собирает оверлей из них на каждый Рейд (ADR-0006 п. 3 — ui не собирает
@@ -788,6 +814,62 @@ function main(): void {
   /** Текущий Рейд; null — Рейда нет (Sim ещё не создан). */
   let raid: Raid | null = null;
   /**
+   * ЧАСЫ ПЕРЕХОДА СМЕРТИ — метка первого кадра исхода 'death' (SUMWOLF-105;
+   * DESIGN §5.4/§4.10; ADR-0006 п. 6 и «Дополнение — переход смерти»).
+   * Домен — `now` цикла кадра (rAF), мс; −1 — перехода нет (Рейд без исхода
+   * 'death', новый Рейд).
+   *
+   * ЧТО ЗДЕСЬ РЕШЕНО — часы ОДНИ, в точке сборки. С тика исхода sim заморожен
+   * (ADR-0006 п. 6): Snapshot.tick стоит, и по нему возраст перехода не
+   * посчитать. Поэтому в кадре исхода 'death' цикл сам ведёт возраст — целые
+   * тики от метки — и ДО draw() подаёт его рендеру:
+   *
+   *   если snap.outcome === 'death':
+   *     если deathStartedAt < 0: deathStartedAt = now      // первый кадр, возраст 0
+   *     renderer.setDeathAge(floor((now − deathStartedAt) / DEATH_TICK_MS))
+   *   renderer.draw(view)
+   *
+   * Движок часов не читает (ADR-0001): кадр остаётся функцией данных кадра,
+   * возраст — такие же данные кадра, как тик. Хронологию знает движок
+   * (engine/death-transition.ts: 0…8 — кайма, 9…44 — камера падает, с 45 —
+   * горизонт стоит); «сколько длится» для показа экрана — ui (§4.10).
+   *
+   * ПАУЗА ПОВЕРХ ПЕРЕХОДА НЕ ОТКРЫВАЕТСЯ: Рейд уже проигран. Без запрета
+   * пауза (Esc через потерю захвата, Start пада) вставала на умирающий кадр —
+   * кадр движка замирал на недоупавшем горизонте, а часы перехода уходили
+   * вперёд, и экран смерти выскакивал поверх паузы. Инвариант держат три
+   * стороны: ui — Esc в окне перехода глотает (screens.ts, escapeGuard);
+   * точка сборки — потерю захвата, Start пада и просьбу гостя о паузе
+   * (pauseAllowed ниже; просьба может прийти в уже открытое окно — Esc гостя
+   * за RTT до тика гибели); сеть — паузу хоста на исходе не ставит (case
+   * 'pause' требует outcome === undefined). Поэтому часам стопориться на
+   * паузе не нужно — этого состояния нет.
+   *
+   * СБРОС — beginRaid (новый Рейд). Сам рендер снимает устаревший возраст в
+   * кадре живого Ведущего (CanvasRenderer.draw) — повторного перехода из
+   * прошлого Рейда не бывает.
+   *
+   * ХОД ДЛЯ ui — тот же возраст, из этих часов: `OutcomeData.deathAgeTicks`
+   * (целые тики; контракт поля — ui/types.ts) подаётся с каждым showOutcome
+   * исхода 'death', пока машина в 'game' (outcomeDataOf). Ui ведёт по нему
+   * окно каймы и падения, гашение и показ экрана (screens.ts,
+   * stepDeathVeil); собственных часов у ui нет — второй хронологии не
+   * существует. Возраст считается один раз за кадр и уходит обоим: рендеру
+   * (setDeathAge) и ui (deathAgeTicks).
+   */
+  let deathStartedAt = -1;
+  /**
+   * Пауза допустима, только когда Рейд идёт и перехода смерти нет
+   * (SUMWOLF-105): метка часов перехода стоит — значит кадр умирающий, пауза
+   * поверх него не открывается (см. «пауза поверх перехода не открывается»
+   * выше). Держат: локальные поводы (потеря захвата курсора, Start пада) и
+   * просьба гостя о паузе, приходящая хосту (onPauseRequest) — та может
+   * догнать уже открытое окно перехода. Esc обрабатывает сам ui
+   * (escapeGuard). Пауза хоста по `pause` — протокол: на исходе не ставится
+   * (case 'pause' требует outcome === undefined), гвард ей не нужен.
+   */
+  const pauseAllowed = (): boolean => raidIsRunning() && deathStartedAt < 0;
+  /**
    * Локальный старт в полёте (ADR-0009 п. В.3): сборка Sim асинхронна — await
    * ленивой фабрики карты. Второй клик и Esc-переходы в ожидании второй Sim
    * не собирают; флаг снимается, когда старт дошёл до конца (Рейд поднят или
@@ -822,7 +904,7 @@ function main(): void {
     // inLobby всегда false (см. объявление выше).
     inLobby,
     onPause: () => {
-      if (raidIsRunning()) screens.show('pause');
+      if (pauseAllowed()) screens.show('pause');
     },
     onSeatLost: (seat) => onSeatTransition(seat, true),
     onSeatBack: (seat) => onSeatTransition(seat, false),
@@ -832,7 +914,7 @@ function main(): void {
   // игры — пауза: без взгляда игрока Рейд не идёт (DESIGN §4.10).
   const mouse = new MouseController(gate, raidIsRunning, canvas, {
     onLockLost: () => {
-      if (raidIsRunning()) screens.show('pause');
+      if (pauseAllowed()) screens.show('pause');
     },
   });
   // Полноэкранный режим (SUMWOLF-101): клавиша действует в любом состоянии —
@@ -964,6 +1046,10 @@ function main(): void {
     view3d.setOverlay(overlay, seatsLost); // тот же пул — канон §4.12.2
     // Новый Рейд для звука: курсор событий с нуля — история не проигрывается.
     audio.beginRaid();
+    // Часы перехода смерти — с нового Рейда (SUMWOLF-105): метки нет, возраст
+    // не течёт из прошлого Рейда; у рендера устаревший возраст снимет первый
+    // же кадр живого Ведущего.
+    deathStartedAt = -1;
     // Пауза сети — с нового Рейда: ни этого клиента, ни хоста.
     netPaused = false;
     hostPaused = false;
@@ -1428,7 +1514,12 @@ function main(): void {
     // Гость просит паузы — решает хост (ADR-0007 п. 8): единственный экран
     // паузы, что есть, — пауза хоста; «Продолжить» хоста и есть отказ.
     room.onPauseRequest((seat) => {
-      if (raidIsRunning() && raid !== null && raid.kind === 'net' && raid.session === session) {
+      // Тот же гвард, что у локальных поводов паузы (pauseAllowed): просьба
+      // гостя может прийти, когда окно перехода смерти у хоста уже открылось
+      // (Esc гостя за RTT до тика гибели) — пауза поверх умирающего кадра не
+      // открывается (SUMWOLF-105). Гость к этому моменту на своей паузе —
+      // его «Продолжить» покажет переход с нуля.
+      if (pauseAllowed() && raid !== null && raid.kind === 'net' && raid.session === session) {
         hud?.pauseRequested(seat); // плашка в кадре «Игрок N просит паузу» (§4.12.2)
         screens.setPauseNote(`Игрок ${seat + 1} просит паузу`);
         screens.show('pause');
@@ -1666,12 +1757,24 @@ function main(): void {
       // Возврат из паузы: эмбиент и тик Таймера снова слышны — до разбора кадра.
       setRaidAudioShown(true);
       audio.onSnapshot(view);
+      const outcome = snap.outcome;
+      // Переход смерти (SUMWOLF-105): возраст в тиках — ДО draw(), из часов
+      // точки сборки (у deathStartedAt). Исход 'death' — все погибли, Ведущий
+      // кадра мёртв; в кадре живого Ведущего рендер снимает возраст сам.
+      // Считается ОДИН раз на кадр и уходит обоим потребителям перехода —
+      // рендеру (камера и кайма) и ui (окно, гашение, экран): одной хронологии
+      // соответствуют одни часы, а не два округления одного интервала.
+      let deathAge: number | undefined;
+      if (outcome === 'death') {
+        if (deathStartedAt < 0) deathStartedAt = now;
+        deathAge = Math.max(0, Math.floor((now - deathStartedAt) / DEATH_TICK_MS));
+        renderer?.setDeathAge(deathAge);
+      }
       renderer?.draw(view); // 3D-вид → HUD (слот) → кадр; renderer ленивый (Е.13) — в Рейде уже собран
       // Маршрут исхода. Поле финальное и липкое, событие не нужно: «появилось
       // и ещё не показано» — это «Рейд ещё в 'game'»: показанный исход уже увёл
       // экраны из 'game'. Финальный кадр нарисован строкой выше.
-      const outcome = snap.outcome;
-      if (outcome !== undefined) screens.showOutcome(outcomeDataOf(snap, outcome));
+      if (outcome !== undefined) screens.showOutcome(outcomeDataOf(snap, outcome, deathAge));
     } else {
       // Вне 'game' ввод отсоединён. Уход из 'game' инициирует не только main.ts
       // (исход), но и ui (пауза) — поэтому вентиль закрывается здесь, на первом
