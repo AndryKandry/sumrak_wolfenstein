@@ -58,8 +58,9 @@ class Param {
   cancelScheduledValues(t) { this.ev.push(['cancel', t]); return this; }
 }
 class FNode {
+  constructor(ctx) { this.context = ctx; this.disconnected = 0; }
   connect(dst) { return dst; }
-  disconnect() {}
+  disconnect() { this.disconnected++; }
 }
 
 /**
@@ -89,17 +90,26 @@ export class RecordingCtx {
      */
     this.gains = [];
     this.panners = [];
+    /** Фильтры в порядке создания — пины слоёв эмбиента (SUMWOLF-377). */
+    this.filters = [];
   }
   resume() { return Promise.resolve(); }
   close() { return Promise.resolve(); }
-  createGain() { const n = new FNode(); n.gain = new Param(1); this.gains.push(n); return n; }
+  createGain() { const n = new FNode(this); n.gain = new Param(1); this.gains.push(n); return n; }
   createDynamicsCompressor() {
-    const n = new FNode();
+    const n = new FNode(this);
     for (const k of ['threshold', 'knee', 'ratio', 'attack', 'release']) n[k] = new Param();
     return n;
   }
-  createBiquadFilter() { const n = new FNode(); n.type = 'lowpass'; n.Q = new Param(1); n.frequency = new Param(350); return n; }
-  createStereoPanner() { const n = new FNode(); n.pan = new Param(0); this.panners.push(n); return n; }
+  createBiquadFilter() {
+    const n = new FNode(this);
+    n.type = 'lowpass';
+    n.Q = new Param(1);
+    n.frequency = new Param(350);
+    this.filters.push(n);
+    return n;
+  }
+  createStereoPanner() { const n = new FNode(this); n.pan = new Param(0); this.panners.push(n); return n; }
   createBuffer(ch, len, rate) {
     const d = new Float32Array(len);
     return { getChannelData: () => d, length: len, duration: len / rate, sampleRate: rate };
@@ -108,12 +118,20 @@ export class RecordingCtx {
     const rec = { kind, wave: 'sine', f0: null, start: null, stop: null, stops: [], disconnected: 0, loop: false };
     const p = new Param(440);
     p.setValueAtTime = (v) => { if (rec.f0 === null) rec.f0 = v; return p; };
+    const detune = new Param(0);
+    const rate = new Param(1);
+    // Ссылки на AudioParam и в записи-истории (SUMWOLF-377): пины слоёв эмбиента
+    // читают ход частот/скоростей по тем же объектам, что sigOf — добавка,
+    // прежние смоуки формы rec не касаются.
+    rec.frequency = p;
+    rec.detune = detune;
+    rec.playbackRate = rate;
     class Src extends FNode {
       constructor() {
         super();
         this.frequency = p;
-        this.detune = new Param(0);
-        this.playbackRate = new Param(1);
+        this.detune = detune;
+        this.playbackRate = rate;
         this.buffer = null;
         this.onended = null;
       }

@@ -4,7 +4,9 @@
 // каждый источник ведёт историю start(when)/stop(when)/disconnect(), часы
 // (currentTime) двигает сам смоук. Проверяются ТОЛЬКО фронты, порядок и
 // тайминги — гварды src/audio здесь нет (SUMWOLF-200), тембры и громкости —
-// вне скоупа смоука.
+// вне скоупа смоука. Секции 19–23 — эмбиент-слои per-Рейд (SUMWOLF-376/377):
+// независимость эмбиента от шагов, проводка слоёв через снапшот, пресеты
+// настроения по Рейдам и кроссфейд без рестартов — по состоянию графа mock.
 //   npm run test:audio   (или node tests/audio/reload-order-smoke.mjs)
 import {
   PARAMS,
@@ -693,6 +695,308 @@ const emptyingTick = (log) => {
       `чужих ${mateSteps.length}, своих ${ownSteps.length}`);
     const first = mateSteps[0] === undefined ? null : mateNode(mateSteps[0]);
     console.log(`    чужой шаг: pan=${dmp(first?.map((n) => r3(n.pan)))}, пик=${dmp(first?.map((n) => r3(n.peak)))}`);
+  }
+}
+
+// ── 19–23. Эмбиент-слои per-Рейд (SUMWOLF-376/377) ───────────────────────────
+// Слои «Рейд/Зона/Пелена/Враг» (RaidAmbient, mood-presets.ts) — постоянные
+// узлы с кроссфейдом setTargetAtTime. Пины по состоянию графа recording-mock:
+// источники слоёв опознаются тем, что у разового звука плановый stop() есть
+// всегда, а у слоя — никогда; записи параметров (setTargetAtTime) собираются
+// по приросту историй AudioParam. Шаги и выстрелы в этих историях не пишут
+// ни 'tgt' (у renderSpec — только 'lin'/'exp'/'set'), поэтому постоянство
+// длин историй при ходьбе — прямой пин «шаги эмбиент не трогают».
+{
+  /** Все AudioParam графа: gains (громкости), фильтры (частота/Q), источники. */
+  const allParams = (ctx) => [
+    ...ctx.gains.map((n) => n.gain),
+    ...ctx.filters.flatMap((f) => [f.frequency, f.Q]),
+    ...ctx.sources.flatMap((s) => [s.frequency, s.playbackRate, s.detune]),
+  ];
+  /** Только записи setTargetAtTime — кроссфейд слоёв; 'set'/'lin'/'exp' разовых звуков мимо. */
+  const tgtsOf = (p) => p.ev.filter((e) => e[0] === 'tgt').map((e) => e[1]);
+  /**
+   * Трекер 'tgt' по параметрам, живущим НА МОМЕНТ создания (слова собираются
+   * один раз, шаги плодят свои SFX-параметры — их трекер не видит и не должен:
+   * пин — «шаги не пишут параметры слоёв», а не «граф не растёт»).
+   */
+  const tgtTracker = (ctx) => {
+    const params = allParams(ctx);
+    const base = params.map((p) => tgtsOf(p).length);
+    return {
+      /** Значения 'tgt', записанные после создания трекера (кроссфейды слоёв). */
+      values: () => params.flatMap((p, k) => tgtsOf(p).slice(base[k])),
+      /** Ни одной новой записи — кадр слоёв не тронул. */
+      quiet: () => params.every((p, k) => tgtsOf(p).length === base[k]),
+    };
+  };
+  const hasVal = (vals, v) => vals.some((x) => Math.abs(x - v) < 1e-9);
+  /** Источники слоёв эмбиента: без единого stop() — разовые звуки мимо. */
+  const moodSources = (ctx) => ctx.sources.filter((s) => s.stops.length === 0);
+  /** Состав графа слоёв: 4 шумовых лупа (дрон, поверхность, шорох зоны, тьма) + 9 осцилляторов (пульс, 3 LFO слоя Рейда, дно зоны, пара биения, тревога и её тремор). */
+  const MOOD_SOURCE_COUNT = 13;
+  /** Фильтры слоёв: дрон, поверхность, пульс, шорох зоны, тьма, тревога. */
+  const MOOD_FILTER_COUNT = 6;
+  const moodOk = (srcs) =>
+    srcs.length === MOOD_SOURCE_COUNT &&
+    srcs.every((s) => s.stops.length === 0 && s.disconnected === 0) &&
+    new Set(srcs.map((s) => s.start)).size === 1;
+  const moodDetail = (srcs) => `${srcs.length} ист., stop/ disc: ${srcs.filter((s) => s.stops.length > 0 || s.disconnected > 0).length}, стартов: ${new Set(srcs.map((s) => s.start)).size}`;
+
+  /** Свежий mock-контекст + SynthEnv для юнит-сцен RaidAmbient. */
+  const mkEnv = () => {
+    const ctx = new AudioContext(); // recording-mock
+    return { ctx, dest: ctx.destination, noise: m.createNoiseBuffer(ctx, 2), voices: new m.VoiceBudget(24) };
+  };
+
+  // ── 19. Ходьба: шаги звучат, эмбиент не рестартует и не переписывается ─────
+  {
+    const w = 24;
+    const h = 9;
+    const cells = new Array(w * h).fill(0);
+    for (let x = 0; x < w; x++) { cells[x] = 1; cells[(h - 1) * w + x] = 1; }
+    for (let y = 0; y < h; y++) { cells[y * w] = 1; cells[y * w + w - 1] = 1; }
+    const engine = new m.AudioEngine();
+    engine.init();
+    engine.beginRaid();
+    const ctx = engine.ctx;
+    const s = m.createSimState(20261209, {
+      map: { width: w, height: h, cells, zones: [] },
+      doors: [],
+      spawns: [],
+      playerSpawns: [{ x: 1.5, y: 1.5, angle: 0 }],
+      passTiers: {},
+      secrets: [],
+      evacPos: { x: w - 2.5, y: h - 2.5 },
+    }, 'assault');
+    const stepFrames = [];
+    let tracker = null;
+    let moodStable = true;
+    for (let i = 0; i < 200; i++) {
+      // ходьба на восток с i=20 по i=180: смена клетки каждые 60 Гц-тик
+      m.stepSim(s, i >= 20 && i < 180 ? [{ kind: 'move', dir: 1 }] : []);
+      const snap = m.snapshotOf(s);
+      ctx.currentTime = (i + 1) / 60;
+      const src0 = ctx.sources.length;
+      engine.onSnapshot(snap);
+      const srcs = ctx.sources.slice(src0).filter((x) => !x.loop);
+      if (findSpec(srcs, SIG.step).length > 0) stepFrames.push(i);
+      // после сборки (кадр 1) ни один кадр не пишет 'tgt': шаг меняет только
+      // SFX-источники, гейты слоёв (зона вне зон, таймер полон, аггро нет)
+      if (i === 0) tracker = tgtTracker(ctx);
+      else if (!tracker.quiet()) moodStable = false;
+    }
+    const mood = moodSources(ctx);
+    console.log(`\n[19] ходьба: шагов на кадрах ${stepFrames.length}, слоёв эмбиента — ${moodDetail(mood)}, параметры слоёв ${moodStable ? 'не тронуты' : 'ПЕРЕПИСАНЫ'}`);
+    check(stepFrames.length >= 5, '19.1 пин сцены: ходьба даёт шаги', `${stepFrames.length} кадров со шагом`);
+    check(moodStable, '19.2 шаги не пишут параметры эмбиента (гейты слоёв: кадр без изменений слоёв — ноль setTargetAtTime)');
+    check(moodOk(mood), '19.3 слои не рестартуют при ходьбе: 13 источников, один старт, ни stop() ни disconnect()', moodDetail(mood));
+    engine.dispose();
+    check(moodSources(ctx).length === 0, '19.4 dispose погасил слои: источников без stop() не осталось');
+  }
+
+  // ── 20. Проводка слоёв через снапшот: зона, Пелена, враг ───────────────────
+  {
+    const map = {
+      width: 16,
+      height: 16,
+      cells: new Array(16 * 16).fill(0),
+      zones: [
+        { zone: 'A', rects: [{ x: 0, y: 0, w: 8, h: 16 }] },
+        { zone: 'C', rects: [{ x: 8, y: 0, w: 8, h: 16 }] },
+      ],
+    };
+    const snapOf = (tick, x, y, extra = {}) => ({
+      tick,
+      map,
+      doors: [],
+      entities: extra.entities ?? [],
+      projectiles: [],
+      fx: [],
+      players: [{ id: 0, x, y, angle: 0, dead: false, weaponId: '', schemeId: undefined, ammo: 0, reloadProgress: undefined, hp: 100, maxHp: 100 }],
+      leadPlayerId: 0,
+      events: [],
+      secretsFound: 0,
+      secretsTotal: 0,
+      difficulty: 'depth',
+      timerRemainMs: extra.timerRemainMs ?? 600000,
+      timerTotalMs: 600000,
+      stage: extra.stage ?? 'hunt',
+    });
+    const enemy = (x, y, alerted) => ({ id: 1, kind: 'puppet', x, y, dead: false, alerted, puppetState: 'dormant' });
+    const engine = new m.AudioEngine();
+    engine.init();
+    engine.beginRaid();
+    const ctx = engine.ctx;
+
+    // кадр A: сборка графа, Рубеж (глубина 0 = вне зон по таргетам), всё спокойно
+    engine.onSnapshot(snapOf(0, 2.5, 4.5, { entities: [enemy(2.5, 4.5, false)] }));
+    const trackerA = tgtTracker(ctx);
+    // повторный разбор того же тика: тишина по параметрам и по источникам
+    engine.onSnapshot(snapOf(0, 2.5, 4.5, { entities: [enemy(2.5, 4.5, false)] }));
+    const repeatQuiet = trackerA.quiet();
+    // кадр B: соседняя клетка той же зоны — шаг звучит, слои не пишутся
+    ctx.currentTime += 1 / 60;
+    engine.onSnapshot(snapOf(1, 3.5, 4.5, { entities: [enemy(2.5, 4.5, false)] }));
+    const stepQuiet = trackerA.quiet();
+    // кадр C: смена зоны (глубина 1), аггро рядом (дистанция 1), Таймер < 25 %
+    ctx.currentTime += 1 / 60;
+    engine.onSnapshot(snapOf(2, 9.5, 4.5, { entities: [enemy(10.5, 4.5, true)], timerRemainMs: 60000 }));
+    const moved = trackerA.values();
+    const trackerC = tgtTracker(ctx);
+    // кадр D: ходьба внутри зоны C, та же клетка от врага (накал 0.9) и та же
+    // Деградация — снова тишина
+    ctx.currentTime += 1 / 60;
+    engine.onSnapshot(snapOf(3, 11.5, 4.5, { entities: [enemy(10.5, 4.5, true)], timerRemainMs: 60000 }));
+    const afterQuiet = trackerC.quiet();
+    const mood = moodSources(ctx);
+    const zone = m.DEPTH_SETUP[1] ?? m.DEPTH_OUTSIDE;
+    console.log(`\n[20] слои через снапшот: повтор кадра ${repeatQuiet ? 'тих' : 'ПИШЕТ'}, шаг ${stepQuiet ? 'тих' : 'ПИШЕТ'}, ходьба в зоне ${afterQuiet ? 'тиха' : 'ПИШЕТ'}; записей на смене кадра C — ${moved.length}`);
+    check(repeatQuiet && stepQuiet && afterQuiet, '20.1 гейты: повтор кадра, шаг и ходьба в той же зоне не пишут параметры слоёв');
+    check(hasVal(moved, zone.subHz) && hasVal(moved, zone.airHz) && hasVal(moved, zone.subGain) && hasVal(moved, zone.airGain),
+      '20.2 зона местоположения: смена клетки через zones уводит слой «Зона» в таргеты глубины (A → C)',
+      `таргеты зоны: ${r3(zone.subHz)}/${r3(zone.airHz)} Гц`);
+    check(hasVal(moved, m.COMBAT.hz * (1 + 0.9 * 0.25)),
+      '20.3 враг/бой: аггро в клетке даёт накал 0.9 — частота тревоги ×1.225 (движок → слой «Враг»)');
+    // Деградация — канонный порог пресета сложности (depth: 25 %): остаток 10 %
+    const degStart = m.DIFFICULTY.depth.degradeStartPct / 100;
+    const deg = Math.round(((degStart - 0.1) / degStart) / 0.05) * 0.05;
+    check(hasVal(moved, m.PELENA.baseGain + m.PELENA.spanGain * deg),
+      `20.4 Пелена/Деградация: остаток 10 % при пороге 25 % («Глубина») — биение на ${(deg * 100).toFixed(0)} % силы`);
+    check(moodOk(mood), '20.5 слои не рестартуют ни в одном переходе', moodDetail(mood));
+    engine.dispose();
+  }
+
+  // ── 21. Пресет per-Рейд: ключ RAID_MAPS → настроения ────────────────────────
+  {
+    const raids = [
+      ['raid-1 Узел МИСП 7-Б', m.RAID1_ID, 'misp'],
+      ['R1 Краков', m.KRAKOW_RAID_ID, 'krakow'],
+      ['R3 Горная стоянка', m.RAID3_ID, 'highland'],
+      ['R4 Уральский бункер', m.RAID4_ID, 'ural'],
+      ['R8 Корабль Кровавых Корсаров', m.RAID8_ID, 'ship'],
+      ['R9 Подземелья Хиросимы', m.RAID9_ID, 'hiroshima'],
+    ];
+    const byId = raids.map(([name, id, expected]) => `${name} → ${m.raidMoodOf(id) === expected ? expected : 'ПРОМАХ: ' + String(m.raidMoodOf(id))}`);
+    console.log(`\n[21] пресеты per-Рейд (raidId в beginRaid): ${byId.join(', ')}`);
+    // реестр целиком: седьмой Рейд без настроения должен упасть пином, не молчать
+    const metaIds = m.RAID_META.map((meta) => meta.id);
+    check(metaIds.length > 0 && metaIds.every((id) => m.raidMoodOf(id) !== null),
+      '21.1 каждый Рейд реестра (RAID_META) имеет настроение — покрытие не отстаёт от данных');
+    const ids = raids.map(([, id]) => m.raidMoodOf(id));
+    check(ids.every((id) => id !== null) && new Set(ids).size === raids.length,
+      '21.1a шесть ключей RAID_MAPS ведут к шести различным настроениям');
+    for (const [name, id, expected] of raids) {
+      check(m.raidMoodOf(id) === expected, `21.2 ${name} (${id}): настроение «${expected}»`, String(m.raidMoodOf(id)));
+    }
+    // проводка через движок: beginRaid(raidId) строит граф по пресету Рейда
+    const tinySnap = () => ({
+      tick: 0,
+      map: { width: 8, height: 8, cells: new Array(64).fill(0), zones: [] },
+      doors: [],
+      entities: [],
+      projectiles: [],
+      fx: [],
+      players: [{ id: 0, x: 1.5, y: 1.5, angle: 0, dead: false, weaponId: '', schemeId: undefined, ammo: 0, reloadProgress: undefined, hp: 100, maxHp: 100 }],
+      leadPlayerId: 0,
+      events: [],
+      secretsFound: 0,
+      secretsTotal: 0,
+      difficulty: 'depth',
+      timerRemainMs: 600000,
+      timerTotalMs: 600000,
+      stage: 'hunt',
+    });
+    const engineDroneHz = (raidId) => {
+      const engine = new m.AudioEngine();
+      engine.init();
+      engine.beginRaid(raidId);
+      engine.onSnapshot(tinySnap()); // первый снапшот — сборка графа слоёв
+      const hz = engine.ctx.filters.map((f) => f.frequency.value);
+      engine.dispose();
+      return hz;
+    };
+    for (const [, id, expected] of raids) {
+      const preset = m.MOODS[expected];
+      const hz = engineDroneHz(id);
+      check(hz.includes(preset.droneHz) && hz.includes(preset.airHz),
+        `21.3 beginRaid('${id}'): граф слоёв собран по пресету «${expected}» (дрон ${preset.droneHz} Гц)`);
+    }
+    const hzNoId = engineDroneHz(undefined);
+    const hzUnknown = engineDroneHz('some-future-raid');
+    check(hzNoId.includes(m.MOODS[m.DEFAULT_MOOD_ID].droneHz) && hzUnknown.includes(m.MOODS[m.DEFAULT_MOOD_ID].droneHz),
+      `21.4 beginRaid без ключа и с незнакомым — DEFAULT_MOOD_ID (${String(m.DEFAULT_MOOD_ID)}) у движка`);
+    const sigs = Object.values(m.MOODS).map((p) => `${p.id}:${p.droneHz}/${p.airHz}/${p.pulseLpHz}/${p.pulseWave}/${p.pulseRateHz}`);
+    check(new Set(sigs).size === Object.keys(m.MOODS).length,
+      '21.5 настроения различимы синтезом: у пресетов разные дрон/поверхность/пульс');
+    check(m.raidMoodOf('not-a-raid') === null && m.raidMoodOf(undefined) === null &&
+      m.raidMoodOf('constructor') === null && m.raidMoodOf('toString') === null,
+      '21.6 незнакомый/неподанный/прототипный ключ raidMoodOf — null, не пресет (Object.hasOwn)');
+  }
+
+  // ── 22. Пресет в граф: сборка получает частоты своего настроения ───────────
+  {
+    const defaults = new m.RaidAmbient();
+    const envD = mkEnv();
+    defaults.start(envD, envD.dest);
+    const defaultHz = envD.ctx.filters.map((f) => f.frequency.value);
+    const okDefault = defaultHz.includes(m.MOODS[m.DEFAULT_MOOD_ID].droneHz);
+    defaults.dispose();
+    console.log(`\n[22] пресет в граф: без setRaid — «${String(m.DEFAULT_MOOD_ID)}» (${okDefault ? 'ок' : 'ПРОМАХ'}), по Рейдам — ниже`);
+    check(okDefault, `22.1 сборка без setRaid живёт на DEFAULT_MOOD_ID (${String(m.DEFAULT_MOOD_ID)})`);
+    for (const preset of Object.values(m.MOODS)) {
+      const env = mkEnv();
+      const amb = new m.RaidAmbient();
+      amb.setRaid(preset.id);
+      amb.start(env, env.dest);
+      const hz = env.ctx.filters.map((f) => f.frequency.value);
+      const ok = hz.includes(preset.droneHz) && hz.includes(preset.airHz) && hz.includes(preset.pulseLpHz);
+      const loops = env.ctx.sources.filter((s) => s.loop === true).length;
+      console.log(`    ${preset.id} (${preset.title}): дрон ${preset.droneHz} Гц, поверхность ${preset.airHz} Гц, пульс ${preset.pulseHz} Гц/${preset.pulseRateHz} Гц — ${ok ? 'ок' : 'ПРОМАХ'}, лупов ${loops}`);
+      check(ok, `22.2 ${preset.id}: фильтры слоёв собраны по пресету (дрон/поверхность/пульс)`);
+      check(loops === 4, `22.3 ${preset.id}: четыре шумовых лупа — дрон, поверхность, шорох зоны, тьма Пелены`, String(loops));
+      amb.dispose();
+    }
+  }
+
+  // ── 23. Кроссфейд: переходы слоёв меняют таргеты, не рестартуют источники ──
+  {
+    const env = mkEnv();
+    const amb = new m.RaidAmbient();
+    amb.start(env, env.dest);
+    const tracker = tgtTracker(env.ctx);
+    // все переходы одного Рейда подряд: этап, глубина логова, накал, Пелена
+    amb.setStage('evacuate');
+    amb.setZone(2);
+    amb.setCombat(1);
+    amb.setDegradation(1);
+    const vals = tracker.values();
+    const mood = moodSources(env.ctx);
+    console.log(`\n[23] кроссфейд: записей 'tgt' ${vals.length}, источников слоёв — ${moodDetail(mood)}`);
+    check(hasVal(vals, m.STAGE_TRIM.evacuate.gainMul), '23.1 этап evacuate: громкость слоя Рейда ×0.7 (кроссфейд, не рестарт)');
+    check(hasVal(vals, (m.DEPTH_SETUP[2] ?? m.DEPTH_OUTSIDE).subHz), '23.3 логово: дно слоя «Зона» ушло в 41 Гц');
+    check(hasVal(vals, m.COMBAT.hz * 1.25), '23.4 накал 1: частота тревоги ×1.25');
+    check(hasVal(vals, (m.PELENA.baseGain + m.PELENA.spanGain) * m.STAGE_TRIM.evacuate.pelenaMul),
+      '23.5 Пелена в полный рост на эвакуации: (0.05+0.1) × 0.4');
+    check(moodOk(mood), '23.6 переходы слоёв не рестартуют источники: 13, один старт, ни stop() ни disconnect()', moodDetail(mood));
+    // гейты: те же значения — ноль записей
+    const tracker2 = tgtTracker(env.ctx);
+    amb.setStage('evacuate');
+    amb.setZone(2);
+    amb.setCombat(1);
+    amb.setDegradation(1);
+    check(tracker2.quiet(), '23.7 повторные те же значения — ноль записей параметров (перф-гейт сеттеров)');
+    amb.dispose();
+    const stopped = moodSources(env.ctx);
+    check(stopped.length === 0, '23.8 dispose: каждый источник слоёв получил stop() и вышел из набора живых');
+    // в юнит-сцене других источников нет: все 13 погашены по разу, все 6
+    // фильтров разомкнуты из цепи
+    check(env.ctx.sources.length === MOOD_SOURCE_COUNT &&
+      env.ctx.sources.every((s) => s.stops.length === 1 && s.disconnected >= 1),
+      '23.9 dispose гасит каждый источник слоёв ровно один раз и размыкает его из цепи');
+    check(env.ctx.filters.length === MOOD_FILTER_COUNT &&
+      env.ctx.filters.every((f) => f.disconnected >= 1),
+      '23.10 dispose размыкает все фильтры слоёв (дрон, поверхность, пульс, шорох зоны, тьма, тревога)');
   }
 }
 

@@ -664,9 +664,12 @@ function main(): void {
   let audioVolume = bootAudio.volume;
   let audioRetryAt = 0; // performance.now(), мс: в недоступный чанк — не чаще backoff
   const AUDIO_RETRY_BACKOFF_MS = 5000;
+  /** Ключ Рейда — намерение фасада: в backoff-окне движок получает его при сборке (SUMWOLF-377). */
+  let audioRaidId: string | undefined;
   const loadAudio = onceLoader(async () => {
     const { AudioEngine } = await import('./audio');
     audioEngine = new AudioEngine(); // движок сам читает storage — намерения фасада уже записаны
+    if (audioRaidId !== undefined) audioEngine.beginRaid(audioRaidId); // Рейд мог начаться до сборки движка
     return audioEngine;
   });
   const whenAudio = (fn: (a: AudioHandle) => void): void => {
@@ -736,8 +739,9 @@ function main(): void {
     setRaidAudioActive(active) {
       whenAudio((a) => a.setRaidAudioActive(active));
     },
-    beginRaid() {
-      whenAudio((a) => a.beginRaid());
+    beginRaid(raidId) {
+      audioRaidId = raidId; // намерение живёт в зеркале: backoff-окно не теряет ключ настроения
+      whenAudio((a) => a.beginRaid(raidId));
     },
     dispose() {
       whenAudio((a) => a.dispose());
@@ -999,6 +1003,8 @@ function main(): void {
    * первым «Продолжить»).
    * @param mateSeats — места союзников по возрастанию (локально — места лобби с уплотнением, в сети — 1..N−1).
    * @param lostSeats — места, потерянные до старта (пад, не вернувшийся с прошлого Рейда); в сети пусто.
+   * @param raidId — id Рейда реестра (RAID_MAPS): тот же ключ, что хост называет в `start`;
+   *   по нему эмбиент выбирает настроение Рейда (SUMWOLF-377) и цель — `goal`.
    */
   const beginRaid = async (
     transport: CommandSink,
@@ -1006,6 +1012,7 @@ function main(): void {
     lostSeats: readonly number[],
     gesture: boolean,
     goal: string,
+    raidId: string,
   ): Promise<void> => {
     // Рейд-стек — до первого касания renderer/оверлея: пути старта уже
     // асинхронные (SUMWOLF-272), меню загрузку не ждёт (ADR-0009 п. Е.13).
@@ -1045,7 +1052,9 @@ function main(): void {
     view3d.setViewHeight(mateSeats.length > 0 ? VIEW_3D.height - SQUAD_ROW_H : VIEW_3D.height);
     view3d.setOverlay(overlay, seatsLost); // тот же пул — канон §4.12.2
     // Новый Рейд для звука: курсор событий с нуля — история не проигрывается.
-    audio.beginRaid();
+    // raidId — ключ настроения эмбиента (SUMWOLF-377): тот же id реестра, что у
+    // цели; незнакомый id аудио переводит на заглушку само (контракт AudioHandle).
+    audio.beginRaid(raidId);
     // Часы перехода смерти — с нового Рейда (SUMWOLF-105): метки нет, возраст
     // не течёт из прошлого Рейда; у рендера устаревший возраст снимет первый
     // же кадр живого Ведущего.
@@ -1106,7 +1115,7 @@ function main(): void {
       if (screens.state !== fromState) return; // игрок ушёл, пока карта собиралась — Рейд без жеста не поднимаем
       const transport = new LoopbackSink(sim);
       raid = { kind: 'local', sim, classId, transport };
-      await beginRaid(transport, mates.map((entry) => entry.seat), gamepads.lostSeats(), true, goalOf(raidId));
+      await beginRaid(transport, mates.map((entry) => entry.seat), gamepads.lostSeats(), true, goalOf(raidId), raidId);
     } catch (error) {
       // Ошибка данных — строка состояния брифинга (ADR-0009 п. Е.3, pelena4)
       // плюс консоль для разработчика: молчаливого проглатывания нет.
@@ -1376,7 +1385,7 @@ function main(): void {
     // точка сборки закрывает его на старт-пути; flush отдаёт queued-пакеты
     // (реплей 0..emitted) свежему Sim в порядке прихода. Вне окна — no-op.
     room.rebuildApplied();
-    await beginRaid(input, netMateSeats(start.squad.length, seat), [], false, goalOf(start.raidId));
+    await beginRaid(input, netMateSeats(start.squad.length, seat), [], false, goalOf(start.raidId), start.raidId);
   };
 
   /**
@@ -1640,7 +1649,7 @@ function main(): void {
     // чекпоинте при не-дефолтном пресете.
     room.startRaid({ seed: RAID_SEED, raidId, squad, difficulty }); // start всем, hub.start — расписание с этого момента
     driver.start(); // ввод тиков 0..D−1 уходит сразу
-    await beginRaid(driver, netMateSeats(squad.length, 0), [], true, goalOf(raidId));
+    await beginRaid(driver, netMateSeats(squad.length, 0), [], true, goalOf(raidId), raidId);
     syncHostLobby(session);
   };
 

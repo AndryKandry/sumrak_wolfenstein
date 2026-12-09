@@ -26,6 +26,17 @@
  *    выросла (перезарядка начинается всегда с ammo = 0). Снятая сменой ствола
  *    или пересборкой Схемы END не даёт; смена ствола при живом поле — снятие
  *    и старт новой одним тиком sim: клик — новой, END снятому не играется.
+ *  - ШИНЫ ГРАФА (SUMWOLF-376): разовые звуки — SFX-шина с лимитером (−12 дБ,
+ *    ratio 8) в мастер; эмбиент — прямо в мастер, мимо лимитера. Прежде дрон
+ *    жил в общем компрессоре и проседал на каждом шаге (ветер «сбивался» при
+ *    ходьбе); теперь шаги и эмбиент — отдельные узлы, а общий пик держит
+ *    предохранитель на выходе (−3 дБ), в обычной игре не срабатывающий.
+ *  - ЭМБИЕНТ-СЛОИ (SUMWOLF-377): RaidAmbient — «Рейд» (пресет по raidId из
+ *    beginRaid, mood-presets.ts), «Зона» (глубина по Snapshot.map.zones),
+ *    «Пелена» (Деградация Таймера), «Враг» (аггро рядом). Все слои — постоянные узлы с
+ *    кроссфейдом setTargetAtTime, при ходьбе не рестартуют; каждый вход
+ *    гейтирован (клетка, квант накала/Деградации) — кадр без изменений слоёв
+ *    не пишет ни параметра.
  *  - ПРОИЗВОДИТЕЛЬНОСТЬ: события группируются по стволу и цели за разбор
  *    снапшота (автомат даёт несколько playerShot за кадр, «Марсельеза» —
  *    до пяти enemyHit), бюджет голосов, общий буфер шума; в горячем пути нет
@@ -33,7 +44,7 @@
  */
 
 import type { AudioHandle } from './api';
-import { PelenaAmbient } from './ambient';
+import { RaidAmbient } from './ambient';
 import {
   DOOR_OPENING,
   ENEMY_ALERT,
@@ -49,6 +60,8 @@ import {
   timerTick,
 } from './derived-sounds';
 import { EVENT_SOUNDS } from './event-sounds';
+import { COMBAT, raidMoodOf, zoneDepthAt, type RaidMoodId } from './mood-presets';
+import { DIFFICULTY } from '../sim/data/stats';
 import { UI_CLICK, UI_CONFIRM, UI_DENY, UI_HOVER } from './ui-sounds';
 import { shotSound, shotSoundKey } from './weapon-sounds';
 import {
@@ -78,6 +91,16 @@ const TIMER_TICK_FAST_SEC = 0.22;
 const STEP_MIN_SEC = 0.26;
 /** Длительность общего буфера шума, с. */
 const NOISE_SECONDS = 2;
+/** Шаг квантования накала боя: меньше шага — таргеты слоя не переписываются. */
+const COMBAT_QUANTUM = 0.1;
+/** Шаг квантования Деградации: Пелена пишется порогово, не каждый кадр. */
+const DEGRADATION_QUANTUM = 0.05;
+/**
+ * Компенсация автоподъёма предохранителя: DynamicsCompressor при
+ * −3 дБ/knee 3/ratio 12 добавляет +1,10 дБ — гасим той же долей (пик
+ * общего выхода остаётся ≈ −2,2 дБFS, клиппинга нет).
+ */
+const SAFETY_MAKEUP = Math.pow(10, -1.1 / 20);
 
 /** Ключи localStorage: mute и громкость переживают страницу (контракт с ui). */
 const STORAGE_MUTED = 'sumwolf:audio:muted';
@@ -133,7 +156,20 @@ export class AudioEngine implements AudioHandle {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private env: SynthEnv | null = null;
-  private readonly ambient = new PelenaAmbient();
+  /** Эмбиент-микшер: слои «Рейд/Зона/Пелена/Враг», кроссфейд без рестартов. */
+  private readonly ambient = new RaidAmbient();
+
+  /**
+   * Слои эмбиента — производные поля снапшота (SUMWOLF-377). Пресет задаётся
+   * один раз на Рейд — ключом RAID_MAPS в beginRaid; зона — только на смене
+   * клетки; накал боя и Деградация — порогово (квант ниже): кадр без
+   * изменений слоёв параметров эмбиента не касается вовсе.
+   */
+  private moodId: RaidMoodId | null = null;
+  private moodCellX = NaN;
+  private moodCellY = NaN;
+  private moodCombat = -1;
+  private moodDegradation = -1;
 
   private muted = false;
   /** Общая громкость до mute; читается ui через геттер `volume`. */
@@ -268,21 +304,41 @@ export class AudioEngine implements AudioHandle {
     }
     const master = ctx.createGain();
     master.gain.value = this.muted ? 0 : this.volume;
-    // Компрессор в мастере: очередь и грохот не клипуют.
+    // Предохранитель на общем выходе: держит пик у клиппинга (эмбиент идёт
+    // мимо лимитера SFX), в обычной игре ниже порога — не срабатывает.
+    // DynamicsCompressor всегда добавляет автоподъём (+1,10 дБ при −3/3/12;
+    // у лимитера SFX +5,11 дБ): после предохранителя — компенсирующий gain.
+    const safety = ctx.createDynamicsCompressor();
+    safety.threshold.value = -3;
+    safety.knee.value = 3;
+    safety.ratio.value = 12;
+    safety.attack.value = 0.002;
+    safety.release.value = 0.25;
+    const makeup = ctx.createGain();
+    makeup.gain.value = SAFETY_MAKEUP;
+    master.connect(safety);
+    safety.connect(makeup);
+    makeup.connect(ctx.destination);
+
+    // SFX-шина: все разовые звуки — выстрелы, шаги, события, ui. Лимитер стоит
+    // ТОЛЬКО здесь (SUMWOLF-376): эмбиент подключён прямо к мастеру, шаг или
+    // очередь больше не вдавливают его. Прежде дрон жил в общем компрессоре
+    // (порог −12 дБ, ratio 8): постель 0.8 амплитуды держала компрессор
+    // нажатым постоянно (~7 дБ), пик шага давал ещё ~3 дБ просадки за 3 мс
+    // атаки с release 150 мс — «ветер сбивается при ходьбе».
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -12;
     limiter.knee.value = 6;
     limiter.ratio.value = 8;
     limiter.attack.value = 0.003;
     limiter.release.value = 0.15;
-    master.connect(limiter);
-    limiter.connect(ctx.destination);
+    limiter.connect(master);
 
     this.ctx = ctx;
     this.master = master;
     this.env = {
       ctx,
-      dest: master,
+      dest: limiter,
       noise: createNoiseBuffer(ctx, NOISE_SECONDS),
       voices: new VoiceBudget(MAX_VOICES),
     };
@@ -359,10 +415,15 @@ export class AudioEngine implements AudioHandle {
 
   // ── Рейд ─────────────────────────────────────────────────────────────────
 
-  /** Новый Рейд: курсор с нуля, наблюдения чисты, эмбиент соберётся заново. */
-  beginRaid(): void {
+  /**
+   * Новый Рейд: курсор с нуля, наблюдения чисты, эмбиент соберётся заново.
+   * `raidId` — ключ RAID_MAPS (data/raids.ts): по нему эмбиент берёт пресет
+   * настроения (SUMWOLF-377). Не подан — DEFAULT_MOOD_ID.
+   */
+  beginRaid(raidId?: string): void {
     this.clearRaidState();
     this.raidAudioActive = true;
+    this.moodId = raidMoodOf(raidId);
   }
 
   setRaidAudioActive(active: boolean): void {
@@ -387,6 +448,11 @@ export class AudioEngine implements AudioHandle {
     this.outcomeShown = '';
     this.deadSeen.length = 0;
     this.shotsHeard = false;
+    this.moodId = null;
+    this.moodCellX = NaN;
+    this.moodCellY = NaN;
+    this.moodCombat = -1;
+    this.moodDegradation = -1;
     this.entityWatch.clear();
     this.doorWatch.clear();
     this.projectileWatch.clear();
@@ -427,7 +493,7 @@ export class AudioEngine implements AudioHandle {
       this.seqCursor = maxSeq;
     }
     if (leadChanged) this.rebaseTrackerState(lead);
-    this.trackAmbientStage(snap);
+    this.trackMood(snap);
     this.trackTimer(snap);
     this.trackReload(snap, lead);
     this.trackOperativeDown(snap);
@@ -553,13 +619,38 @@ export class AudioEngine implements AudioHandle {
 
   // ── Производные: эмбиент, Таймер, оперативник, мир ───────────────────────
 
-  private trackAmbientStage(snap: Snapshot): void {
+  /**
+   * Эмбиент-микшер (SUMWOLF-377): пресет по Рейду (raidId из beginRaid),
+   * этап (Snapshot.stage), глубина зоны (Snapshot.map.zones по клетке
+   * Ведущего), Деградация Таймера и накал боя (аггро рядом). Все слои —
+   * постоянные узлы с кроссфейдом: ходьба слои не трогает (SUMWOLF-376), а
+   * каждый вход гейтирован — кадр без изменений слоёв не пишет ни параметра.
+   */
+  private trackMood(snap: Snapshot): void {
     const env = this.env;
     const master = this.master;
     if (this.ctx === null || env === null || master === null) return;
+    this.ambient.setRaid(this.moodId);
     this.ambient.start(env, master);
     this.ambient.setActive(this.raidAudioActive && snap.outcome === undefined);
     this.ambient.setStage(snap.stage);
+    const cellX = Math.floor(this.playerX);
+    const cellY = Math.floor(this.playerY);
+    if (cellX !== this.moodCellX || cellY !== this.moodCellY) {
+      this.moodCellX = cellX;
+      this.moodCellY = cellY;
+      this.ambient.setZone(zoneDepthAt(snap.map, this.playerX, this.playerY));
+    }
+    const degradation = degradationOf(snap);
+    if (degradation !== this.moodDegradation) {
+      this.moodDegradation = degradation;
+      this.ambient.setDegradation(degradation);
+    }
+    const combat = combatIntensity(snap, this.playerX, this.playerY);
+    if (combat !== this.moodCombat) {
+      this.moodCombat = combat;
+      this.ambient.setCombat(combat);
+    }
   }
 
   /** Таймер: <25 % — тревога один раз и тик; <10 % — тик чаще. */
@@ -1013,6 +1104,37 @@ export class AudioEngine implements AudioHandle {
 function findEntity(snap: Snapshot, id: number): EntitySnapshot | undefined {
   for (const entity of snap.entities) if (entity.id === id) return entity;
   return undefined;
+}
+
+/**
+ * Деградация Таймера 0..1 для слоя «Пелены» (SUMWOLF-377): 0 — выше канонного
+ * порога пресета сложности DIFFICULTY[d].degradeStartPct (data/stats.ts:
+ * 20/25/30/40 %), 1 — на нуле; без Таймера Пелена спит. Квант
+ * DEGRADATION_QUANTUM гейтирует запись таргетов: Пелена поднимается ступенями,
+ * не каждый кадр.
+ */
+function degradationOf(snap: Snapshot): number {
+  if (snap.timerTotalMs <= 0) return 0;
+  const start = (DIFFICULTY[snap.difficulty]?.degradeStartPct ?? DIFFICULTY.depth.degradeStartPct) / 100;
+  const ratio = snap.timerRemainMs / snap.timerTotalMs;
+  const raw = ratio >= start ? 0 : (start - ratio) / start;
+  return Math.round(raw / DEGRADATION_QUANTUM) * DEGRADATION_QUANTUM;
+}
+
+/**
+ * Накал боя 0..1 для слоя «Врага» (SUMWOLF-377): ближний агрессивный враг —
+ * максимум по кривой COMBAT.radiusCells (dead и предметы мимо — у них alerted
+ * нет). Квант COMBAT_QUANTUM гейтирует запись таргетов слоя.
+ */
+function combatIntensity(snap: Snapshot, x: number, y: number): number {
+  let best = 0;
+  for (const entity of snap.entities) {
+    if (entity.dead || entity.alerted !== true) continue;
+    const near = 1 - Math.hypot(entity.x - x, entity.y - y) / COMBAT.radiusCells;
+    if (near > best) best = near;
+  }
+  const clamped = Math.max(0, Math.min(1, best));
+  return Math.round(clamped / COMBAT_QUANTUM) * COMBAT_QUANTUM;
 }
 
 /** Громкость в границах контракта AudioControl. */
