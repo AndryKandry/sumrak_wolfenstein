@@ -32,6 +32,17 @@
  *              удар» (стиль — по потере HP события, combat-events.ts); их
  *              время — возраст событий боя из окна журнала снапшота
  *              (combat-events.ts). Накладываются до Деградации.
+ *              Переход смерти (death-transition.ts, DESIGN.md §5.4; SUMWOLF-105):
+ *              падение камеры — горизонт вида поднимается на 24 px за
+ *              `--t-drop` от нуля, без Наклона погибшего (§4.9), и только
+ *              когда кайма смертельного удара погасла (стадии подряд);
+ *              возраст перехода в тиках ведёт точка сборки (с тика исхода sim
+ *              заморожен — ADR-0006 п. 6) и подаёт CanvasRenderer.setDeathAge
+ *              до draw(). Время ОТКЛИКОВ БОЯ в переходе — виртуальный тик
+ *              «тик снапшота + возраст перехода» (scanCombatAges): кайма
+ *              смертельного удара (та же кайма «Урона»), вспышка выстрела и
+ *              вспышки попаданий гаснут своими тиками, а не стоят в замороженном
+ *              снапшоте.
  *              Вспышка попадания по врагу (hit-flash.ts) — не слой поверх
  *              кадра, а способ рисовать спрайт: SpriteRenderer берёт кадры
  *              вспышки вместо текселов; возраст включённой вспышки (предел
@@ -120,6 +131,8 @@ export type {
 } from './weapon-view';
 export { DamageFlash } from './damage-flash';
 export type { DamageFlashOptions, DamageFlashStyle } from './damage-flash';
+export { DeathTransition, NO_DEATH_AGE } from './death-transition';
+export type { DeathTransitionOptions, DeathTransitionStyle } from './death-transition';
 export { NO_EVENT_AGE, NO_FLASH_STYLE, EnemyHitIndex, FieldDecayList, createCombatAges, scanCombatAges } from './combat-events';
 export type { CombatAges, EnemyHitAges, FieldDecayGhost, FieldEventAges, HitRimStyles } from './combat-events';
 export { bakeHitFlash } from './hit-flash';
