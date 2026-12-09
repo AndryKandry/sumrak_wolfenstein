@@ -1848,9 +1848,32 @@ const keyPlaques = []; // кадры для арт-директора (см. р�
   const d2c = row({ kind: 'doorLocked', playerId: 1, x: 9, y: 29, tier: 1, name: 'трофейный знак дозорного', tick: 0, seq: 7 }, true);
   equal('H13b …coop, длиннейшее имя — 49 знаков', d2c.text, 'Игрок 2: заперто — ключ: трофейный знак дозорного');
   const d1 = row({ kind: 'doorLocked', playerId: 0, x: 8, y: 5, tier: 1, tick: 0, seq: 8 }, false);
-  equal('H13b doorLocked без name (raid-1, R1): соло — прежний текст бит в бит', `${d1.text}/${d1.iconColor === P.MISP2}`, 'Заперто — нужен пропуск/true');
+  equal('H13b doorLocked без name (raid-1, R1): соло — полный род предмета (art v1.5.22 §4.9.6: безымянному замку — «нужен пропуск МИСП», известное отклонение от прежнего «нужен пропуск»), 28 зн', `${d1.text}/${d1.iconColor === P.MISP2}`, 'Заперто — нужен пропуск МИСП/true');
   const d1c = row({ kind: 'doorLocked', playerId: 1, x: 8, y: 5, tier: 1, tick: 0, seq: 9 }, true);
-  equal('H13b …coop без name — прежний текст бит в бит', d1c.text, 'Игрок 2: заперто — нужен пропуск');
+  equal('H13b …coop без name — тот же полный род, 37 зн (блок 8+2+222+4 = 236 px, 4+236 = 240 ≤ 320)', d1c.text, 'Игрок 2: заперто — нужен пропуск МИСП');
+  // SUMWOLF-360: род ключа (passKind) — Пропуск МИСП против Ключа-трофея
+  // (GLOSSARY Avoid: «трофей» о пропуске в объекте Инициативы — нельзя, и
+  // наоборот). R9 ярус 1 — «пропуск МИСП погибшей группы» (лагерь пропавшего
+  // отряда, шлюзы МИСП), R9 ярус 2 и оба яруса R8 — Ключи-трофей. Род не
+  // задан — прежние формулы 346 бит в бит (контракт types.ts passPicked).
+  const m1 = row({ kind: 'passPicked', playerId: 0, tier: 1, name: 'пропуск МИСП погибшей группы', passKind: 'misp', tick: 0, seq: 11 }, false);
+  equal('H13b passPicked misp с name (R9 ярус 1): соло — имя данных с прописной (art v1.5.22: без дубля рода и «ёлочек»), 28 зн ≤ 50, misp2', `${m1.text}/${m1.color === P.MISP2}/${m1.color === P.G7}/${m1.iconColor === P.MISP2}`, 'Пропуск МИСП погибшей группы/true/false/true');
+  const m1c = row({ kind: 'passPicked', playerId: 1, tier: 1, name: 'пропуск МИСП погибшей группы', passKind: 'misp', tick: 0, seq: 12 }, true);
+  equal('H13b …coop — род опущен (§4.9.6, плашка Отряда), 47 зн ≤ 50', m1c.text, 'Игрок 2 подобрал «пропуск МИСП погибшей группы»');
+  const md1 = row({ kind: 'doorLocked', playerId: 0, x: 4, y: 22, tier: 1, name: 'пропуск МИСП погибшей группы', passKind: 'misp', tick: 0, seq: 13 }, false);
+  equal('H13b doorLocked misp с name (R9 ярус 1): формула 346 родо-нейтральна, соло 44 зн ≤ 50 — имя печатается', md1.text, 'Заперто — ключ: пропуск МИСП погибшей группы');
+  const md1c = row({ kind: 'doorLocked', playerId: 1, x: 4, y: 22, tier: 1, name: 'пропуск МИСП погибшей группы', passKind: 'misp', tick: 0, seq: 14 }, true);
+  equal('H13b …coop 53 зн > 50 (текст 318 px, плашка 336 > 320) — форма без имени, полный род «нужен пропуск МИСП» (37 зн, блок 236 px, 4+236 = 240 ≤ 320)', md1c.text, 'Игрок 2: заперто — нужен пропуск МИСП');
+  const t8 = row({ kind: 'passPicked', playerId: 0, tier: 1, name: 'знак корабля', passKind: 'trophy', tick: 0, seq: 15 }, false);
+  equal('H13b passPicked trophy (R8 ярус 1, род задан): формула 346 неизменна, g7, icon:pass ярусом', `${t8.text}/${t8.color === P.G7}/${t8.color === P.MISP2}/${t8.iconColor === P.MISP2}`, 'Ключ-трофей «знак корабля»/true/false/true');
+  const t8c = row({ kind: 'passPicked', playerId: 1, tier: 2, name: 'ключ капитана', passKind: 'trophy', tick: 0, seq: 16 }, true);
+  equal('H13b …coop trophy (R8 ярус 2): прежняя формула бит в бит', t8c.text, 'Игрок 2 подобрал «ключ капитана»');
+  const td8 = row({ kind: 'doorLocked', playerId: 0, x: 7, y: 23, tier: 1, name: 'знак корабля', passKind: 'trophy', tick: 0, seq: 17 }, false);
+  equal('H13b doorLocked trophy (R8 ярус 1): «Заперто — ключ: {name}» бит в бит', td8.text, 'Заперто — ключ: знак корабля');
+  const tnn = row({ kind: 'passPicked', playerId: 0, tier: 1, passKind: 'trophy', tick: 0, seq: 18 }, false);
+  equal('H13b passPicked trophy без name: прежняя плашка (контракт 360: поля независимы, без name — прежний текст)', tnn.text, 'Пропуск МИСП');
+  const mnn = row({ kind: 'passPicked', playerId: 1, tier: 1, passKind: 'misp', tick: 0, seq: 19 }, true);
+  equal('H13b passPicked misp без name (raid-1/R1): «подобрал пропуск МИСП» бит в бит', mnn.text, 'Игрок 2 подобрал пропуск МИСП');
 }
 // Полоса босса: рядовые виды полосы не дают (isBossKind, контракт 341 — прежде
 // зашитые «puppeteer || preacher»), четыре босса подписаны канон-именами.
@@ -1869,7 +1892,7 @@ const keyPlaques = []; // кадры для арт-директора (см. р�
     const { blocks } = drawBar(kind);
     return blocks.drawn.length === 0 ? 0 : blocks.drawn[0].width;
   };
-  equal('H13b полоса по BOSS_KINDS: «Кукловод» 98, «Пламенный проповедник» 127, «Долгожитель-коллекционер» 145, «Король Скар’ло Дей» 109', `${barWidth('puppeteer')}/${barWidth('preacher')}/${barWidth('collector')}/${barWidth('skarlo-king')}`, '98/127/145/109');
+  equal('H13b полоса по BOSS_KINDS: «Кукловод» 98, «Пламенный проповедник» 127, «Долгожитель-коллекционер» 145, «Король Скар’ло Дей» 109, «Капитан Кровавых Корсаров» 151, «Главный палач» 98', `${barWidth('puppeteer')}/${barWidth('preacher')}/${barWidth('collector')}/${barWidth('skarlo-king')}/${barWidth('corsair-captain')}/${barWidth('hiroshima-executioner')}`, '98/127/145/109/151/98');
   // Подпись Короля — канон-имя, не fallback-латиница: кадр полосы против
   // ручной отрисовки канон-имени тем же атласом, пиксель-в-пиксель в полосе
   // подписи (y 16..22, ширина «Король Скар’ло Дей» 108 px от x = 112).
@@ -1908,6 +1931,19 @@ const keyPlaques = []; // кадры для арт-директора (см. р�
   isTrue('H13b …оба блока целиком в виде (x + width ≤ 320)', plaqueBlocks.every((b) => b.x + b.width <= W), true);
   drawPlaque([], boss('collector'));
   drawPlaque([], boss('skarlo-king'));
+  // SUMWOLF-360, R9: плашки пропуска МИСП в канале и полосы боссов R8/R9.
+  // Подбор coop с именем — 47 зн (282 px), в канале; замок coop с тем же
+  // именем — 53 зн, печатает форму без имени — полный род (art v1.5.22
+  // §4.9.6): 37 зн, 222 px.
+  const mispBlocks = drawPlaque([
+    hudView.messageOf({ kind: 'passPicked', playerId: 0, tier: 1, name: 'пропуск МИСП погибшей группы', passKind: 'misp', tick: 0, seq: 3 }, true),
+    hudView.messageOf({ kind: 'doorLocked', playerId: 0, x: 4, y: 22, tier: 1, name: 'пропуск МИСП погибшей группы', passKind: 'misp', tick: 0, seq: 4 }, true),
+  ]);
+  equal('H13b coop-плашка подбора МИСП (47 зн): реальный блок 4+296=300 ≤ 320', `${mispBlocks[0].x}+${mispBlocks[0].width}`, '4+296');
+  equal('H13b coop-плашка замка МИСП: имя не влезло в канал — форма без имени «нужен пропуск МИСП» (37 зн), блок 4+236=240', `${mispBlocks[1].x}+${mispBlocks[1].width}`, '4+236');
+  isTrue('H13b …блоки МИСП целиком в виде (x + width ≤ 320)', mispBlocks.every((b) => b.x + b.width <= W), true);
+  drawPlaque([], boss('corsair-captain'));
+  drawPlaque([], boss('hiroshima-executioner'));
 }
 
 // ============================================================================

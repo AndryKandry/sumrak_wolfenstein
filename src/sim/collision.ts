@@ -32,6 +32,7 @@
  * тела сталкиваются, как прежде.
  */
 import type { MapSnapshot } from './types';
+import { HEIGHTS } from './data/stats';
 import { floorLowAt, floorUnder, isPassableCell, type CellBlocks } from './world';
 
 /**
@@ -234,6 +235,84 @@ function depenetrate(
 }
 
 /**
+ * ЗАКЛИНИВАНИЕ НА ПОЛУСТУПЕНИ (SUMWOLF-363): полушаг перевёл ЦЕНТР тела на
+ * клетку ниже, и с пола этой клетки круг тела пересекает клетку ВЫШЕ больше
+ * чем на Ступень — «стену», которой для тела только что не было. slide
+ * проверяет только ЦЕЛЬ, и всякая цель рядом пересекает ту же клетку: тело
+ * замирает навсегда — тот же род неполадки, что «посадка» у кромки
+ * (depenetrate, SUMWOLF-324), только без падения: обычный шаг со ступени.
+ *
+ * Механика (настил R3: лесенка 12 → 15 → 18 → 21): тело радиуса 0,3 стоит
+ * на ступени 15 у южного края, круг задевает ступень 18 — подъём 3,
+ * проходима. Полушаг на восток переводит центр в клетку пола 12; пол тела
+ * становится 12, и та же клетка 18 — подъём 6, стена. Центр за границей на
+ * 0,019 — круг пересекает стену, isFree ложен для всякой цели, все четыре
+ * стороны отказывают (прогон tmp/363/r3-free.mjs): постовой, спустившийся
+ * с гнезда по лесенке, так навсегда терял пост.
+ *
+ * ПРАВИЛО: касаемая клетка, которая со СТАРОГО пола тела была в пределах
+ * Ступени, а с НОВОГО стала выше тела больше чем на Ступень, и в которую
+ * круг вошёл глубже, чем длина шага тела, — полушаг отменяется (только эта
+ * ось): из положения с меньшей глубиной тело выводит первый же шаг прочь
+ * (цель шага уже не задевает клетку), и лестницы всегда ходили именно так;
+ * глубже шага — не выводит никакой. Тело остаётся на ступени, вторая ось
+ * уводит его от края, и следующий полушаг на соседний пол проходит уже без
+ * задевания. Стена — с любой стороны: клетка СВЕРХУ (спуск на ступень у
+ * южного края лесенки) и клетка СНИЗУ (шаг на ступень выше у восточного края
+ * той же лесенки: пол 15 → 18, а сбоку пол 12 — был спуском 3, стал 6; оба
+ * положения найдены прогонами tmp/363 на настиле R3). Мелкое задевание —
+ * глубиной меньше шага — клином не считается: от него уводит первый же шаг
+ * прочь, и лестницы всегда ходили именно так.
+ *
+ * Только смена КЛЕТКИ центра и только вне рамп: на рампе пол меняется
+ * непрерывно, правилом Ступени по краям клетки ведает floorLowAt. Шаги с
+ * разрешением падения правило не трогает — их ставит в законное положение
+ * depenetrate (slide). Тела не участвуют: полушаги их уже проверили.
+ *
+ * `reach` — длина шага тела за этот вызов, клеток.
+ * Возвращает true — полушаг переводит тело в заклиненное положение.
+ */
+function locksOnNewFloor(
+  map: MapSnapshot,
+  body: Body,
+  x0: number,
+  y0: number,
+  floorBefore: number,
+  reach: number,
+): boolean {
+  const width = map.width;
+  const cx = Math.floor(body.x);
+  const cy = Math.floor(body.y);
+  if (cx === Math.floor(x0) && cy === Math.floor(y0)) return false;
+  const rampId = map.rampId;
+  if (rampId !== undefined && ((rampId[cy * width + cx] ?? 0) !== 0 || (rampId[Math.floor(y0) * width + Math.floor(x0)] ?? 0) !== 0)) return false;
+  const floorAfter = floorUnder(map, body.x, body.y);
+  if (floorAfter === floorBefore) return false;
+  const step = HEIGHTS.stepHeightUnits;
+  const r = body.radius;
+  for (let ky = cy - 1; ky <= cy + 1; ky++) {
+    for (let kx = cx - 1; kx <= cx + 1; kx++) {
+      const at = ky * width + kx;
+      // Рамповая клетка живёт правилом интервала пола (world.ts) — вне проверки.
+      if (rampId !== undefined && (rampId[at] ?? 0) !== 0) continue;
+      const low = floorLowAt(map, kx, ky);
+      // Со старого пола — в пределах Ступени (иначе тело её и не касалось),
+      // с нового — выше или ниже тела больше чем на Ступень: стала стеной.
+      if (low - floorBefore > step || floorBefore - low > step) continue;
+      if (low - floorAfter <= step && floorAfter - low <= step) continue;
+      const px = body.x < kx ? kx : body.x > kx + 1 ? kx + 1 : body.x;
+      const py = body.y < ky ? ky : body.y > ky + 1 ? ky + 1 : body.y;
+      const dx = body.x - px;
+      const dy = body.y - py;
+      // Глубина входа в ставшую стеной клетку больше шага — шагом прочь не выйти
+      // (глубина — линейная, r − d: сравнение квадратов давало бы √2).
+      if (r - Math.sqrt(dx * dx + dy * dy) > reach) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Шаг тела со скольжением: оси применяются независимо, сначала x, затем y —
  * цель, занятая по одной оси, не мешает сдвинуться по другой (скольжение
  * вдоль стены).
@@ -280,8 +359,19 @@ export function slide(
   // (path.ts), поэтому разрешение пути и разрешение slide совпадают.
   // На плоской клетке floorLowAt ≡ floorHAt ≡ floorUnder — бит в бит прежнее.
   const floorBodyLow = floorLowAt(map, Math.floor(x0), Math.floor(y0));
-  if (dx !== 0 && isFree(map, x0 + dx, y0, body.radius, solids, body, doors, floorBody, allowFall, floorBodyLow)) body.x = x0 + dx;
-  if (dy !== 0 && isFree(map, body.x, y0 + dy, body.radius, solids, body, doors, floorBody, allowFall, floorBodyLow)) body.y = y0 + dy;
+  // Заклинивание на полуступени (SUMWOLF-363, locksOnNewFloor выше): осевой
+  // шаг, с которым центр переходит на клетку ниже и круг упирается в клетку,
+  // ставшую стеной с нового пола, отменяется — только по своей оси.
+  // Шаг короче радиуса (предусловие slide): глубина входа сравнивается с ним.
+  const reach = Math.sqrt(dx * dx + dy * dy);
+  if (dx !== 0 && isFree(map, x0 + dx, y0, body.radius, solids, body, doors, floorBody, allowFall, floorBodyLow)) {
+    body.x = x0 + dx;
+    if (!allowFall && locksOnNewFloor(map, body, x0, y0, floorBody, reach)) body.x = x0;
+  }
+  if (dy !== 0 && isFree(map, body.x, y0 + dy, body.radius, solids, body, doors, floorBody, allowFall, floorBodyLow)) {
+    body.y = y0 + dy;
+    if (!allowFall && locksOnNewFloor(map, body, x0, y0, floorBody, reach)) body.y = y0;
+  }
   // Сход с кромки (SUMWOLF-324): пол под телом сменился — тело могло встать в
   // след клетки, с которой сошло (центр за границей, круг ещё на ней). Новая
   // клетка для тела законна, старая теперь стена (подъём больше Ступени) —

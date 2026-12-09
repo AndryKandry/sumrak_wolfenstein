@@ -15,16 +15,23 @@
  * spec-2026-12-08.md`) добавили сборку карт: vite lib собирает highland/ural
  * (фабрика карты = validateRaidData, ошибка данных роняет смоук) плюс
  * world/rays — читатели слоёв высот и лучи для BFS-маршрутов и geo-проб [К].
+ * Секции R8/R9 (SUMWOLF-364, порция 2 `dev-report/sumwolf247-f4-portion2-spec-
+ * 2026-12-08.md`) — то же для corsair-ship/hiroshima; правило 349 порции — BFS
+ * замков с ЛЮБЫМ падением (неограниченный спуск, §3.3), кромки-падения
+ * (R8-ВС-2/R9-ВС-2 — «fall-smoke» в спеке) — tests/sim/fall-smoke.mjs.
  * Сим-логика по-прежнему не запускается (никакого stepSim): геометрия —
  * статические слои, модели — [К]-формулы спеки §5.4/§6 (риг game-designer
- * `tmp/gd-f4/balance.mjs`). Поведенческие критерии §10 (R4-ВС-5 — пост не
- * покидает кромку, R3-ДС-3/R4-КР-3 — щит в бою) — смоуки sim (fall/ai),
- * здесь только числа данных (GUARD_SHIELD).
+ * `tmp/gd-f4/balance.mjs`, порция 2 — `tmp/gd-f4b/`). Поведенческие критерии
+ * §10 (R4-ВС-5/R8-ВС-5 — пост не покидает кромку, Ф4-ПСТ-2 — пост на посту,
+ * R3-ДС-3/R4-КР-3 — щит в бою, Ф4-В-15b — очередь) — смоуки sim (post/fall/ai),
+ * здесь только числа данных (GUARD_SHIELD, POST).
  *
- * Всего проверок 111: блоки §8 [К]-спеки (ID/Т/И/О/П/В/Э; О-19b — SUMWOLF-194),
+ * Всего проверок 149: блоки §8 [К]-спеки (ID/Т/И/О/П/В/Э; О-19b — SUMWOLF-194),
  * карта R1 (R1-1..R1-8b: §7Б и R1-ПР SUMWOLF-302), общие Ф4 (ИНВ-1/4/5/7,
- * В-1/В-3/В-4, Э-2/Э-3, GUARD_SHIELD), карты R3/R4 (R3-1..R3-ВС-3/ДС-2/ГР,
- * R4-1..R4-ВС-4/КР-2/СК; Т-3, 349) и Т-0.
+ * В-1/В-3/В-4, Э-2/Э-3, GUARD_SHIELD, ПСТ-1 — SUMWOLF-360), карты R3/R4
+ * (R3-1..R3-ВС-3/ДС-2/ГР, R4-1..R4-ВС-4/КР-2/СК; Т-3, 349), карты R8/R9
+ * (R8-1..R8-ВС-4/ЗМ/О-17/КС/ГР/КП, R9-1..R9-ВС-5/ОК-1/2/О-17/ОХ/ПЧ/ГП;
+ * Ф4-Т-3, 364) и Т-0.
  *
  * О-19b (SUMWOLF-180/194, спека §4.7): перезарядка стартует выстрелом,
  * опустошившим обойму, тем же тиком — интервал между обоймами = max(cd, reload).
@@ -36,7 +43,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
 import { TICKS_PER_SEC, TIMER, PLAYER, COMBAT, AMMO, WEAPONS, PERSEUS, PERSEUS_SCHEMES, CLASSES, CLASS_LOADOUT,
-  SHIELD_OF_POWER, ADRENALINE, ENGINEER_DEVICE, AURA, INJECTORS, SCOUT, ENEMIES, PUPPETEER, PUPPET_WAVES,
+  SHIELD_OF_POWER, ADRENALINE, ENGINEER_DEVICE, AURA, INJECTORS, SCOUT, ENEMIES, PUPPETEER, PUPPET_WAVES, POST,
   PUPPET_INSURANCE_COUNT, PICKUPS, RAID_PLAN, RAID_SECRETS, SCALE, ENEMY_FIRE, ENEMY_BODY_RADIUS,
   HEIGHTS, FALL, RAMPS, DOORS, DIFFICULTY, GUARD_SHIELD } from '../../src/sim/data/stats.ts';
 import { TICK_HZ } from '../../src/sim/tick.ts';
@@ -524,7 +531,7 @@ ok('R1-8', r1FireProblems.length === 0 && r1Sparks === 40 && r1SparkKinds.every(
 // (R4-ВС-5 «пост не покидает кромку ≥ 90 % тиков», боевые пробы щита
 // R3-ДС-3/R4-КР-3) — смоуки sim (fall/ai); здесь числа данных.
 // ============================================================================
-console.log('\n== Ф4. Общие правила R3/R4: Ступень, просвет, рампы, профили, модели ([К] §8.3/§10; SUMWOLF-341/342) ==');
+console.log('\n== Ф4. Общие правила R3/R4/R8/R9: Ступень, просвет, рампы, профили, модели ([К] §8.3/§10; SUMWOLF-341/342/360) ==');
 const R34_OUT = fileURLToPath(new URL('../../tmp/sim-balance', import.meta.url));
 await build({
   configFile: false,
@@ -539,6 +546,8 @@ await build({
         rays: 'src/sim/rays.ts',
         highlandMap: 'src/sim/data/highland-map.ts',
         uralMap: 'src/sim/data/ural-map.ts',
+        corsairMap: 'src/sim/data/corsair-ship-map.ts',
+        hiroshimaMap: 'src/sim/data/hiroshima-map.ts',
       },
       formats: ['es'],
       fileName: (_format, name) => `${name}.mjs`,
@@ -546,26 +555,31 @@ await build({
   },
 });
 const r34 = {};
-for (const name of ['world', 'rays', 'highlandMap', 'uralMap']) {
+for (const name of ['world', 'rays', 'highlandMap', 'uralMap', 'corsairMap', 'hiroshimaMap']) {
   r34[name] = await import(pathToFileURL(resolve(R34_OUT, `${name}.mjs`)).href);
 }
 const { isPassableCell, isBlockedCell, floorLowAt, floorHAt, ceilHAt } = r34.world;
 const { lineClear, rayHitsCircle } = r34.rays;
 const H3 = r34.highlandMap.createHighlandRaidMap();
 const U4 = r34.uralMap.createUralRaidMap();
+const C8 = r34.corsairMap.createCorsairShipRaidMap();
+const C9 = r34.hiroshimaMap.createHiroshimaRaidMap();
 
 /** Урон Падения ([К] FALL): floor((перепад − ПАД-1) × 3 / 2) HP, с Бронёй, без ×СЛ-1. */
 const fallDmg = (drop) => Math.max(0, Math.floor(((drop - FALL.damageThresholdUnits) * FALL.damagePerTwoUnits) / 2));
 /**
  * BFS по правилу пути (world.isPassableCell, Ступень 3, пол клетки — интервалом).
  * `allowFall` — кромки-падения ≤ ПАД-4 (24 ед.) к клетке с просветом (спрыгивание
- * ИИ и прыжки оперативника); запертая дверь (lockTier > openTier) — стена.
+ * ИИ и прыжки оперативника); `anyFall` — ЛЮБЫМ падением: перепад вниз не
+ * ограничен (правило 349 порции 2, [К] §3.3 — замок не обходится падением ни
+ * каким; цель честного BFS — только !isBlockedCell, ревью 343); запертая дверь
+ * (lockTier > openTier) — стена.
  * Кромка — ребро между ДВУМЯ СВОБОДНЫМИ клетками (ревью 343: у стены слои
  * всегда (0, 16), без гарда «перепад до стены» открывал проход сквозь неё) и
  * не с рампы (рампа непрерывна — сход со склона даёт Ступень, не падение).
  * Возвращает { dist, prev } — prev для пересчёта пересечений дверей маршрута.
  */
-function bfsH(data, sx, sy, openTier, allowFall = false) {
+function bfsH(data, sx, sy, openTier, allowFall = false, anyFall = false) {
   const m = data.map, W = m.width, H = m.height;
   const tierOf = new Map(data.doors.map((d) => [d.y * W + d.x, d.lockTier]));
   const dist = new Int32Array(W * H).fill(-1);
@@ -585,7 +599,7 @@ function bfsH(data, sx, sy, openTier, allowFall = false) {
       let pass = isPassableCell(m, nx, ny, fLow, null, false, fLow);
       if (!pass && allowFall && !isBlockedCell(m, nx, ny, null) && rampAt(n) === 0 && rampAt(i) === 0) {
         const drop = fLow - floorHAt(m, nx, ny);
-        if (drop > HEIGHTS.stepHeightUnits && drop <= FALL.aiDescendMaxDropUnits &&
+        if (drop > HEIGHTS.stepHeightUnits && (anyFall || drop <= FALL.aiDescendMaxDropUnits) &&
             ceilHAt(m, nx, ny) - floorHAt(m, nx, ny) >= HEIGHTS.minClearanceUnits) pass = true;
       }
       if (!pass) continue;
@@ -619,18 +633,22 @@ const r34Scan = (data, bossKind) => {
   const byKind = {};
   for (const e of enemies) byKind[e.kind] = (byKind[e.kind] ?? 0) + 1;
   const guards = enemies.filter((e) => e.guard === true);
+  const posts = enemies.filter((e) => e.post === true);
+  const itemPosts = data.spawns.filter((s) => s.kind === 'item' && s.post === true).length;
+  const bossPosts = enemies.filter((e) => e.kind === bossKind && e.post === true).length;
   const lair = enemies.filter((e) => e.guard === true || e.kind === bossKind);
   const guardsHp = guards.reduce((t, e) => t + ENEMIES[e.kind].hp, 0);
   const lairHp = lair.reduce((t, e) => t + ENEMIES[e.kind].hp, 0);
   const wingsHp = enemies.reduce((t, e) => t + ENEMIES[e.kind].hp, 0) - lairHp;
   const items = (id) => data.spawns.filter((s) => s.kind === 'item' && s.itemId === id).length;
-  let standing = 0, lowClear = 0, maxFloor = 0;
+  let standing = 0, lowClear = 0, maxFloor = 0, maxCeil = 0;
   const floors = new Set();
   for (let i = 0; i < m.cells.length; i++) {
     if (m.cells[i] !== 0) continue;
     if (m.ceilH[i] - m.floorH[i] >= HEIGHTS.minClearanceUnits) standing++;
     if (m.floorH[i] > 0 && m.ceilH[i] - m.floorH[i] < HEIGHTS.minClearanceUnits) lowClear++;
     if (m.floorH[i] > maxFloor) maxFloor = m.floorH[i];
+    if (m.ceilH[i] > maxCeil) maxCeil = m.ceilH[i];
     floors.add(m.floorH[i]);
   }
   const drops = new Map();
@@ -657,10 +675,12 @@ const r34Scan = (data, bossKind) => {
   // РАМП-1: подъём рампы ровно по градиенту Ступени; под дверью рампы нет.
   const rampBad = (m.ramps ?? []).filter((r) => Math.abs(r.to - r.from) !== HEIGHTS.stepHeightUnits * (r.axis === 'x' ? r.w : r.h) ||
     data.doors.some((d) => rampAt(d.y * W + d.x) !== 0));
-  return { m, W, enemies, byKind, guards, guardsHp, lair, lairHp, wingsHp, items, standing, lowClear, floors, maxFloor, drops, dropStr, maxDrop, dupCells, badCells, rampBad };
+  return { m, W, enemies, byKind, guards, posts, itemPosts, bossPosts, guardsHp, lair, lairHp, wingsHp, items, standing, lowClear, floors, maxFloor, maxCeil, drops, dropStr, maxDrop, dupCells, badCells, rampBad };
 };
 const h3 = r34Scan(H3, 'collector');
 const u4 = r34Scan(U4, 'skarlo-king');
+const h8 = r34Scan(C8, 'corsair-captain');
+const h9 = r34Scan(C9, 'hiroshima-executioner');
 const re34 = (dist, P, k, W) => dist[P[k][1] * W + P[k][0]] >= 0;
 const los34 = (m, x0, y0, x1, y1) => lineClear(m, null, x0, y0, x1, y1);
 const v = (x) => x.toFixed(1);
@@ -671,11 +691,13 @@ const minSpeed34 = Math.min(...Object.values(CLASSES).map((c) => c.speedPerSec))
 const pHit34 = (d, spreadDeg) => Math.min(1, ((Math.atan(PLAYER.hitRadius / d) * 180) / Math.PI) / spreadDeg);
 /** Время до смерти стоящего оперативника classId от атаки вида kind, с (спека §5.4).
  * Кламп снизу — временем первого выстрела: цель может умереть за один цикл
- * (exp > HP), отрицательный хвост циклов время не укорачивает (ревью 343). */
-const ttdClass = (classId, kind, dist, dmgPct = 100) => {
+ * (exp > HP), отрицательный хвост циклов время не укорачивает (ревью 343).
+ * `ranged` — принудительно дальняя атака (виды с обеими: гарпунщик R8 —
+ * «гарпун ≥ 12 с» и ближний ≥ 6 с считаются раздельно, [К] R8-ГР-4/ГР-5). */
+const ttdClass = (classId, kind, dist, dmgPct = 100, ranged = false) => {
   const c = CLASSES[classId], e = ENEMIES[kind];
   const net = (dmg) => Math.max(1, Math.floor(dmg * (100 - c.armorPct) / 100));
-  if (e.melee) {
+  if (e.melee && !ranged) {
     const d = Math.max(1, Math.round(e.melee.damage * dmgPct / 100));
     const first = (e.reactionTicks + e.melee.windupTicks) / TICKS_PER_SEC;
     const cyc = (e.melee.windupTicks + e.melee.recoveryTicks) / TICKS_PER_SEC;
@@ -688,7 +710,7 @@ const ttdClass = (classId, kind, dist, dmgPct = 100) => {
   const first = (e.reactionTicks + r.windupTicks) / TICKS_PER_SEC;
   return Math.max(first, first + (c.maxHp / exp - 1) * cyc);
 };
-const ttdMin = (kind, dist, dmgPct = 100) => Math.min(...Object.keys(CLASSES).map((k) => ttdClass(k, kind, dist, dmgPct)));
+const ttdMin = (kind, dist, dmgPct = 100, ranged = false) => Math.min(...Object.keys(CLASSES).map((k) => ttdClass(k, kind, dist, dmgPct, ranged)));
 /** Чистое время обоймы ствола по телу (hp, armor) — 100 % попаданий, О-19b: max(cd, reload). */
 const magTime34 = (w, hp, armor) => {
   const dmg = Math.max(1, w.damage - Math.max(0, armor - w.piercing)) * w.pellets;
@@ -714,57 +736,92 @@ ok('Ф4-ИНВ-1', HEIGHTS.stepHeightUnits === 3 && RAMPS.maxRisePerCellUnits ==
   /const STEP_UNITS = 3;/.test(raidSrc) && /const RAMP_MAX_RISE = 3;/.test(raidSrc) && /const RAMP_MAX_JOINT = 3;/.test(raidSrc) &&
   !/stepHeightUnits/.test(highlandSrc + uralSrc),
   'Ступень одна на все карты ([К] §8.2: per-map override не вводится — 0 новых клеток и 19 боковых срезов рамп, R1 уже пересчитан): HEIGHTS.stepHeightUnits = RAMPS.maxRisePerCellUnits = RAMPS.maxJointStepUnits = дубль STEP_UNITS/RAMP_* в raid-map.ts = 3; поля override в картах R3/R4 — 0');
-ok('Ф4-ИНВ-4', h3.lowClear === 0 && u4.lowClear === 0 &&
+ok('Ф4-ИНВ-4', h3.lowClear === 0 && u4.lowClear === 0 && h8.lowClear === 0 && h9.lowClear === 6 &&
   H3.map.floorH[2 * h3.W + 24] === 52 && H3.map.ceilH[2 * h3.W + 24] === 72 &&
-  U4.map.floorH[24 * u4.W + 15] === 48 && U4.map.ceilH[24 * u4.W + 15] === 64,
-  `потолок ≥ пол + 16 над любым поднятым полом ([К] ВЫ-3; нарушений 0 на R3/R4 — находка прогона: галерея 52 с «небом» 64 непроходима); галерея зала R3 52/72 (просвет 20), площадка вышки R4 48/64 (просвет 16), глаз с галереи 60 < 64`);
-ok('Ф4-ИНВ-5', h3.rampBad.length === 0 && u4.rampBad.length === 0,
-  `рампы ([К] РАМП-1 = Ступень): R3 — 6 прорезей градиентом 3 ед/кл (0→12→24→36, две на террасу), R4 — 2 пандуса (1→16 потолок 40, 17→32) градиентом 3; под дверями рамп нет — РАМП-1/РАМП-2 держатся валидатором (сборка карты здесь)`);
-ok('Ф4-ИНВ-7', H3.map.fire === undefined && U4.map.fire === undefined && H3.fireSectors === undefined && U4.fireSectors === undefined,
-  'очагов Ауры огня на R3/R4 нет (огонь — Аура Искр R1, спека §4/§5 очагов не задаёт), значит и окон-проёмов ауры нет — окно ставится только там, где есть очаг');
+  U4.map.floorH[24 * u4.W + 15] === 48 && U4.map.ceilH[24 * u4.W + 15] === 64 &&
+  C8.map.floorH[23 * h8.W + 17] === 64 && C8.map.ceilH[23 * h8.W + 17] === 80,
+  `потолок ≥ пол + 16 над любым поднятым полом ([К] ВЫ-3; нарушений 0 на R3/R4/R8 — находка прогона: галерея 52 с «небом» 64 непроходима); галерея зала R3 52/72 (просвет 20), площадка вышки R4 48/64 (просвет 16), глаз с галереи 60 < 64; воронье гнездо R8 64/80 (просвет 16 — гнездо 72 < 80); на R9 низкий просвет ровно у 6 щелей-окон — законные непроходимые клетки (окно (F+7, F+14), ADR-0008 п. 4/18; список — Ф4-ИНВ-7/R9-ОК-1)`);
+ok('Ф4-ИНВ-5', h3.rampBad.length === 0 && u4.rampBad.length === 0 && h8.rampBad.length === 0 && h9.rampBad.length === 0,
+  `рампы ([К] РАМП-1 = Ступень): R3 — 6 прорезей градиентом 3 ед/кл (0→12→24→36, две на террасу), R4 — 2 пандуса (1→16 потолок 40, 17→32) градиентом 3, R8 — сходня (32→17, 3 кл шириной), рампа люка (17→32) и рампа трюма (1→16), R9 — западная (17→32), восточная (1→16) и рампа-выход из ямы (1→16); под дверями рамп нет — РАМП-1/РАМП-2 держатся валидатором (сборка карты здесь)`);
+// Ф4-ИНВ-7 (порция 2, [К] §10 — впервые нагружен): окна — только щели (F+7, F+14)
+// при F ∈ {16, 32} на R9; на R3/R4/R8 очагов и окон нет. Список — ровно 6 клеток.
+const r9WinCells = [];
+for (let i = 0; i < C9.map.cells.length; i++) {
+  if (C9.map.cells[i] === 0 && C9.map.floorH[i] > 0 && C9.map.ceilH[i] - C9.map.floorH[i] < HEIGHTS.minClearanceUnits) {
+    r9WinCells.push(`${i % h9.W},${Math.floor(i / h9.W)}:${C9.map.floorH[i]}/${C9.map.ceilH[i]}`);
+  }
+}
+ok('Ф4-ИНВ-7', H3.map.fire === undefined && U4.map.fire === undefined && C8.map.fire === undefined &&
+  H3.fireSectors === undefined && U4.fireSectors === undefined && C8.fireSectors === undefined && h8.lowClear === 0 &&
+  JSON.stringify(r9WinCells.slice().sort()) === JSON.stringify(['10,24:39/46', '11,24:39/46', '14,14:23/30', '15,14:23/30', '16,14:23/30', '9,24:39/46']),
+  `Ф4-ИНВ-7 порции 2 ([К] §10): очагов Ауры огня на R3/R4/R8 нет (огонь — Аура Искр R1), значит и окон-проёмов ауры нет — на R8 окон нет вовсе (низкий просвет 0; идентичность корабля — не окна, §4.3); окна впервые на R9 — ровно 6 щелей (F+7, F+14) при F ∈ {16, 32}: верхние (9..11; 24) = (39, 46), средние (14..16; 14) = (23, 30) — телу непроходимы, глазу с пола F прозрачны (детали — R9-ОК-1/2)`);
 const sp34 = Object.fromEntries(Object.entries(ENEMIES).map(([k, e]) => [k, e.speedPerSec]));
-ok('Ф4-В-4', sp34.puppet === 3.3 && sp34['skarlo-bruiser'] === 2.6 && sp34.raider === 2.2 && sp34.highlander === 2.0 &&
-  sp34.skarlo === 1.9 && sp34.soldier === 1.8 && sp34['skarlo-rail'] === 1.8 && sp34['highlander-gunner'] === 1.6 &&
-  sp34.collector === 1.2 && sp34['skarlo-king'] === 1.2 && sp34.puppeteer === 1.2 && sp34.preacher === 1.2 &&
-  sp34.puppet > sp34['skarlo-bruiser'] && sp34['skarlo-bruiser'] > sp34.raider && sp34.raider > sp34.highlander &&
-  sp34.highlander > sp34.skarlo && sp34.skarlo > sp34.soldier && sp34['highlander-gunner'] < sp34.soldier &&
-  Math.max(sp34.collector, sp34['skarlo-king'], sp34.puppeteer, sp34.preacher) === 1.2,
-  `порядок скоростей [К] §6.6 (инвариант В-4 «кукла > рейдер > солдат > босс» не нарушен): кукла 3,3 > ближник Скар’ло 2,6 > рейдер 2,2 > горец 2,0 > стрелок Скар’ло 1,9 > солдат и рельса 1,8 > пулемётчик 1,6 > боссы (коллекционер/король/Кукловод/Проповедник) 1,2`);
+ok('Ф4-В-4', sp34.puppet === 3.3 && sp34['hiroshima-hunter'] === 3.1 && sp34['skarlo-bruiser'] === 2.6 && sp34.corsair === 2.4 &&
+  sp34.raider === 2.2 && sp34.highlander === 2.0 && sp34['corsair-harpooner'] === 2.0 && sp34.skarlo === 1.9 &&
+  sp34['hiroshima-torturer'] === 1.9 && sp34.soldier === 1.8 && sp34['skarlo-rail'] === 1.8 && sp34['highlander-gunner'] === 1.6 &&
+  sp34.collector === 1.2 && sp34['skarlo-king'] === 1.2 && sp34['corsair-captain'] === 1.2 && sp34['hiroshima-executioner'] === 1.2 &&
+  sp34.puppeteer === 1.2 && sp34.preacher === 1.2 &&
+  sp34.puppet > sp34['hiroshima-hunter'] && sp34['hiroshima-hunter'] > sp34['skarlo-bruiser'] && sp34['skarlo-bruiser'] > sp34.corsair &&
+  sp34.corsair > sp34.raider && sp34.raider > sp34.highlander && sp34.highlander === sp34['corsair-harpooner'] &&
+  sp34.highlander > sp34.skarlo && sp34.skarlo === sp34['hiroshima-torturer'] && sp34.skarlo > sp34.soldier &&
+  sp34['highlander-gunner'] < sp34.soldier &&
+  Math.max(sp34.collector, sp34['skarlo-king'], sp34['corsair-captain'], sp34['hiroshima-executioner'], sp34.puppeteer, sp34.preacher) === 1.2,
+  `порядок скоростей [К] §6.5 порции 2 (инвариант В-4 «кукла > рейдер > солдат > босс» не нарушен): кукла 3,3 > охотник 3,1 > ближник Скар’ло 2,6 > корсар 2,4 > рейдер 2,2 > горец = гарпунщик 2,0 > стрелок Скар’ло = палач 1,9 > солдат и рельса 1,8 > пулемётчик 1,6 > боссы (коллекционер/король/Капитан/Главный палач/Кукловод/Проповедник) 1,2`);
 // Ф4-В-1 (§10): время до смерти ЛЮБОГО класса от каждого нового вида ≥ границ
 // В-1 (рейдер-тип 6 с, солдат-тип 12 с, босс 10 с) на «Глубине»; ≥ 4,0 с на
 // «Затмении». Дистанции — худшие из таблиц §6.2/§6.3. Модель — [К] §5.4.
-const v1Rows = [['highlander', 8, 12], ['highlander-gunner', 6, 12], ['skarlo', 8, 12], ['skarlo-rail', 12, 12], ['skarlo-bruiser', 1, 6], ['collector', 6, 10], ['skarlo-king', 6, 10]];
-ok('Ф4-В-1', v1Rows.every(([k, d, lo]) => ttdMin(k, d, DIFFICULTY.depth.enemyDamagePct) >= lo) &&
+// Гарпунщик (обе атаки) — дальняя считается отдельно ([К] R8-ГР-5 «гарпун ≥ 12»).
+const v1Rows = [['highlander', 8, 12], ['highlander-gunner', 6, 12], ['skarlo', 8, 12], ['skarlo-rail', 12, 12], ['skarlo-bruiser', 1, 6], ['collector', 6, 10], ['skarlo-king', 6, 10],
+  ['corsair', 2, 6], ['corsair-harpooner', 6, 12, true], ['corsair-captain', 6, 10], ['hiroshima-hunter', 1, 6], ['hiroshima-torturer', 1, 6], ['hiroshima-executioner', 6, 10]];
+ok('Ф4-В-1', v1Rows.every(([k, d, lo, ranged]) => ttdMin(k, d, DIFFICULTY.depth.enemyDamagePct, ranged === true) >= lo) &&
   near(ttdMin('highlander', 8), 12.2, 0.05) && near(ttdMin('highlander-gunner', 6), 14.4, 0.05) &&
   near(ttdMin('skarlo', 8), 13.3, 0.05) && near(ttdMin('skarlo-rail', 12), 12.7, 0.05) &&
-  near(ttdMin('skarlo-bruiser', 1), 7.1, 0.05) && near(ttdMin('collector', 6), 12.0, 0.05) && near(ttdMin('skarlo-king', 6), 12.2, 0.05),
-  `время до смерти (минимум по классам — Разведчик 70 HP без брони), «Глубина»: горец 8 кл ${ttdMin('highlander', 8).toFixed(1)} ≥ 12 (R3-ГР-5), пулемётчик 6 кл ${ttdMin('highlander-gunner', 6).toFixed(1)} ≥ 12, стрелок 8 кл ${ttdMin('skarlo', 8).toFixed(1)} ≥ 12 (R4-СК-5), рельса 12 кл ${ttdMin('skarlo-rail', 12).toFixed(1)} ≥ 12 — dmg 15 по поправке спеки (модель 16 давала 11,8), ближник ${ttdMin('skarlo-bruiser', 1).toFixed(1)} ≥ 6, коллекционер 6 кл ${ttdMin('collector', 6).toFixed(1)} ≥ 10 (R3-ДС-1), король ${ttdMin('skarlo-king', 6).toFixed(1)} ≥ 10 (R4-КР-1) — все = таблицам §6.2/§6.3`);
-ok('Ф4-В-1b', v1Rows.every(([k, d]) => ttdMin(k, d, DIFFICULTY.eclipse.enemyDamagePct) >= 4.0),
-  `нижняя граница «Затмения» (СЛ-1 150 %) ≥ 4,0 с: ${v1Rows.map(([k, d]) => `${k} ${ttdMin(k, d, DIFFICULTY.eclipse.enemyDamagePct).toFixed(1)}`).join(', ')}`);
+  near(ttdMin('skarlo-bruiser', 1), 7.1, 0.05) && near(ttdMin('collector', 6), 12.0, 0.05) && near(ttdMin('skarlo-king', 6), 12.2, 0.05) &&
+  near(ttdMin('corsair', 2), 7.4, 0.05) && near(ttdMin('corsair-harpooner', 6, DIFFICULTY.depth.enemyDamagePct, true), 13.3, 0.05) &&
+  near(ttdMin('corsair-captain', 6), 12.0, 0.05) && near(ttdMin('hiroshima-hunter', 1), 7.0, 0.05) &&
+  near(ttdMin('hiroshima-torturer', 1), 7.9, 0.05) && near(ttdMin('hiroshima-executioner', 6), 12.2, 0.05),
+  `время до смерти (минимум по классам — Разведчик 70 HP без брони), «Глубина»: горец 8 кл ${ttdMin('highlander', 8).toFixed(1)} ≥ 12 (R3-ГР-5), пулемётчик 6 кл ${ttdMin('highlander-gunner', 6).toFixed(1)} ≥ 12, стрелок 8 кл ${ttdMin('skarlo', 8).toFixed(1)} ≥ 12 (R4-СК-5), рельса 12 кл ${ttdMin('skarlo-rail', 12).toFixed(1)} ≥ 12 — dmg 15 по поправке спеки (модель 16 давала 11,8), ближник ${ttdMin('skarlo-bruiser', 1).toFixed(1)} ≥ 6, коллекционер 6 кл ${ttdMin('collector', 6).toFixed(1)} ≥ 10 (R3-ДС-1), король ${ttdMin('skarlo-king', 6).toFixed(1)} ≥ 10 (R4-КР-1); корсар 2 кл ${ttdMin('corsair', 2).toFixed(1)} ≥ 6 (R8-КС-5), гарпун 6 кл ${ttdMin('corsair-harpooner', 6, DIFFICULTY.depth.enemyDamagePct, true).toFixed(1)} ≥ 12 (R8-ГР-5 — дальняя атака вида с обеими; телеграф 1,1 с входит в первый выстрел), Капитан ${ttdMin('corsair-captain', 6).toFixed(1)} ≥ 10 (R8-КП-1); охотник вплотную ${ttdMin('hiroshima-hunter', 1).toFixed(1)} ≥ 6 (R9-ОХ-3), палач ${ttdMin('hiroshima-torturer', 1).toFixed(1)} ≥ 6 (R9-ПЧ-3), Главный палач ${ttdMin('hiroshima-executioner', 6).toFixed(1)} ≥ 10 (R9-ГП-1) — все = таблицам §6.2/§6.3`);
+ok('Ф4-В-1b', v1Rows.every(([k, d, , ranged]) => ttdMin(k, d, DIFFICULTY.eclipse.enemyDamagePct, ranged === true) >= 4.0),
+  `нижняя граница «Затмения» (СЛ-1 150 %) ≥ 4,0 с: ${v1Rows.map(([k, d, , ranged]) => `${k} ${ttdMin(k, d, DIFFICULTY.eclipse.enemyDamagePct, ranged === true).toFixed(1)}`).join(', ')}`);
 ok('Ф4-В-3', lairPers34(h3.guardsHp, 'collector') >= 45 && lairPers34(h3.guardsHp, 'collector') <= 75 &&
   lairPers34(u4.guardsHp, 'skarlo-king') >= 45 && lairPers34(u4.guardsHp, 'skarlo-king') <= 75 &&
+  lairPers34(h8.guardsHp, 'corsair-captain') >= 45 && lairPers34(h8.guardsHp, 'corsair-captain') <= 75 &&
+  lairPers34(h9.guardsHp, 'hiroshima-executioner') >= 45 && lairPers34(h9.guardsHp, 'hiroshima-executioner') <= 75 &&
   magTime34(WEAPONS.judge, ENEMIES.collector.hp, ENEMIES.collector.armor) <= 120 &&
   magTime34(WEAPONS.judge, ENEMIES['skarlo-king'].hp, ENEMIES['skarlo-king'].armor) <= 120 &&
-  near(lairPers34(h3.guardsHp, 'collector'), 47.9, 0.1) && near(lairPers34(u4.guardsHp, 'skarlo-king'), 46.7, 0.1),
-  `бой с боссом ([К] §6.3, модель «Персиваля» при 40 % огня по цели): R3 босс ${(magTime34(WEAPONS.persival, ENEMIES.collector.hp, ENEMIES.collector.armor) / 0.4).toFixed(1)} с, с охраной (${h3.guardsHp} HP) ${lairPers34(h3.guardsHp, 'collector').toFixed(1)} с; R4 с охраной (${u4.guardsHp} HP) ${lairPers34(u4.guardsHp, 'skarlo-king').toFixed(1)} с — рамка 45–75; «Судьёй» R3 ${magTime34(WEAPONS.judge, ENEMIES.collector.hp, ENEMIES.collector.armor).toFixed(1)} с / R4 ${magTime34(WEAPONS.judge, ENEMIES['skarlo-king'].hp, ENEMIES['skarlo-king'].armor).toFixed(1)} с ≤ 120 (тела боссов — перенос 1:1)`);
+  magTime34(WEAPONS.judge, ENEMIES['corsair-captain'].hp, ENEMIES['corsair-captain'].armor) <= 120 &&
+  magTime34(WEAPONS.judge, ENEMIES['hiroshima-executioner'].hp, ENEMIES['hiroshima-executioner'].armor) <= 120 &&
+  near(lairPers34(h3.guardsHp, 'collector'), 47.9, 0.1) && near(lairPers34(u4.guardsHp, 'skarlo-king'), 46.7, 0.1) &&
+  near(lairPers34(h8.guardsHp, 'corsair-captain'), 48.4, 0.1) && near(lairPers34(h9.guardsHp, 'hiroshima-executioner'), 49.9, 0.1),
+  `бой с боссом ([К] §6.3, модель «Персиваля» при 40 % огня по цели): R3 босс ${(magTime34(WEAPONS.persival, ENEMIES.collector.hp, ENEMIES.collector.armor) / 0.4).toFixed(1)} с, с охраной (${h3.guardsHp} HP) ${lairPers34(h3.guardsHp, 'collector').toFixed(1)} с; R4 с охраной (${u4.guardsHp} HP) ${lairPers34(u4.guardsHp, 'skarlo-king').toFixed(1)} с; R8 с охраной (${h8.guardsHp} HP) ${lairPers34(h8.guardsHp, 'corsair-captain').toFixed(1)} с; R9 с охраной (${h9.guardsHp} HP) ${lairPers34(h9.guardsHp, 'hiroshima-executioner').toFixed(1)} с — рамка 45–75 (щита у Капитана и Главного палача нет — рамка держится одной охраной, §7); «Судьёй» R3 ${magTime34(WEAPONS.judge, ENEMIES.collector.hp, ENEMIES.collector.armor).toFixed(1)} / R4 ${magTime34(WEAPONS.judge, ENEMIES['skarlo-king'].hp, ENEMIES['skarlo-king'].armor).toFixed(1)} / R8 ${magTime34(WEAPONS.judge, ENEMIES['corsair-captain'].hp, ENEMIES['corsair-captain'].armor).toFixed(1)} / R9 ${magTime34(WEAPONS.judge, ENEMIES['hiroshima-executioner'].hp, ENEMIES['hiroshima-executioner'].armor).toFixed(1)} с ≤ 120 (тела боссов — перенос 1:1)`);
 const need34 = (guardsHp, bossKind) => ENEMIES[bossKind].hp / 0.9 + guardsHp / 0.6;
 const persBullets34 = WEAPONS.persival.magazine + AMMO.rifle.maxReserve + 2 * AMMO.rifle.crate;
 const shells34 = WEAPONS.marseleza.magazine + AMMO.shells.maxReserve + AMMO.shells.crate;
-const bossArmor34 = ENEMIES.collector.armor; // броня босса логова для запаса (R3/R4 — перенос 1:1, armor 4)
+const bossArmor34 = ENEMIES.collector.armor; // броня босса логова для запаса (перенос 1:1: у всех боссов armor 4)
 const persHit34 = eff(WEAPONS.persival.damage, WEAPONS.persival.piercing, bossArmor34) * WEAPONS.persival.pellets;
 const shellHit34 = eff(WEAPONS.marseleza.damage, WEAPONS.marseleza.piercing, bossArmor34) * WEAPONS.marseleza.pellets;
 const carried34 = persBullets34 * persHit34 + shells34 * shellHit34;
-ok('Ф4-Э-2', carried34 >= 1.5 * need34(h3.guardsHp, 'collector') && carried34 >= 1.5 * need34(u4.guardsHp, 'skarlo-king') && near(carried34, 3708, 0.5),
-  `запас на входе в логово (обойма + кап + ящики: «Персиваль» ${persBullets34} × ${persHit34} = ${persBullets34 * persHit34}, «Марсельеза» ${shells34} × ${shellHit34} = ${shells34 * shellHit34}) = ${carried34} ≥ 1,5 × потребности (босс при 90 %, охрана при 60 %): R3 ${need34(h3.guardsHp, 'collector').toFixed(0)} → ${1.5 * need34(h3.guardsHp, 'collector').toFixed(0)}, R4 ${need34(u4.guardsHp, 'skarlo-king').toFixed(0)} → ${1.5 * need34(u4.guardsHp, 'skarlo-king').toFixed(0)} ([К] §4.6/§5.6)`);
-ok('Ф4-Э-3', judgeAll34(H3) <= 300 && judgeAll34(U4) <= 300,
-  `чистое время огня «Судьёй» по всем врагам (100 % попаданий): R3 ${judgeAll34(H3).toFixed(1)} с, R4 ${judgeAll34(U4).toFixed(1)} с ≤ 300 — R4 = спеке 108,4; R3 125,6 против 122,8 спеки: риг-план §4.6 считал 16 горцев (строка 66 balance.mjs), в карте 17 — критерий держится`);
+ok('Ф4-Э-2', carried34 >= 1.5 * need34(h3.guardsHp, 'collector') && carried34 >= 1.5 * need34(u4.guardsHp, 'skarlo-king') &&
+  carried34 >= 1.5 * need34(h8.guardsHp, 'corsair-captain') && carried34 >= 1.5 * need34(h9.guardsHp, 'hiroshima-executioner') && near(carried34, 3708, 0.5),
+  `запас на входе в логово (обойма + кап + ящики: «Персиваль» ${persBullets34} × ${persHit34} = ${persBullets34 * persHit34}, «Марсельеза» ${shells34} × ${shellHit34} = ${shells34 * shellHit34}) = ${carried34} ≥ 1,5 × потребности (босс при 90 %, охрана при 60 %): R3 ${need34(h3.guardsHp, 'collector').toFixed(0)} → ${1.5 * need34(h3.guardsHp, 'collector').toFixed(0)}, R4 ${need34(u4.guardsHp, 'skarlo-king').toFixed(0)} → ${1.5 * need34(u4.guardsHp, 'skarlo-king').toFixed(0)}, R8 ${need34(h8.guardsHp, 'corsair-captain').toFixed(0)} → ${1.5 * need34(h8.guardsHp, 'corsair-captain').toFixed(0)} ([К] 2850), R9 ${need34(h9.guardsHp, 'hiroshima-executioner').toFixed(0)} → ${1.5 * need34(h9.guardsHp, 'hiroshima-executioner').toFixed(0)} ([К] 3000) ([К] §4.6/§5.6)`);
+ok('Ф4-Э-3', judgeAll34(H3) <= 300 && judgeAll34(U4) <= 300 && judgeAll34(C8) <= 300 && judgeAll34(C9) <= 300 &&
+  near(judgeAll34(C8), 111.6, 0.05) && near(judgeAll34(C9), 118.8, 0.05),
+  `чистое время огня «Судьёй» по всем врагам (100 % попаданий): R3 ${judgeAll34(H3).toFixed(1)} с, R4 ${judgeAll34(U4).toFixed(1)} с, R8 ${judgeAll34(C8).toFixed(1)} с = [К] 111,6, R9 ${judgeAll34(C9).toFixed(1)} с = [К] 118,8 ≤ 300 — R4 = спеке 108,4; R3 125,6 против 122,8 спеки: риг-план §4.6 считал 16 горцев (строка 66 balance.mjs), в карте 17 — критерий держится`);
 const bossKinds34 = [...typesSrc.matchAll(/export const BOSS_KINDS: readonly EnemyKind\[\] = \[([^\]]+)\]/g)].flatMap((m) => [...m[1].matchAll(/'([a-z-]+)'/g)].map((q) => q[1]));
 ok('Ф4-GUARD', GUARD_SHIELD.perGuardPct === 10 && GUARD_SHIELD.maxPct === 50 && GUARD_SHIELD.piercedByPerseus === true &&
   JSON.stringify(GUARD_SHIELD.kinds) === JSON.stringify(['collector', 'skarlo-king']) &&
   GUARD_SHIELD.kinds.every((k) => ENEMIES[k] !== undefined && bossKinds34.includes(k)) &&
   Math.min(GUARD_SHIELD.maxPct, GUARD_SHIELD.perGuardPct * 5) === 50 && Math.min(GUARD_SHIELD.maxPct, GUARD_SHIELD.perGuardPct * 4) === 40 &&
   Math.min(GUARD_SHIELD.maxPct, GUARD_SHIELD.perGuardPct * 0) === 0,
-  `GUARD_SHIELD (щит босса по живым стражам-узлам, SUMWOLF-341 §6.5): −10 % за стража, потолок 50 %, «Персей» пробивает; kinds — ровно боссы со щитом R3/R4 (коллекционер — «Аура трофеев», король — «щит короны», канон ст. 1693): kinds ⊆ ENEMIES и ⊆ BOSS_KINDS (${bossKinds34.join(', ')}); с 5 стражами −50 % (R4-КР-3), с 4 — 40 %, с 0 — 0 %; Кукловод в kinds не входит — его Щит рабов читает PUPPETEER`);
+  `GUARD_SHIELD (щит босса по живым стражам-узлам, SUMWOLF-341 §6.5): −10 % за стража, потолок 50 %, «Персей» пробивает; kinds — ровно боссы со щитом R3/R4 (коллекционер — «Аура трофеев», король — «щит короны», канон ст. 1693): kinds ⊆ ENEMIES и ⊆ BOSS_KINDS (${bossKinds34.join(', ')}); с 5 стражами −50 % (R4-КР-3), с 4 — 40 %, с 0 — 0 %; Кукловод в kinds не входит — его Щит рабов читает PUPPETEER; Капитан R8 и Главный палач R9 в kinds не входят — щита нет ([К] §7 порции 2: канон даёт авторитет и право сильного, не поле; guardShieldPct = 0 — R8-КП-3/R9-ГП-3)`);
+// Ф4-ПСТ-1 ([К] §6.4 порции 2, SUMWOLF-360/363): пост — правило рядового с флагом
+// `post`; числа — POST; флаги в данных карт. Поведение (ПСТ-2…5: патруль-стойка,
+// поводок 3, возврат, кромка) — tests/sim/post-smoke.mjs (363), здесь данные.
+ok('Ф4-ПСТ-1', POST.leashRadiusCells === 3 && POST.leashRadiusCells === PUPPETEER.leashRadiusCells &&
+  h3.posts.length === 5 && u4.posts.length === 6 && h8.posts.length === 8 && h9.posts.length === 6 &&
+  h3.itemPosts === 0 && u4.itemPosts === 0 && h8.itemPosts === 0 && h9.itemPosts === 0 &&
+  h3.bossPosts === 0 && u4.bossPosts === 0 && h8.bossPosts === 0 && h9.bossPosts === 0,
+  `ПОСТ (ПСТ-1): POST.leashRadiusCells = ${POST.leashRadiusCells} = PUPPETEER.leashRadiusCells (В-14 — поводок босса и постового один); флаг поста в данных: R3 — 5 (4 стража + пулемётчик в «гнезде»), R4 — 6 (5 стражей + «рельса» на вышке), R8 — 8 (6 стражей трапезной + 2 поста на высоте: воронье гнездо 64 и кромка полуюта 44), R9 — 6 (стражи ямы и палаты; высотных постов нет, §6.4); post у предмета и у босса — ошибка данных: 0 на всех четырёх картах`);
 
 // ── R3. «Горная стоянка Северных горцев» ([К] §4; карта content cc824cb + ревью Ф4-2) ──
 console.log('\n== R3. «Горная стоянка Северных горцев» ([К] §4/§10; SUMWOLF-342) ==');
@@ -979,6 +1036,285 @@ for (const [a, b, fall] of R4_HOOKS) r4DoorCross += legDoors(U4, r4DoorSet, R4_P
 const r4MoveSec = r4Cells / minSpeed34 + r4DoorCross * (DOORS.openTicks / TICKS_PER_SEC);
 ok('Ф4-Т-3 R4', r4Cells === 201 && r4Cells <= 290 && r4DoorCross === 8 && [DIFFICULTY.edge.raidSeconds, DIFFICULTY.depth.raidSeconds, DIFFICULTY.deep.raidSeconds, DIFFICULTY.eclipse.raidSeconds].every((s) => r4MoveSec / s <= 0.15),
   `обязательный маршрут с секретом 2 и дверями — ${r4Cells} кл (109 + 92 обратно по пандусам): чистое движение = ${v(r4Cells / minSpeed34)} с, с ${r4DoorCross} пересечениями дверей (подсчёт по восстановленным путям BFS) ${v(r4MoveSec)} с = ${v(100 * r4MoveSec / DIFFICULTY.edge.raidSeconds)} / ${v(100 * r4MoveSec / DIFFICULTY.depth.raidSeconds)} / ${v(100 * r4MoveSec / DIFFICULTY.deep.raidSeconds)} / ${v(100 * r4MoveSec / DIFFICULTY.eclipse.raidSeconds)} % (Окраина/Глубина/Глубокая/Затмение) ≤ 15 % — [К] §5.7 201 кл; уступ 349 маршрут не тронул`);
+
+// ============================================================================
+// SUMWOLF-364. Ф4 — порция 2: «Корабль Кровавых Корсаров» (R8, [К] §4) и
+// «Подземелья Хиросимы» (R9, [К] §5) по [К]-спеке §10 (dev-report/
+// sumwolf247-f4-portion2-spec-2026-12-08.md). Карты — content (361): перенос
+// рига game-designer 1:1 по клеткам; сборка здесь — validateRaidData, ошибка
+// данных роняет смоук. Сим-логики нет: BFS — правило Ступени isPassableCell с
+// честными кромками (!isBlockedCell, ревью 343), замки — ЛЮБЫМ падением
+// (правило 349 порции: BFS с неограниченным перепадом вниз, §3.3); LOS —
+// lineClear/rayHitsCircle; модели — [К]-формулы §5.4/§6 (риг tmp/gd-f4b/
+// balance.mjs). Кромки-падения (R8-ВС-2/R9-ВС-2 — в спеке «fall-smoke») —
+// tests/sim/fall-smoke.mjs (раздел данных); поведенческие критерии §10
+// (R8-ВС-5 «гарпунщик не покидает кромку 32 > ПАД-4», Ф4-ПСТ-2 — пост на
+// посту ≥ 90 % тиков) — tests/sim/post-smoke.mjs; Ф4-В-15b (очередь корсар 2 /
+// гарпунщик 1) — ai-смоук; здесь числа данных и геометрия.
+// ============================================================================
+
+// ── R8. «Корабль Кровавых Корсаров» ([К] §4; карта content 361) ──
+console.log('\n== R8. «Корабль Кровавых Корсаров» ([К] §4/§10; SUMWOLF-360/361) ==');
+// Маршрут Т-3 ([К] §4.2): катер у причала → сходня-рампа → бортовые ворота →
+// верхняя палуба → марш полуюта → штурманская («знак корабля», ярус 1) →
+// спрыг с полуюта (12 → 0 HP) → люк запад → лестница-трап → главная палуба →
+// арсенал абордажа («ключ капитана», ярус 2) → лестница в трюм → пороховой
+// погреб (секрет 2) → трапезная: Капитан → рампа трюма → главная палуба →
+// восточная рампа → люк восток → верхняя палуба → ворота → сходня → эвакуация.
+const R8_P = { spawn: [2, 33], pad: [2, 27], gate: [5, 27], deck: [7, 27], march: [6, 32], qdeck: [7, 33], sign: [11, 33], qdeckW: [7, 31], deckW: [7, 30], hatchW: [7, 23], main: [7, 16], aDoor: [12, 16], key2: [13, 13], stairTop: [4, 12], stairBot: [4, 7], hold: [6, 6], magDoor: [5, 5], mag: [3, 2], messDoor: [18, 7], captain: [15, 2], rampBot: [27, 7], rampTop: [27, 11], mainE: [27, 12], rampE: [27, 19], deckE: [27, 24], gangway: [2, 30], evac: [1, 33], shaft: [15, 9] };
+const R8_ROUTE = ['spawn', 'pad', 'gate', 'deck', 'march', 'qdeck', 'sign', 'qdeckW', 'deckW', 'hatchW', 'main', 'aDoor', 'key2', 'aDoor', 'stairTop', 'stairBot', 'hold', 'magDoor', 'mag', 'magDoor', 'messDoor', 'captain', 'messDoor', 'rampBot', 'rampTop', 'mainE', 'rampE', 'deckE', 'gate', 'pad', 'gangway', 'evac'];
+const R8_FALL_FROM = new Set(['qdeckW']); // сход с полуюта на верхнюю палубу — падение 12 ([К] §4.2 «спрыг … или марш»)
+let r8Cells = 0;
+for (let k = 0; k < R8_ROUTE.length - 1; k++) r8Cells += legH(C8, R8_P[R8_ROUTE[k]], R8_P[R8_ROUTE[k + 1]], 2, R8_FALL_FROM.has(R8_ROUTE[k]));
+const r8Full = bfsH(C8, ...R8_P.spawn, 2).dist;
+const r8D0 = bfsH(C8, ...R8_P.spawn, 0).dist, r8D0f = bfsH(C8, ...R8_P.spawn, 0, true).dist, r8D0a = bfsH(C8, ...R8_P.spawn, 0, true, true).dist;
+const r8D1a = bfsH(C8, ...R8_P.spawn, 1, true, true).dist;
+const r8D2a = bfsH(C8, ...R8_P.spawn, 2, true, true).dist;
+let r8Unreach = 0;
+for (let i = 0; i < C8.map.cells.length; i++) if (C8.map.cells[i] === 0 && C8.map.ceilH[i] - C8.map.floorH[i] >= HEIGHTS.minClearanceUnits && r8Full[i] < 0) r8Unreach++;
+const r8EvacCell = `${Math.floor(C8.evacPos.x)},${Math.floor(C8.evacPos.y)}`;
+const r8ShaftUp = bfsH(C8, 15, 9, 2).dist; // строгий BFS из шахты грузового люка (15,9)
+const r8ShaftT1 = bfsH(C8, 15, 9, 1, true, true).dist; // из шахты с ярусом 1, любым падением
+ok('R8-1', /export const RAID8_ID = 'sumwolf-raid-8'/.test(raidsSrc) && /import\('\.\/corsair-ship-map'\)\.then\(\(m\) => m\.createCorsairShipRaidMap\(\)\)/.test(raidsSrc) &&
+  C8.heightSectors.length === 31 && (C8.map.ramps?.length ?? 0) === 3 && C8.map.width === 32 && C8.map.height === 36,
+  `реестр: RAID8_ID 'sumwolf-raid-8' → createCorsairShipRaidMap (raids.ts); RaidMapData с heightSectors ${C8.heightSectors.length} (28 плоских + 3 рампы) и рампами 3; сетка 32×36; validateRaidData зелёная — сборка карты здесь, ошибка данных роняет смоук`);
+ok('R8-2', h8.byKind.corsair === 24 && h8.byKind['corsair-harpooner'] === 8 && h8.byKind['corsair-captain'] === 1 &&
+  (h8.byKind.puppet ?? 0) === 0 && (h8.byKind.puppeteer ?? 0) === 0 && (h8.byKind.preacher ?? 0) === 0 &&
+  (h8.byKind.highlander ?? 0) === 0 && (h8.byKind.collector ?? 0) === 0 && (h8.byKind.skarlo ?? 0) === 0 &&
+  (h8.byKind['hiroshima-hunter'] ?? 0) === 0 && h8.dupCells.length === 0 && h8.badCells.length === 0,
+  `состав [К] §4.1: 24 корсара + 8 гарпунщиков + Капитан Кровавых Корсаров; куклы, Кукловод, Проповедник, горцы, коллекционер, Скар’ло, Монстры Хиросимы — 0; клетки спавнов свободны, не дверные, повторов нет${h8.badCells.length ? '; ПРОБЛЕМЫ: ' + h8.badCells.map((s) => `${s.kind}@${s.x},${s.y}`).join('; ') : ''}`);
+ok('R8-2b', h8.guards.length === 6 && h8.guards.every((g) => g.kind !== 'corsair-captain') && h8.lairHp === 1540 &&
+  Math.abs(h8.lairHp - (ENEMIES.puppeteer.hp + 13 * ENEMIES.puppet.hp)) / (ENEMIES.puppeteer.hp + 13 * ENEMIES.puppet.hp) <= 0.10,
+  `HP логова (R8-2b, модель R1-2b): босс ${ENEMIES['corsair-captain'].hp} + 6 стражей-узлов с тегом guard (4 корсара + 2 гарпунщика трапезной) = ${h8.lairHp} против кукольной базы ${ENEMIES.puppeteer.hp + 13 * ENEMIES.puppet.hp} (1200 + 13 × 24) — дрейф +1,9 % ≤ 10 %; HP крыльев до логова ${h8.wingsHp} ([К] 1420 — R1 1038 → R3 1310 → R4 1405 → R8 1420 → R9 1450, монотонно); страж не босс`);
+ok('R8-3', h8.standing === 766 && near(h8.standing / (h8.enemies.length - 1), 23.9, 0.05) &&
+  h8.standing >= 750 && h8.standing <= 780 && h8.standing / (h8.enemies.length - 1) >= 20 && h8.standing / (h8.enemies.length - 1) <= 25,
+  `сетка 32×36, стоячих ${h8.standing} — рамка [К] R8-ПЛ-1 750–780 (скелет 766) = факт; плотность ${(h8.standing / (h8.enemies.length - 1)).toFixed(1)} кл на рядового — рамка R8-ПЛ-3 20–25, [К] 23,9 («весь экипаж на борту», ст. 1684)`);
+ok('R8-4', C8.doors.length === 8 && C8.doors.filter((d) => d.lockTier === 1).map((d) => `${d.x},${d.y}`).sort().join(' ') === '27,23 7,23' &&
+  C8.doors.filter((d) => d.lockTier === 2).map((d) => `${d.x},${d.y}`).sort().join(' ') === '18,7 5,5' && PICKUPS.pass.tiers === 2 &&
+  JSON.stringify(C8.passTiers) === JSON.stringify({ 1: 'item:trophy-ship-sign', 2: 'item:trophy-captain-key' }) &&
+  JSON.stringify(C8.passNames) === JSON.stringify({ 1: 'знак корабля', 2: 'ключ капитана' }) &&
+  C8.doors.filter((d) => d.texture === wallId('DOOR_TEXTURE')).length === 1 && C8.doors[0].x === 5 && C8.doors[0].y === 27,
+  `дверей ${C8.doors.length} (R8-4): ярус 1 — люки (7,23) и (27,23) перед ОБОИМИ спусками с верхней палубы (лестница и рампа), ярус 2 — вход трапезной (18,7) и дверь погреба (5,5); пропусков ${PICKUPS.pass.tiers} — оба яруса Ключи-трофеи «знак корабля» и «ключ капитана» ([К] §8), passKinds не задан (род по умолчанию); полотна: бортовые ворота (5,27) DOOR_TEXTURE, остальные 7 DOOR_BASE`);
+ok('R8-ЗМ', !re34(r8D0, R8_P, 'main', h8.W) && !re34(r8D0f, R8_P, 'main', h8.W) && !re34(r8D0a, R8_P, 'main', h8.W) &&
+  re34(r8D0, R8_P, 'sign', h8.W) && re34(r8D1a, R8_P, 'main', h8.W) && re34(r8D1a, R8_P, 'hold', h8.W) &&
+  !re34(r8D1a, R8_P, 'captain', h8.W) && !re34(r8D1a, R8_P, 'mag', h8.W) &&
+  re34(r8D2a, R8_P, 'captain', h8.W) && re34(r8D2a, R8_P, 'mag', h8.W) && re34(r8D1a, R8_P, 'shaft', h8.W),
+  `замки (R8-ЗМ, правило 349 порции — ЛЮБЫМ падением, BFS с неограниченным спуском): главная палуба без яруса 1 недостижима — по лестнице, по рампе и любым падением (0 обходов); «знак корабля» в штурманской до замков; трапезная и погреб — только с ярусом 2 (в том числе через шахту); трюм с ярусом 1 достижим — шахта люка санкционированный спуск ([К] §3.3)`);
+ok('R8-5', h8.items('medkit') === 8 && h8.items('ammoCrate') === 24 && h8.items('pass') === 2 &&
+  ['shkval', 'marseleza', 'persival', 'rukh', 'suleiman'].every((w) => h8.items(w) === 1),
+  `груз [К] §4.6/§9: аптечек ${h8.items('medkit')} (причал 1, палуба 2, гнездо 1, штурманская 1, главная 3), ящиков ${h8.items('ammoCrate')} (12 по крыльям + 12 маршрутных дропов SUMWOLF-176), ключей 2, стволов 5 по одному («Шквал» причал, «Марсельеза» палуба запад — трофей Содружества, «Персиваль» арсенал, «Птица Рух» гнездо, «Сулейман» камбуз); новых стволов нет`);
+ok('R8-6', C8.secrets.length === 2 && RAID_SECRETS === 2 && C8.secrets[0].id === 'crow-nest' && C8.secrets[0].name === 'Воронье гнездо' &&
+  JSON.stringify(C8.secrets[0].area) === JSON.stringify({ x: 16, y: 23, w: 3, h: 1 }) && C8.secrets[1].id === 'powder-magazine' &&
+  C8.secrets[1].name === 'Пороховой погреб' && JSON.stringify(C8.secrets[1].area) === JSON.stringify({ x: 2, y: 1, w: 7, h: 4 }),
+  `секретов ${C8.secrets.length} (Э-6): «Воронье гнездо» (16..18; 23, пол 64 — до замков, награда за подъём по мачте) и «Пороховой погреб» (2..8; 1..4 — за ярусом 2, у двери на маршруте к трапезной)`);
+ok('R8-7', C8.playerSpawns.length === 5 && r8Full[Math.floor(C8.evacPos.y) * h8.W + Math.floor(C8.evacPos.x)] >= 0 &&
+  !C8.playerSpawns.some((p) => `${Math.floor(p.x)},${Math.floor(p.y)}` === r8EvacCell),
+  `Точек входа ×5 — катер у причала ([0] (${C8.playerSpawns[0].x};${C8.playerSpawns[0].y}), ОТ-1); Точка эвакуации (${C8.evacPos.x};${C8.evacPos.y}) — вне клеток входа, достижима (ракурсы SUMWOLF-91 ≥ 2,0 кл — прогон рига 2,55+; здесь геометрия точек)`);
+ok('R8-ВС-1', [0, 16, 32].every((f) => h8.floors.has(f)) && h8.floors.has(44) && h8.floors.has(48) && h8.floors.has(64) &&
+  h8.maxFloor === 64 && h8.maxCeil === 80 && C8.map.ceilH[2 * h8.W + 3] === 20 && C8.map.ceilH[2 * h8.W + 3] - C8.map.floorH[2 * h8.W + 3] === 20 &&
+  (C8.map.ramps?.length ?? 0) === 3 && h8.rampBad.length === 0 && r8Unreach === 0,
+  `высоты [К] R8-ВС-1: палубы трюм/главная/верхняя 0/16/32, полуют 44, марс 48, воронье гнездо 64 — maxFloor 64 (самый высокий пол проекта, было 52 — R3); потолок «неба» 80 ≥ 80 (глаз с гнезда 72 < 80 — просвет 16, ВЫ-3); трюм 0/20 — самый низкий просвет проекта; 3 рампы градиентом 3; недостижимых стоячих клеток 0 (Ф4-ИНВ-6)`);
+{
+  let r8Nest = 0, r8NestHit = 0, r8Qd = 0, r8QdHit = 0;
+  for (let y = 23; y <= 30; y++) for (let x = 5; x <= 30; x++) {
+    const i = y * h8.W + x;
+    if (C8.map.cells[i] !== 0 || C8.map.floorH[i] !== 32) continue;
+    if (los34(C8.map, 18.5, 23.5, x + 0.5, y + 0.5)) r8Nest++;
+    const dxn = x + 0.5 - 18.5, dyn = y + 0.5 - 23.5, ln = Math.hypot(dxn, dyn);
+    if (rayHitsCircle(C8.map, null, 18.5, 23.5, dxn / ln, dyn / ln, 40, x + 0.5, y + 0.5, 0.2) >= 0) r8NestHit++;
+    if (los34(C8.map, 18.5, 31.5, x + 0.5, y + 0.5)) r8Qd++;
+    const dxq = x + 0.5 - 18.5, dyq = y + 0.5 - 31.5, lq = Math.hypot(dxq, dyq);
+    if (rayHitsCircle(C8.map, null, 18.5, 31.5, dxq / lq, dyq / lq, 40, x + 0.5, y + 0.5, 0.2) >= 0) r8QdHit++;
+  }
+  ok('R8-ВС-3', r8Nest >= 40 && r8NestHit >= 40 && r8Qd >= 40 && r8QdHit >= 40,
+    `прострелы постов ([К] R8-ВС-3): воронье гнездо (18.5;23.5, пол 64) видит ${r8Nest} и достаёт автонаводкой ${r8NestHit} клеток верхней палубы (пол 32) ≥ 40/40 — прогон спеки 64/49; пост на кромке полуюта (18.5;31.5, пол 44) — ${r8Qd}/${r8QdHit} ≥ 40/40 (прогон 92/89); правило ИИ «глаз 4,5 кл — с ≥ 4 кл»); R8-ВС-5 «гарпунщик не покидает кромку 32 > ПАД-4 = 24, 100 % тиков на посту» — смоук post/fall`);
+}
+ok('R8-ВС-4', isPassableCell(C8.map, 14, 12, 0, null, false, 0) === false && isPassableCell(C8.map, 16, 12, 0, null, false, 0) === false &&
+  bfsH(C8, 14, 12, 1, true, true).dist[9 * h8.W + 15] >= 0 && r8ShaftUp[12 * h8.W + 14] >= 0 &&
+  r8ShaftT1[7 * h8.W + 18] < 0 && r8ShaftT1[5 * h8.W + 5] < 0,
+  `шахта грузового люка (14..16; 8..11, потолок 48; R8-ВС-4): спуск главная палуба → трюм падением есть (с (14,12) — кромка 16 → 6 HP, санкционирован ярусом 1); подъёма по шахте нет — кромки 16 вверх против Ступени 3 — стена (две клетки главной палубы над шахтой непроходимы с пола 0); логово и погреб через шахту без яруса 2 недостижимы (строгий BFS из шахты с ярусом 1: трапезная и погреб −1 — дверь яруса 2)`);
+let r8O17 = 0;
+for (let y = 6; y <= 8; y++) for (let x = 17; x <= 19; x++) if (los34(C8.map, 15.5, 2.5, x + 0.5, y + 0.5)) r8O17++;
+ok('R8-О-17', r8O17 === 0, `О-17: с поста Капитана (15.5;2.5) за простенком (17..18; 4..5) не видны клетки входа трапезной (17..19; 6..8) — 0 из 9`);
+ok('R8-КС', ENEMIES.corsair.hp === 50 && ENEMIES.corsair.armor === 1 && ENEMIES.corsair.speedPerSec === 2.4 &&
+  ENEMIES.corsair.hitRadius === 0.3 && ENEMIES.corsair.painChancePct === 45 && ENEMIES.corsair.sightRangeCells === 12 &&
+  ENEMIES.corsair.reactionTicks === 30 && ENEMIES.corsair.maxShooters === 2 && ENEMIES.corsair.melee === null &&
+  ENEMIES.corsair.ranged.damage === 5 && ENEMIES.corsair.ranged.windupTicks === 24 && ENEMIES.corsair.ranged.recoveryTicks === 72 &&
+  ENEMIES.corsair.ranged.burst === 3 && ENEMIES.corsair.ranged.burstIntervalTicks === 5 && ENEMIES.corsair.ranged.spreadDeg === 4 &&
+  ENEMIES.corsair.ranged.rangeCells === 10,
+  `профиль [К] §6.2 (R8-КС-1…5): корсар 50 HP / броня 1 / 2,4 кл/с / зрение 12 / очередь вида 2 (В-15b — ai-смоук); «компактное скорострельное оружие замкнутых пространств» — очередь 3 по 5, короткий замах 0,4 с, разброс 4,0° (состояние «пира», ст. 1686), дальность 10; ближнего боя у корсара нет (melee null); время до смерти ≥ 6 с — Ф4-В-1`);
+ok('R8-ГР', ENEMIES['corsair-harpooner'].hp === 70 && ENEMIES['corsair-harpooner'].armor === 3 && ENEMIES['corsair-harpooner'].speedPerSec === 2.0 &&
+  ENEMIES['corsair-harpooner'].hitRadius === 0.35 && ENEMIES['corsair-harpooner'].painChancePct === 30 && ENEMIES['corsair-harpooner'].sightRangeCells === 16 &&
+  ENEMIES['corsair-harpooner'].reactionTicks === 36 && ENEMIES['corsair-harpooner'].maxShooters === 1 &&
+  ENEMIES['corsair-harpooner'].melee.damage === 12 && ENEMIES['corsair-harpooner'].melee.windupTicks === 24 &&
+  ENEMIES['corsair-harpooner'].melee.recoveryTicks === 48 && ENEMIES['corsair-harpooner'].melee.rangeCells === 1.2 &&
+  ENEMIES['corsair-harpooner'].ranged.damage === 14 && ENEMIES['corsair-harpooner'].ranged.windupTicks === 66 &&
+  ENEMIES['corsair-harpooner'].ranged.recoveryTicks === 108 && ENEMIES['corsair-harpooner'].ranged.burst === 1 &&
+  ENEMIES['corsair-harpooner'].ranged.spreadDeg === 1 && ENEMIES['corsair-harpooner'].ranged.rangeCells === 16,
+  `профиль [К] §6.2 (R8-ГР-1…5): гарпунщик 70 HP («вес гарпуна» — тело горца) / броня 3 («против брони солдат») / 2,0 кл/с / зрение 16 / очередь 1; единственная канонная ближняя атака Корсаров — 12 циклом 1,2 с (ст. 1685), дальняя — один тяжёлый снаряд 14 с телеграфом 1,1 с, разброс 1,0°; гарпун ≥ 12 с и ближний ≥ 6 с — Ф4-В-1; melee.rangeCells 1,2 — поле вне таблицы §6.2 (риг спеки, = радиусу удара рейдера — ратифицирует владелец)`);
+ok('R8-КП', ENEMIES['corsair-captain'].hp === 1200 && ENEMIES['corsair-captain'].armor === 4 && ENEMIES['corsair-captain'].speedPerSec === 1.2 &&
+  ENEMIES['corsair-captain'].hitRadius === 0.45 && ENEMIES['corsair-captain'].painChancePct === 0 && ENEMIES['corsair-captain'].reactionTicks === 0 &&
+  ENEMIES['corsair-captain'].maxShooters === 0 && ENEMIES['corsair-captain'].melee === null &&
+  ENEMIES['corsair-captain'].ranged.damage === 5 && ENEMIES['corsair-captain'].ranged.windupTicks === 48 &&
+  ENEMIES['corsair-captain'].ranged.recoveryTicks === 124 && ENEMIES['corsair-captain'].ranged.burst === 3 &&
+  ENEMIES['corsair-captain'].ranged.spreadDeg === 1.5 && ENEMIES['corsair-captain'].ranged.rangeCells === 18 &&
+  ttdMin('corsair-captain', 6) >= 10 && !GUARD_SHIELD.kinds.includes('corsair-captain'),
+  `Капитан ([К] §6.2/§7, R8-КП-1…3): 1200 × СЛ-2 × ОТ-7 / 4 / 1,2 / боли нет — перенос тел боссов 1:1; гарпунные пушки клана очередью 3 по 5 (цикл 3,07 с — константа телеграфа боссов); время до смерти 6 кл ${ttdMin('corsair-captain', 6).toFixed(1)} ≥ 10 (R8-КП-1); О-17 — R8-О-17; ЩИТА НЕТ (R8-КП-3): guardShieldPct = 0 — вида нет в GUARD_SHIELD.kinds ([К] §7: «Авторитет капитана…» — не поле; канон щита не даёт)`);
+// Пересечения дверей маршрута — по восстановленным путям BFS (ревью 343): R8 —
+// ворота ×2 (туда и deckE→gate обратно), штурманская ×2 (вход и выход к полуюту),
+// люк запад ×1 (выход — старт ноги deckW→hatchW), люк восток ×1 (вход rampE→deckE),
+// арсенал ×2, погреб ×2, трапезная ×2 — итого 12.
+const r8DoorSet = doorSetOf(C8);
+let r8DoorCross = 0;
+for (let k = 0; k < R8_ROUTE.length - 1; k++) r8DoorCross += legDoors(C8, r8DoorSet, R8_P[R8_ROUTE[k]], R8_P[R8_ROUTE[k + 1]], 2, R8_FALL_FROM.has(R8_ROUTE[k]));
+const r8MoveSec = r8Cells / minSpeed34 + r8DoorCross * (DOORS.openTicks / TICKS_PER_SEC);
+ok('Ф4-Т-3 R8', r8Cells === 195 && r8Cells <= 233 && r8DoorCross === 12 && [DIFFICULTY.edge.raidSeconds, DIFFICULTY.depth.raidSeconds, DIFFICULTY.deep.raidSeconds, DIFFICULTY.eclipse.raidSeconds].every((s) => r8MoveSec / s <= 0.15),
+  `обязательный маршрут с секретом 2 и дверями — ${r8Cells} кл: чистое движение = ${v(r8Cells / minSpeed34)} с, с ${r8DoorCross} пересечениями дверей (по восстановленным путям BFS, по ${DOORS.openTicks / TICKS_PER_SEC} с на дверь — [К] Д-1) ${v(r8MoveSec)} с = ${v(100 * r8MoveSec / DIFFICULTY.edge.raidSeconds)} / ${v(100 * r8MoveSec / DIFFICULTY.depth.raidSeconds)} / ${v(100 * r8MoveSec / DIFFICULTY.deep.raidSeconds)} / ${v(100 * r8MoveSec / DIFFICULTY.eclipse.raidSeconds)} % (Окраина/Глубина/Глубокая/Затмение) ≤ 15 %. [К] §4.7 197 кл: ноги маршрута рига — приближения между зонами (сумма ног 193 ≠ 197), BFS-ноги между клетками дали −2; крюк «Воронье гнездо» (+46 [К]) — секрет 1 до замков, в обязательный маршрут не входит (иначе 241 > 233); критерий ≤ 233 кл держится`);
+
+// ── R9. «Подземелья Хиросимы» ([К] §5; карта content 361) ──
+console.log('\n== R9. «Подземелья Хиросимы» ([К] §5/§10; SUMWOLF-360/361) ==');
+// Маршрут Т-3 ([К] §5.2): брошенный пост МИСП → ворота → верхние туннели →
+// лагерь («пропуск МИСП», ярус 1) → кромка «Провала» → спрыг 16 (секрет 1) →
+// лестница кармана → шлюз запад → западная рампа → средние туннели → лестница
+// в западный коридор → камера пыток («ритуальный клинок», ярус 2) → обитель
+// палача → галерея → сход на кольцо → дно ямы → Главный палач → рампа-выход →
+// галерея → обитель → крюк: восточная рампа вниз, зал украшений (секрет 2) →
+// восточная лестница → шлюз восток → верхние туннели → ворота → эвакуация.
+const R9_P = { spawn: [1, 27], gate: [4, 26], camp: [22, 26], provEdge: [12, 29], prov: [11, 29], provStair: [8, 30], provTop: [8, 25], hatchW: [4, 22], rampWTop: [4, 21], rampWBot: [4, 16], mid: [4, 15], stairTop: [3, 11], stairBot: [3, 6], west: [3, 5], blade: [1, 1], obDoor: [16, 12], gal: [16, 11], ring: [16, 9], pit: [16, 8], boss: [14, 2], rampOut: [22, 7], rampOutTop: [23, 5], galOut: [23, 10], hookTop: [27, 11], hookBot: [27, 5], hall2: [28, 3], eStairBot: [27, 15], eStairTop: [27, 21], hatchE: [27, 22], evac: [2, 29] };
+const R9_ROUTE = ['spawn', 'gate', 'camp', 'provEdge', 'prov', 'provStair', 'provTop', 'hatchW', 'rampWTop', 'rampWBot', 'mid', 'stairTop', 'stairBot', 'west', 'blade', 'west', 'stairTop', 'mid', 'obDoor', 'gal', 'ring', 'pit', 'boss', 'rampOut', 'rampOutTop', 'galOut', 'obDoor', 'hookTop', 'hookBot', 'hall2', 'hookBot', 'hookTop', 'eStairBot', 'eStairTop', 'hatchE', 'gate', 'evac'];
+const R9_FALL_FROM = new Set(['provEdge', 'gal', 'ring']); // спрыг «Провала» 16 → 6 HP, два схода амфитеатра 8 → 0 HP
+let r9Cells = 0;
+for (let k = 0; k < R9_ROUTE.length - 1; k++) r9Cells += legH(C9, R9_P[R9_ROUTE[k]], R9_P[R9_ROUTE[k + 1]], 2, R9_FALL_FROM.has(R9_ROUTE[k]));
+const r9Full = bfsH(C9, ...R9_P.spawn, 2).dist;
+const r9D0a = bfsH(C9, ...R9_P.spawn, 0, true, true).dist;
+const r9D1a = bfsH(C9, ...R9_P.spawn, 1, true, true).dist;
+const r9D2a = bfsH(C9, ...R9_P.spawn, 2, true, true).dist;
+let r9Unreach = 0;
+for (let i = 0; i < C9.map.cells.length; i++) if (C9.map.cells[i] === 0 && C9.map.ceilH[i] - C9.map.floorH[i] >= HEIGHTS.minClearanceUnits && r9Full[i] < 0) r9Unreach++;
+const r9EvacCell = `${Math.floor(C9.evacPos.x)},${Math.floor(C9.evacPos.y)}`;
+const r9ProvT0 = bfsH(C9, 11, 29, 0, true, true).dist; // из кармана «Провала» без яруса 1
+const r9PitStrict = bfsH(C9, 16, 8, 2).dist; // из дна ямы — без падений (Ф4-ИНВ-6)
+ok('R9-1', /export const RAID9_ID = 'sumwolf-raid-9'/.test(raidsSrc) && /import\('\.\/hiroshima-map'\)\.then\(\(m\) => m\.createHiroshimaRaidMap\(\)\)/.test(raidsSrc) &&
+  C9.heightSectors.length === 28 && (C9.map.ramps?.length ?? 0) === 3 && C9.map.width === 32 && C9.map.height === 32,
+  `реестр: RAID9_ID 'sumwolf-raid-9' → createHiroshimaRaidMap (raids.ts); RaidMapData с heightSectors ${C9.heightSectors.length} (25 плоских + 3 рампы) и рампами 3; сетка 32×32; validateRaidData зелёная`);
+ok('R9-2', h9.byKind['hiroshima-hunter'] === 22 && h9.byKind['hiroshima-torturer'] === 10 && h9.byKind['hiroshima-executioner'] === 1 &&
+  (h9.byKind.puppet ?? 0) === 0 && (h9.byKind.puppeteer ?? 0) === 0 && (h9.byKind.preacher ?? 0) === 0 &&
+  (h9.byKind.highlander ?? 0) === 0 && (h9.byKind.corsair ?? 0) === 0 && h9.dupCells.length === 0 && h9.badCells.length === 0,
+  `состав [К] §5.1: 22 охотника + 10 палачей + Главный палач (канон: «отправляют большое количество своих охотников по подземным туннелям», ст. 1728; «верхушка… участвует в пытках», ст. 1727); прочих видов — 0; клетки свободны, не дверные, повторов нет${h9.badCells.length ? '; ПРОБЛЕМЫ: ' + h9.badCells.map((s) => `${s.kind}@${s.x},${s.y}`).join('; ') : ''}`);
+ok('R9-2b', h9.guards.length === 6 && h9.guards.every((g) => g.kind !== 'hiroshima-executioner') && h9.lairHp === 1600 &&
+  Math.abs(h9.lairHp - (ENEMIES.puppeteer.hp + 13 * ENEMIES.puppet.hp)) / (ENEMIES.puppeteer.hp + 13 * ENEMIES.puppet.hp) <= 0.10,
+  `HP логова (R9-2b): босс ${ENEMIES['hiroshima-executioner'].hp} + 6 стражей-узлов с тегом guard (2 охотника + 4 палача ямы и палаты) = ${h9.lairHp} против кукольной базы ${ENEMIES.puppeteer.hp + 13 * ENEMIES.puppet.hp} — дрейф +5,8 % ≤ 10 %; HP крыльев до логова ${h9.wingsHp} ([К] 1450 — монотонность давления R4 1405 < R8 1420 < R9 1450); страж не босс`);
+ok('R9-3', h9.standing === 671 && near(h9.standing / (h9.enemies.length - 1), 21.0, 0.05) &&
+  h9.standing >= 660 && h9.standing <= 690 && h9.standing / (h9.enemies.length - 1) >= 20 && h9.standing / (h9.enemies.length - 1) <= 25,
+  `сетка 32×32, стоячих ${h9.standing} — рамка [К] R9-ПЛ-1 660–690 (скелет 671) = факт; плотность ${(h9.standing / (h9.enemies.length - 1)).toFixed(1)} — рамка R9-ПЛ-3 20–25, [К] 21,0 (туннели узкие — «нужна густота контакта»). МЕТОДИКА (расхождение 671/677 снято): ${h9.standing} — стоячие (просвет ≥ 16, тело проходит) — число [К] и критерия; 677 — все свободные (cells = 0, RG6-методика), включая 6 щелей-окон — они прозрачны лучу, но телу непроходимы; живое число для ПЛ-1/плотности — 671`);
+ok('R9-4', C9.doors.length === 5 && C9.doors.filter((d) => d.lockTier === 1).map((d) => `${d.x},${d.y}`).sort().join(' ') === '27,22 4,22' &&
+  C9.doors.filter((d) => d.lockTier === 2).map((d) => `${d.x},${d.y}`).sort().join(' ') === '16,12 28,4' && PICKUPS.pass.tiers === 2 &&
+  JSON.stringify(C9.passTiers) === JSON.stringify({ 1: 'item:pass', 2: 'item:trophy-blade' }) &&
+  JSON.stringify(C9.passKinds) === JSON.stringify({ 1: 'misp', 2: 'trophy' }) &&
+  JSON.stringify(C9.passNames) === JSON.stringify({ 1: 'пропуск МИСП погибшей группы', 2: 'ритуальный клинок палача' }) &&
+  C9.doors.filter((d) => d.texture === wallId('DOOR_TEXTURE')).length === 3,
+  `дверей ${C9.doors.length} (R9-4): ярус 1 — шлюзы МИСП (4,22) и (27,22) перед ОБОИМИ спусками в средние туннели; ярус 2 — обитель палача (16,12) и зал украшений (28,4); пропусков ${PICKUPS.pass.tiers} — в одном Рейде два рода ключей ([К] §8): ярус 1 «пропуск МИСП погибшей группы» (item:pass, род misp — объект Инициативы: Avoid «трофей» о пропуске), ярус 2 Ключ-трофей «ритуальный клинок палача»; полотна: ворота и шлюзы DOOR_TEXTURE (заграждения Инициативы), двери логова DOOR_BASE`);
+ok('R9-5', h9.items('medkit') === 8 && h9.items('ammoCrate') === 24 && h9.items('pass') === 2 &&
+  ['shkval', 'marseleza', 'persival', 'rukh', 'suleiman'].every((w) => h9.items(w) === 1),
+  `груз [К] §5.6/§9: аптечек ${h9.items('medkit')} (пост 1, верхние 2, «Провал» 1, средние 2, западный коридор 1, яма 1), ящиков ${h9.items('ammoCrate')} (12 по крыльям + 12 маршрутных дропов SUMWOLF-176), ключей 2, стволов 5 по одному («Шквал» пост, «Марсельеза» лагерь, «Персиваль» средние запад, «Птица Рух» «Провал», «Сулейман» зал украшений)`);
+ok('R9-6', C9.secrets.length === 2 && RAID_SECRETS === 2 && C9.secrets[0].id === 'collapse' && C9.secrets[0].name === 'Провал' &&
+  JSON.stringify(C9.secrets[0].area) === JSON.stringify({ x: 9, y: 29, w: 3, h: 2 }) && C9.secrets[1].id === 'trophy-hall' &&
+  C9.secrets[1].name === 'Зал украшений' && JSON.stringify(C9.secrets[1].area) === JSON.stringify({ x: 26, y: 1, w: 5, h: 3 }),
+  `секретов ${C9.secrets.length} (Э-6): «Провал» (9..11; 29..30, карман 16 — до замков, награда за спрыг 16 → 6 HP с возвратом лестницей) и «Зал украшений» (26..30; 1..3 — за ярусом 2, вниз по восточной рампе)`);
+ok('R9-7', C9.playerSpawns.length === 5 && r9Full[Math.floor(C9.evacPos.y) * h9.W + Math.floor(C9.evacPos.x)] >= 0 &&
+  !C9.playerSpawns.some((p) => `${Math.floor(p.x)},${Math.floor(p.y)}` === r9EvacCell),
+  `Точек входа ×5 — двор брошенного поста МИСП ([0] (${C9.playerSpawns[0].x};${C9.playerSpawns[0].y}), ОТ-1); Точка эвакуации (${C9.evacPos.x};${C9.evacPos.y}) — вне клеток входа, достижима`);
+ok('R9-ВС-1', [0, 8, 16, 32].every((f) => h9.floors.has(f)) && C9.map.ceilH[5 * h9.W + 3] === 20 &&
+  C9.map.ceilH[15 * h9.W + 4] === 32 && C9.map.ceilH[27 * h9.W + 1] === 48 && C9.map.ceilH[2 * h9.W + 14] === 56 &&
+  (C9.map.ramps?.length ?? 0) === 3 && h9.rampBad.length === 0 && r9Unreach === 0,
+  `высоты [К] R9-ВС-1: горизонты нижний/средний/верхний 0/16/32, кольцо амфитеатра 8; потолки горизонтов 20/32/48 (туннели ровно +16 — вид «под землёй», LOS короткий), яма и палата — «пещера» 56; 3 рампы градиентом 3 (западная, восточная, рампа-выход из ямы); недостижимых стоячих клеток 0 (Ф4-ИНВ-6)`);
+{
+  let r9Gal = 0, r9GalHit = 0, r9GalTot = 0;
+  for (let y = 1; y <= 9; y++) for (let x = 6; x <= 22; x++) {
+    const i = y * h9.W + x;
+    if (C9.map.cells[i] !== 0) continue;
+    const f = C9.map.floorH[i];
+    if (f !== 0 && f !== 8) continue;
+    r9GalTot++;
+    if (los34(C9.map, 16.5, 10.5, x + 0.5, y + 0.5)) r9Gal++;
+    const dx = x + 0.5 - 16.5, dy = y + 0.5 - 10.5, len = Math.hypot(dx, dy);
+    if (rayHitsCircle(C9.map, null, 16.5, 10.5, dx / len, dy / len, 40, x + 0.5, y + 0.5, 0.2) >= 0) r9GalHit++;
+  }
+  ok('R9-ВС-3', r9Gal >= 40 && r9GalHit >= 30,
+    `прострел амфитеатра ([К] R9-ВС-3): с галереи (16.5;10.5, пол 16) видно ${r9Gal} из ${r9GalTot} клеток ямы и кольца (полы 0/8 в 6..22; 1..9), достаёт автонаводкой ${r9GalHit} — критерий ≥ 40 / ≥ 30; прогон спеки 108/142 — окно счёта рига шире (142 против ${r9GalTot} клеток пола 0/8), критерий держится на обеих методиках`);
+}
+ok('R9-ВС-4', r9PitStrict[9 * h9.W + 16] >= 0 && r9PitStrict[5 * h9.W + 23] >= 0 && r9PitStrict[15 * h9.W + 4] >= 0 &&
+  r9PitStrict[7 * h9.W + 6] >= 0 && r9PitStrict[8 * h9.W + 6] >= 0,
+  `амфитеатр — не ловушка (R9-ВС-4, Ф4-ИНВ-6): из дна ямы (16,8) БЕЗ падений есть путь на кольцо (через сход-ступени (6,7)=3 и (6,8)=6 — находка прогона №1, строгий BFS ${r9PitStrict[9 * h9.W + 16]} кл) и наверх — рампа-выход из ямы (низ открыт дну с запада: (23,5) через ${r9PitStrict[5 * h9.W + 23]} кл, до средних туннелей ${r9PitStrict[15 * h9.W + 4]} кл)`);
+ok('R9-ВС-5', legH(C9, R9_P.provEdge, R9_P.prov, 2, true) === 1 && bfsH(C9, 11, 29, 2).dist[25 * h9.W + 8] >= 0 &&
+  r9ProvT0[15 * h9.W + 4] < 0 && r9ProvT0[25 * h9.W + 8] >= 0,
+  `«Провал» (секрет 1, 9..11; 29..30, карман 16; R9-ВС-5): спрыг 16 → 6 HP с кромки (12,29) есть — 1 кл падением (санкционирован — карман до замков); подъём — лестницей x=8 (5 ступеней 19..31, строгий BFS из кармана до (8,25) есть); карман отгорожен стенами от среднего горизонта — без яруса 1 средние туннели недостижимы И через карман (BFS из кармана tier 0 любым падением: (4,15) −1 — замок яруса 1 не обходит, правило 349)`);
+ok('R9-ЗМ', !re34(r9D0a, R9_P, 'mid', h9.W) && !re34(r9D0a, R9_P, 'west', h9.W) && re34(r9D0a, R9_P, 'camp', h9.W) &&
+  re34(r9D0a, R9_P, 'prov', h9.W) && !re34(r9D0a, R9_P, 'blade', h9.W) && re34(r9D1a, R9_P, 'mid', h9.W) &&
+  re34(r9D1a, R9_P, 'blade', h9.W) && !re34(r9D1a, R9_P, 'gal', h9.W) && !re34(r9D1a, R9_P, 'pit', h9.W) &&
+  !re34(r9D1a, R9_P, 'hall2', h9.W) && re34(r9D2a, R9_P, 'gal', h9.W) && re34(r9D2a, R9_P, 'pit', h9.W) && re34(r9D2a, R9_P, 'hall2', h9.W),
+  `замки (R9-ЗМ, правило 349 порции — ЛЮБЫМ падением): средние туннели без яруса 1 недостижимы — по рампе, по лестнице и любым падением («Провал» — замкнутый карман, 0 обходов); «пропуск МИСП» до замков; камера пыток с ярусом 1 ([К] §5.4 «клинок с ярусом 1 — true»); галерея, яма и зал украшений — только с ярусом 2; восточная рампа ведёт в восточный коридор, не в яму`);
+{
+  // ОК-1: щелей-окон ровно 6, каждая (F+7, F+14) при F ∈ {16, 32}; клетки по обе
+  // стороны — пол F; непроходима телу, прозрачна глазу с пола F; рядом без
+  // ступеней/рамп. Список — [К] §5.3: (9..11; 24) = (39, 46), (14..16; 14) = (23, 30).
+  const WIN = [[9, 24], [10, 24], [11, 24], [14, 14], [15, 14], [16, 14]];
+  let r9WinBad = 0;
+  for (const [x, y] of WIN) {
+    const i = y * h9.W + x;
+    const F = C9.map.floorH[i], Ce = C9.map.ceilH[i];
+    // «по обе стороны» — ряды севера/юга окна: пол F, плоские стоячие клетки
+    // (латеральные соседи окна — толща стены-бойницы, пол там не нормируется).
+    const fn = C9.map.floorH[(y - 1) * h9.W + x], fs = C9.map.floorH[(y + 1) * h9.W + x];
+    const okWin = (F === 39 && Ce === 46 && fn === 32 && fs === 32) || (F === 23 && Ce === 30 && fn === 16 && fs === 16);
+    if (!okWin ||
+      isPassableCell(C9.map, x, y, F, null, false, F) !== false ||
+      !los34(C9.map, x + 0.5, y - 0.5, x + 0.5, y + 1.5) ||
+      (C9.map.rampId?.[i] ?? 0) !== 0 || (C9.map.rampId?.[(y - 1) * h9.W + x] ?? 0) !== 0 || (C9.map.rampId?.[(y + 1) * h9.W + x] ?? 0) !== 0) r9WinBad++;
+  }
+  ok('R9-ОК-1', h9.lowClear === 6 && r9WinBad === 0,
+    `щели-окна ([К] R9-ОК-1, Ф4-ИНВ-7 — первая постановка окон в проекте): ровно 6 клеток с полом > 0 и просветом < 16 — (9..11; 24) = (39, 46) и (14..16; 14) = (23, 30); каждая (F+7, F+14) при F ∈ {16, 32}; клетки по обе стороны — пол F (глаз F+8: F+8 > F+7 и F+8 < F+14 — насквозь); телу непроходима (подъём 7 > Ступени, просвет 7 < 16), глазу с пола F прозрачна; ступеней и рамп в окне и соседях нет; lowClear = ${h9.lowClear}`);
+  let r9Ok2Bad = 0;
+  for (const [x, y] of WIN) {
+    const F = C9.map.floorH[y * h9.W + x];
+    if (r9Full[y * h9.W + x] >= 0 || !los34(C9.map, x + 0.5, y - 0.5, x + 0.5, y + 1.5, F + 8, F + 8)) r9Ok2Bad++;
+  }
+  ok('R9-ОК-2', r9Ok2Bad === 0,
+    `окно не в графе пути (R9-ОК-2): строгий BFS от Точки входа не достигает ни одной из 6 клеток-щелей (окно — бойница, не проход); луч «глаз-глаз» между клетками по обе стороны (глаз F+8 с пола F — явно, не от стены) проходит насквозь — «двор» перед обителью палача и южные туннели видят друг друга: подход к двери яруса 2 под перекрёстным взглядом`);
+}
+let r9O17 = 0;
+for (let y = 7; y <= 10; y++) for (let x = 13; x <= 17; x++) if (los34(C9.map, 14.5, 2.5, x + 0.5, y + 0.5)) r9O17++;
+ok('R9-О-17', r9O17 === 0, `О-17: с поста Главного палача (14.5;2.5) за простенком-«стойкой» (12..16; 4) не видны клетки схода в яму (13..17; 7..10) — 0 из 20`);
+ok('R9-ОХ', ENEMIES['hiroshima-hunter'].hp === 50 && ENEMIES['hiroshima-hunter'].armor === 2 && ENEMIES['hiroshima-hunter'].speedPerSec === 3.1 &&
+  ENEMIES['hiroshima-hunter'].hitRadius === 0.3 && ENEMIES['hiroshima-hunter'].painChancePct === 40 && ENEMIES['hiroshima-hunter'].sightRangeCells === 14 &&
+  ENEMIES['hiroshima-hunter'].reactionTicks === 18 && ENEMIES['hiroshima-hunter'].maxShooters === 0 && ENEMIES['hiroshima-hunter'].ranged === null &&
+  ENEMIES['hiroshima-hunter'].melee.damage === 11 && ENEMIES['hiroshima-hunter'].melee.windupTicks === 20 &&
+  ENEMIES['hiroshima-hunter'].melee.recoveryTicks === 44 && ENEMIES['hiroshima-hunter'].melee.rangeCells === 1.2,
+  `профиль [К] §6.3 (R9-ОХ-1…4): охотник 50 HP / костяная броня 2 / 3,1 кл/с («гораздо быстрее обычных людей», ст. 1728 — быстрее базовых 3,0; от него не убегают 5 классов из 7 — дефолт §12 п. 6) / реакция 18 как у куклы («незаметность») / очереди нет; только клинки — 11/20/44, цикл 1,07 с, ranged null; melee.rangeCells 1,2 — поле вне таблицы §6.3 (риг спеки, = ближнику Скар’ло — ратифицирует владелец); время до смерти ≥ 6 с — Ф4-В-1`);
+ok('R9-ПЧ', ENEMIES['hiroshima-torturer'].hp === 75 && ENEMIES['hiroshima-torturer'].armor === 4 && ENEMIES['hiroshima-torturer'].speedPerSec === 1.9 &&
+  ENEMIES['hiroshima-torturer'].hitRadius === 0.35 && ENEMIES['hiroshima-torturer'].painChancePct === 20 && ENEMIES['hiroshima-torturer'].sightRangeCells === 14 &&
+  ENEMIES['hiroshima-torturer'].reactionTicks === 24 && ENEMIES['hiroshima-torturer'].maxShooters === 0 && ENEMIES['hiroshima-torturer'].ranged === null &&
+  ENEMIES['hiroshima-torturer'].melee.damage === 13 && ENEMIES['hiroshima-torturer'].melee.windupTicks === 30 &&
+  ENEMIES['hiroshima-torturer'].melee.recoveryTicks === 54 && ENEMIES['hiroshima-torturer'].melee.rangeCells === 1.2,
+  `профиль [К] §6.3 (R9-ПЧ-1…4): палач 75 HP / тяжёлая костяная 4 («Кто сильнее…», ст. 1727) / 1,9 кл/с (как стрелок Скар’ло) / флинчит реже (20 — «верхушка») / очереди нет; «пыточное оружие» — 13/30/54, цикл 1,4 с, ranged null; время до смерти ≥ 6 с — Ф4-В-1`);
+ok('R9-ГП', ENEMIES['hiroshima-executioner'].hp === 1200 && ENEMIES['hiroshima-executioner'].armor === 4 && ENEMIES['hiroshima-executioner'].speedPerSec === 1.2 &&
+  ENEMIES['hiroshima-executioner'].hitRadius === 0.45 && ENEMIES['hiroshima-executioner'].painChancePct === 0 && ENEMIES['hiroshima-executioner'].reactionTicks === 0 &&
+  ENEMIES['hiroshima-executioner'].maxShooters === 0 && ENEMIES['hiroshima-executioner'].melee === null &&
+  ENEMIES['hiroshima-executioner'].ranged.damage === 5 && ENEMIES['hiroshima-executioner'].ranged.windupTicks === 48 &&
+  ENEMIES['hiroshima-executioner'].ranged.recoveryTicks === 126 && ENEMIES['hiroshima-executioner'].ranged.burst === 3 &&
+  ENEMIES['hiroshima-executioner'].ranged.spreadDeg === 1.5 && ENEMIES['hiroshima-executioner'].ranged.rangeCells === 18 &&
+  ttdMin('hiroshima-executioner', 6) >= 10 && !GUARD_SHIELD.kinds.includes('hiroshima-executioner'),
+  `Главный палач ([К] §6.3/§7, R9-ГП-1…3): 1200 × СЛ-2 × ОТ-7 / 4 / 1,2 / боли нет — перенос тел боссов 1:1; трофейное снаряжение [game] — дальняя 5 × 3 (иначе босс с поводком 3 кл кайтится издали, дефолт §12 п. 11), рядовые Монстры — только клинки; время до смерти 6 кл ${ttdMin('hiroshima-executioner', 6).toFixed(1)} ≥ 10 (R9-ГП-1); О-17 — R9-О-17; ЩИТА НЕТ (R9-ГП-3): «по праву сильного» сила, не защита — вида нет в GUARD_SHIELD.kinds`);
+// Пересечения дверей маршрута — по восстановленным путям BFS (ревью 343): R9 —
+// ворота ×2 (туда и hatchE→gate обратно), шлюз запад ×1 (выход — старт ноги
+// hatchW→rampWTop), обитель ×2 (вход mid→obDoor и galOut→obDoor на обратном
+// пути), зал украшений ×2 (крюк туда и обратно), шлюз восток ×1 = 8.
+const r9DoorSet = doorSetOf(C9);
+let r9DoorCross = 0;
+for (let k = 0; k < R9_ROUTE.length - 1; k++) r9DoorCross += legDoors(C9, r9DoorSet, R9_P[R9_ROUTE[k]], R9_P[R9_ROUTE[k + 1]], 2, R9_FALL_FROM.has(R9_ROUTE[k]));
+const r9MoveSec = r9Cells / minSpeed34 + r9DoorCross * (DOORS.openTicks / TICKS_PER_SEC);
+ok('Ф4-Т-3 R9', r9Cells === 229 && r9Cells <= 233 && r9DoorCross === 8 && [DIFFICULTY.edge.raidSeconds, DIFFICULTY.depth.raidSeconds, DIFFICULTY.deep.raidSeconds, DIFFICULTY.eclipse.raidSeconds].every((s) => r9MoveSec / s <= 0.15),
+  `обязательный маршрут с ОБЕИМИ секретами и дверями — ${r9Cells} кл (201 без крюка + 18 крюка «Зал украшений»): чистое движение = ${v(r9Cells / minSpeed34)} с, с ${r9DoorCross} пересечениями дверей (по восстановленным путям BFS) ${v(r9MoveSec)} с = ${v(100 * r9MoveSec / DIFFICULTY.edge.raidSeconds)} / ${v(100 * r9MoveSec / DIFFICULTY.depth.raidSeconds)} / ${v(100 * r9MoveSec / DIFFICULTY.deep.raidSeconds)} / ${v(100 * r9MoveSec / DIFFICULTY.eclipse.raidSeconds)} % (Окраина/Глубина/Глубокая/Затмение) ≤ 15 %. [К] §5.7 221 кл: BFS-ноги между клетками длиннее приближённых ног рига на 8 (задокументированные ноги 201 = сумма 56+66+79); критерий ≤ 233 кл держится, на «Затмении» до порога 15 % — ${v(15 - 100 * r9MoveSec / DIFFICULTY.eclipse.raidSeconds)} п. п.: узкий запас Т-3 R9 — плейтест кромок важен`);
 
 console.log(`\nBALANCE CHECK: ${fails === 0 ? 'PASS' : 'FAIL'} (${oks} ok, ${fails} failed)`);
 process.exit(fails === 0 ? 0 : 1);

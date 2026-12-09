@@ -1,6 +1,7 @@
 /**
  * Блок «Статика и контракт данных»: в src/sim нет запрещённых вызовов (ADR-0002),
- * частота тика не дублирована, spawnEntities бракует неверные данные, фикстура
+ * частота тика не дублирована (исключение — литерал высоты floorH/ceilH в
+ * карте-данных, SUMWOLF-360), spawnEntities бракует неверные данные, фикстура
  * world.ts жива и на ней собирается Sim; команды боёвки SUMWOLF-5 применяются,
  * special (SUMWOLF-6) применяется классам со способностью, а без класса — no-op
  * по решению: шаг не ломает; граница angleDelta в applyCommand — второй рубеж
@@ -51,6 +52,23 @@ export async function runStatic(R, m, T) {
       ['navigator', /\bnavigator\b/],
     ];
     const hits = [];
+    // Частота тика — одно место (tick.ts); «60» вторым разом в коде sim не
+    // пишется. SUMWOLF-360: второе исключение — только ЛИТЕРАЛ ВЫСОТЫ
+    // (floorH: 60 / ceilH: 60) в карте-данных src/sim/data/*-map.ts (R8
+    // «Корабль Кровавых Корсаров» — марш мачты полуюта floorH: 60,
+    // corsair-ship-map.ts); запретить его — ломать данные карты. Файл целиком
+    // из-под гварда НЕ выводится: raid-map.ts — логика компилятора/валидации,
+    // любой другой 60 в карте (и рядом с полем высоты) ловится — из кода
+    // вычитаются поля высот и ищется остаток. См. инлайн-проверку ниже.
+    const flagsSixty = (rel, code) => {
+      if (!/\b60\b/.test(code)) return false;
+      // Частота: tick.ts (TICK_HZ) и data/stats.ts (TICKS_PER_SEC) — исключения.
+      if (rel.endsWith('/tick.ts') || rel.endsWith('/data/stats.ts')) return false;
+      // Карта-данные: легитимен только литерал высоты — из кода вычитаются
+      // поля высот, любой другой 60 в карте ловится.
+      if (!(rel.startsWith('src/sim/data/') && rel.endsWith('-map.ts'))) return true;
+      return /\b60\b/.test(code.replace(/\b(floorH|ceilH)\s*:\s*60\b/g, ''));
+    };
     const sixties = [];
     for (const file of files) {
       const rel = file.slice(ROOT.length + 1);
@@ -58,11 +76,37 @@ export async function runStatic(R, m, T) {
       for (const [label, re] of banned) {
         if (re.test(code)) hits.push(`${rel}: ${label}`);
       }
-      // Частота тика — одно место (tick.ts); «60» вторым разом не пишется.
-      if (!rel.endsWith('/tick.ts') && !rel.endsWith('/data/stats.ts') && /\b60\b/.test(code)) sixties.push(rel);
+      if (flagsSixty(rel, code)) sixties.push(rel);
     }
     R.ok(`в ${files.length} файлах src/sim нет Math.random, Date, performance.now, таймеров и DOM (вне комментариев)`, hits.length === 0, hits.join('; '));
-    R.ok('число 60 вне комментариев — только в tick.ts и data/stats.ts (частота не дублируется)', sixties.length === 0, sixties.join(', '));
+    R.ok('частота 60 не дублируется вне tick.ts/stats.ts и литералов высот (floorH/ceilH) карт данных: литерал 60 в остальном коде src/sim — нарушение', sixties.length === 0, sixties.join(', '));
+    // Гвард живой (сужение SUMWOLF-360 не ослабило правило): тот же механизм
+    // (strip + flagsSixty, без моков) на синтетике — настоящий дубль 60 в
+    // sim-коде ловится; комментарий, tick.ts, stats.ts и поле высоты карты — нет.
+    const probe = (rel, text) => flagsSixty(rel, strip(text));
+    const guardCases = [
+      ['код sim с дублем 60 — ловится', probe('src/sim/ai.ts', 'const WALK_TICKS = 60;\nconst other = 599;\n') === true],
+      ['60 в комментарии — не ловится (поиск идёт вне комментариев)', probe('src/sim/ai.ts', 'const other = 599;\n// 60 в комментарии не считается\n/* и 60 в блоке */\n') === false],
+      ['tick.ts — исключение (частота)', probe('src/sim/tick.ts', 'export const TICK_HZ = 60;\n') === false],
+      ['data/stats.ts — исключение', probe('src/sim/data/stats.ts', 'export const TICKS_PER_SEC = 60;\n') === false],
+      ['карта-данные, поле высоты floorH: 60 — исключение', probe('src/sim/data/corsair-ship-map.ts', 'floorH: 60, ceilH: OPEN_SKY,\n') === false],
+      ['карта-данные, поле высоты ceilH: 60 — исключение', probe('src/sim/data/hiroshima-map.ts', 'ceilH: 60, rects: []\n') === false],
+      ['raid-map.ts (компилятор, 60 вне поля высоты) — ловится', probe('src/sim/data/raid-map.ts', 'const STEP = 60;\n') === true],
+      ['карта: посторонний 60 рядом с floorH: 60 — ловится', probe('src/sim/data/corsair-ship-map.ts', 'floorH: 60,\nconst x = 60;\n') === true],
+      ['data, но не карта (raids.ts) — правило действует', probe('src/sim/data/raids.ts', 'const x = 60;\n') === true],
+    ];
+    R.ok('гвард живой: дубль 60 в sim-коде ловится, комментарий и исключения (tick.ts, stats.ts, поле высоты floorH/ceilH в *-map.ts) — нет',
+      guardCases.every(([, ok]) => ok),
+      guardCases.filter(([, ok]) => !ok).map(([label]) => label).join('; ') || `${guardCases.length} кейсов`,
+    );
+    // Исключения не вакуумные: на живых файлах (не моках) tick.ts и карта R8
+    // реально содержат 60 — иначе сужение лишь спрятало бы правило.
+    const tickSrc = readFileSync(join(ROOT, 'src/sim/tick.ts'), 'utf8');
+    const corsairSrc = readFileSync(join(ROOT, 'src/sim/data/corsair-ship-map.ts'), 'utf8');
+    R.ok('исключения не вакуумные: tick.ts содержит TICK_HZ = 60, corsair-ship-map.ts содержит floorH: 60 (марш мачты полуюта R8)',
+      /TICK_HZ\s*=\s*60\b/.test(tickSrc) && /floorH:\s*60\b/.test(corsairSrc),
+      `tick.ts ${/TICK_HZ\s*=\s*60\b/.test(tickSrc)}, corsair-ship-map.ts ${/floorH:\s*60\b/.test(corsairSrc)}`,
+    );
   }
 
   // ── 2. Валидация спавнов (контракт EnemySpawn / ItemSpawn) ──

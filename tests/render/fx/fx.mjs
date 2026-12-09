@@ -429,7 +429,7 @@ let keepout = null;
   const hit0 = { kind: 'playerHit', tick: T0 + 1, seq: 9, playerId: 0, damage: 7, hpLost: 7, fromX: behind.x, fromY: behind.y };
   const MESSAGES = [
     { kind: 'bossKilled', tick: T0, seq: 1, cause: 'allPuppetsDead' }, // «Куклы уничтожены — Кукловод погиб»
-    { kind: 'doorLocked', tick: T0, seq: 2, playerId: 0, x: 1, y: 1, tier: 3 }, // «Заперто — нужен пропуск»
+    { kind: 'doorLocked', tick: T0, seq: 2, playerId: 0, x: 1, y: 1, tier: 3 }, // «Заперто — нужен пропуск МИСП» (art v1.5.22 §4.9.6: полный род)
     { kind: 'medkitPicked', tick: T0, seq: 3, playerId: 0, heal: 25 }, // «Аптечка +25»
   ];
   /**
@@ -478,7 +478,7 @@ let keepout = null;
   const label = { x: 111, y: 16, width: 98, height: 17 }; // подпись (48×8) и полоса с рамкой (98×8) — одним блоком
   const plates = [
     { x: 4, y: 35, width: 6 + 2 + tw('Куклы уничтожены — Кукловод погиб') + 4, height: 10 },
-    { x: 4, y: 45, width: 8 + 2 + tw('Заперто — нужен пропуск') + 4, height: 10 },
+    { x: 4, y: 45, width: 8 + 2 + tw('Заперто — нужен пропуск МИСП') + 4, height: 10 },
     { x: 4, y: 55, width: 8 + 2 + tw('Аптечка +25') + 4, height: 10 },
   ];
 
