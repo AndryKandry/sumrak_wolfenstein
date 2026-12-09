@@ -26,7 +26,8 @@
  * (правило SUMWOLF-160).
  *
  * ДАННЫЕ, БЕЗ ЛОГИКИ: только структуры и ссылки на ленивые фабрики карт
- * (src/sim/data — raid-map.ts, krakow-map.ts, highland-map.ts, ural-map.ts).
+ * (src/sim/data — raid-map.ts, krakow-map.ts, highland-map.ts, ural-map.ts,
+ * corsair-ship-map.ts, hiroshima-map.ts).
  */
 import type { RaidMapData } from './raid-map';
 
@@ -38,6 +39,22 @@ export const KRAKOW_RAID_ID = 'krakow-bubble';
 export const RAID3_ID = 'sumwolf-raid-3';
 /** id Рейда R4 «Уральский бункер Скар’ло Дей» ([К]-спека Ф4 §5, SUMWOLF-247). */
 export const RAID4_ID = 'sumwolf-raid-4';
+/**
+ * id Рейда R8 «Корабль Кровавых Корсаров» ([К]-спека Ф4 порции 2 §4,
+ * SUMWOLF-247/360). Контракт id — то, что хост называет в `start` и что
+ * читает e2e (`raid=sumwolf-raid-8`); объявлен вместе с видами и профилями
+ * R8, ЗАПИСЬ в RAID_ENTRIES появляется вместе с модулем карты (content):
+ * запись — ленивая фабрика `import('./corsair-ship-map')`, а динамический
+ * импорт несуществующего модуля роняет сборку (TS2307). Модули карт
+ * R8/R9 — `corsair-ship-map.ts` (createCorsairShipRaidMap) и
+ * `hiroshima-map.ts` (createHiroshimaRaidMap), имена — [К]-спека §11.4.
+ */
+export const RAID8_ID = 'sumwolf-raid-8';
+/**
+ * id Рейда R9 «Подземелья Хиросимы» ([К]-спека Ф4 порции 2 §5,
+ * SUMWOLF-247/360) — те же правила, что у RAID8_ID.
+ */
+export const RAID9_ID = 'sumwolf-raid-9';
 
 /**
  * Метаданные Рейда для списков UI (ADR-0009 п. А.2): экран выбора Рейда читает
@@ -120,6 +137,26 @@ export const RAID_ENTRIES: readonly RaidEntry[] = [
       goal: 'Уничтожить Короля Скар’ло Дей',
     },
     load: () => import('./ural-map').then((m) => m.createUralRaidMap()),
+  },
+  {
+    meta: {
+      id: RAID8_ID,
+      name: 'Корабль Кровавых Корсаров',
+      order: 5,
+      brief: 'Угнанный корабль клана у причала Океании: сходня с катером МИСП, палубы с полуютом, мачтой и трюмом под ватерлинией',
+      goal: 'Уничтожить Капитана Кровавых Корсаров',
+    },
+    load: () => import('./corsair-ship-map').then((m) => m.createCorsairShipRaidMap()),
+  },
+  {
+    meta: {
+      id: RAID9_ID,
+      name: 'Подземелья Хиросимы',
+      order: 6,
+      brief: 'Три горизонта туннелей под Хиросимой: брошенный пост МИСП, щели-окна и пыточная яма-амфитеатр',
+      goal: 'Уничтожить Главного палача',
+    },
+    load: () => import('./hiroshima-map').then((m) => m.createHiroshimaRaidMap()),
   },
 ] as const;
 

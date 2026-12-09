@@ -81,7 +81,7 @@ import type { RaidPlayerSpawn } from './data/raid-map';
 import { ITEM_KEY_PREFIX, type EntityState } from './entities';
 import { cos, sin } from './math';
 import { TICK_SEC } from './tick';
-import { SQUAD_MAX, type PlayerId } from './types';
+import { SQUAD_MAX, type PlayerId, type SimEvent } from './types';
 import { floorUnder, hasHeights } from './world';
 import type { SimState } from './state';
 
@@ -350,18 +350,20 @@ export function stepPlayer(s: SimState, p: PlayerState): void {
  * Ключ проверяется у того, кто нажал USE: в Отряде дверь открывает любой
  * с ярусом в кармане. Имя ключа для плашки (`name`) — из данных Рейда
  * (SimState.passNames, SUMWOLF-341): пропуском МИСП трофей рейдера не называют.
+ * Род ключа (`passKind`) — оттуда же (SimState.passKinds, SUMWOLF-360), по
+ * ЯРУСУ замка: дверь предмета не знает. Оба поля необязательные и выдаются
+ * порознь — имя может быть без рода.
  */
 export function useDoor(s: SimState, p: PlayerState): void {
   const door = s.doors.nearestWithin(p.x, p.y, PLAYER.useRangeCells);
   if (door === null || door.state !== 'closed') return;
   if (door.lockTier > 0 && !p.passTiers.includes(door.lockTier)) {
+    const event: DoorLockedDraft = { kind: 'doorLocked', playerId: p.id, x: door.x, y: door.y, tier: door.lockTier };
     const name = s.passNames[door.lockTier];
-    s.events.emit(
-      s.tick + 1,
-      name === undefined
-        ? { kind: 'doorLocked', playerId: p.id, x: door.x, y: door.y, tier: door.lockTier }
-        : { kind: 'doorLocked', playerId: p.id, x: door.x, y: door.y, tier: door.lockTier, name },
-    );
+    if (name !== undefined) event.name = name;
+    const passKind = s.passKinds[door.lockTier];
+    if (passKind !== undefined) event.passKind = passKind;
+    s.events.emit(s.tick + 1, event);
     return;
   }
   s.doors.open(door, s.tick);
@@ -406,9 +408,23 @@ export function collectItems(s: SimState, p: PlayerState): void {
 }
 
 /**
+ * ЧЛЕНЫ событий ключа (types.ts SimEvent) без штампа канала и их ЧЕРНОВИКИ —
+ * те же поля, записываемые: необязательные `name` и `passKind`
+ * (SUMWOLF-341/360) заполняются по одному, поэтому событие собирается на
+ * месте, а не выбором из четырёх литералов (есть/нет имени × есть/нет рода).
+ * Контракт полей — types.ts; здесь только снятый readonly, как SnapshotDraft
+ * в entities.ts.
+ */
+type PassPickedPayload = Omit<Extract<SimEvent, { kind: 'passPicked' }>, 'tick' | 'seq'>;
+type PassPickedDraft = { -readonly [K in keyof PassPickedPayload]: PassPickedPayload[K] };
+type DoorLockedPayload = Omit<Extract<SimEvent, { kind: 'doorLocked' }>, 'tick' | 'seq'>;
+type DoorLockedDraft = { -readonly [K in keyof DoorLockedPayload]: DoorLockedPayload[K] };
+
+/**
  * Ключ (пропуск МИСП или Ключ-трофей — что именно, знают данные Рейда,
  * SUMWOLF-341): ярус в карман, событие passPicked с именем ключа из
- * SimState.passNames (`name`; поля нет — потребитель показывает свой текст).
+ * SimState.passNames (`name`) и его родом из SimState.passKinds (`passKind`,
+ * SUMWOLF-360); полей нет — потребитель показывает свой текст.
  */
 function collectPass(s: SimState, p: PlayerState, e: EntityState): void {
   const tier = e.passTier;
@@ -419,11 +435,12 @@ function collectPass(s: SimState, p: PlayerState, e: EntityState): void {
   let at = 0;
   while (at < p.passTiers.length && (p.passTiers[at] ?? 0) < tier) at++;
   p.passTiers.splice(at, 0, tier);
+  const event: PassPickedDraft = { kind: 'passPicked', playerId: p.id, tier };
   const name = s.passNames[tier];
-  s.events.emit(
-    s.tick + 1,
-    name === undefined ? { kind: 'passPicked', playerId: p.id, tier } : { kind: 'passPicked', playerId: p.id, tier, name },
-  );
+  if (name !== undefined) event.name = name;
+  const passKind = s.passKinds[tier];
+  if (passKind !== undefined) event.passKind = passKind;
+  s.events.emit(s.tick + 1, event);
 }
 
 /**

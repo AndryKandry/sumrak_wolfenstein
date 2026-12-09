@@ -710,7 +710,7 @@ export class AudioEngine implements AudioHandle {
     }
   }
 
-  /** Сущности: подъём куклы, крик-тревога, появление босса (BOSS_KINDS: Кукловод, Проповедник, Долгожитель-коллекционер, Король Скар’ло Дей). */
+  /** Сущности: подъём куклы, крик-тревога, появление босса (BOSS_KINDS: Кукловод, Проповедник, Долгожитель-коллекционер, Король Скар’ло Дей, Капитан Кровавых Корсаров, Главный палач). */
   private trackEntities(snap: Snapshot): void {
     const ctx = this.ctx;
     if (ctx === null) return;
@@ -718,8 +718,9 @@ export class AudioEngine implements AudioHandle {
     for (const entity of snap.entities) {
       const entry = this.entityWatch.get(entity.id);
       // Босс логова — вид Рейда (SUMWOLF-302: preacher к raid-1 puppeteer;
-      // SUMWOLF-341: коллекционер R3 и король R4): sting появления один на все
-      // виды (появление босса, не особи). Признак — контракт BOSS_KINDS
+      // SUMWOLF-341: коллекционер R3 и король R4; SUMWOLF-360: Капитан R8 и
+      // Главный палач R9 — правки audio не потребовали): sting появления один
+      // на все виды (появление босса, не особи). Признак — контракт BOSS_KINDS
       // (sim/types.ts isBossKind), не локальная копия списка: с четвёртым
       // боссом копии разошлись бы.
       if (entry === undefined) {

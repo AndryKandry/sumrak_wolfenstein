@@ -94,10 +94,12 @@ import {
   DIFFICULTY_DEFAULT,
   DIFFICULTY_ORDER,
   isDifficultyId,
+  isPassKind,
   SQUAD_MAX,
   type DifficultyId,
   type EntitySnapshot,
   type MapSnapshot,
+  type PassKind,
   type PlayerId,
   type PlayerSnapshot,
   type RaidOutcome,
@@ -227,16 +229,19 @@ export interface SimState extends AiContext {
   /**
    * Босс Рейда; null — в данных его нет (фикстуры смоуков: «тихий» Рейд
    * без врагов). Вид — из BOSS_KINDS (types.ts): Кукловод (raid-1),
-   * Проповедник (R1, SUMWOLF-302), Долгожитель-коллекционер (R3) и Король
-   * Скар’ло Дей (R4, SUMWOLF-341) — isBossKind. Больше одного — ошибка старта
+   * Проповедник (R1, SUMWOLF-302), Долгожитель-коллекционер (R3), Король
+   * Скар’ло Дей (R4, SUMWOLF-341), Капитан Кровавых Корсаров (R8) и Главный
+   * палач (R9, SUMWOLF-360) — isBossKind. Больше одного — ошибка старта
    * (createSimState): цель одна, а гибель «лишнего» этап Рейда не открывает.
    */
   readonly boss: EntityState | null;
   /**
    * Пост босса — точка его спавна (центр в клетках): от неё считается поводок
    * PUPPETEER.leashRadiusCells (ai.ts). Имя поля со времён, когда босс был
-   * только Кукловодом; на R1 это пост Проповедника (SUMWOLF-302). Хранится
-   * состоянием и не следует за боссом. null — босса в Рейде нет.
+   * только Кукловодом; на R1 это пост Проповедника (SUMWOLF-302), на R8/R9 —
+   * Капитана и Главного палача. Хранится состоянием и не следует за боссом.
+   * null — босса в Рейде нет. Пост РЯДОВОГО — другое поле: EntityState.post
+   * (флаг спавна `post`, SUMWOLF-360), поводок постового — POST.leashRadiusCells.
    */
   readonly puppeteerPost: { x: number; y: number } | null;
   /** Волны, получившие приказ (GLOSSARY «Волна кукол»); после гибели Кукловода не растёт. */
@@ -255,6 +260,17 @@ export interface SimState extends AiContext {
    * (ADR-0002), не состояние.
    */
   readonly passNames: Readonly<Record<number, string>>;
+  /**
+   * Роды ключей по ярусам — из данных Рейда (`RaidMapData.passKinds`,
+   * SUMWOLF-360; PassKind — types.ts): 'misp' — Пропуск МИСП, 'trophy' —
+   * Ключ-трофей. Читают только события passPicked / doorLocked (player.ts
+   * useDoor, collectPass — поле `passKind`): у двух родов разные слова
+   * плашки (GLOSSARY Avoid). Пусто — роды в данных не заданы, события уходят
+   * без `passKind`, потребитель показывает текст по умолчанию (346). В
+   * снапшот не идёт и в хеш не входит — данные Рейда, общие у всех клиентов
+   * (ADR-0002), как passNames.
+   */
+  readonly passKinds: Readonly<Record<number, PassKind>>;
   /** Щит рабов, % (boss.ts) — читает combat.ts при уроне Кукловоду. */
   slaveShieldPct(): number;
   /** Аура жара, % (boss.ts, SUMWOLF-302) — читает combat.ts при уроне Проповеднику. */
@@ -311,6 +327,34 @@ export function validatePassNames(
 }
 
 /**
+ * Роды ключей Рейда (RaidMapData.passKinds, SUMWOLF-360): ярус — из словаря
+ * ключей `passTiers` (у яруса без ключа рода нет), значение — из реестра
+ * PASS_KINDS (types.ts). Проверяется ЗДЕСЬ, по самому объекту данных, при
+ * сборке Рейда — тот же приём и по той же причине, что validatePassNames: в
+ * validateRaidData словарь пришлось бы копировать в env вручную. Поля нет —
+ * роды не заданы (raid-1, R1, R3, R4, синтетика смоуков), проверять нечего.
+ * Данные могли прийти JSON-ом — типы не спасают: незнакомый род роняет старт,
+ * а не уходит в плашку молчаливым «трофеем» (иначе «misp» с опечаткой
+ * напечатал бы «Ключ-трофей «пропуск МИСП…»» — то, чего поле и заведено
+ * избежать).
+ */
+export function validatePassKinds(
+  passKinds: Readonly<Record<number, PassKind>> | undefined,
+  passTiers: Readonly<Record<number, string>>,
+): void {
+  if (passKinds === undefined) return;
+  for (const [tierText, kind] of Object.entries(passKinds)) {
+    const tier = Number(tierText);
+    if (passTiers[tier] === undefined) {
+      throw new Error(`Словарь родов ключей: ярус ${tierText} («${String(kind)}») вне словаря ключей passTiers — у яруса без ключа рода нет`);
+    }
+    if (!isPassKind(kind)) {
+      throw new Error(`Словарь родов ключей: ярус ${tierText} — род «${String(kind)}» неизвестен: допустимы 'misp' (Пропуск МИСП) и 'trophy' (Ключ-трофей) (PASS_KINDS, types.ts)`);
+    }
+  }
+}
+
+/**
  * Собрать Рейд: мир из данных, Отряд на Точках входа, сущности по записям.
  * Ошибка данных роняет старт исключением (spawnEntities, RaidDoors), а не
  * подменяется: повторяемость важнее «тихо починить».
@@ -357,8 +401,10 @@ export function createSimState(
       `Сложность Рейда «${String(difficulty)}» неизвестна: допустимы ${DIFFICULTY_ORDER.join(', ')} (types.ts, SUMWOLF-260)`,
     );
   }
-  // Имена ключей (SUMWOLF-341): по самому объекту данных, до сборки мира.
+  // Имена ключей (SUMWOLF-341) и их роды (SUMWOLF-360): по самому объекту
+  // данных, до сборки мира.
   validatePassNames(raid.passNames, raid.passTiers);
+  validatePassKinds(raid.passKinds, raid.passTiers);
   // Производный слой Ауры огня (SUMWOLF-267): sim строит его из fire при сборке
   // Рейда. Без огня — та же карта (ссылка стабильна, плоская регресс); с огнём —
   // новый объект с fireAura, прочие слои — те же ссылки (fire.ts withFireAura).
@@ -371,10 +417,11 @@ export function createSimState(
   const solids: Body[] = [...players];
   const entities = spawnEntities(raid.spawns, map, solids, rng, doors);
   // Босс Рейда — один: вид из BOSS_KINDS (Кукловод raid-1, Проповедник R1,
-  // Долгожитель-коллекционер R3, Король Скар’ло Дей R4 — SUMWOLF-302/341).
+  // Долгожитель-коллекционер R3, Король Скар’ло Дей R4, Капитан Кровавых
+  // Корсаров R8, Главный палач R9 — SUMWOLF-302/341/360).
   const bosses = entities.filter((e) => isBossKind(e.kind));
   if (bosses.length > 1) {
-    throw new Error(`Боссов в данных Рейда ${bosses.length} (виды BOSS_KINDS: Кукловод, Проповедник, Долгожитель-коллекционер, Король Скар’ло Дей) — допустим только один`);
+    throw new Error(`Боссов в данных Рейда ${bosses.length} (виды BOSS_KINDS: ${bosses.map((b) => b.kind).join(', ')}) — допустим только один`);
   }
   // СЛ-2 (SUMWOLF-301; SUMWOLF-302 — применяется к обоим боссам-видам):
   // Сложность Рейда ставит запас БОССА один раз здесь, при сборке, поверх
@@ -427,6 +474,7 @@ export function createSimState(
     bossDamaged: false,
     bossDead: false,
     passNames: raid.passNames ?? {},
+    passKinds: raid.passKinds ?? {},
     // Стены и закрытые двери — лучом; Силовое поле МЕЖДУ врагом и целью
     // закрывает взгляд (fields.ts). Клетка под целью взгляд не закрывает:
     // иначе любой луч к цели кончался бы в её же клетке. Луч — от глаза врага

@@ -95,6 +95,32 @@ export interface EnemySpawn {
    * по правилам ADR-0008 п. 10).
    */
   readonly guard?: true;
+  /**
+   * ПОСТ (SUMWOLF-360, [К]-спека Ф4 порции 2 §6.4, правила ПСТ-1…5; GLOSSARY
+   * «Пост»): враг ДЕРЖИТ клетку спавна. В патруле не бродит — стоит, смотря
+   * по углу спавна; в погоне и поиске цель шага ограничена поводком
+   * POST.leashRadiusCells вокруг поста; потеряв цель — возвращается на пост
+   * шагом, не телепортом. Решение владельца (SUMWOLF-352): «стражи у мачт
+   * стоят — дефолт поведения на порции».
+   *
+   * ПОВЕДЕНИЕ, в отличие от `guard`: guard — только МАРКЕР группы (счёт
+   * щита), post — ПРАВИЛО ИИ. Здесь — данные и проверка; поведение читает
+   * ai.ts (SUMWOLF-363): патруль постового — стоять / вернуться
+   * (standPost), в погоне и поиске цель шага ограничена кругом поводка
+   * (clampToLeash — то же правило, что поводок босса) и шаг за круг не
+   * уходит (стена поводка в tryStep). Врагу без `post` все эти ветки
+   * недоступны — его Рейд побитно прежний.
+   *
+   * Разрешён только РЯДОВОМУ виду (не босс — у босса поводок уже есть,
+   * PUPPETEER.leashRadiusCells; не кукла — её ведёт Кукловод) и не предмету;
+   * иное — ошибка данных Рейда (spawnEntities). С `guard` сочетается: стражи
+   * логова R8/R9 несут оба флага (маркер группы + пост). Точка поста —
+   * позиция спавна (EntityState.post). В снапшот НЕ идёт и в хеш не входит
+   * (как `guard`, `spark`, `wave`): для кадра постовой — свой вид; где ему
+   * стоять — внутреннее дело sim. Понадобится кадру маркер поста — поле
+   * объявляется в EntitySnapshot через architect.
+   */
+  readonly post?: true;
 }
 
 /**
@@ -140,7 +166,9 @@ export interface ItemSpawn {
    * ЧТО ЗА КЛЮЧ — решает пара (spriteKey, имя в `RaidMapData.passNames`):
    * «пропуск МИСП» (объекты Инициативы) или «Ключ-трофей» (логова рейдеров
    * R3/R4 — трофейный знак, шифр-таблица, корона; SUMWOLF-341, GLOSSARY
-   * «Ключ-трофей»). Механика одна. АНТИ-ПАТТЕРН R1 «ключ без подбора»: запись
+   * «Ключ-трофей»). Род для плашки называет словарь Рейда `passKinds`
+   * (PassKind, types.ts; SUMWOLF-360). Механика одна. АНТИ-ПАТТЕРН R1 «ключ
+   * без подбора»: запись
    * ключа БЕЗ itemId/passTier — декор, не подбирается; замок без подбираемого
    * ключа своего яруса отвергает validateRaidData (data/raid-map.ts), а не
    * делает Рейд непроходимым.
@@ -229,6 +257,12 @@ export interface JetBeamState {
   readonly untilTick: number;
 }
 
+/** Точка поста — позиция спавна постового врага, клетки (SUMWOLF-360; EntityState.post). */
+export interface PostPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
 /** Сущность Рейда — внутреннее состояние. Мутирует только sim. */
 export interface EntityState extends Body, AnimState {
   /** Уникальный в Рейде id: выдаётся по порядку спавна и больше не меняется. */
@@ -304,6 +338,18 @@ export interface EntityState extends Body, AnimState {
    */
   readonly guard: boolean;
   /**
+   * Пост (EnemySpawn.post, SUMWOLF-360; GLOSSARY «Пост»): точка поста —
+   * позиция СПАВНА врага с флагом `post`; null — враг не постовой (у предмета,
+   * поля, Точки эвакуации, куклы и босса всегда null: у босса свой пост —
+   * AiContext.puppeteerPost). Данные за Рейд не меняются и за телом не
+   * следуют: враг уходит с поста по поводку и возвращается сюда (ПСТ-3/4).
+   * Клетка поста — Math.floor(x), Math.floor(y) (ПСТ-2: «в клетке поста»).
+   * Читает ИИ (ai.ts — патруль, поводок, возврат и запрет спрыгивания с
+   * кромки, SUMWOLF-363). В снапшот не идёт и в хеш не входит (hash.ts обходит
+   * снимок EntitySnapshot — здесь этого поля нет).
+   */
+  readonly post: PostPoint | null;
+  /**
    * Полезная нагрузка предмета (ItemSpawn.itemId); null — нет (сцена, враг).
    * Меняется на месте вместе с видом — только при обмене в занятом слоте
    * (Э-10c, player.ts dropSwappedWeapon).
@@ -350,7 +396,8 @@ export function isSolidBody(e: EntityState): boolean {
 /**
  * Босс Рейда — вид из BOSS_KINDS (types.ts; SUMWOLF-341): Кукловод (raid-1,
  * механика §6.2–6.3), Проповедник (R1, SUMWOLF-302), Долгожитель-коллекционер
- * (R3) и Король Скар’ло Дей (R4). Один на Рейд (createSimState): все ветки
+ * (R3), Король Скар’ло Дей (R4), Капитан Кровавых Корсаров (R8) и Главный
+ * палач (R9; оба — SUMWOLF-360). Один на Рейд (createSimState): все ветки
  * босс-каркаса ai.ts/boss.ts/combat.ts/state.ts читают вид через этот
  * предикат, видоспецифичные числа — PUPPETEER, PREACHER и GUARD_SHIELD
  * (data/stats.ts).
@@ -365,8 +412,10 @@ export const isBossKind: (kind: EntityKind) => boolean = isBossKindOf;
 
 /**
  * Рядовой — враг вне правил босса и куклы: обычный солдат логова и крыльев
- * (рейдер, солдат, пять рядовых видов R3/R4 — SUMWOLF-341). Рядовые бродят в патруле
- * (ai.ts moveByMode), кричат и слышат крик (combat.ts), встают в очередь
+ * (рейдер, солдат, пять рядовых видов R3/R4 — SUMWOLF-341; четыре рядовых
+ * вида R8/R9 — корсар, гарпунщик, охотник, палач — SUMWOLF-360). Рядовые
+ * бродят в патруле (ai.ts moveByMode), кричат и слышат крик (combat.ts),
+ * встают в очередь
  * стрелков (ai.ts isGunner / fireTurn). Кукла — не рядовая: её ведёт
  * Кукловод, она глуха и не бродит; босс — не рядовой: поводок и пост.
  *
@@ -425,6 +474,9 @@ type SnapshotDraft = { -readonly [K in keyof EntitySnapshot]: EntitySnapshot[K] 
  *  - страж-узел (`guard`, SUMWOLF-341): любой враг, кроме босс-вида (босс сам
  *    себе не страж) и предмета; у Проповедника R1 стражи считаются по тегу
  *    `wave`, `guard` там не нужен;
+ *  - пост (`post`, SUMWOLF-360): только рядовой вид (не босс — у босса
+ *    поводок уже есть; не кукла — её ведёт Кукловод) и не предмет; с `guard`
+ *    сочетается (стражи логова R8/R9 несут оба флага);
  *  - предмет: itemId 'pass' ⇔ passTier (целое ≥ 1); itemId — из PICKUPS или
  *    WEAPONS;
  *  - у врага не бывает itemId/passTier (карта может прийти JSON-ом — типы
@@ -449,12 +501,16 @@ export function spawnEntities(
     let passTier: number | null = null;
     let spark = false;
     let guard = false;
+    let post: PostPoint | null = null;
     if (spawn.kind === 'item') {
       if (raw['spark'] !== undefined) {
         throw new Error(`Спавн предмета #${id} (${spawn.x}, ${spawn.y}) несёт spark — это поле врага (Искра, SUMWOLF-267)`);
       }
       if (raw['guard'] !== undefined) {
         throw new Error(`Спавн предмета #${id} (${spawn.x}, ${spawn.y}) несёт guard — это поле врага (страж-узел, SUMWOLF-341)`);
+      }
+      if (raw['post'] !== undefined) {
+        throw new Error(`Спавн предмета #${id} (${spawn.x}, ${spawn.y}) несёт post — это поле врага (Пост, SUMWOLF-360)`);
       }
       if (!isItemKey(spawn.spriteKey)) {
         throw new Error(
@@ -529,6 +585,18 @@ export function spawnEntities(
           `Спавн врага #${id} «${spawn.kind}» (${spawn.x}, ${spawn.y}) несёт guard — страж-узел не босс: босс сам себе не страж (BOSS_KINDS, types.ts)`,
         );
       }
+      // Пост (SUMWOLF-360, ПСТ-1): точка поста — позиция спавна. Постовой
+      // бывает только рядовой: у босса поводок уже есть (PUPPETEER.leashRadiusCells,
+      // пост — ctx.puppeteerPost), куклу ведёт Кукловод — флаг на них молча
+      // не действовал бы, поэтому ошибка данных, а не тихо «как есть».
+      if (spawn.post === true) {
+        if (!isRankAndFileKind(spawn.kind)) {
+          throw new Error(
+            `Спавн врага #${id} «${spawn.kind}» (${spawn.x}, ${spawn.y}) несёт post — Пост бывает только у рядового вида: у босса поводок (PUPPETEER.leashRadiusCells), куклу ведёт Кукловод (SUMWOLF-360)`,
+          );
+        }
+        post = { x: spawn.x, y: spawn.y };
+      }
     }
     const enemy = spawn.kind !== 'item';
     // Радиус тела вида: враг — ENEMY_BODY_RADIUS ([К] В-16: в проём шириной в
@@ -543,6 +611,10 @@ export function spawnEntities(
     }
     const balance: EnemyBalance | null = enemy ? ENEMIES[spawn.kind] : null;
     const isPuppet = spawn.kind === 'puppet';
+    // Предмет никуда не смотрит: у его записи спавна нет угла. Угол врага —
+    // и угол спавна его ИИ (AiState.postAngle): постовой, вернувшись на пост,
+    // смотрит по нему (ПСТ-2, ai.ts standPost); прочим не читается.
+    const facing = enemy ? ((spawn as EnemySpawn).angle ?? 0) : 0;
     const e: EntityState = {
       id,
       kind: spawn.kind,
@@ -550,8 +622,7 @@ export function spawnEntities(
       x: spawn.x,
       y: spawn.y,
       radius: bodyRadius,
-      // Предмет никуда не смотрит: у его записи спавна нет угла.
-      angle: enemy ? ((spawn as EnemySpawn).angle ?? 0) : 0,
+      angle: facing,
       speed: balance ? balance.speedPerSec : 0,
       hitRadius: balance ? balance.hitRadius : 0,
       solid: enemy,
@@ -570,12 +641,13 @@ export function spawnEntities(
       insurance,
       spark,
       guard,
+      post,
       itemId,
       // Предмет из данных Рейда: обойма находки полная (Э-10), подбора не закрывали.
       itemAmmo: null,
       pickupLocked: false,
       passTier,
-      ai: enemy ? createAiState() : null,
+      ai: enemy ? createAiState(facing) : null,
       field: null,
       jetBeam: null,
     };
@@ -627,6 +699,7 @@ export function createEvacPoint(id: number, x: number, y: number, spriteKey: str
     insurance: false,
     spark: false,
     guard: false,
+    post: null,
     itemId: null,
     itemAmmo: null,
     pickupLocked: false,
@@ -683,6 +756,7 @@ export function createFieldEntity(id: number, cx: number, cy: number, tick: numb
     insurance: false,
     spark: false,
     guard: false,
+    post: null,
     itemId: null,
     itemAmmo: null,
     pickupLocked: false,

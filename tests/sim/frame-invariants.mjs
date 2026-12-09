@@ -20,13 +20,15 @@ export const ANIMS = ['idle', 'walk', 'attack', 'pain', 'death'];
 /**
  * Виды врагов — контракт EnemyKind (src/sim/types.ts): field и item — сущности
  * sim, но не враги. Дубль без импорта (смоки без бандла); Проповедник — 302,
- * семь видов R3/R4 — 341. Новый вид — правка EnemyKind и ЭТОГО списка одним
- * коммитом (правило BOSS_KINDS, types.ts).
+ * семь видов R3/R4 — 341, шесть видов R8/R9 — 360. Новый вид — правка EnemyKind
+ * и ЭТОГО списка одним коммитом (правило BOSS_KINDS, types.ts).
  */
 export const ENEMY_KINDS = [
   'raider', 'soldier', 'puppet', 'puppeteer', 'preacher',
   'highlander', 'highlander-gunner', 'collector',
   'skarlo', 'skarlo-bruiser', 'skarlo-rail', 'skarlo-king',
+  'corsair', 'corsair-harpooner', 'corsair-captain',
+  'hiroshima-hunter', 'hiroshima-torturer', 'hiroshima-executioner',
 ];
 /** Частота тиков sim (ADR-0002): анимация и скорости считаются в тиках. */
 export const TICK_HZ = 60;
