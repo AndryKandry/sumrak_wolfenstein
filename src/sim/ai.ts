@@ -68,6 +68,38 @@
  * позиция, ограниченная кругом поводка вокруг поста (точка спавна), и в
  * погоне, и в поиске. Когда удар достаёт, Кукловод стоит и бьёт.
  *
+ * ПОСТ РЯДОВОГО (SUMWOLF-360, [К] POST; правила ПСТ-1…5, GLOSSARY «Пост»):
+ * враг с флагом спавна `post` (EntityState.post — точка спавна) держит
+ * клетку спавна. Ноль новых состояний ИИ — постовой рядовой своего вида,
+ * который стоит, защищает или возвращается:
+ *  - ПАТРУЛЬ (ПСТ-2): не бродит — фазы ENEMY_PATROL не разыгрываются, rng
+ *    не читается; стоит в клетке поста и смотрит по углу спавна
+ *    (AiState.postAngle). Не на посту — идёт к точке поста шагом по общему
+ *    правилу пути, не телепортом (ПСТ-4: возврат после поиска).
+ *  - ПОВОДОК (ПСТ-3): в погоне и поиске цель шага — известная позиция,
+ *    ограниченная кругом POST.leashRadiusCells вокруг ТОЧКИ ПОСТА — то же
+ *    обобщение, что поводок босса (clampToLeash: босс — ctx.puppeteerPost,
+ *    постовой — своя точка). Удар идёт по настоящей цели: стоя на границе
+ *    поводка, постовой бьёт и стреляет, как рядовой его вида.
+ *  - СТЕНА ПОВОДКА (ПСТ-5, «не дальше поводка плюс шаг»): в погоне и поиске
+ *    шаг, который уводит тело постового дальше POST.leashRadiusCells + шаг
+ *    от поста, не проходит (leash-порог в tryStep) — как стена. Клетки пути
+ *    и дуги обхода союзников дискретны и могут лежать за кругом; порог
+ *    удерживает и их. Ближе к посту шаг проходит всегда: оказавшись за
+ *    кругом (спрыгнув с кромки ≤ ПАД-4), постовый возвращается.
+ *  - КРОМКА (ПСТ-5): перепад больше ПАД-4 и так стена для ИИ (FALL); меньший
+ *    постовой тоже не покидает — спрыгивание ему запрещено (mayDescendByFall;
+ *    поведенческий фикс SUMWOLF-363: спрыгнувший на пост не возвращается).
+ *    Спуск СТУПЕНЯМИ в пределах поводка остаётся — по ним он и возвращается.
+ *  - ГРАНИЦА БЕЗ ДРОЖИ: цель шага клампится в круг (а не переключает
+ *    «погоня / возврат» на границе), поэтому у окружности нет режима,
+ *    который входил бы и выходил бы тик в тик; стоящий не сдвигается —
+ *    порог «стоять» тот же, что у approach (GAZE_FREEZE_CELLS), и зазора
+ *    между «решаю идти» и «шаг нулевой» нет.
+ *  - «ЧУЯНИЕ БОЛИ СВОИХ» у рядовых нет (не вводится — [К]-спека Ф4 порции 2
+ *    §6.4): постовый узнаёт позицию оперативника глазами, криком, шумом и
+ *    собственным ранением — как всякий рядовой; повода это не отменяет.
+ *
  * АТАКА — [game]-ПЛЕЙСХОЛДЕР дальней боя (SUMWOLF-5 заменит полноценной
  * боевой системой): замах (телеграф, враг стоит) → снаряд(ы) мгновенным лучом
  * с разбросом atk.spreadDeg → восстановление. Попадание — модель спеки §3.3:
@@ -150,7 +182,7 @@ import { circleAlongRay, lineClear, rayHitCell, rayHitsCircle, withinAimSlope } 
 import { startAnim } from './anim';
 import { acos, atan2, cos, sin } from './math';
 import { TICK_SEC } from './tick';
-import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, FALL, FIRE, HEIGHTS, PLAYER, PREACHER, PUPPETEER, SOLDIER, type AttackBalance, type EnemyBalance } from './data/stats';
+import { ALARM, COMBAT, ENEMY_FIRE, ENEMY_PATROL, FALL, FIRE, HEIGHTS, PLAYER, POST, PREACHER, PUPPETEER, SOLDIER, type AttackBalance, type EnemyBalance } from './data/stats';
 import { STEP_NONE, stepDx, stepDy } from './path';
 import type { EntityState } from './entities';
 import { isBossKind, isRankAndFile, JET_BEAM_LIFE_TICKS } from './entities';
@@ -281,10 +313,23 @@ export interface AiState {
    * прямой шаг к цели не пробуется: враг идёт полем обхода или дугой.
    */
   detour: boolean;
+  /**
+   * Угол спавна, радианы (Пост, ПСТ-2; SUMWOLF-360): куда смотрит постовой,
+   * стоя на посту (EntityState.post). Данные, не режим: за Рейд не меняется
+   * и ни на что, кроме взгляда стоящего постового, не влияет; враг без поста
+   * его не читает. Хранится здесь, а не в EntityState.post: угол тела
+   * мутирует каждым шагом, а точка поста — координаты спавна (контракт
+   * PostPoint, entities.ts).
+   */
+  postAngle: number;
 }
 
-/** Новое состояние: не насторожен, патруль решает с первого тика. */
-export function createAiState(): AiState {
+/**
+ * Новое состояние: не насторожен, патруль решает с первого тика. `facing` —
+ * угол спавна врага (EnemySpawn.angle): постовой, вернувшись на пост,
+ * смотрит по нему (AiState.postAngle); прочим врагам аргумент безразличен.
+ */
+export function createAiState(facing = 0): AiState {
   return {
     mode: 'patrol',
     wander: { mode: 'stand', heading: 0, ticksLeft: 0 },
@@ -311,6 +356,7 @@ export function createAiState(): AiState {
     yieldUntilTick: -1,
     pushTicks: 0,
     detour: false,
+    postAngle: facing,
   };
 }
 
@@ -789,11 +835,59 @@ function classify(e: EntityState, x0: number, y0: number): StepResult {
   return mx ? 'slidX' : 'slidY';
 }
 
+/**
+ * СТЕНА ПОВОДКА постового (ПСТ-5, [К] POST.leashRadiusCells): круг вокруг
+ * точки поста, дальше которого шаг в погоне и поиске не уводит тело.
+ * `leashLimit` ≤ 0 — повода нет (враг без поста, патруль-возврат, босс: его
+ * поводок — кламп цели шага, leashTarget). Ставит и снимает stepEnemy вокруг
+ * moveByMode одного врага; читает только tryStep — единственный примитив
+ * шага тела врага (прямой, боком, дуга, уступка, смещение солдата). Числа, а
+ * не объект: без аллокации на тик, как общий буфер `blocking` ниже.
+ */
+let leashX = 0;
+let leashY = 0;
+let leashLimit = 0;
+
+/**
+ * Последний пробный шаг запер поводок (а не стена, тело или нулевой сдвиг):
+ * ставится tryStep вместе с откатом позиции. Читает advance — упёршемуся в
+ * поводок боковое скольжение запрещено (иначе враг ходил по дуге круга туда и
+ * обратно: голова наружу заперта, оба «бока» идут вдоль окружности в разные
+ * стороны — маятник кадром ходьбы; найдено прогоном SUMWOLF-363 на скелете R8).
+ */
+let leashHit = false;
+
+/**
+ * Шаг увёл тело за стену поводка: точка (x, y) дальше `leashLimit` от поста
+ * И дальше от поста, чем точка начала шага (x0, y0). Второе условие —
+ * возврат: оказавшись за кругом (спрыгнул с кромки), постовый шагает к посту
+ * свободно, запереть его снаружи круг нельзя. Точка в круге — всегда свободна.
+ */
+function beyondLeash(x: number, y: number, x0: number, y0: number): boolean {
+  const dx = x - leashX;
+  const dy = y - leashY;
+  const far = dx * dx + dy * dy;
+  if (far <= leashLimit * leashLimit) return false;
+  const ox = x0 - leashX;
+  const oy = y0 - leashY;
+  return far > ox * ox + oy * oy;
+}
+
 /** Пробный шаг: null — тело прошло меньше четверти шага, и позиция возвращена.
  * `allowFall` — спрыгивание с кромки (FALL, SUMWOLF-315): только прямой шаг
- * к цели ниже, решение mayDescendByFall. */
+ * к цели ниже, решение mayDescendByFall.
+ * Шаг за стену поводка (Пост, ПСТ-5) возвращает позицию тем же путём, что и
+ * нулевой сдвиг: для вызывающих это «не прошло», walk без сдвига не бывает. */
 function tryStep(e: EntityState, ctx: AiContext, dirX: number, dirY: number, x0: number, y0: number, step: number, allowFall = false): StepResult | null {
   slide(e, dirX * step, dirY * step, ctx.map, ctx.solids, ctx.blockers, allowFall);
+  // Поводок постового (ПСТ-5): шаг, уводящий тело за круг поводка, не проходит.
+  if (leashLimit > 0 && beyondLeash(e.x, e.y, x0, y0)) {
+    e.x = x0;
+    e.y = y0;
+    leashHit = true;
+    return null;
+  }
+  leashHit = false;
   const travelled = Math.sqrt((e.x - x0) * (e.x - x0) + (e.y - y0) * (e.y - y0));
   if (travelled < step * WALK_MIN_FRACTION) {
     e.x = x0;
@@ -941,14 +1035,20 @@ function noteStep(ai: AiState, ctx: AiContext, result: Advance): void {
  * `allowFall` — спрыгивание с кромки (FALL, SUMWOLF-315): разрешение доходит
  * только до ПРЯМОГО шага — боковые шаги у кромки строгие, чтобы соскользнувшее
  * вдоль препятствия тело не снесло с соседней кромки.
+ *
+ * ПОВОДОК (Пост, ПСТ-5): прямой шаг, запертый поводком, боком не обходится —
+ * враг стоит, как у стены пути-нет. Стена поводка — окружность: оба боковых
+ * шага идут вдоль неё в разные стороны, и враг ходил бы маятником.
  */
 function advance(e: EntityState, ctx: AiContext, dirX: number, dirY: number, allowFall = false): Advance {
   const step = stepLength(e, ctx);
   if (step <= 0) return 'blocked';
   const x0 = e.x;
   const y0 = e.y;
+  leashHit = false;
   const head = tryStep(e, ctx, dirX, dirY, x0, y0, step, allowFall);
   if (head !== null) return head;
+  if (leashHit) return 'blocked';
   if (findBlockingBodies(e, ctx, x0, y0, dirX * step, dirY * step)) return 'body';
   // Боком: поворот направления на +90° (влево), затем на −90° (вправо).
   for (let side = 1; side >= -1; side -= 2) {
@@ -1319,6 +1419,17 @@ function faceTarget(e: EntityState, dx: number, dy: number): void {
  *    лестница или рампа до цели означают ребро графа, и путь предпочтителен
  *    («спуск по ним предпочтителен, падение — последний шаг, не маршрут»,
  *    ADR-0011 §Б): спрыгивание — последнее средство.
+ *  - ПОСТОВОМУ запрещено всегда (Пост, ПСТ-5; SUMWOLF-363 — поведенческий
+ *    фикс по поручению спеки Ф4 порции 2 §11.5: «если постовый на кромке всё
+ *    же сходит — поведенческий фикс»). Спрыгнувший на пост НЕ возвращается:
+ *    прыжок возможен, только когда маршрута к цели нет, — цель и пост в разных
+ *    частях графа пути, значит, и обратного ребра снизу вверх тоже нет
+ *    (подъём больше Ступени — стена). На R3 пулемётчик «в гнезде» (полка 21,
+ *    перепад ≤ ПАД-4) при первом же контакте снизу прыгал на пол и навсегда
+ *    стоял под своим гнездом (прогон tmp/363/r3-nest.mjs) — против ПСТ-1/4
+ *    («враг держит клетку спавна», «возвращается на пост»). Пост на высоте
+ *    стоит и бьёт сверху; спуск СТУПЕНЯМИ (≤ ВЫ-1) в пределах поводка остаётся
+ *    — по нему постовой возвращается (R3: гнездо → настил 12).
  *
  * Сам спуск — прямой шаг к цели с разрешением падения (stepDir allowFall):
  * пересёк кромку — пол клетки под телом скачет вниз, падение мгновенное в sim
@@ -1326,6 +1437,8 @@ function faceTarget(e: EntityState, dx: number, dy: number): void {
  */
 function mayDescendByFall(e: EntityState, ai: AiState, ctx: AiContext, tx: number, ty: number): boolean {
   if (FALL.bossDescendForbidden && isBossKind(e.kind)) return false;
+  // Пост кромку не покидает вовсе (ПСТ-5; держит клетку спавна — ПСТ-1).
+  if (e.post !== null) return false;
   if (ai.mode !== 'chase') return false;
   const target = targetOf(ai, ctx);
   if (target === null) return false;
@@ -1355,6 +1468,16 @@ function mayDescendByFall(e: EntityState, ai: AiState, ctx: AiContext, tx: numbe
  * ПУТИ НЕТ: враг идёт напрямую, пока не упрётся в стену, — и стоит.
  * Скольжение вбок здесь было последним средством, но превращало цель в стене
  * (поводок Кукловода) в дрожь на углу.
+ *
+ * ПОСТОВОЙ В ПОГОНЕ И ПОИСКЕ (Пост, ПСТ-3; SUMWOLF-363) ходит без поля пути —
+ * только прямым шагом, а непроходимая прямая для него — та же ветка, что
+ * «пути нет» (напрямую до упора). Поле пути вело его прочь от оперативника:
+ * цель шага на окружности поводка оказывалась за кромкой на другом полу, и
+ * кратчайший маршрут к ней шел назад, к лестнице, — гарпунщик полуюта,
+ * увидев оперативника на палубе, разворачивался и шёл на запад к трапу, а
+ * стена поводка на границе круга превращала его в маятник (прогон на скелете
+ * R8: 60 ходьбы из 60 тиков). Возврат на пост (patrol) путём пользуется, как
+ * прежде: вернувшийся по ступеням с настила поднимается тем же маршрутом.
  *
  * Вплотную к цели (ближе GAZE_FREEZE_CELLS) враг стоит: шаг мельче точности
  * позиции только раскачивал бы его вокруг цели, разворачивая взгляд то вперёд,
@@ -1388,6 +1511,11 @@ function approach(e: EntityState, ai: AiState, ctx: AiContext, tx: number, ty: n
   const cy = Math.floor(e.y);
   const cellX = Math.floor(tx);
   const cellY = Math.floor(ty);
+  // Постовой в погоне и поиске — без поля пути (ПСТ-3): напрямую до упора.
+  // Спрыгивания здесь нет: постовому оно запрещено всегда (mayDescendByFall).
+  if (e.post !== null && ai.mode !== 'patrol') {
+    return settle(e, ai, ctx, stepDir(e, ai, ctx, toX, toY, false), tx, ty);
+  }
   const dir = ctx.nextStep(cx, cy, cellX, cellY);
   if (dir === STEP_NONE) {
     // Маршрута нет (лестницы/рампы исчезли бы из графа раньше): цель ниже,
@@ -1464,11 +1592,17 @@ function stepWander(e: EntityState, ai: AiState, ctx: AiContext): boolean {
  * смещении вбок и отходе — солдат смотрит на неё, идёт боком: иначе после
  * каждой очереди цель выходила бы из сектора alertFovDeg и он терял бы её
  * (спека §6.5, п. 7). Упёршись — тоже смотрит на цель: отходить некуда, стрелять есть куда.
+ *
+ * (dx, dy) и `dist` — до ЦЕЛИ ШАГА (ai.goalX/Y): у солдата без поста это
+ * известная позиция; у постового (ПСТ-3) — точка поводка. Сближение,
+ * смещение вбок и отход идут к ней и от неё, а стену поводка (tryStep) не
+ * переходит ни один из трёх манёвров: смещение вбок и отход — те же шаги
+ * тела, что и сближение.
  */
 function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, dx: number, dy: number): boolean {
   const strafe = ai.strafe;
   if (strafe !== null) {
-    const moved = settle(e, ai, ctx, stepDir(e, ai, ctx, strafe.dirX, strafe.dirY, true), ai.knownX, ai.knownY);
+    const moved = settle(e, ai, ctx, stepDir(e, ai, ctx, strafe.dirX, strafe.dirY, true), ai.goalX, ai.goalY);
     faceTarget(e, dx, dy);
     if (!moved) {
       ai.strafe = null;
@@ -1479,7 +1613,7 @@ function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, 
     }
     return moved;
   }
-  if (dist > SOLDIER.keepMaxCells) return approach(e, ai, ctx, ai.knownX, ai.knownY);
+  if (dist > SOLDIER.keepMaxCells) return approach(e, ai, ctx, ai.goalX, ai.goalY);
   if (dist < SOLDIER.keepMinCells) {
     // Слишком близко: отойти прочь от известной позиции, если там проходимо;
     // иначе стоять и стрелять. Вплотную к позиции — некуда отступать и взгляд замирает.
@@ -1496,6 +1630,21 @@ function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, 
 }
 
 /**
+ * Точка (x, y), ограниченная кругом поводка `radius` вокруг поста `post`:
+ * внутри круга — сама точка, дальше поста — точка на окружности поводка в
+ * её сторону. Одно правило на два повода (Пост, ПСТ-3 — «обобщение
+ * leashTarget»: босс — ctx.puppeteerPost, постовый рядовой — своя точка
+ * EntityState.post).
+ */
+function clampToLeash(x: number, y: number, post: { readonly x: number; readonly y: number }, radius: number): { x: number; y: number } {
+  const dx = x - post.x;
+  const dy = y - post.y;
+  const len = Math.sqrt(dx * dx + dy * dy);
+  if (len <= radius) return { x, y };
+  return { x: post.x + (dx / len) * radius, y: post.y + (dy / len) * radius };
+}
+
+/**
  * Цель шага босса — известная позиция оперативника, ограниченная кругом
  * поводка PUPPETEER.leashRadiusCells вокруг поста (спека §6.5, п. 8; пост —
  * точка спавна босса, у R1 это пост Проповедника — SUMWOLF-302): дальше
@@ -1505,16 +1654,60 @@ function stepSoldier(e: EntityState, ai: AiState, ctx: AiContext, dist: number, 
  * и вставал в дверном проёме логова — в 8 кл от поста, держа под ударом
  * коридор у двери. С поводком он остаётся в зале: образ канона, ст. 1703 —
  * Кукловод бережёт себя, держа часть кукол вдали от боёв.
+ *
+ * Постовые рядовые сюда не входят: у босса нет EntityState.post (ПСТ-1),
+ * их поводок читает moveByMode из своей точки. Боссу с поводком нужен лишь
+ * кламп цели шага: его каркас шагает только approach к ней, обходов союзников
+ * в логове нет, стена поводка (tryStep) ему не ставится.
  */
 function leashTarget(ai: AiState, ctx: AiContext): { x: number; y: number } {
   const post = ctx.puppeteerPost;
   if (post === null) return { x: ai.knownX, y: ai.knownY };
-  const dx = ai.knownX - post.x;
-  const dy = ai.knownY - post.y;
-  const radius = PUPPETEER.leashRadiusCells;
-  const len = Math.sqrt(dx * dx + dy * dy);
-  if (len <= radius) return { x: ai.knownX, y: ai.knownY };
-  return { x: post.x + (dx / len) * radius, y: post.y + (dy / len) * radius };
+  return clampToLeash(ai.knownX, ai.knownY, post, PUPPETEER.leashRadiusCells);
+}
+
+/**
+ * ПАТРУЛЬ ПОСТОВОГО (Пост, ПСТ-2/ПСТ-4; SUMWOLF-360): не бродит — стоит в
+ * клетке поста, смотрит по углу спавна. Не на посту (потерял цель, поиск
+ * истёк) — идёт к точке поста шагом по общему правилу пути, не телепортом;
+ * на посту — стоит. rng не читается: фазы ENEMY_PATROL для постового не
+ * разыгрываются, детерминизм Рейда без постовых не меняется.
+ *
+ * ГРАНИЦА БЕЗ ДРОЖИ: «идти» — не ближе GAZE_FREEZE_CELLS к точке поста, и
+ * тем же порогом останавливается approach — нет зазора, где один решает
+ * «идти», а другой возвращает нулевой шаг кадром ходьбы; стоящий не
+ * сдвигается, значит, и решения не меняются тик в тик. Точка поста — позиция
+ * спавна, свободная для тела (spawnEntities), так что враг приходит в неё
+ * и оказывается в клетке поста (ПСТ-5: «в клетке поста ≥ 90 % тиков»).
+ *
+ * Цель шага (ai.goalX/Y) — точка поста: по ней считается право первого хода
+ * (hasPriority) — у возвращающегося цель ближе, чем у бродящего без цели.
+ */
+function standPost(e: EntityState, ai: AiState, ctx: AiContext): boolean {
+  const post = e.post;
+  if (post === null) return false;
+  const dx = post.x - e.x;
+  const dy = post.y - e.y;
+  if (dx * dx + dy * dy >= GAZE_FREEZE_CELLS * GAZE_FREEZE_CELLS) {
+    ai.goalSet = true;
+    ai.goalX = post.x;
+    ai.goalY = post.y;
+    return approach(e, ai, ctx, post.x, post.y);
+  }
+  // На посту: смотрит по углу спавна (смотрящего шаг не поворачивал).
+  e.angle = ai.postAngle;
+  return false;
+}
+
+/**
+ * Шаг постового в погоне и поиске окончен (ПСТ-3): не сдвинулся — стоит на
+ * границе поводка или за запертым проходом и смотрит на ИЗВЕСТНУЮ позицию
+ * (куда шёл, но не пустил поводок), а не туда, куда смотрел. Сдвинувшемуся
+ * взгляд ставит шаг. true — враг сдвинулся.
+ */
+function stoodAtLeash(e: EntityState, ai: AiState, moved: boolean): boolean {
+  if (!moved) faceTarget(e, ai.knownX - e.x, ai.knownY - e.y);
+  return moved;
 }
 
 /**
@@ -1531,6 +1724,8 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
     // stepPuppets, В-18): пока он жив и знает позицию оперативника, приказ
     // приходит до шага врагов — и кукла шагает тем же тиком.
     ai.goalSet = false;
+    // Постовой не бродит: стоит на посту или возвращается к нему (ПСТ-2/4).
+    if (e.post !== null) return standPost(e, ai, ctx);
     if (!isRankAndFile(e)) return false;
     return stepWander(e, ai, ctx);
   }
@@ -1541,11 +1736,18 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
   }
   // Цель шага и взгляда — ИЗВЕСТНАЯ позиция, не истинная: враг, который
   // оперативника не видит, не знает, где тот стоит сейчас (спека §6.5, п. 5).
-  const dx = ai.knownX - e.x;
-  const dy = ai.knownY - e.y;
+  // Постовой (ПСТ-3): цель шага ограничена кругом поводка вокруг ТОЧКИ
+  // ПОСТА — та же формула, что поводок босса (clampToLeash). Врагу без поста
+  // цель шага — сама известная позиция, бит в бит прежняя.
+  const post = e.post;
+  const aim = post === null ? null : clampToLeash(ai.knownX, ai.knownY, post, POST.leashRadiusCells);
+  const goalX = aim === null ? ai.knownX : aim.x;
+  const goalY = aim === null ? ai.knownY : aim.y;
+  const dx = goalX - e.x;
+  const dy = goalY - e.y;
   ai.goalSet = true;
-  ai.goalX = ai.knownX;
-  ai.goalY = ai.knownY;
+  ai.goalX = goalX;
+  ai.goalY = goalY;
   if (isBossKind(e.kind)) {
     // Поводок читается и в поиске: потеряв оперативника из виду, босс ищет у
     // последней известной позиции — но не дальше поводка от поста (общий
@@ -1564,17 +1766,25 @@ function moveByMode(e: EntityState, ai: AiState, ctx: AiContext): boolean {
     if (ranged !== null && reach <= ranged.rangeCells && sight !== null && rangedSightClear(e, ctx, sight)) return false;
     return approach(e, ai, ctx, target.x, target.y);
   }
-  if (ai.mode === 'search') return approach(e, ai, ctx, ai.knownX, ai.knownY);
-  const dist = distance(e.x, e.y, ai.knownX, ai.knownY);
+  if (ai.mode === 'search') {
+    return post === null ? approach(e, ai, ctx, goalX, goalY) : stoodAtLeash(e, ai, approach(e, ai, ctx, goalX, goalY));
+  }
+  // Дистанция и направление — до цели шага: у врага без поста это известная
+  // позиция (как прежде), у постового — точка поводка: солдат держит
+  // дистанцию до того, куда ему дойти разрешено, а ближник «в радиусе удара»
+  // стоит, не топча границу поводка.
+  const dist = distance(e.x, e.y, goalX, goalY);
   if (e.kind === 'soldier') return stepSoldier(e, ai, ctx, dist, dx, dy);
   const melee = balance.melee;
   // Ближний бой: в радиусе удара враг стоит и бьёт — радиус тот же, что у
   // самого удара (цель на другом полу из радиуса выпадает, floorsOverlap).
-  if (melee !== null && dist <= melee.rangeCells && floorsOverlap(ctx.map, e.x, e.y, ai.knownX, ai.knownY)) {
-    faceTarget(e, dx, dy);
+  // Смотрит на ИЗВЕСТНУЮ позицию (куда бьёт): у врага без поста это та же
+  // точка, что цель шага; у постового на границе поводка они расходятся.
+  if (melee !== null && dist <= melee.rangeCells && floorsOverlap(ctx.map, e.x, e.y, goalX, goalY)) {
+    faceTarget(e, ai.knownX - e.x, ai.knownY - e.y);
     return false;
   }
-  return approach(e, ai, ctx, ai.knownX, ai.knownY);
+  return post === null ? approach(e, ai, ctx, goalX, goalY) : stoodAtLeash(e, ai, approach(e, ai, ctx, goalX, goalY));
 }
 
 /**
@@ -1867,7 +2077,20 @@ export function stepEnemy(e: EntityState, ctx: AiContext): void {
   // На плоской карте замеров нет (hasHeights): шаг ИИ бит в бит прежний.
   const trackFall = hasHeights(ctx.map);
   const floorBefore = trackFall ? floorUnder(ctx.map, e.x, e.y) : 0;
+  // Стена поводка постового (ПСТ-3/5): в погоне и поиске шаг не уводит тело
+  // дальше POST.leashRadiusCells + шаг от точки поста. В патруле повода нет:
+  // возврат идёт по общему правилу пути (ПСТ-4) — в том числе дальним маршрутом
+  // после спрыгивания с кромки. Ставится и снимается в пределах шага одного
+  // врага; предел — с запасом в шаг: клетки пути и дуги обхода союзников
+  // дискретны и могут лежать за кругом поводка («плюс шаг», ПСТ-5).
+  const post = e.post;
+  if (post !== null && ai.mode !== 'patrol') {
+    leashX = post.x;
+    leashY = post.y;
+    leashLimit = POST.leashRadiusCells + stepLength(e, ctx);
+  }
   const moved = tick < ai.yieldUntilTick ? false : moveByMode(e, ai, ctx);
+  leashLimit = 0;
   if (trackFall) {
     const drop = floorBefore - floorUnder(ctx.map, e.x, e.y);
     if (drop > FALL.damageThresholdUnits) ctx.hitEnemyByFall(e, drop);
