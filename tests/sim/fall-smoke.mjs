@@ -35,6 +35,10 @@
  *     R1 «Краков» — рампы content Ф2 (SUMWOLF-314): формула рампы в границах
  *     клетки, достижимость строгим ребром sim — 960 свободных / 953 достижимых
  *     (риг r1-skeleton: 7 клеток парапета; кромки рёбра не дают).
+ *  Е6/Е7. Посадка после падения (SUMWOLF-324/378): выталкивание из следа
+ *     кромки — тело в законном положении и не в клине: угол двух стен, центр
+ *     ровно на грани, одиночная стена; класс — на настоящих картах
+ *     R1/R3/R4/R8/R9, телом оперативника и спрыгивающего врага.
  */
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -60,6 +64,9 @@ const ENTRIES = {
   krakowMap: 'src/sim/data/krakow-map.ts',
   corsairMap: 'src/sim/data/corsair-ship-map.ts',
   hiroshimaMap: 'src/sim/data/hiroshima-map.ts',
+  // SUMWOLF-378: R3/R4 — систематические углы клина (Е7).
+  highlandMap: 'src/sim/data/highland-map.ts',
+  uralMap: 'src/sim/data/ural-map.ts',
   types: 'src/sim/types.ts',
 };
 
@@ -91,11 +98,13 @@ const { stepProjectiles } = m.perseus;
 const { damageEnemyByWorld, killEnemyByWorld } = m.combat;
 const { snapshotHash } = m.hash;
 const { alertByPain } = m.ai;
-const { FALL, HEIGHTS } = m.stats;
+const { FALL, HEIGHTS, PLAYER, ENEMIES } = m.stats;
 const { createRaidMap } = m.raidMap;
 const { createKrakowRaidMap } = m.krakowMap;
 const { createCorsairShipRaidMap } = m.corsairMap;
 const { createHiroshimaRaidMap } = m.hiroshimaMap;
+const { createHighlandRaidMap } = m.highlandMap;
+const { createUralRaidMap } = m.uralMap;
 const { HEIGHT_UNITS_PER_CELL } = m.types;
 
 // ---------- фабрики фикстур ----------
@@ -1077,4 +1086,368 @@ R.section('D. Данные: raid-1 плоский (регресс), R1 Крак�
   }
 }
 
-R.finish();
+// Е7. КЛИН В УГЛУ ДВУХ СТЕН ПОСЛЕ ПАДЕНИЯ (SUMWOLF-378; диагностика с прода —
+// «застрял у Площадки радара × марш» R4, tmp/diag-r4stuck). Выталкивание Е6
+// выводило круг РОВНО на радиус, а binary64 округляла выход вниз: тело
+// оставалось на r − 7,2e-16 от граней, строгий тест круга (hitsWall: d² < r²)
+// читал это как пересечение — шаг ВДОЛЬ грани отбрасывался, повторное
+// выталкивание округлялось в ноль (сдвиг меньше ulp координаты). У одиночной
+// стены терялся первый шаг вдоль неё, в УГЛУ ДВУХ СТЕН отказывали обе оси —
+// MOVED_NONE навсегда (30 углов на 5 картах; у спрыгивающего врага — тот же
+// класс). Второй случай: центр РОВНО на линии клетки после полушага
+// (16,95 + 0,05 = 17) — расстояние до следа ноль, выталкивание выходило сразу.
+// Чинит depenetrate (collision.ts): КОЖА ПОСАДКИ (радиус + 1e-9 клетки) и
+// выход по нормали грани при нулевом расстоянии.
+// Проверки: 1) точка владельца настоящим Sim (R4, Площадка радара × марш);
+// 2) центр ровно на грани и в углу следа — фикстуры с точными в binary64
+//    шагами;
+// 3) класс: систематические углы диагностики на настоящих картах R1/R3/R4/
+//    R8/R9 — перебор стартов и курсов, каждая посадка законна и подвижна,
+//    телом оперативника и спрыгивающего врага; «иглы» центра-на-грани;
+// 4) одиночная стена — первый шаг вдоль неё проходит; без разрешения
+//    падения кромка та же стена (строгий режим 363/315 не тронут).
+{
+  const RB = BODY_RADIUS;
+  /** Шаг оперативника за тик, клеток ([К] moveSpeedPerSec : 60). */
+  const PACE = PLAYER.moveSpeedPerSec / 60;
+  /** Кожа посадки (collision.ts, DEPENETRATION_SKIN) и допуск сверки с ней. */
+  const SKIN = 1e-9;
+  const TOL = 1e-6;
+  /**
+   * Первое из 72 направлений (кратно 5°), которым тело (r, шаг) уходит из
+   * точки; null — клин: не идёт никуда. slide с allowFall — как оперативник.
+   */
+  const escapeDir = (map, doors, x, y, r = RB, pace = PACE) => {
+    for (let k = 0; k < 72; k++) {
+      const a = (2 * Math.PI * k) / 72;
+      const b = { x, y, radius: r };
+      slide(b, pace * Math.cos(a), pace * Math.sin(a), map, [], doors, true);
+      if (b.x !== x || b.y !== y) return k;
+    }
+    return null;
+  };
+  /** Законно ли положение тела (r) на его полу — как его проверяет slide. */
+  const lawfulAt = (map, doors, x, y, r) => {
+    const f = floorUnder(map, x, y);
+    return isFree(map, x, y, r, [], null, doors, f, true, floorLowAt(map, Math.floor(x), Math.floor(y)));
+  };
+  /**
+   * Сход с кромки телом (r, шаг) курсом a из (x0, y0): до 60 тиков либо до
+   * остановки. null — не упало (пол не опускался ниже fS); иначе положение на
+   * ТИКЕ ПОСАДКИ (x, y) и в конце прохода (ex, ey).
+   */
+  const descend = (map, doors, x0, y0, a, r, pace, fS) => {
+    const b = { x: x0, y: y0, radius: r };
+    let land = null;
+    for (let t = 0; t < 60; t++) {
+      const px = b.x;
+      const py = b.y;
+      slide(b, pace * Math.cos(a), pace * Math.sin(a), map, [], doors, true);
+      if (land === null && floorUnder(map, b.x, b.y) < fS) land = { x: b.x, y: b.y };
+      if (b.x === px && b.y === py) break;
+    }
+    return land === null ? null : { ...land, ex: b.x, ey: b.y };
+  };
+
+  // 1. ТОЧКА ВЛАДЕЛЬЦА настоящим Sim: R4 «Уральский бункер», «Площадка радара»
+  //    (секрет, пол 48) → угол «площадка × марш» у точки (17,25) (двор, пол 32).
+  //    Курс −18° (на восток с дрейфом к северу: центр пересекает линию x = 17
+  //    у точки (17,25)), 40 тиков «вперёд»; затем 120 тиков «бьюсь в стены» —
+  //    72 направления, вперёд/назад, стрейфы (сценарий репро диагностики).
+  //    Врагов нет: одна геометрия.
+  const ural = createUralRaidMap();
+  const uralQuiet = (x, y, angle) => ({ ...ural, playerSpawns: [{ x, y, angle }], spawns: ural.spawns.filter((sp) => sp.kind === 'item') });
+  {
+    const s = createSimState(20261209, uralQuiet(15.5, 25.5, 0), '');
+    const p = s.players[0];
+    const course = (-18 * Math.PI) / 180;
+    const f0 = floorUnder(s.map, p.x, p.y);
+    let landTick = -1;
+    let land = null;
+    play(s, () => [{ kind: 'angleDelta', delta: course - p.angle }, { kind: 'move', dir: 1 }], 40, (t) => {
+      if (landTick < 0 && floorUnder(s.map, p.x, p.y) < f0) {
+        landTick = t;
+        land = { x: p.x, y: p.y, hp: p.hp };
+      }
+    });
+    const landFloor = land === null ? null : floorUnder(s.map, land.x, land.y);
+    R.ok(`Е7 точка владельца: R4, сход с «Площадки радара» (пол 48) курсом −18° к углу «площадка × марш» у (17,25) — падение на тике ${landTick + 1}, пол ${landFloor}, 6 HP по ПАД-2`, landTick >= 0 && f0 === 48 && landFloor === 32 && land.hp === 94, `тик ${landTick + 1}, пол ${f0} → ${landFloor}, HP ${land === null ? '—' : land.hp}`);
+    R.ok('…посадка ВНЕ строгого теста обеих граней: центр в r + кожа от запада (x = 17) и севера (y = 25) — до фикса r − 7,2e-16, круг «пересекал» обе стены', land !== null && land.x > 17 + RB && land.x < 17 + RB + TOL && land.y > 25 + RB && land.y < 25 + RB + TOL, `x = ${land === null ? '—' : land.x}, y = ${land === null ? '—' : land.y}, r + кожа = ${RB + SKIN}`);
+    const after = 40 - (landTick + 1);
+    const drift = land === null ? 0 : p.x - land.x;
+    const expectDrift = after * PACE * Math.cos((18 * Math.PI) / 180);
+    R.ok(`…после посадки тело СКОЛЬЗИТ вдоль северной стены: за ${after} тиков ушло на восток ${drift.toFixed(3)} кл (курс даёт ${expectDrift.toFixed(3)}; до фикса — 0: стоял в углу)`, land !== null && after > 0 && drift >= 0.9 * expectDrift && Math.abs(p.y - (25 + RB)) < TOL, `сдвиг ${drift.toFixed(3)}, y = ${p.y}`);
+    // Тик засчитан, если тело сдвинулось ИМЕННО В ЭТОМ тике (а не просто стоит
+    // вне стартовой точки) — иначе «шагнуло один раз и встало» прошло бы.
+    let movedTicks = 0;
+    for (let t = 0; t < 120; t++) {
+      const a = (2 * Math.PI * (t % 72)) / 72;
+      const px = p.x;
+      const py = p.y;
+      stepSim(s, [{ kind: 'angleDelta', delta: a - p.angle }, { kind: 'move', dir: t % 2 === 0 ? 1 : -1 }, { kind: 'strafe', dir: t % 3 === 0 ? 1 : t % 3 === 1 ? -1 : 0 }]);
+      if (p.x !== px || p.y !== py) movedTicks++;
+    }
+    R.ok(`…120 тиков «бьюсь в стены» (72 направления, вперёд/назад, стрейфы): тело двигалось в ${movedTicks} тиках из 120 (порог ≥ 100 — частичная блокировка направлений тоже ловится; до фикса — 0 тиков: MOVED_NONE навсегда)`, landTick >= 0 && movedTicks >= 100, `финал (${p.x.toFixed(3)}, ${p.y.toFixed(3)}), исход ${s.outcome ?? 'нет'}`);
+  }
+
+  // 2. ЦЕНТР РОВНО НА ГРАНИ следа: плато 16 (раздел A), шаги 0,125 — точные
+  //    в binary64 (4,5 → 4,625 → 4,75 → 4,875 → 5,0): центр встаёт точно на
+  //    линию x = 5, клетка плато (4;2) для нового пола — стена, расстояние до
+  //    её следа ноль. До фикса depenetrate выходил сразу («направление не
+  //    определено»), круг накрывал след — отказывали все четыре стороны
+  //    (обычный шаг 0,05 < r не выводит). Теперь — выход по нормали грани
+  //    (на восток) на r + кожу.
+  {
+    const map = plateauMap(16);
+    const b = { x: 4.5, y: 2.5, radius: RB };
+    for (let i = 0; i < 3; i++) slide(b, 0.125, 0, map, [], null, true);
+    R.ok('Е7 центр на грани: предусловие — три точных шага 0,125, центр на 4,875, тело на плато 16', b.x === 4.875 && floorUnder(map, b.x, b.y) === 16, `x = ${b.x}, пол ${floorUnder(map, b.x, b.y)}`);
+    slide(b, 0.125, 0, map, [], null, true); // x = 5,0 — сход: центр точно на линии
+    const lawful = lawfulAt(map, null, b.x, b.y, RB);
+    R.ok('…сход: центр точно на линии x = 5 — выталкивание по нормали грани: центр на r + кожа ВОСТОЧНЕЕ линии (5,200000001), посадка законна (до фикса центр оставался на x = 5)', b.x > 5 + RB && b.x < 5 + RB + TOL && b.y === 2.5 && lawful, `x = ${b.x}, y = ${b.y}, законно ${lawful}`);
+    const alongN = { x: b.x, y: b.y, radius: RB };
+    const alongS = { x: b.x, y: b.y, radius: RB };
+    const back = { x: b.x, y: b.y, radius: RB };
+    slide(alongN, 0, -PACE, map, [], null, true);
+    slide(alongS, 0, PACE, map, [], null, true);
+    const backRes = slide(back, -PACE, 0, map, [], null, true);
+    R.ok('…первый шаг ВДОЛЬ грани проходит в обе стороны (до фикса — отказ: круг «в стене»); шаг назад на плато — стена (Восхождение больше Ступени)', alongN.y < b.y && alongS.y > b.y && backRes === MOVED_NONE && back.x === b.x, `юг ${alongS.y}, север ${alongN.y}, назад ${backRes}`);
+    // …и ЦЕНТР РОВНО В УГЛУ следа: север (4;3) и запад (3;4) — стены, диагональ
+    // (3;3) свободна; сход с севера при x ровно 4,0 и с запада при y ровно 4,0 —
+    // центр точно в точке угла (4,0; 4,0). Граней две: уводит та, чья нормаль
+    // оставляет центр в ЕГО клетке, — тело остаётся на новом полу 0 в клетке
+    // (4;4). «Всегда по x» уводило бы центром в западную стену — и на её пол 16.
+    {
+      const w = 8;
+      const h = 8;
+      const cells = grid(['########', '#......#', '#......#', '#......#', '#......#', '#......#', '#......#', '########'], w, h);
+      const floorH = new Uint8Array(w * h);
+      const ceilH = new Uint8Array(w * h).fill(48);
+      floorH[3 * w + 4] = 16; // север (4;3) — клетка, с которой сошли
+      floorH[4 * w + 3] = 16; // запад (3;4) — вторая стена угла
+      const cornerMap = { width: w, height: h, cells, zones: [], floorH, ceilH };
+      const outcomes = [];
+      for (const [x0, y0, dx, dy] of [[4.0, 3.9, 0, 0.1], [3.9, 4.0, 0.1, 0]]) {
+        const c = { x: x0, y: y0, radius: RB };
+        slide(c, dx, dy, cornerMap, [], null, true);
+        outcomes.push({ x: c.x, y: c.y, floor: floorUnder(cornerMap, c.x, c.y), lawful: lawfulAt(cornerMap, null, c.x, c.y, RB), free: escapeDir(cornerMap, null, c.x, c.y) !== null });
+      }
+      R.ok(
+        '…центр ровно в УГЛУ следа (север и запад — стены, диагональ свободна): сход при x ровно 4,0 и при y ровно 4,0 — уводит грань, оставляющая центр в своей клетке: тело в (4,2; 4,2) на НОВОМ полу 0, законно, подвижно (до фикса — центр в точке угла, 0/72)',
+        outcomes.every((o) => o.x > 4.2 && o.x < 4.2 + TOL && o.y > 4.2 && o.y < 4.2 + TOL && o.floor === 0 && o.lawful && o.free),
+        outcomes.map((o) => `(${o.x.toFixed(3)}, ${o.y.toFixed(3)}) пол ${o.floor}, законно ${o.lawful}`).join('; '),
+      );
+    }
+  }
+
+  // 3. КЛАСС «выпуклый угол двух стен у кромки падения» на настоящих картах:
+  //    систематические углы отчёта диагностики (минимальный набор) и «иглы»
+  //    центра-на-грани. Для каждого угла — старты в стоячих клетках над ним
+  //    (сетка 0,05) × курсы на точку угла (±30°, шаг 10°), до 60 тиков slide.
+  const worlds = {};
+  for (const [key, data] of Object.entries({ R1: createKrakowRaidMap(), R3: createHighlandRaidMap(), R4: ural, R8: createCorsairShipRaidMap(), R9: createHiroshimaRaidMap() })) worlds[key] = createSimState(7, data, '');
+  /** [карта, свободная клетка C (cx, cy), точка угла (px, py)]: две соседние по осям клетки C у этой точки — стены для тела на полу C. */
+  const CORNERS = [
+    ['R4', 17, 25, 17, 25],
+    ['R4', 19, 30, 20, 31],
+    ['R4', 14, 16, 14, 17],
+    ['R4', 16, 16, 17, 17],
+    ['R1', 20, 8, 21, 8],
+    ['R1', 20, 8, 20, 8],
+    ['R1', 28, 18, 29, 18],
+    ['R1', 28, 19, 29, 20],
+    ['R3', 11, 8, 11, 8],
+    ['R8', 17, 24, 17, 24],
+    ['R9', 22, 9, 23, 10],
+    // «иглы»: центр ровно на линии клетки после полушага (второй случай 378)
+    ['R4', 20, 32, 21, 32],
+    ['R9', 7, 8, 7, 9],
+    ['R9', 7, 8, 7, 8],
+  ];
+  /**
+   * Обход угла телом (r, шаг; спуск не больше maxDrop). Счёт: посадок ниже
+   * стартового пола; из них «в угол» (центр не дальше r от обеих граней),
+   * законных на тике посадки, КЛИНЬЕВ (на тике посадки или в конце прохода
+   * не идёт ни одно из 72 направлений) и нарушений инварианта «законно ИЛИ
+   * свободное направление».
+   */
+  const scanCorner = (key, cx, cy, px, py, r, pace, maxDrop) => {
+    const { map, doors } = worlds[key];
+    const W = map.width;
+    const H = map.height;
+    const cell = (x, y) => (x < 0 || y < 0 || x >= W || y >= H ? 1 : map.cells[y * W + x]);
+    const fC = floorHAt(map, cx, cy);
+    const dxk = px > cx ? 1 : -1;
+    const dyk = py > cy ? 1 : -1;
+    const res = {
+      corner: cell(cx, cy) === 0 && !isPassableCell(map, cx + dxk, cy, fC, doors, true, fC) && !isPassableCell(map, cx, cy + dyk, fC, doors, true, fC),
+      landings: 0,
+      touch: 0,
+      lawful: 0,
+      wedged: 0,
+      broken: 0,
+      sample: '',
+    };
+    const g = 0.05;
+    const n = Math.round(1 / g);
+    // Стоячие клетки над углом, откуда можно упасть в C: обе стены и диагональ.
+    for (const [sx, sy] of [[cx + dxk, cy], [cx, cy + dyk], [cx + dxk, cy + dyk]]) {
+      if (cell(sx, sy) !== 0 || (map.rampId?.[sy * W + sx] ?? 0) !== 0) continue;
+      const fS = floorHAt(map, sx, sy);
+      if (fS <= fC || fS - fC > maxDrop) continue;
+      const low = floorLowAt(map, sx, sy);
+      for (let j = 1; j < n; j++) {
+        for (let i = 1; i < n; i++) {
+          const x0 = sx + i * g;
+          const y0 = sy + j * g;
+          if (!isFree(map, x0, y0, r, [], null, doors, fS, true, low)) continue;
+          const base = Math.atan2(py - y0, px - x0);
+          for (let k = -30; k <= 30; k += 10) {
+            const run = descend(map, doors, x0, y0, base + (k * Math.PI) / 180, r, pace, fS);
+            if (run === null) continue;
+            res.landings++;
+            if (Math.abs(run.x - px) <= r + TOL && Math.abs(run.y - py) <= r + TOL) res.touch++;
+            const lawful = lawfulAt(map, doors, run.x, run.y, r);
+            if (lawful) res.lawful++;
+            const stuck = escapeDir(map, doors, run.x, run.y, r, pace) === null;
+            const stuckEnd = escapeDir(map, doors, run.ex, run.ey, r, pace) === null;
+            if (stuck || stuckEnd) res.wedged++;
+            if ((stuck && !lawful) || (stuckEnd && !lawfulAt(map, doors, run.ex, run.ey, r))) res.broken++;
+            if ((stuck || stuckEnd) && res.sample === '') res.sample = `старт (${x0.toFixed(2)}, ${y0.toFixed(2)}) пол ${fS} → посадка (${run.x}, ${run.y}), законно ${lawful}`;
+          }
+        }
+      }
+    }
+    return res;
+  };
+  const cornerName = (cx, cy, px, py) => (px > cx ? (py > cy ? 'ЮВ' : 'СВ') : py > cy ? 'ЮЗ' : 'СЗ');
+  const total = { landings: 0, touch: 0, lawful: 0, wedged: 0, broken: 0 };
+  for (const [key, cx, cy, px, py] of CORNERS) {
+    const res = scanCorner(key, cx, cy, px, py, RB, PACE, Infinity);
+    for (const f of Object.keys(total)) total[f] += res[f];
+    R.ok(
+      `Е7 угол ${cornerName(cx, cy, px, py)} клетки (${cx},${cy}) ${key}: посадок ${res.landings} (в угол ${res.touch}), законных ${res.lawful}, КЛИНОВ ${res.wedged}${res.sample === '' ? '' : ` — ${res.sample}`}`,
+      res.corner && res.landings > 0 && res.touch > 0 && res.wedged === 0 && res.broken === 0 && res.lawful === res.landings,
+      res.corner ? '' : 'угол неприменим: сосед по оси — не стена',
+    );
+  }
+  R.ok(
+    `Е7 инвариант «после падения тело не в клине»: d² ≥ r² от граней (isFree на новом полу) ИЛИ свободное направление — 0 нарушений на ${total.landings} посадках в ${CORNERS.length} углах (телом оперативника); все посадки законны — круг вне строгого теста обеих граней (кожа посадки)`,
+    total.landings > 0 && total.wedged === 0 && total.broken === 0 && total.lawful === total.landings,
+    JSON.stringify(total),
+  );
+  // То же телом СПРЫГИВАЮЩЕГО ВРАГА ([К] В-16: кукла 0,3; гарпунщик 0,35;
+  // спуск — в пределах ПАД-4): приземлившийся в угол враг терял все
+  // направления — tryStep возвращал тело на место, и он стоял навсегда.
+  for (const kind of ['puppet', 'corsair-harpooner']) {
+    const r = ENEMIES[kind].hitRadius;
+    const pace = ENEMIES[kind].speedPerSec / 60;
+    const tot = { landings: 0, touch: 0, lawful: 0, wedged: 0, broken: 0 };
+    const samples = [];
+    for (const [key, cx, cy, px, py] of CORNERS) {
+      const res = scanCorner(key, cx, cy, px, py, r, pace, FALL.aiDescendMaxDropUnits);
+      for (const f of Object.keys(tot)) tot[f] += res[f];
+      if (res.wedged > 0 && samples.length < 3) samples.push(`${key} (${cx},${cy}) × ${res.wedged}: ${res.sample}`);
+    }
+    R.ok(
+      `Е7 тело врага ${kind} (r ${r}): спрыгивания в те же углы в пределах ПАД-4 — посадок ${tot.landings} (в угол ${tot.touch}), законных ${tot.lawful}, КЛИНОВ ${tot.wedged}`,
+      tot.landings > 0 && tot.touch > 0 && tot.wedged === 0 && tot.broken === 0,
+      samples.join('; '),
+    );
+  }
+  // «Иглы» — точные сценарии, где центр после схода встаёт РОВНО на линию
+  // клетки (сняты сканом диагностики: старт и курс на точку угла). До фикса
+  // все девять заканчивались одним: центр ровно на x = 7, 9, 21, 24 или 37,
+  // посадка незаконна, 0/72 направлений — выталкивание выходило сразу
+  // («направление не определено»). Теперь центр уходит по нормали грани, и
+  // тело приходит к концу прохода в законном положении.
+  const NEEDLES = [
+    ['R4', 20.6, 31.25, 21, 32],
+    ['R4', 20.25, 31.6, 21, 32],
+    ['R9', 6.6, 8.7, 7, 9],
+    ['R9', 6.8, 8.85, 7, 9],
+    ['R9', 6.6, 7.7, 7, 8],
+    ['R9', 6.8, 7.85, 7, 8],
+    ['R1', 24.08, 3.94, 24, 4],
+    ['R1', 36.94, 26.92, 37, 27],
+    ['R9', 8.52, 28.86, 9, 29],
+  ];
+  {
+    const bad = [];
+    const rests = [];
+    for (const [key, x0, y0, px, py] of NEEDLES) {
+      const { map, doors } = worlds[key];
+      const fS = floorUnder(map, x0, y0);
+      const run = descend(map, doors, x0, y0, Math.atan2(py - y0, px - x0), RB, PACE, fS);
+      if (run === null) {
+        bad.push(`${key} (${x0},${y0}) — не упало`);
+        continue;
+      }
+      // Клин мог созреть и позже тика посадки (тело ещё скользило к линии) —
+      // поэтому проверяется конец прохода: где тело осталось бы навсегда.
+      const lawful = lawfulAt(map, doors, run.ex, run.ey, RB);
+      const free = escapeDir(map, doors, run.ex, run.ey) !== null;
+      if (!(lawful && free)) bad.push(`${key} (${x0},${y0}) → стоит (${run.ex}, ${run.ey}), законно ${lawful}, подвижно ${free}`);
+      rests.push(`${key}: посадка (${run.x.toFixed(3)}, ${run.y.toFixed(3)}), конец (${run.ex.toFixed(3)}, ${run.ey.toFixed(3)})`);
+    }
+    R.ok(
+      `Е7 «иглы» центра-на-грани (${NEEDLES.length} сценариев, где центр встаёт ровно на линию клетки после полушага; R1/R4/R9): к концу прохода тело в законном положении и подвижно (до фикса — центр на линии, 0/72 направлений)`,
+      bad.length === 0,
+      bad.length === 0 ? rests.join('; ') : bad.join('; '),
+    );
+  }
+
+  // 4. ОДИНОЧНАЯ СТЕНА: та же площадка R4, сход на юг с (15;25)=48 во двор
+  //    (15;26)=32 — посадка у следа площадки; ПЕРВЫЙ шаг вдоль стены
+  //    (восток/запад) проходит. До фикса центр стоял на r − 7,2e-16 от грани,
+  //    и первый шаг вдоль неё отбрасывался (35/72 направлений).
+  {
+    const { map, doors } = worlds.R4;
+    const b = { x: 15.5, y: 25.5, radius: RB };
+    let landed = -1;
+    for (let t = 0; t < 40 && landed < 0; t++) {
+      slide(b, 0, PACE, map, [], doors, true);
+      if (floorUnder(map, b.x, b.y) < 48) landed = t;
+    }
+    const lawful = lawfulAt(map, doors, b.x, b.y, RB);
+    const east = { x: b.x, y: b.y, radius: RB };
+    const west = { x: b.x, y: b.y, radius: RB };
+    slide(east, PACE, 0, map, [], doors, true);
+    slide(west, -PACE, 0, map, [], doors, true);
+    R.ok(
+      `Е7 одиночная стена: сход на юг с площадки R4 (15;25)=48 → (15;26)=32 (тик ${landed + 1}) — посадка в r + кожа от грани (до фикса r − 7,2e-16), законна; ПЕРВЫЙ шаг вдоль стены проходит на восток и на запад (до фикса — отказ)`,
+      landed >= 0 && floorUnder(map, b.x, b.y) === 32 && b.y > 26 + RB && b.y < 26 + RB + TOL && lawful && east.x > b.x && west.x < b.x,
+      `y = ${b.y}, восток ${east.x}, запад ${west.x}, законно ${lawful}`,
+    );
+    // Настоящий Sim: тот же сход командами; первый тик после посадки — стрейф вдоль стены.
+    const s = createSimState(20261209, uralQuiet(15.5, 25.5, Math.PI / 2), '');
+    const p = s.players[0];
+    let landTick = -1;
+    for (let t = 0; t < 40 && landTick < 0; t++) {
+      stepSim(s, [{ kind: 'move', dir: 1 }]);
+      if (floorUnder(s.map, p.x, p.y) < 48) landTick = t;
+    }
+    const x0 = p.x;
+    const y0 = p.y;
+    stepSim(s, [{ kind: 'move', dir: 0 }, { kind: 'strafe', dir: -1 }]); // лицом на юг: стрейф вправо — вдоль стены на восток («вперёд» отпущено: намерение держится, пока ввод его не сменит)
+    R.ok(
+      `…настоящим Sim: падение на тике ${landTick + 1}, первым тиком после посадки стрейф вдоль стены — тело ушло на восток ровно на шаг (до фикса — MOVED_NONE)`,
+      landTick >= 0 && Math.abs(p.x - x0 - PACE) < TOL && p.y === y0,
+      `x ${x0} → ${p.x}, y ${y0} → ${p.y}`,
+    );
+    // Строгий режим не тронут (363/315): без разрешения падения кромка — стена.
+    const strict = { x: 15.5, y: 25.5, radius: RB };
+    for (let t = 0; t < 40; t++) slide(strict, 0, PACE, map, [], doors, false);
+    R.ok(
+      '…без разрешения падения (путь, ИИ, правило 363) кромка — та же стена: тело осталось на площадке, упёршись в грань',
+      floorUnder(map, strict.x, strict.y) === 48 && strict.y < 26 && strict.y >= 26 - RB - 2 * PACE,
+      `y = ${strict.y}, пол ${floorUnder(map, strict.x, strict.y)}`,
+    );
+  }
+}
+
+// Код возврата — по итогу смоука (как heights-smoke): до SUMWOLF-378 файл
+// заканчивался `R.finish();` без exit — упавшая проверка не роняла
+// `npm run test:fall` (rc всегда 0), регрессия Е7 была бы немой.
+const passed = R.finish();
+process.exit(passed ? 0 : 1);
