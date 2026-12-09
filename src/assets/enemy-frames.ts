@@ -6,8 +6,10 @@
  * Зачем отдельным модулем: sprites.ts держит canonical-ключи и таблицу, здесь —
  * только рисунок пяти врагов базовой игры по шесть шаблонов и общие правила
  * набора. Семь видов Ф4 (R3/R4, SUMWOLF-348) — тем же правилам, отдельным
- * модулем волны enemy-frames-f4.ts; их словарь ENEMY_FRAMES_F4 входит сюда
- * составной частью, и sprites.ts по-прежнему читает одну таблицу ENEMY_FRAMES.
+ * модулем волны enemy-frames-f4.ts; шесть видов Ф4 порции 2 (R8/R9, SUMWOLF-362)
+ * — модулем enemy-frames-f4-p2.ts. Их словари ENEMY_FRAMES_F4 и ENEMY_FRAMES_F4_P2
+ * входят сюда составными частями, и sprites.ts по-прежнему читает одну таблицу
+ * ENEMY_FRAMES.
  * Все шаблоны — те же знаки «П-32», что и базовые кадры (легенда — raster.ts,
  * SIGN_TOKENS; глаза X подписывает sprites.ts), точка — прозрачный тексель.
  * Координаты — столбцы 0..31 слева направо, ряды 0..31 сверху вниз; пол —
@@ -61,6 +63,7 @@
  */
 import { layer, parseTemplate } from './raster';
 import { ENEMY_FRAMES_F4 } from './enemy-frames-f4';
+import { ENEMY_FRAMES_F4_P2 } from './enemy-frames-f4-p2';
 
 /** Сторона холста кадров врага, текселов. */
 const SIZE = 32;
@@ -1032,15 +1035,29 @@ const BASE_ENEMY_FRAMES: Readonly<Record<string, EnemyFrameArt>> = {
   },
 };
 
+/** Части таблицы кадров в том порядке, как волны довешивали видов: базовая игра → Ф4 → Ф4 порция 2. */
+const ENEMY_FRAME_PARTS: readonly (readonly [string, Readonly<Record<string, EnemyFrameArt>>])[] = [
+  ['базовая игра', BASE_ENEMY_FRAMES],
+  ['волна Ф4', ENEMY_FRAMES_F4],
+  ['волна Ф4 порция 2', ENEMY_FRAMES_F4_P2],
+];
+
 /**
- * Рисунок кадров по ключу вида (ключ — EntityKind врага): базовые пять видов и
- * семь видов Ф4 (enemy-frames-f4.ts, SUMWOLF-348). Одна таблица для sprites.ts:
- * запись вида получает кадры состояний, когда её ключ есть здесь. Вид в двух
- * частях — ошибка автора (волна довешивает новых врагов, а не правит прежних
- * молчком): падает при загрузке модуля, а не дает один набор кадров тайно
- * подменить другой.
+ * Рисунок кадров по ключу вида (ключ — EntityKind врага): базовые пять видов,
+ * семь видов Ф4 (enemy-frames-f4.ts, SUMWOLF-348) и шесть видов Ф4 порции 2 —
+ * R8/R9 (enemy-frames-f4-p2.ts, SUMWOLF-362). Одна таблица для sprites.ts:
+ * запись вида получает кадры состояний, когда её ключ есть здесь.
+ *
+ * Вид в двух частях — ошибка автора (волна довешивает новых врагов, а не правит
+ * прежних молчком): падает при загрузке модуля, а не дает один набор кадров
+ * тайно подменить другой. Проверка попарная по всем частям: с третьей волной
+ * одного сравнения с базой уже мало — повтор между волнами ловится тоже.
  */
-export const ENEMY_FRAMES: Readonly<Record<string, EnemyFrameArt>> = { ...BASE_ENEMY_FRAMES, ...ENEMY_FRAMES_F4 };
-for (const key of Object.keys(ENEMY_FRAMES_F4)) {
-  if (key in BASE_ENEMY_FRAMES) throw new Error(`кадры врага «${key}» объявлены дважды: базовая игра и волна Ф4`);
+export const ENEMY_FRAMES: Readonly<Record<string, EnemyFrameArt>> = Object.assign({}, ...ENEMY_FRAME_PARTS.map(([, part]) => part));
+for (const [i, [name, part]] of ENEMY_FRAME_PARTS.entries()) {
+  for (const [otherName, other] of ENEMY_FRAME_PARTS.slice(0, i)) {
+    for (const key of Object.keys(part)) {
+      if (key in other) throw new Error(`кадры врага «${key}» объявлены дважды: ${otherName} и ${name}`);
+    }
+  }
 }
