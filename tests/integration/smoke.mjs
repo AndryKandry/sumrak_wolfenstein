@@ -428,6 +428,39 @@ step(30);
 eq('S4 без Рейда цикл не рисует: 30 кадров → putImageData', canvas.puts, 0);
 
 // ============================================================================
+// SUMWOLF-134. Навигация меню ↑/↓ и W/S (§4.4): стрелки и буквы ходят по
+// пунктам без мыши, Tab остаётся нативным (канон §4.4 — нативный порядок
+// фокуса), заблокированный «призрак» §4.7 пропускается. В мини-DOM
+// fullscreen API нет — «Во весь экран» disabled, это и есть «призрак».
+// W/S проверяется по event.code (KeyW/KeyS) — физическая клавиша, как в Рейде.
+// ============================================================================
+console.log('\n== SN. Навигация меню: ↑/↓ и W/S, «призрак» пропускается (SUMWOLF-134) ==');
+{
+  const focusedLabel = () => document.activeElement?.textContent?.trim() ?? null;
+  const tap = (code) => {
+    keydown(document.activeElement, code);
+    keyup(document.activeElement, code);
+  };
+  eq('SN1 фокус при входе в меню — «Одиночная игра»', focusedLabel(), 'Одиночная игра');
+  tap('ArrowDown');
+  eq('SN2 ↓ → «Сетевой Рейд»', focusedLabel(), 'Сетевой Рейд');
+  tap('KeyS');
+  eq('SN3 S → «Об игре»', focusedLabel(), 'Об игре');
+  tap('KeyW');
+  eq('SN4 W → «Сетевой Рейд»', focusedLabel(), 'Сетевой Рейд');
+  tap('ArrowUp');
+  eq('SN5 ↑ → «Одиночная игра»', focusedLabel(), 'Одиночная игра');
+  tap('ArrowUp');
+  eq('SN6 край списка сверху: пункт не меняется', focusedLabel(), 'Одиночная игра');
+  for (let i = 0; i < 4; i++) tap('ArrowDown');
+  eq('SN7 ↓ до конца: «призрак» «Во весь экран» пропущен — упёрлись в «Звук: вкл»', focusedLabel(), 'Звук: вкл');
+  tap('KeyS');
+  eq('SN8 край списка снизу: пункт не меняется', focusedLabel(), 'Звук: вкл');
+  tap('KeyW');
+  eq('SN9 W → «Об игре»', focusedLabel(), 'Об игре');
+}
+
+// ============================================================================
 // SUMWOLF-160 (волна 5). Меню получило третий пункт — «Сетевой Рейд» (сетевое
 // лобби — каркас до SUMWOLF-246). Выбор режима не ломает локальный путь: из
 // сетевого лобби есть «Назад» и Esc, после них меню ведёт в прежнее лобби, а
@@ -1123,7 +1156,76 @@ const deathTimer = snap(3).timerRemainMs;
 killSeat(3, 0);
 step(3);
 eq('D8 гибель места 0 → outcome', String(snap(3).outcome), 'death');
-eq('D9 маршрут исхода → экран «Оперативник погиб»', state(), 'sw-screen sw-outcome sw-death');
+// SUMWOLF-105, факс ревью волны UX: окно перехода держит state 'game', а
+// поводы паузы гвардятся. Механика возраста (main.ts, часы deathStartedAt):
+// killSeat ставит исход синхронно между кадрами, снапшот читается в НАЧАЛЕ
+// кадра — исход виден со второго кадра step(3), он начинает возраст с 0,
+// каждый следующий кадр мини-DOM (dt = DEATH_TICK_MS = 1000/60) — +1. После
+// step(3) возраст 1, два кадра D8d дают 3; канон-пороги проверяет D9c.
+const deathVeilEl = () => all((el) => el.classList.contains('sw-death-veil') && attached(el))[0];
+eq('D8a вуаль перехода в DOM с первого кадра исхода (reduced-motion в мини-DOM нет)', all((el) => el.classList.contains('sw-death-veil') && attached(el)).length, 1);
+eq('D8b кайма и падение (возраст < 57): вуаль прозрачна', deathVeilEl().style.opacity, '0');
+document.body.dispatchEvent(key('keydown', 'Escape'));
+document.body.dispatchEvent(key('keyup', 'Escape'));
+eq('D8c Esc в окне перехода: пауза не открылась — машина в game (screens.ts escapeGuard)', state(), 'game');
+{
+  // Start пада — тот же гвард точки сборки pauseAllowed, что и потеря
+  // захвата курсора (main.ts: onLockLost и Start зовут onPause, пауза только
+  // при pauseAllowed()): в окне перехода не открывается. Пад ПРИВЯЗЫВАЕТСЯ к
+  // месту 1 вручную (механика H9/H10) — Start непривязанного пада паузу не
+  // открывает вовсе (H7), проверка была бы пустой. Фейк Gamepad API и
+  // привязка — только на время проверки, среда восстанавливается.
+  const pad = { id: 'smoke-pad-death', index: 0, connected: true, axes: [0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { getGamepads: () => [pad, null, null, null] }, configurable: true, writable: true });
+  log.pads.seats[1] = { id: pad.id, index: 0 };
+  pad.buttons[9] = { pressed: true, value: 1 };
+  step(1);
+  pad.buttons[9] = { pressed: false, value: 0 };
+  step(1);
+  log.pads.seats[1] = null; // привязка снята: seats — массив, delete дал бы undefined («!== null» — всё ещё привязано)
+  Object.defineProperty(globalThis, 'navigator', navigatorDescriptor);
+  eq('D8d Start ПРИВЯЗАННОГО пада в окне перехода: пауза не открылась (гвард pauseAllowed — потеря захвата и Start гвардятся им же)', state(), 'game');
+  eq('D8e привязка места снята, lostSeats пуст: среда секции H не задета', JSON.stringify(log.pads.lostSeats()), '[]');
+}
+// SUMWOLF-105 (DESIGN §5.4): экран смерти не закрывает кадр сразу — сначала
+// переход: кайма смертельного удара (9 тиков, §2.8) → падение камеры
+// (--t-drop, 36 тиков) → гашение тремя ступенями (--t-drop, 36 тиков), и
+// только потом экран. Возраст ведёт точка сборки (deathAgeTicks в
+// OutcomeData, часы deathStartedAt); мини-DOM: кадр = тик (1000/60), переход
+// 81 тик = 81 кадр; state всё это время 'game' (кадр рисуется, движок ведёт
+// кайму и падение в draw()).
+eq('D9 переход смерти держит Рейд в кадре (кайма → падение → гашение)', state(), 'game');
+{
+  // Ступени гашения §5.4 «тремя ступенями» (screens.ts stepDeathVeil):
+  // возраст 0…56 — вуаль прозрачна (hold каймы 9 + падение 36 = 45, гашение
+  // с 45), 1/3 на 57…68, 2/3 на 69…80 (пороги канона 57 и 69, ступень
+  // --t-drop / 3 = 12 тиков), 81 — экран смерти без скачка цвета. Каждый
+  // step(1) — ровно +1 возраст; первый кадр выборки — возраст 4 (после D8
+  // было 1, два кадра D8d дали 3). Выборка длится до кадра возраста 81 —
+  // он снимает вуаль и показывает экран: в seq он нулевой (null), поэтому
+  // возраст первого кадра = 82 − seq.length, а не 81 − seq.length.
+  const seq = [];
+  while (state() === 'game' && seq.length < 90) {
+    step(1);
+    seq.push(deathVeilEl()?.style.opacity ?? null);
+  }
+  const firstAge = 82 - seq.length; // возраст первого кадра выборки
+  const firstOf = (v) => seq.findIndex((o) => o === v);
+  check(
+    'D9c вуаль гаснет канон-порогами: 0 до 56, 1/3 на 57…68, 2/3 на 69…80, экран на 81 (ступень 12 тиков)',
+    firstAge === 4 &&
+      seq.filter((o) => o === '0').length === 53 &&
+      seq.filter((o) => o === '0.3333333333333333').length === 12 &&
+      seq.filter((o) => o === '0.6666666666666666').length === 12 &&
+      firstAge + firstOf('0.3333333333333333') === 57 &&
+      firstAge + firstOf('0.6666666666666666') === 69 &&
+      seq[seq.length - 1] === null,
+    `первый возраст выборки ${firstAge}, кадров ${seq.length}, 1/3 с возраста ${firstAge + firstOf('0.3333333333333333')}, 2/3 — с ${firstAge + firstOf('0.6666666666666666')}, экран — ${firstAge + seq.length - 1}`,
+  );
+}
+step(84);
+eq('D9b после перехода смерти — экран «Оперативник погиб»', state(), 'sw-screen sw-outcome sw-death');
 check('D10 заголовок экрана', uiText().includes('Оперативник погиб'));
 // Смерть от боя противника (hitSeat → damagePlayer): `cause` у пути ещё нет
 // (волна 320) — прежняя общая строка бит в бит (регресс-пин SUMWOLF-320).
@@ -1154,6 +1256,34 @@ eq(
   '5/[]/1',
 );
 eq('D14 экранная машина снова в game', state(), 'game');
+
+// SUMWOLF-134: пауза — те же ↑/↓ и W/S по пунктам панели (§4.10); Esc
+// продолжает. Блок возвращает машину в game — секция RK дальше ждёт Рейд.
+console.log('\n== SP. Навигация паузы: ↑/↓ и W/S (SUMWOLF-134, §4.10) ==');
+{
+  const focusedLabel = () => document.activeElement?.textContent?.trim() ?? null;
+  const tap = (code) => {
+    keydown(document.activeElement, code);
+    keyup(document.activeElement, code);
+  };
+  keydown(document.activeElement, 'Escape');
+  keyup(document.activeElement, 'Escape');
+  eq('SP1 Esc из Рейда → пауза', state(), 'sw-screen sw-pause');
+  eq('SP2 фокус при входе — «Продолжить»', focusedLabel(), 'Продолжить');
+  tap('ArrowDown');
+  eq('SP3 ↓ → «Управление»', focusedLabel(), 'Управление');
+  tap('KeyS');
+  eq('SP4 S → «Звук: вкл»', focusedLabel(), 'Звук: вкл');
+  tap('ArrowDown');
+  eq('SP5 ↓: «призрак» «Во весь экран» пропущен — «В главное меню»', focusedLabel(), 'В главное меню');
+  tap('KeyS');
+  eq('SP6 край списка снизу: пункт не меняется', focusedLabel(), 'В главное меню');
+  tap('KeyW');
+  eq('SP7 W → «Звук: вкл» (мимо «призрака»)', focusedLabel(), 'Звук: вкл');
+  keydown(document.activeElement, 'Escape');
+  keyup(document.activeElement, 'Escape');
+  eq('SP8 Esc из паузы → Рейд продолжается', state(), 'game');
+}
 
 // ============================================================================
 // SUMWOLF-272. Не-дефолтный выбор Рейда доходит до точки сборки. До этой
@@ -1516,6 +1646,7 @@ console.log('\n== DF. Причина смерти в исходе: FALL → «П
     snap(RAID_H2).events.some((e) => e.kind === 'playerHit' && e.cause === 'fall'),
     snap(RAID_H2).events.filter((e) => e.kind === 'playerHit').map((e) => String(e.cause)).join(','),
   );
+  step(84); // переход смерти SUMWOLF-105 (§5.4): 81 тик = 81 кадр, шаг с запасом
   eq('DF3 маршрут исхода → экран «Оперативник погиб»', state(), 'sw-screen sw-outcome sw-death');
   eq('DF4 «Причина» — «Падение с высоты» (строка кода fall)', deathCauseValue(), 'Падение с высоты');
   button('Повторить Рейд').click();
@@ -1525,8 +1656,26 @@ console.log('\n== DF. Причина смерти в исходе: FALL → «П
   eq('DF5 «Повторить Рейд» → новый Sim, машина в game', `${state()}/${snap(RAID_DF).players.length}`, 'game/1');
   killSeat(RAID_DF, 0);
   step(3);
+  step(84); // переход смерти SUMWOLF-105 — экран после каймы, падения и гашения (81 тик)
   eq('DF6 смерть от боя противника (hitSeat, без cause) → экран смерти', state(), 'sw-screen sw-outcome sw-death');
   eq('DF7 «Причина» — прежняя общая строка бит в бит (регресс-пин)', deathCauseValue(), 'Огонь противника');
+  // SUMWOLF-105 × §5.5: reduced-motion — переход смерти без анимации: окно
+  // каймы/падения и гашение пропущены, экран появляется сразу. Мини-DOM
+  // matchMedia не задаёт — подставляем reduce-ответ на этот блок и снимаем.
+  globalThis.matchMedia = (query) => ({
+    matches: query === '(prefers-reduced-motion: reduce)',
+    addEventListener() {},
+    addListener() {},
+  });
+  button('Повторить Рейд').click();
+  await settle();
+  const RAID_RM = log.raids.length - 1;
+  step(2);
+  eq('DF7b «Повторить Рейд» → новый Sim (reduced-motion)', `${state()}/${snap(RAID_RM).players.length}`, 'game/1');
+  killSeat(RAID_RM, 0);
+  step(2);
+  eq('DF8 reduced-motion: экран смерти сразу, без окна каймы и гашения (§5.5)', state(), 'sw-screen sw-outcome sw-death');
+  delete globalThis.matchMedia;
 }
 
 console.log('\n== V. Вентиль вне сборки (unit) ==');

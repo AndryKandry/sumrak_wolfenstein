@@ -899,9 +899,9 @@ const TITLE_WIDTH = Array.from(TITLE).length * 6;
 {
   equal('T0 доступ к тексту — замороженный объект из 5 членов, Renderer не тронут', `${Object.isFrozen(frameText)}/${Object.keys(frameText).sort().join(',')}`, 'true/atlas,draw,drawGlyph,icons,measure');
   equal(
-    'T0 …у CanvasRenderer собственные члены — контракт Renderer (draw/setOverlay/dispose) плюс высота вида на Рейд (setViewHeight, viewHeight; SUMWOLF-229 — расширение ждёт решения architect о слоте в Renderer)',
+    'T0 …у CanvasRenderer собственные члены — контракт Renderer (draw/setOverlay/dispose) плюс высота вида на Рейд (setViewHeight, viewHeight; SUMWOLF-229 — расширение ждёт решения architect о слоте в Renderer) и переход смерти §5.4 (setDeathAge, SUMWOLF-105: возраст подаёт точка сборки ДО draw, 36 тиков подъём горизонта 24 px — тоже ждёт слота)',
     Object.getOwnPropertyNames(rendererMod.CanvasRenderer.prototype).filter((n) => n !== 'constructor').sort().join(','),
-    'dispose,draw,setOverlay,setViewHeight,viewHeight',
+    'dispose,draw,setDeathAge,setOverlay,setViewHeight,viewHeight',
   );
   equal('T0 …frameText.drawGlyph — та же операция движка, что в public API', frameText.drawGlyph === engine.drawGlyph, true);
   equal('T0 …frameText.atlas — тот атлас, что генерирует src/assets (по значению)', [...frameText.atlas.glyphs].every(([k, g]) => font.createFontM8().glyphs.get(k)?.rows.join() === g.rows.join()) && frameText.atlas.glyphs.size === font.createFontM8().glyphs.size, true);
@@ -2748,6 +2748,80 @@ const single220 = (pose, extra = {}) => ({
 }
 
 // ============================================================================
+// SUMWOLF-76/239 (решение art-director, контракт architect — PelenaKeepOutSource,
+// renderer.ts): индикатор направления урона (§4.9.6) и указатели союзников вне
+// кадра (§4.12.3) неприкосновенны для Деградации на любой стадии. РЕАЛЬНЫЙ
+// оверлей createHudOverlay отчитывается getPelenaKeepOut: видимая часть полосы
+// индикатора — разность «полоса минус блоки HUD поверх» (сканлайн по 12 линиям
+// со слиянием одинаковых строк, без аллокаций) — и прямоугольники указателей
+// 38×12 (drawSquadPointers кладёт их в оба приёмника). «Цель», полоса босса,
+// плашки и подсказка в списке НЕ числятся — их Пелена пишет (§5.3: язык
+// интерфейса сбивает Пелена, не отклик боя). Эталон удара спереди (сингл,
+// «Цель» raid-1) — три прямоугольника: 320x3@0,0 79x9@0,3 79x9@241,3.
+// ============================================================================
+console.log('\n== K76. SUMWOLF-76/239: «неприкосновенные для Пелены» — реальный оверлей ==');
+{
+  const POSE76 = { x: 10.5, y: 10.5, angle: 0 };
+  const low3 = { timerRemainMs: Math.round(real.timerTotalMs * 0.03), timerTotalMs: real.timerTotalMs };
+  const hitFront = [{ kind: 'playerHit', tick: 240, seq: 1, playerId: 0, damage: 10, hpLost: 10, fromX: POSE76.x + 5, fromY: POSE76.y }];
+  /** Сцена → кадр → список Пелены РЕАЛЬНОГО оверлея (без подмены способности). */
+  const keepOutScene = (snap) => {
+    const state = makeCanvas();
+    const game76 = new CanvasRenderer(state.canvas);
+    const hud = createHudOverlay(frameText);
+    game76.setOverlay(hud);
+    game76.draw({ ...snap, tick: 0, events: [] }); // первый кадр — курсор событий HUD
+    game76.draw(snap);
+    return { rects: hud.getPelenaKeepOut().map((r) => ({ ...r })), frame: new Uint32Array(shown(state.state)) };
+  };
+  const fmtRects = (rects) => rects.map((r) => `${r.width}x${r.height}@${r.x},${r.y}`).join(' ') || '(пусто)';
+  // Сингл без удара и без указателей: список пуст.
+  equal('K76-1 сингл без удара: список Пелены пуст', fmtRects(keepOutScene(single220(POSE76, {})).rects), '(пусто)');
+  // Удар спереди, остаток 3 %: «Цель» режет полосу — эталон из трёх прямоугольников.
+  const front = keepOutScene(single220(POSE76, { tick: 240, ...low3, events: hitFront }));
+  equal('K76-2 удар спереди сингл: эталон «полоса минус „Цель“» — три прямоугольника', fmtRects(front.rects), '320x3@0,0 79x9@0,3 79x9@241,3');
+  // Сохранность 100 %: пиксели списковых прямоугольников равны кадру без
+  // Деградации (остаток 50 % — выше «Шёпота» §5.3, события и HUD те же).
+  const calm76 = keepOutScene(single220(POSE76, { tick: 240, timerRemainMs: Math.round(real.timerTotalMs * 0.5), timerTotalMs: real.timerTotalMs, events: hitFront }));
+  {
+    let n = 0;
+    let same = 0;
+    for (const r of front.rects) {
+      for (let y = r.y; y < r.y + r.height; y++) {
+        for (let x = r.x; x < r.x + r.width; x++) {
+          n++;
+          if (front.frame[y * W + x] === calm76.frame[y * W + x]) same++;
+        }
+      }
+    }
+    equal('K76-3 видимая часть индикатора неприкосновенна: 100 % пикселей равны кадру без Деградации', `${same}/${n}`, `${n}/${n}`);
+  }
+  // Контроль не вырожден: под «Целью» (162x10@79,3 — блок поверх полосы)
+  // Пелена пишет, как всегда (§5.3).
+  {
+    let wrote = 0;
+    for (let y = 3; y < 13; y++) for (let x = 79; x < 241; x++) if (front.frame[y * W + x] !== calm76.frame[y * W + x]) wrote++;
+    isTrue('K76-4 «Цель» Пелена пишет (блок поверх полосы в списке не числится)', wrote > 0, `изменённых px под «Целью»: ${wrote}`);
+  }
+  // Кооп (239): эталон + два указателя 38×12 на кромках — порядок в списке не
+  // значим (renderer.ts), сравнение как множество строк.
+  {
+    const behind76 = [
+      Mate220(0, { x: 10.5, y: 10.5, angle: 0, id: 0 }),
+      Mate220(1, { x: 8.5, y: 10.5, angle: 0 }),
+      Mate220(2, { x: 8.5, y: 9.5, angle: 0 }),
+    ];
+    const snap76 = scene220(behind76, 0, { tick: 240, ...low3, events: hitFront });
+    const rects76 = keepOutScene(snap76).rects.map((r) => `${r.width}x${r.height}@${r.x},${r.y}`).sort().join(' ');
+    equal(
+      'K76-5 кооп: эталон полосы + указатели 38×12 в списке (SUMWOLF-239)',
+      rects76,
+      ['320x3@0,0', '79x9@0,3', '79x9@241,3', '38x12@12,60', '38x12@270,60'].sort().join(' '),
+    );
+  }
+}
+
+// ============================================================================
 console.log('\n== V. SUMWOLF-229: высота вида по составу — 132 в коопе, 160 в сингле (DESIGN §4.1, §4.12.1, ADR-0005 п. 1–3) ==');
 // Канон — числа DESIGN, независимые от src/render/canvas-renderer.ts: вид —
 // верхние строки кадра во всю ширину, горизонт — середина вида; в коопе под
@@ -3345,6 +3419,76 @@ export class CanvasRenderer extends Base {
     press(A, 'Escape');
     A.button('В главное меню').click();
     equal('S11 бросили Рейд «Глубокой Пелены» → меню', A.state(), 'sw-screen sw-menu');
+  }
+  // ── SN: навигация меню, рейлов и паузы ↑/↓ и W/S (SUMWOLF-134, §4.4/§4.10) ─
+  // Стрелки и буквы ходят по пунктам без мыши; Enter/Space — нативная активация
+  // кнопки (в мини-DOM активация — click, как в N1/S-серии), Esc — назад
+  // (уровень screens.ts). Мини-DOM без fullscreen API: «Во весь экран» —
+  // «призрак» §4.7 (disabled), стрелки его пропускают. W/S — по code
+  // (KeyW/KeyS): физические клавиши Рейда, раскладка не важна. Блок уводит
+  // машину в меню — дальше N1 ждёт меню; его Рейд войдёт в localRaids ниже.
+  {
+    const focused = () => A.dom.document.activeElement?.textContent?.trim() ?? null;
+    const tap = (code) => {
+      A.dom.document.activeElement.dispatchEvent(keyEvent('keydown', code));
+      A.dom.document.activeElement.dispatchEvent(keyEvent('keyup', code));
+    };
+    const raidSelected = () => A.dom.created.filter((el) => el.classList.contains('sw-raid-row')).findIndex((el) => el.getAttribute('aria-selected') === 'true');
+    const cardSelected = () => A.dom.created.filter((el) => el.classList.contains('sw-card')).findIndex((el) => el.getAttribute('aria-selected') === 'true');
+    equal('SN1 меню: фокус при входе — «Одиночная игра»', focused(), 'Одиночная игра');
+    tap('ArrowDown');
+    equal('SN2 ↓ → «Сетевой Рейд»', focused(), 'Сетевой Рейд');
+    tap('KeyS');
+    equal('SN3 S → «Об игре»', focused(), 'Об игре');
+    tap('KeyW');
+    equal('SN4 W → «Сетевой Рейд»', focused(), 'Сетевой Рейд');
+    tap('ArrowUp');
+    tap('ArrowUp');
+    equal('SN5 ↑↑: край списка сверху — «Одиночная игра»', focused(), 'Одиночная игра');
+    for (let i = 0; i < 4; i++) tap('ArrowDown');
+    equal('SN6 ↓ до конца: «призрак» «Во весь экран» пропущен — «Звук: вкл»', focused(), 'Звук: вкл');
+    tap('ArrowDown');
+    equal('SN7 край списка снизу: пункт не меняется', focused(), 'Звук: вкл');
+    // Рейлы (roving tabindex §4.11): W/S выбирают строку так же, как ↑/↓.
+    A.button('Одиночная игра').click();
+    equal('SN8 «Одиночная игра» → выбор Рейда', A.state(), 'sw-screen sw-raids');
+    tap('KeyS');
+    equal('SN9 рейл Рейдов: S выбрал вторую строку', raidSelected(), 1);
+    tap('KeyW');
+    equal('SN10 рейл Рейдов: W вернул первую', raidSelected(), 0);
+    tap('Enter'); // подтверждение Рейда
+    equal('SN11 выбор Рейда → выбор класса', A.state(), 'sw-screen sw-class');
+    tap('KeyS');
+    equal('SN12 рейл класса: S выбрал вторую карточку', cardSelected(), 1);
+    tap('Enter'); // подтверждение класса
+    equal('SN13 класс подтверждён → «Сложность»', A.state(), 'sw-screen sw-difficulty');
+    await until(A, () => A.dom.created.filter((el) => el.classList.contains('sw-diff-row')).length === 4, 50);
+    tap('Enter'); // подтверждение пресета
+    equal('SN14 пресет подтверждён → брифинг', A.state(), 'sw-screen sw-briefing');
+    A.button('Вход в пузырь').click();
+    await run(A, 2); // асинхронная точка старта: сборка Sim разрешается за оборот события
+    equal('SN15 «Вход в пузырь» → Рейд', A.state(), 'game');
+    // Пауза (§4.10): те же стрелки и W/S по пунктам панели.
+    press(A, 'Escape');
+    equal('SN16 Esc → пауза', A.state(), 'sw-screen sw-pause');
+    equal('SN17 фокус при входе — «Продолжить»', focused(), 'Продолжить');
+    tap('ArrowDown');
+    equal('SN18 ↓ → «Управление»', focused(), 'Управление');
+    tap('KeyS');
+    equal('SN19 S → «Звук: вкл»', focused(), 'Звук: вкл');
+    tap('ArrowDown');
+    equal('SN20 ↓: «призрак» пропущен — «В главное меню»', focused(), 'В главное меню');
+    tap('KeyW');
+    tap('KeyW');
+    tap('KeyW');
+    equal('SN21 W×3 мимо «призрака» — «Продолжить»', focused(), 'Продолжить');
+    tap('ArrowDown');
+    equal('SN22 ↓ от первого пункта — «Управление»', focused(), 'Управление');
+    press(A, 'Escape'); // Esc в паузе — «Продолжить»
+    equal('SN23 Esc из паузы → Рейд продолжается', A.state(), 'game');
+    press(A, 'Escape');
+    A.button('В главное меню').click();
+    equal('SN24 выход из Рейда в меню (машина готова к сетевому пути)', A.state(), 'sw-screen sw-menu');
   }
   const localRaids = probe.raids.length; // брошенные локальные Рейды A (оба в памяти, ADR-0006 п. 3)
   // Чанк лобби — по входу (SUMWOLF-331, ADR-0009 п. Е.14): за весь сингл-путь

@@ -28,6 +28,7 @@
  *  - устойчивость, детерминизм, скорость.
  * Кадры для визуальной проверки складываются в tmp/engine-smoke/*.png.
  */
+import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -59,6 +60,14 @@ async function bundle() {
           ids: 'src/assets/texture-ids.ts',
           world: 'src/sim/world.ts',
           view: 'src/render/renderer.ts',
+          // Переход смерти (SUMWOLF-105): настоящая цепочка Sim →
+          // CanvasRenderer.draw + HUD — как в точке сборки.
+          sim: 'src/sim/sim.ts',
+          combat: 'src/sim/combat.ts',
+          raidmap: 'src/sim/data/raid-map.ts',
+          palette: 'src/render/palette.ts',
+          cv: 'src/render/canvas-renderer.ts',
+          hud: 'src/ui/hud/overlay.ts',
         },
         formats: ['es'],
         fileName: (_format, entryName) => `${entryName}.mjs`,
@@ -72,6 +81,12 @@ async function bundle() {
     ids: await load('ids'),
     simWorld: await load('world'),
     view: await load('view'),
+    simMod: await load('sim'),
+    combat: await load('combat'),
+    raidmap: await load('raidmap'),
+    palette: await load('palette'),
+    cv: await load('cv'),
+    hud: await load('hud'),
   };
 }
 
@@ -89,7 +104,7 @@ const equal = (label, actual, expected) =>
 const isTrue = (label, cond, detail = '') => report(Boolean(cond), label, detail);
 const hex = (n) => `0x${n.toString(16).padStart(6, '0')}`;
 
-const { engine, tex, ids, simWorld, view } = await bundle();
+const { engine, tex, ids, simWorld, view, simMod, combat, raidmap, palette, cv, hud } = await bundle();
 const {
   GridMap,
   Camera,
@@ -1998,6 +2013,284 @@ function dump(name, frames, scale = 3) {
     return f;
   });
   dump('hit-flash', scenes);
+}
+
+// ============================================================================
+// DTH. Переход смерти (SUMWOLF-105, DESIGN §5.4/§5.1/§2.8/§4.9/§5.5): ядро
+// death-transition.ts на настоящей цепочке Sim → CanvasRenderer.draw (+HUD,
+// как в точке сборки). Блоки A–F перенесены из пробы tmp/engine-105/death.mjs
+// (не коммитится) по правилам честных пинов: ожидания — числа канона (24 px,
+// 36 тиков, кайма 9 тиков тремя ступенями) и независимые формулы/пиксельные
+// сверки; «кадр исхода прежний» пинится детерминизмом повторного draw без
+// setDeathAge, а не SHA чужого прогона.
+// ============================================================================
+{
+  const SEED_DTH = 20261209;
+  const DT_DTH = 1000 / 60;
+  /** Канон: кайма «Урона» 9 тиков (§2.8), падение 24 px за --t-drop 600 мс = 36 тиков (§5.4, §5.1). */
+  const RIM_TICKS = 9;
+  const RISE_PX = 24;
+  const DROP_TICKS = 36;
+  /** Независимая формула подъёма: камера стоит, пока гаснет кайма. */
+  const expectedRise = (age) => (age < 0 ? 0 : Math.min(RISE_PX, Math.round((RISE_PX * Math.max(0, age - RIM_TICKS)) / DROP_TICKS)));
+  const { CanvasRenderer, frameText } = cv;
+  const { Sim } = simMod;
+  const { damagePlayer } = combat;
+  const { P } = palette;
+  /** Токены каймы «Урона» в нативном виде кадра. */
+  const RIM = new Set([toPixel(P.PELENA3), toPixel(P.PELENA4)]);
+  const makeCanvasStub = () => {
+    const ctx = {
+      createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+      putImageData: () => {},
+    };
+    return { canvas: { width: 0, height: 0, getContext: () => ctx } };
+  };
+  /** Рендер как в main.ts: CanvasRenderer + HUD-оверлей, высота вида по составу. */
+  const newGame = (viewHeight = 160, withOverlay = true) => {
+    const { canvas } = makeCanvasStub();
+    const game = new CanvasRenderer(canvas, { viewHeight });
+    if (withOverlay) game.setOverlay(hud.createHudOverlay(frameText));
+    return game;
+  };
+  const shaFrame = (pixels) => createHash('sha1').update(Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength)).digest('hex');
+  /** Рендер снапшота в кадре-копию: возраст подаётся ДО draw, как точка сборки. */
+  const shooter = (game, snap) => (age) => {
+    game.setDeathAge(age);
+    game.draw(snap);
+    return Uint32Array.from(game.frame.pixels);
+  };
+  const sameFrame = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+  /** a[y][x] === b[y + r][x] в прямоугольнике {x0,x1,y0,y1} кадра a. */
+  const shiftedBy = (a, b, r, rect) => {
+    for (let y = rect.y0; y < rect.y1; y++) {
+      if (y + r < 0 || y + r >= H) return false;
+      for (let x = rect.x0; x < rect.x1; x++) if (a[y * W + x] !== b[(y + r) * W + x]) return false;
+    }
+    return true;
+  };
+  /** Пиксели каймы в кадре: токены «Урона» поверх кадра без каймы (base). */
+  const rimOf = (frame, base) => {
+    const at = [];
+    for (let i = 0; i < W * 160; i++) if (RIM.has(frame[i]) && frame[i] !== base[i]) at.push(i);
+    return at;
+  };
+  const isSubset = (small, big) => {
+    const set = new Set(big);
+    return small.every((i) => set.has(i));
+  };
+  /** Центр кадра вне кольца каймы (12–27 px от краёв вида, §2.8). */
+  const INNER = { x0: 32, x1: 288, y0: 32, y1: 128 };
+  const throwsDth = (fn) => {
+    try {
+      fn();
+      return null;
+    } catch (e) {
+      return e;
+    }
+  };
+  /** Проверки каймы по кадрам перехода: база — возраст 9 (кайма погасла, камера стоит). */
+  const checkRim = (tag, frames) => {
+    const n = (age) => rimOf(frames.get(age), frames.get(9)).length;
+    isTrue(`${tag} кайма смертельного удара — три ступени по 3 тика: внутри ступени число точек одно`,
+      [0, 2, 3, 5, 6, 8].every((age) => n(age) === n(age - (age % 3))),
+      `${n(0)} / ${n(3)} / ${n(6)}`);
+    isTrue(`${tag} …кайма редеет: 100 → 67 → 33 % точек (§2.8)`, n(0) > n(3) && n(3) > n(6) && n(6) > 0, `${n(0)} → ${n(3)} → ${n(6)}`);
+    isTrue(`${tag} …точки поздней ступени — подмножество ранних: редеет, не мерцает (§2.8)`,
+      isSubset(rimOf(frames.get(6), frames.get(9)), rimOf(frames.get(3), frames.get(9))) &&
+        isSubset(rimOf(frames.get(3), frames.get(9)), rimOf(frames.get(0), frames.get(9))));
+    isTrue(`${tag} …с 9-го тика каймы нет: в замороженном снапшоте она не горит вечно`, n(9) === 0, String(n(9)));
+    return [n(0), n(3), n(6)];
+  };
+  /** Сетка «идём и стреляем» — та же, что в пробе 105. */
+  const walkDth = (i) => {
+    const cmds = [];
+    if (i % 140 < 70) cmds.push({ kind: 'move', dir: 1 });
+    const phase = i % 140;
+    if (phase === 30 || phase === 31 || phase === 32) cmds.push({ kind: 'turn', dir: 1 });
+    if (i % 53 === 0) cmds.push({ kind: 'fire', down: true });
+    return cmds;
+  };
+  /**
+   * Смертельный удар по оперативнику места 0 ядром урона с финалом шага тика:
+   * событие playerHit пишется тиком s.tick + 1, шаг завершается инкрементом —
+   * без финала событие осталось бы «из будущего» (возраст −1), каймы бы не было.
+   */
+  const killLead = (sim, endOfStep = true) => {
+    const s = sim.s;
+    const lead = s.players[0];
+    damagePlayer(s, lead, 1e9, true, lead.x + 1, lead.y);
+    if (endOfStep && s.outcome !== undefined) {
+      s.tick += 1;
+      s.events.prune(s.tick);
+    }
+  };
+
+  // ── A. raid-1: гибель Ведущего, переход по возрасту ──
+  const simA = new Sim(SEED_DTH, raidmap.createRaidMap(), 'scout');
+  for (let i = 0; i < 80; i++) {
+    for (const cmd of walkDth(i)) simA.apply(cmd);
+    if (i === 50) killLead(simA);
+    simA.update(DT_DTH);
+  }
+  const deadA = simA.getSnapshot();
+  const leadA = deadA.players[deadA.leadPlayerId];
+  isTrue('A0 снапшот исхода: outcome death, Ведущий погиб, hp 0', deadA.outcome === 'death' && leadA.dead === true && leadA.hp === 0, `${deadA.outcome}, тик ${deadA.tick}`);
+  const hitA = deadA.events.filter((e) => e.kind === 'playerHit' && e.playerId === deadA.leadPlayerId);
+  isTrue('A0 в окне журнала — смертельный playerHit Ведущего того же тика (hpLost ≥ 1): источник каймы «Урона»',
+    hitA.length === 1 && hitA[0].tick === deadA.tick && hitA[0].hpLost >= 1, hitA.map((e) => `${e.kind}@${e.tick}`).join(','));
+  const gameA = newGame(160, true);
+  const shotA = shooter(gameA, deadA);
+  // «Кадр исхода прежний» — честный пин вместо SHA чужого прогона: draw без
+  // setDeathAge детерминирован и не начинает перехода (два draw подряд — бит
+  // в бит; явный NO_DEATH_AGE — тот же кадр; возраст 0 — уже переход).
+  const rawDraw = () => {
+    gameA.draw(deadA);
+    return Uint32Array.from(gameA.frame.pixels);
+  };
+  const rawBase = rawDraw();
+  isTrue('A1 draw без setDeathAge детерминирован: два кадра исхода подряд — бит в бит', sameFrame(rawBase, rawDraw()));
+  gameA.setDeathAge(-1);
+  isTrue('A1 …setDeathAge(NO_DEATH_AGE) — тот же кадр: явный «перехода нет» ничего не меняет', sameFrame(rawDraw(), rawBase));
+  isTrue('A1 …setDeathAge(10) кадр меняет: возраст 0 кадр не трогает (камера стоит, кайма — из события удара), первый сдвиг камеры — 1 px на 10-м тике', !sameFrame(shotA(10), rawBase) && sameFrame(shotA(0), rawBase));
+  const framesA = new Map();
+  framesA.set(-1, rawBase);
+  for (let age = 0; age <= 60; age++) framesA.set(age, shotA(age));
+  const rimA = checkRim('A2', framesA);
+  isTrue('A3 первые 9 тиков (кайма) камера стоит: кадр вне кольца каймы равен кадру до перехода',
+    [0, 1, 4, 8, 9].every((age) => shiftedBy(framesA.get(age), framesA.get(-1), 0, INNER)));
+  isTrue('A4 подъём горизонта движка = независимая формула round(24·(age−9)/36), зажатый на 24',
+    [8, 9, 10, 11, 12, 18, 27, 36, 44, 45, 46, 60, 1000].every((age) => gameA.deathTransition.rise(age) === expectedRise(age)),
+    [8, 9, 10, 27, 44, 45].map((a) => `${a}:${gameA.deathTransition.rise(a)}`).join(' '));
+  isTrue('A5 с 45-го тика (9 + 36) кадр стоит: полный подъём, дальше не меняется',
+    sameFrame(framesA.get(45), framesA.get(60)) && sameFrame(framesA.get(45), shotA(1000)));
+  isTrue('A5 кадр падения меняется: 9 ≠ 27 ≠ 45', !sameFrame(framesA.get(9), framesA.get(27)) && !sameFrame(framesA.get(27), framesA.get(45)));
+
+  // ── A'. настоящая гибель от огня солдата (коридор, публичный API Sim) ──
+  {
+    const cells = [];
+    for (let y = 0; y < 3; y++) for (let x = 0; x < 9; x++) cells.push(y === 1 && x >= 1 && x <= 7 ? 0 : 1);
+    const corridor = { ...simWorld.STUB_RAID, map: { width: 9, height: 3, cells, zones: [] }, evacPos: { x: 2.5, y: 1.5 } };
+    const simF = new Sim(SEED_DTH, { ...corridor, spawns: [{ kind: 'soldier', x: 3.5, y: 1.5 }] }, 'scout');
+    const gameF = newGame(160, false); // без HUD: сверка сдвига — по пикселям 3D-вида
+    let snapF = simF.getSnapshot();
+    gameF.draw(snapF);
+    let ticksF = 0;
+    while (snapF.outcome === undefined && ticksF < 4000) {
+      simF.update(DT_DTH);
+      snapF = simF.getSnapshot();
+      gameF.draw(snapF);
+      ticksF++;
+    }
+    const hitsF = snapF.events.filter((e) => e.kind === 'playerHit' && e.playerId === snapF.leadPlayerId);
+    isTrue("A'0 солдат убил оперативника огнём через публичный API: исход death", snapF.outcome === 'death' && snapF.players[snapF.leadPlayerId].dead, `тик ${snapF.tick}, кадров до гибели ${ticksF}`);
+    const lethal = hitsF[hitsF.length - 1];
+    isTrue("A'0 смертельный playerHit — того же тика, что снапшот исхода (возраст 0): кайма горит с первого кадра перехода",
+      hitsF.length >= 1 && lethal.tick === snapF.tick && lethal.hpLost >= 1, hitsF.map((e) => `${e.tick}:${e.hpLost}`).join(' '));
+    const shotF = shooter(gameF, snapF);
+    const framesF = new Map();
+    for (let age = -1; age <= 60; age++) framesF.set(age, shotF(age));
+    checkRim("A'2", framesF);
+    // Область сверждения — левая часть 3D-вида: оружие (якорь экрана) и кайма в неё не попадают.
+    const LEFT = { x0: 40, x1: 140, y0: 30, y1: 70 };
+    isTrue("A'3 камера падает и на настоящей гибели: кадр возрастов 9/27/45 сдвинут вверх на 0/12/24 px",
+      [9, 27, 45].every((age) => shiftedBy(framesF.get(age), framesF.get(9), expectedRise(age), LEFT)),
+      [9, 27, 45].map((a) => `${a}:${expectedRise(a)}`).join(' '));
+  }
+
+  // ── B. фикстура комнаты — сдвиг горизонта пиксель-в-пиксель ──
+  const cellsB = [];
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) cellsB.push(x === 0 || y === 0 || x === 7 || y === 7 ? 1 : 0);
+  const fixture = (over = {}, players = [{ ...deadA.players[deadA.leadPlayerId], x: 2.5, y: 4.5, angle: 0, pitch: 0, ...over }]) => ({
+    ...deadA,
+    map: { width: 8, height: 8, cells: cellsB, zones: [] },
+    doors: [],
+    entities: [],
+    projectiles: [],
+    fx: [],
+    players,
+    leadPlayerId: 0,
+  });
+  const gameB = newGame(160, false);
+  const snapB = fixture();
+  const shotB = shooter(gameB, snapB);
+  const framesB = new Map();
+  for (let age = -1; age <= 60; age++) framesB.set(age, shotB(age));
+  /**
+   * Пол фикстуры: строки базы (горизонт 80 — вид 160) от низа стены (108) до
+   * кольца каймы (133); потолок — выше верха стены (53). Оружие — справа.
+   */
+  const FLOOR = { x0: 40, x1: 200, y0: 100, y1: 128 };
+  const CEIL = { x0: 40, x1: 200, y0: 30, y1: 50 };
+  isTrue('B1 тики 0…9 — камера стоит (фикстура): центр кадра равен кадру до перехода',
+    [0, 4, 9].every((age) => shiftedBy(framesB.get(age), framesB.get(-1), 0, INNER)));
+  let shiftOk = true;
+  const shiftDetail = [];
+  for (let age = 10; age <= 60; age++) {
+    const r = expectedRise(age);
+    const f = framesB.get(age);
+    const base = framesB.get(9); // камера ещё стоит, кайма уже погасла
+    if (!(shiftedBy(f, base, r, FLOOR) && shiftedBy(f, base, r, CEIL) && !shiftedBy(f, base, r + 1, FLOOR))) shiftOk = false;
+    if ([10, 18, 27, 36, 45].includes(age)) shiftDetail.push(`${age}:${r}`);
+  }
+  isTrue('B2 тики 10…60: пол и потолок сдвинуты ВВЕРХ ровно на r px (r = round(24·(age−9)/36)), не r+1', shiftOk, shiftDetail.join(' '));
+  isTrue('B3 с 45-го тика кадр фикстуры не меняется', sameFrame(framesB.get(45), framesB.get(60)));
+  const rimB = checkRim('B4', framesB);
+  isTrue('B4 кайма на пустой комнате — числа канона §2.8 (≈ 6800 → 4700 → 2300 px)',
+    rimB[0] >= 6400 && rimB[0] <= 7200 && rimB[1] >= 4400 && rimB[1] <= 5000 && rimB[2] >= 2100 && rimB[2] <= 2500,
+    `${rimB[0]} → ${rimB[1]} → ${rimB[2]}`);
+
+  // ── C. Смерть без Наклона (§4.9) ──
+  const shaB = (age, over) => shaFrame(shooter(newGame(160, false), fixture(over))(age));
+  isTrue('C1 в переходе Наклон погибшего не применяется: кадры возраста 30 при pitch 0/+120/−190/±192 побайтно равны',
+    new Set([0, 120, -190, 192, -192].map((pitch) => shaB(30, { pitch }))).size === 1);
+  isTrue('C1 …и кадр исхода без перехода — от нуля, как прежде (ADR-0010 §Е.4)',
+    new Set([0, 192, -192].map((pitch) => shaB(-1, { pitch }))).size === 1);
+  isTrue('C1 …кадр перехода с Наклоном равен кадру перехода без Наклона', shaB(45, { pitch: 192 }) === shaFrame(framesB.get(45)));
+
+  // ── D. Reduced motion (§5.5) ──
+  const gameR = newGame(160, false);
+  for (const effect of gameR.motionAware) effect.setReducedMotion(true);
+  const shotR = shooter(gameR, snapB);
+  isTrue('D1 --t-drop: 0ms — горизонт на полном подъёме уже с первого тика перехода',
+    shiftedBy(shotR(0), framesB.get(9), 24, FLOOR) && shiftedBy(shotR(0), framesB.get(9), 24, CEIL));
+  isTrue('D1 …кадр перехода не движется: возраст 0 = возраст 8 (в пределах жизни каймы)', sameFrame(shotR(0), shotR(8)));
+  isTrue('D1 …и с погасшей каймой камера там же: центр кадра возраста 45 = возрасту 8', shiftedBy(shotR(45), shotR(8), 0, INNER));
+
+  // ── E. Возраст — презентационное состояние рендера ──
+  const gameE = newGame(160, false);
+  const drawDead = () => {
+    gameE.draw(snapB);
+    return Uint32Array.from(gameE.frame.pixels);
+  };
+  const beforeE = drawDead(); // возраст ещё не задан
+  gameE.setDeathAge(30);
+  const dyingE = drawDead();
+  isTrue('E0 возраст 30 в кадре погибшего — камера упала (кадры различны)', !sameFrame(dyingE, beforeE));
+  const liveSnap = { ...snapB, outcome: undefined, players: [{ ...snapB.players[0], dead: false, hp: 100, anim: 'idle' }] };
+  gameE.draw(liveSnap); // кадр живого Ведущего того же тика
+  isTrue('E1 после кадра живого Ведущего возраст снят сам: кадр мёртвого без setDeathAge — прежний (не протекает)', sameFrame(drawDead(), beforeE));
+  gameE.setDeathAge(30);
+  isTrue('E1 …явный возраст после этого действует снова: кадр возраста 30 воспроизводим', sameFrame(drawDead(), dyingE));
+  const mate = { ...deadA.players[deadA.leadPlayerId], id: 1, x: 3.5, y: 4.5, angle: 0, pitch: 0, dead: false, hp: 100, anim: 'idle' };
+  const squadSnap = { ...fixture({}, [{ ...snapB.players[0] }, mate]), leadPlayerId: 1 };
+  isTrue('E2 кадр живого Ведущего (Отряд: место 0 погиб, кадр ведёт место 1) с заданным возрастом — равен кадру без перехода',
+    shaFrame(shooter(newGame(160, false), squadSnap)(30)) === shaFrame(shooter(newGame(160, false), squadSnap)(-1)));
+  isTrue('E3 setDeathAge: нецелое, отрицательное (кроме NO_DEATH_AGE), NaN, ∞ — исключение',
+    ['x', 1.5, -2, Number.NaN, Number.POSITIVE_INFINITY].every((v) => throwsDth(() => gameE.setDeathAge(v)) !== null));
+  isTrue('E3 …NO_DEATH_AGE, без аргумента и 0 — приняты',
+    throwsDth(() => gameE.setDeathAge(-1)) === null && throwsDth(() => gameE.setDeathAge()) === null && throwsDth(() => gameE.setDeathAge(0)) === null);
+
+  // ── F. Вид 132 (кооп) ──
+  const gameC = newGame(132, false);
+  const shotC = shooter(gameC, snapB);
+  const framesC = new Map();
+  for (const age of [9, 45]) framesC.set(age, shotC(age));
+  isTrue('F1 на виде 132 подъём тот же — 24 px (пиксели кадра, не доля вида)',
+    shiftedBy(framesC.get(45), framesC.get(9), 24, { x0: 40, x1: 200, y0: 84, y1: 104 }) &&
+      shiftedBy(framesC.get(45), framesC.get(9), 24, { x0: 40, x1: 200, y0: 30, y1: 46 }));
+
+  dump('death-105-room', [9, 15, 21, 27, 33, 45].map((age) => ({ width: W, height: H, pixels: framesB.get(age) })), 2);
 }
 
 // ============================================================================
