@@ -16,6 +16,7 @@ export {
   DEPTH_SETUP,
   PELENA,
   COMBAT,
+  BEAT,
   raidMoodOf,
   zoneDepthAt,
 } from '../../src/audio/mood-presets';

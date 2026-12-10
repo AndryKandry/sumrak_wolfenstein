@@ -1,15 +1,18 @@
 /**
- * Эмбиент-микшер Рейда (ADR-0003, SUMWOLF-377): четыре постоянных слоя —
- * «Рейд» (пресет настроения Рейда по ключу RAID_MAPS: дрон, поверхность,
- * пульс), «Зона» (глубина местоположения), «Пелена» (Деградация Таймера) и
- * «Враг» (аггро рядом). Параметры слоёв — чистые таблицы mood-presets.ts.
+ * Эмбиент-микшер Рейда (ADR-0003, SUMWOLF-377; ревизия звука SUMWOLF-380):
+ * постоянные слои — «Рейд» (пресет настроения Рейда по ключу RAID_MAPS: дрон,
+ * поверхность, аркадный «тук»), «Ритм» (бит: «ток» слабой доли и «тик»
+ * восьмыми на сетке тука; в бою ускоряется и громче — накал ведёт движок),
+ * «Зона» (глубина местоположения), «Пелена» (Деградация Таймера) и «Враг»
+ * (аггро рядом). Параметры слоёв — чистые таблицы mood-presets.ts.
  *
  * БЕЗ РЕСТАРТОВ (SUMWOLF-376/377): источники стартуют один раз в start() и
- * живут весь Рейд; каждый переход — кроссфейд setTargetAtTime. Шаги и прочие
- * разовые звуки идут отдельной SFX-шиной (engine.ts) и слоёв не касаются:
- * смена зоны/этапа/накала — фронты полей снапшота, не события шагов. Пресет
- * задаётся ДО start() (beginRaid) и живёт весь Рейд — смена настроения только
- * через dispose() и сборку нового графа на границе Рейда.
+ * живут весь Рейд; каждый переход — кроссфейд setTargetAtTime (темп бита —
+ * ход частоты LFO, тоже без рестарта). Шаги и прочие разовые звуки идут
+ * отдельной SFX-шиной (engine.ts) и слоёв не касаются: смена зоны/этапа/
+ * накала — фронты полей снапшота, не события шагов. Пресет задаётся ДО
+ * start() (beginRaid) и живёт весь Рейд — смена настроения только через
+ * dispose() и сборку нового графа на границе Рейда.
  *
  * Без таймеров и слушателей; в горячем пути кадра — только гейтованные
  * setTargetAtTime (движок зовёт сеттеры лишь при изменении), аллокаций нет.
@@ -18,6 +21,7 @@
 
 import type { RaidStage } from '../sim/types';
 import {
+  BEAT,
   COMBAT,
   DEPTH_SETUP,
   DEPTH_OUTSIDE,
@@ -30,6 +34,12 @@ import {
 } from './mood-presets';
 import type { SynthEnv } from './synth';
 
+/** LFO-пара: осциллятор (его частота — темп) и узел глубины на параметре. */
+interface LfoPair {
+  readonly osc: OscillatorNode;
+  readonly depth: GainNode;
+}
+
 /** Постоянная времени кроссфейда слоёв, с. */
 const TAU_SEC = 0.6;
 /** Фейд всей эмбиент-шины (вход/выход Рейда), с. */
@@ -39,16 +49,22 @@ const AIR_RATE = 0.5;
 const DARK_RATE = 0.35;
 
 export class RaidAmbient {
-  /** Шина эмбиента: фейд активности, под ней — четыре слоя. */
+  /** Шина эмбиента: фейд активности, под ней — пять слоёв (Рейд, Ритм, Зона, Пелена, Враг). */
   private master: GainNode | null = null;
   // Слой «Рейд».
   private raidGain: GainNode | null = null;
   private droneFilter: BiquadFilterNode | null = null;
-  private droneLfoDepth: GainNode | null = null;
+  private droneLfo: LfoPair | null = null;
   private airFilter: BiquadFilterNode | null = null;
-  private airLfoDepth: GainNode | null = null;
+  private airLfo: LfoPair | null = null;
   private pulseAmp: GainNode | null = null;
-  private pulseLfoDepth: GainNode | null = null;
+  private pulseLfo: LfoPair | null = null;
+  // Слой «Ритм» (в составе «Рейда», SUMWOLF-380): «ток» слабой доли, «тик»
+  // восьмыми; темп — ход частот их LFO (кроссфейд, без рестарта).
+  private beatKnockAmp: GainNode | null = null;
+  private beatKnockLfo: LfoPair | null = null;
+  private beatTickAmp: GainNode | null = null;
+  private beatTickLfo: LfoPair | null = null;
   // Слой «Зона».
   private zoneSub: OscillatorNode | null = null;
   private zoneSubAmp: GainNode | null = null;
@@ -63,7 +79,7 @@ export class RaidAmbient {
   // Слой «Враг».
   private combatOsc: OscillatorNode | null = null;
   private combatAmp: GainNode | null = null;
-  private combatTremDepth: GainNode | null = null;
+  private combatTrem: LfoPair | null = null;
 
   /** Все источники — стартуют один раз, гасятся в dispose. */
   private readonly sources: AudioScheduledSourceNode[] = [];
@@ -110,6 +126,7 @@ export class RaidAmbient {
     this.nodes.push(raidGain);
 
     this.buildRaid(ctx, env.noise);
+    this.buildBeat(ctx, env.noise);
     this.buildZone(ctx, env.noise);
     this.buildPelena(ctx, env.noise);
     this.buildCombat(ctx);
@@ -130,7 +147,7 @@ export class RaidAmbient {
     drone.connect(droneFilter);
     droneFilter.connect(droneAmp);
     this.droneFilter = droneFilter;
-    this.droneLfoDepth = this.lfoOn(ctx, droneFilter.frequency, p.droneLfoHz, p.droneLfoDepthHz);
+    this.droneLfo = this.lfoOn(ctx, droneFilter.frequency, p.droneLfoHz, p.droneLfoDepthHz);
 
     const air = this.noiseSource(ctx, noise, AIR_RATE);
     const airFilter = this.biquadNode(ctx, 'bandpass', p.airHz, p.airQ);
@@ -138,7 +155,7 @@ export class RaidAmbient {
     air.connect(airFilter);
     airFilter.connect(airAmp);
     this.airFilter = airFilter;
-    this.airLfoDepth = this.lfoOn(ctx, airFilter.frequency, p.airLfoHz, p.airLfoDepthHz);
+    this.airLfo = this.lfoOn(ctx, airFilter.frequency, p.airLfoHz, p.airLfoDepthHz);
 
     const pulse = ctx.createOscillator();
     pulse.type = p.pulseWave;
@@ -150,8 +167,46 @@ export class RaidAmbient {
     this.sources.push(pulse);
     this.nodes.push(pulse);
     this.pulseAmp = pulseAmp;
-    // «Тук»: LFO качает громкость пульса — аркадный темп без планирования.
-    this.pulseLfoDepth = this.lfoOn(ctx, pulseAmp.gain, p.pulseRateHz, p.pulseDepth);
+    // «Тук»: LFO гейтирует громкость пульса — дискретный удар на сильную долю
+    // (глубина ≈ громкости), его частота — сетка ритм-слоя.
+    this.pulseLfo = this.lfoOn(ctx, pulseAmp.gain, p.pulseRateHz, p.pulseDepth);
+  }
+
+  /**
+   * Слой «Ритм» (SUMWOLF-380): бит под сетку тука, без внешних файлов —
+   * «ток» (среднечастотный стук) на слабую долю и «тик» (шум через узкий
+   * bandpass — аркадный хай-хэт) восьмыми. Оба под raidGain: этап глушит их
+   * вместе со слоем «Рейда», накал боя ускоряет сетку и поднимает громкости
+   * (apply). Живут весь Рейд, переходы — кроссфейд, как у всех слоёв.
+   */
+  private buildBeat(ctx: AudioContext, noise: AudioBuffer): void {
+    const p = this.preset;
+    const dest = this.raidGain!;
+
+    // «Ток»: минус-глубина LFO переворачивает фазу огибающей — на сильной
+    // доле (туке) он молчит, пик попадает на слабую. Push ритма без сдвига
+    // фаз и без планирования.
+    const knock = ctx.createOscillator();
+    knock.type = 'triangle';
+    knock.frequency.value = p.beatKnockHz;
+    const knockLp = this.biquadNode(ctx, 'lowpass', BEAT.knockLpHz, 1);
+    const knockAmp = this.gainNode(ctx, p.beatKnockGain, dest);
+    knock.connect(knockLp);
+    knockLp.connect(knockAmp);
+    this.sources.push(knock);
+    this.nodes.push(knock);
+    this.beatKnockAmp = knockAmp;
+    this.beatKnockLfo = this.lfoOn(ctx, knockAmp.gain, p.pulseRateHz, -p.beatKnockGain * BEAT.knockDepthShare);
+
+    // «Тик»: луп общего шума через узкий bandpass, восьмыми — щёлк поверх
+    // тука, собирать отдельный буфер не нужно (общий шум движка).
+    const tick = this.noiseSource(ctx, noise, BEAT.tickRate);
+    const tickBp = this.biquadNode(ctx, 'bandpass', p.beatTickHz, BEAT.tickQ);
+    const tickAmp = this.gainNode(ctx, p.beatTickGain, dest);
+    tick.connect(tickBp);
+    tickBp.connect(tickAmp);
+    this.beatTickAmp = tickAmp;
+    this.beatTickLfo = this.lfoOn(ctx, tickAmp.gain, p.pulseRateHz * BEAT.tickRateMul, p.beatTickGain * BEAT.tickDepthShare);
   }
 
   /** Слой «Зона»: под-тон «дна» и шорох — стартуют с таргетов текущей глубины. */
@@ -226,7 +281,7 @@ export class RaidAmbient {
     this.combatOsc = osc;
     this.combatAmp = amp;
     // Тремор поверх громкости: LFO в AudioParam громкости, глубина — с накалом.
-    this.combatTremDepth = this.lfoOn(ctx, amp.gain, COMBAT.tremHz, 0);
+    this.combatTrem = this.lfoOn(ctx, amp.gain, COMBAT.tremHz, 0);
   }
 
   /** Фильтр с настройками — в реестр узлов: dispose размыкает весь граф. */
@@ -259,8 +314,12 @@ export class RaidAmbient {
     return node;
   }
 
-  /** LFO на параметр: осциллятор + узел глубины; возвращает узел глубины. */
-  private lfoOn(ctx: AudioContext, param: AudioParam, hz: number, depth: number): GainNode {
+  /**
+   * LFO на параметр: осциллятор + узел глубины; возвращает пару (осц, глубина).
+   * Осциллятор нужен и для темпа: ход его частоты — это кроссфейд темпа бита
+   * (SUMWOLF-380), рестарта источника нет.
+   */
+  private lfoOn(ctx: AudioContext, param: AudioParam, hz: number, depth: number): LfoPair {
     const lfo = ctx.createOscillator();
     lfo.type = 'sine';
     lfo.frequency.value = hz;
@@ -270,7 +329,7 @@ export class RaidAmbient {
     gain.connect(param);
     this.sources.push(lfo);
     this.nodes.push(lfo, gain);
-    return gain;
+    return { osc: lfo, depth: gain };
   }
 
   /** Этап Рейда: 'hunt' — норма, 'evacuate' — светлее и тише (Snapshot.stage). */
@@ -330,11 +389,28 @@ export class RaidAmbient {
     // «Рейд»: громкость и ход фильтров по этапу.
     tgt(this.raidGain!.gain, st.gainMul);
     tgt(this.droneFilter!.frequency, p.droneHz * st.freqMul);
-    tgt(this.droneLfoDepth!.gain, p.droneLfoDepthHz * st.freqMul);
+    tgt(this.droneLfo!.depth.gain, p.droneLfoDepthHz * st.freqMul);
     tgt(this.airFilter!.frequency, p.airHz * st.freqMul);
-    tgt(this.airLfoDepth!.gain, p.airLfoDepthHz * st.freqMul);
-    tgt(this.pulseAmp!.gain, p.pulseGain * st.gainMul);
-    tgt(this.pulseLfoDepth!.gain, p.pulseDepth * st.gainMul);
+    tgt(this.airLfo!.depth.gain, p.airLfoDepthHz * st.freqMul);
+    // «Тук»: громче в бою (накал поднимает ритм-секцию), сетка — темп его LFO.
+    // Глубина гейта масштабируется тем же heat: форма удара (отношение
+    // глубины к громкости) не мельчает к накалу 1.
+    const tempo = 1 + this.combat * BEAT.combatTempo;
+    const heat = 1 + this.combat * BEAT.combatGain;
+    tgt(this.pulseAmp!.gain, p.pulseGain * st.gainMul * heat);
+    tgt(this.pulseLfo!.depth.gain, p.pulseDepth * st.gainMul * heat);
+    tgt(this.pulseLfo!.osc.frequency, p.pulseRateHz * tempo);
+
+    // «Ритм» (SUMWOLF-380): «ток» слабой доли и «тик» восьмыми на сетке тука;
+    // в бою сетка ускоряется (×1.5 к накалу 1) и бит громче — аркадный драйв
+    // ведёт накал боя. Глубины гейта — с тем же heat; переходы — кроссфейд
+    // частот LFO, без рестарта.
+    tgt(this.beatKnockAmp!.gain, p.beatKnockGain * st.gainMul * heat);
+    tgt(this.beatKnockLfo!.depth.gain, -p.beatKnockGain * BEAT.knockDepthShare * st.gainMul * heat);
+    tgt(this.beatKnockLfo!.osc.frequency, p.pulseRateHz * tempo);
+    tgt(this.beatTickAmp!.gain, p.beatTickGain * st.gainMul * heat);
+    tgt(this.beatTickLfo!.depth.gain, p.beatTickGain * BEAT.tickDepthShare * st.gainMul * heat);
+    tgt(this.beatTickLfo!.osc.frequency, p.pulseRateHz * BEAT.tickRateMul * tempo);
 
     // «Зона»: глубже — дно ниже и гуще, шорох глуше.
     const zone = this.zoneTargets();
@@ -354,7 +430,7 @@ export class RaidAmbient {
     // «Враг»: накал — громкость пульса тревоги, тремор и частота за ним.
     const hot = COMBAT.gain * this.combat * st.combatMul;
     tgt(this.combatAmp!.gain, hot);
-    tgt(this.combatTremDepth!.gain, hot * COMBAT.tremShare);
+    tgt(this.combatTrem!.depth.gain, hot * COMBAT.tremShare);
     tgt(this.combatOsc!.frequency, COMBAT.hz * (1 + this.combat * 0.25));
   }
 
@@ -377,11 +453,15 @@ export class RaidAmbient {
     this.master = null;
     this.raidGain = null;
     this.droneFilter = null;
-    this.droneLfoDepth = null;
+    this.droneLfo = null;
     this.airFilter = null;
-    this.airLfoDepth = null;
+    this.airLfo = null;
     this.pulseAmp = null;
-    this.pulseLfoDepth = null;
+    this.pulseLfo = null;
+    this.beatKnockAmp = null;
+    this.beatKnockLfo = null;
+    this.beatTickAmp = null;
+    this.beatTickLfo = null;
     this.zoneSub = null;
     this.zoneSubAmp = null;
     this.zoneAirFilter = null;
@@ -393,7 +473,7 @@ export class RaidAmbient {
     this.pelenaDarkAmp = null;
     this.combatOsc = null;
     this.combatAmp = null;
-    this.combatTremDepth = null;
+    this.combatTrem = null;
     this.active = false;
   }
 }

@@ -698,9 +698,10 @@ const emptyingTick = (log) => {
   }
 }
 
-// ── 19–23. Эмбиент-слои per-Рейд (SUMWOLF-376/377) ───────────────────────────
-// Слои «Рейд/Зона/Пелена/Враг» (RaidAmbient, mood-presets.ts) — постоянные
-// узлы с кроссфейдом setTargetAtTime. Пины по состоянию графа recording-mock:
+// ── 19–23. Эмбиент-слои per-Рейд (SUMWOLF-376/377, ритм SUMWOLF-380) ─────────
+// Слои «Рейд (дрон/поверхность/тук)/Ритм/Зона/Пелена/Враг» (RaidAmbient,
+// mood-presets.ts) — постоянные узлы с кроссфейдом setTargetAtTime. Пины по
+// состоянию графа recording-mock:
 // источники слоёв опознаются тем, что у разового звука плановый stop() есть
 // всегда, а у слоя — никогда; записи параметров (setTargetAtTime) собираются
 // по приросту историй AudioParam. Шаги и выстрелы в этих историях не пишут
@@ -733,10 +734,10 @@ const emptyingTick = (log) => {
   const hasVal = (vals, v) => vals.some((x) => Math.abs(x - v) < 1e-9);
   /** Источники слоёв эмбиента: без единого stop() — разовые звуки мимо. */
   const moodSources = (ctx) => ctx.sources.filter((s) => s.stops.length === 0);
-  /** Состав графа слоёв: 4 шумовых лупа (дрон, поверхность, шорох зоны, тьма) + 9 осцилляторов (пульс, 3 LFO слоя Рейда, дно зоны, пара биения, тревога и её тремор). */
-  const MOOD_SOURCE_COUNT = 13;
-  /** Фильтры слоёв: дрон, поверхность, пульс, шорох зоны, тьма, тревога. */
-  const MOOD_FILTER_COUNT = 6;
+  /** Состав графа слоёв: 5 шумовых лупов (дрон, поверхность, шорох зоны, тьма, тик ритма) + 12 осцилляторов (пульс, «ток» ритма, 5 LFO слоя Рейда и ритма, дно зоны, пара биения, тревога и её тремор) — SUMWOLF-380. */
+  const MOOD_SOURCE_COUNT = 17;
+  /** Фильтры слоёв: дрон, поверхность, пульс, «ток», «тик», шорох зоны, тьма, тревога. */
+  const MOOD_FILTER_COUNT = 8;
   const moodOk = (srcs) =>
     srcs.length === MOOD_SOURCE_COUNT &&
     srcs.every((s) => s.stops.length === 0 && s.disconnected === 0) &&
@@ -790,7 +791,7 @@ const emptyingTick = (log) => {
     console.log(`\n[19] ходьба: шагов на кадрах ${stepFrames.length}, слоёв эмбиента — ${moodDetail(mood)}, параметры слоёв ${moodStable ? 'не тронуты' : 'ПЕРЕПИСАНЫ'}`);
     check(stepFrames.length >= 5, '19.1 пин сцены: ходьба даёт шаги', `${stepFrames.length} кадров со шагом`);
     check(moodStable, '19.2 шаги не пишут параметры эмбиента (гейты слоёв: кадр без изменений слоёв — ноль setTargetAtTime)');
-    check(moodOk(mood), '19.3 слои не рестартуют при ходьбе: 13 источников, один старт, ни stop() ни disconnect()', moodDetail(mood));
+    check(moodOk(mood), '19.3 слои не рестартуют при ходьбе: 17 источников, один старт, ни stop() ни disconnect()', moodDetail(mood));
     engine.dispose();
     check(moodSources(ctx).length === 0, '19.4 dispose погасил слои: источников без stop() не осталось');
   }
@@ -863,7 +864,7 @@ const emptyingTick = (log) => {
     const deg = Math.round(((degStart - 0.1) / degStart) / 0.05) * 0.05;
     check(hasVal(moved, m.PELENA.baseGain + m.PELENA.spanGain * deg),
       `20.4 Пелена/Деградация: остаток 10 % при пороге 25 % («Глубина») — биение на ${(deg * 100).toFixed(0)} % силы`);
-    check(moodOk(mood), '20.5 слои не рестартуют ни в одном переходе', moodDetail(mood));
+    check(moodOk(mood), '20.5 слои не рестартуют ни в одном переходе (17 источников, SUMWOLF-380)', moodDetail(mood));
     engine.dispose();
   }
 
@@ -926,12 +927,26 @@ const emptyingTick = (log) => {
     const hzUnknown = engineDroneHz('some-future-raid');
     check(hzNoId.includes(m.MOODS[m.DEFAULT_MOOD_ID].droneHz) && hzUnknown.includes(m.MOODS[m.DEFAULT_MOOD_ID].droneHz),
       `21.4 beginRaid без ключа и с незнакомым — DEFAULT_MOOD_ID (${String(m.DEFAULT_MOOD_ID)}) у движка`);
-    const sigs = Object.values(m.MOODS).map((p) => `${p.id}:${p.droneHz}/${p.airHz}/${p.pulseLpHz}/${p.pulseWave}/${p.pulseRateHz}`);
+    const sigs = Object.values(m.MOODS).map((p) => `${p.id}:${p.droneHz}/${p.airHz}/${p.pulseLpHz}/${p.pulseWave}/${p.pulseRateHz}/${p.beatKnockHz}/${p.beatTickHz}`);
     check(new Set(sigs).size === Object.keys(m.MOODS).length,
-      '21.5 настроения различимы синтезом: у пресетов разные дрон/поверхность/пульс');
+      '21.5 настроения различимы синтезом: у пресетов разные дрон/поверхность/пульс/ток/тик');
     check(m.raidMoodOf('not-a-raid') === null && m.raidMoodOf(undefined) === null &&
       m.raidMoodOf('constructor') === null && m.raidMoodOf('toString') === null,
       '21.6 незнакомый/неподанный/прототипный ключ raidMoodOf — null, не пресет (Object.hasOwn)');
+    // Ревизия звука SUMWOLF-380: бит — полноправная партия, а не декорация.
+    // (Дрон — полосный шум: его слышимый уровень много ниже громкости узла,
+    // поэтому сравнение «громкостей» статикой нечестно; долю ритм-слоя в
+    // мощности микса и «шаг впереди тука» держит пробник tmp/audio-380 —
+    // 41 % против 19 % до, шаг после SFX-лимитера −8.4 дБFS против пика
+    // тука 0.24–0.29.) Честный статический критерий — доля партии от тука.
+    check(Object.values(m.MOODS).every((p) => p.beatKnockGain >= p.pulseGain * 0.55 && p.beatTickGain >= p.pulseGain * 0.6),
+      '21.7 бит не декорация: «ток» ≥ 0.55 и «тик» ≥ 0.6 громкости тука в каждом пресете');
+    check(Object.values(m.MOODS).every((p) => p.droneGain <= 0.18 && p.airGain <= 0.06),
+      '21.7a постель под ритмом (ревизия SUMWOLF-380): дрон ≤ 0.18, поверхность ≤ 0.06 — контраст с битом');
+    check(Object.values(m.MOODS).every((p) => p.pulseDepth >= p.pulseGain * 0.7),
+      '21.8 тук гейтирован: глубина огибающей ≥ 0.7 громкости — дискретные удары, а не медленное качание');
+    check(Object.values(m.MOODS).every((p) => p.beatKnockGain > 0 && p.beatTickGain > 0 && p.pulseRateHz >= 0.95),
+      '21.9 ритм-слой есть в каждом пресете: «ток» и «тик» прозвучивают, сетка ≥ 0.95 Гц (неторопливый тревожный бит)');
   }
 
   // ── 22. Пресет в граф: сборка получает частоты своего настроения ───────────
@@ -950,11 +965,24 @@ const emptyingTick = (log) => {
       amb.setRaid(preset.id);
       amb.start(env, env.dest);
       const hz = env.ctx.filters.map((f) => f.frequency.value);
-      const ok = hz.includes(preset.droneHz) && hz.includes(preset.airHz) && hz.includes(preset.pulseLpHz);
+      const gains = env.ctx.gains.map((g) => g.gain.value);
+      const hasVal = (list, v) => list.some((x) => Math.abs(x - v) < 1e-9);
+      const ok = hz.includes(preset.droneHz) && hz.includes(preset.airHz) && hz.includes(preset.pulseLpHz) &&
+        hz.includes(m.BEAT.knockLpHz) && hz.includes(preset.beatTickHz);
+      const beatOk = hasVal(gains, preset.beatKnockGain) && hasVal(gains, preset.beatTickGain);
+      // Ревью 380: минус-глубина LFO «тока» и скорость «тика» закрепляются по
+      // источникам, а не по фильтрам — «ток» иначе закрыт общим knockLpHz.
+      const knockOsc = env.ctx.sources.some((s) => s.kind === 'osc' && s.wave === 'triangle' &&
+        Math.abs(s.frequency.value - preset.beatKnockHz) < 1e-9);
+      const knockDepth = hasVal(gains, -preset.beatKnockGain * m.BEAT.knockDepthShare);
+      const tickLoop = env.ctx.sources.some((s) => s.kind === 'noise' && s.loop === true &&
+        Math.abs(s.playbackRate.value - m.BEAT.tickRate) < 1e-9);
       const loops = env.ctx.sources.filter((s) => s.loop === true).length;
-      console.log(`    ${preset.id} (${preset.title}): дрон ${preset.droneHz} Гц, поверхность ${preset.airHz} Гц, пульс ${preset.pulseHz} Гц/${preset.pulseRateHz} Гц — ${ok ? 'ок' : 'ПРОМАХ'}, лупов ${loops}`);
-      check(ok, `22.2 ${preset.id}: фильтры слоёв собраны по пресету (дрон/поверхность/пульс)`);
-      check(loops === 4, `22.3 ${preset.id}: четыре шумовых лупа — дрон, поверхность, шорох зоны, тьма Пелены`, String(loops));
+      console.log(`    ${preset.id} (${preset.title}): дрон ${preset.droneHz} Гц, поверхность ${preset.airHz} Гц, пульс ${preset.pulseHz} Гц/${preset.pulseRateHz} Гц, ток ${preset.beatKnockHz} Гц, тик ${preset.beatTickHz} Гц — ${ok && beatOk && knockOsc && knockDepth && tickLoop ? 'ок' : 'ПРОМАХ'}, лупов ${loops}`);
+      check(ok, `22.2 ${preset.id}: фильтры слоёв собраны по пресету (дрон/поверхность/пульс/ток/тик)`);
+      check(beatOk && knockOsc && knockDepth && tickLoop,
+        `22.4 ${preset.id}: ритм-слой в графе по источникам — «ток» triangle @${preset.beatKnockHz} Гц, глубина LFO −${preset.beatKnockGain}×${m.BEAT.knockDepthShare} (минус-фаза), «тик»-луп на скорости ${m.BEAT.tickRate}`);
+      check(loops === 5, `22.3 ${preset.id}: пять шумовых лупов — дрон, поверхность, шорох зоны, тьма Пелены, тик ритма (SUMWOLF-380)`, String(loops));
       amb.dispose();
     }
   }
@@ -976,9 +1004,23 @@ const emptyingTick = (log) => {
     check(hasVal(vals, m.STAGE_TRIM.evacuate.gainMul), '23.1 этап evacuate: громкость слоя Рейда ×0.7 (кроссфейд, не рестарт)');
     check(hasVal(vals, (m.DEPTH_SETUP[2] ?? m.DEPTH_OUTSIDE).subHz), '23.3 логово: дно слоя «Зона» ушло в 41 Гц');
     check(hasVal(vals, m.COMBAT.hz * 1.25), '23.4 накал 1: частота тревоги ×1.25');
+    // Ритм-слой (SUMWOLF-380): накал боя ведёт сетку бита и его громкость.
+    // Ревью 380: темп пишется в ДВА LFO (тук и «ток», ambient.ts) — пин по
+    // числу вхождений, чтобы потеря ускорения одного из них не прошла мимо;
+    // «тик» — отдельный параметр с удвоенной сеткой.
+    const preset0 = m.MOODS[m.DEFAULT_MOOD_ID];
+    const countVal = (list, v) => list.filter((x) => Math.abs(x - v) < 1e-9).length;
+    const tempoVal = preset0.pulseRateHz * (1 + m.BEAT.combatTempo);
+    const tickTempoVal = preset0.pulseRateHz * m.BEAT.tickRateMul * (1 + m.BEAT.combatTempo);
+    check(countVal(vals, tempoVal) >= 2 && countVal(vals, tickTempoVal) >= 1,
+      '23.11 бит ускоряется в бою: накал 1 разгоняет сетку тука и «тока» (два LFO, ≥2 вхождений) и «тика» восьмых ×1.5 (кроссфейд частот LFO)');
+    check(hasVal(vals, preset0.pulseGain * m.STAGE_TRIM.evacuate.gainMul * (1 + m.BEAT.combatGain)) &&
+      hasVal(vals, preset0.beatKnockGain * m.STAGE_TRIM.evacuate.gainMul * (1 + m.BEAT.combatGain)) &&
+      hasVal(vals, preset0.beatTickGain * m.STAGE_TRIM.evacuate.gainMul * (1 + m.BEAT.combatGain)),
+      '23.12 бит громче в бою: тук, «ток» и «тик» подрастают на BEAT.combatGain (поверх множителя этапа)');
     check(hasVal(vals, (m.PELENA.baseGain + m.PELENA.spanGain) * m.STAGE_TRIM.evacuate.pelenaMul),
       '23.5 Пелена в полный рост на эвакуации: (0.05+0.1) × 0.4');
-    check(moodOk(mood), '23.6 переходы слоёв не рестартуют источники: 13, один старт, ни stop() ни disconnect()', moodDetail(mood));
+    check(moodOk(mood), '23.6 переходы слоёв не рестартуют источники: 17, один старт, ни stop() ни disconnect()', moodDetail(mood));
     // гейты: те же значения — ноль записей
     const tracker2 = tgtTracker(env.ctx);
     amb.setStage('evacuate');
@@ -989,14 +1031,14 @@ const emptyingTick = (log) => {
     amb.dispose();
     const stopped = moodSources(env.ctx);
     check(stopped.length === 0, '23.8 dispose: каждый источник слоёв получил stop() и вышел из набора живых');
-    // в юнит-сцене других источников нет: все 13 погашены по разу, все 6
+    // в юнит-сцене других источников нет: все 17 погашены по разу, все 8
     // фильтров разомкнуты из цепи
     check(env.ctx.sources.length === MOOD_SOURCE_COUNT &&
       env.ctx.sources.every((s) => s.stops.length === 1 && s.disconnected >= 1),
       '23.9 dispose гасит каждый источник слоёв ровно один раз и размыкает его из цепи');
     check(env.ctx.filters.length === MOOD_FILTER_COUNT &&
       env.ctx.filters.every((f) => f.disconnected >= 1),
-      '23.10 dispose размыкает все фильтры слоёв (дрон, поверхность, пульс, шорох зоны, тьма, тревога)');
+      `23.10 dispose размыкает все ${MOOD_FILTER_COUNT} фильтров слоёв (дрон, поверхность, пульс, ток, тик, шорох зоны, тьма, тревога)`);
   }
 }
 
