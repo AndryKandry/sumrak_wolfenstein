@@ -43,6 +43,10 @@ export async function loadBundle(name) {
       outDir,
       emptyOutDir: true,
       minify: false,
+      // Один файл без чанков: карты Рейдов грузятся динамическим import(), и
+      // без этой опции бандл распадается на chunk-*.js — инлайн-стенд
+      // (браузерный смоук ритм-секции) оставался бы с 404 на импортах.
+      rollupOptions: { output: { codeSplitting: false } },
       lib: { entry: ENTRY, formats: ['es'], fileName: () => 'bundle.mjs' },
     },
   });
@@ -109,13 +113,17 @@ export class RecordingCtx {
     this.filters.push(n);
     return n;
   }
+  /** PeriodicWave ритм-секции: real/imag записываются — пины фаз читают спектр. */
+  createPeriodicWave(real, imag, options) {
+    return { real, imag, disableNormalization: options?.disableNormalization === true };
+  }
   createStereoPanner() { const n = new FNode(this); n.pan = new Param(0); this.panners.push(n); return n; }
   createBuffer(ch, len, rate) {
     const d = new Float32Array(len);
     return { getChannelData: () => d, length: len, duration: len / rate, sampleRate: rate };
   }
   mk(kind) {
-    const rec = { kind, wave: 'sine', f0: null, start: null, stop: null, stops: [], disconnected: 0, loop: false };
+    const rec = { kind, wave: 'sine', f0: null, start: null, stop: null, stops: [], disconnected: 0, loop: false, periodicWave: null };
     const p = new Param(440);
     p.setValueAtTime = (v) => { if (rec.f0 === null) rec.f0 = v; return p; };
     const detune = new Param(0);
@@ -139,6 +147,7 @@ export class RecordingCtx {
       set type(v) { rec.wave = v; }
       get loop() { return rec.loop; }
       set loop(v) { rec.loop = v; }
+      setPeriodicWave(w) { rec.periodicWave = w; }
       start(when = 0) { rec.start = when; }
       stop(when = 0) { rec.stop = when; rec.stops.push(when); }
       disconnect() { rec.disconnected++; }

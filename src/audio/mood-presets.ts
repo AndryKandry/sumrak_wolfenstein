@@ -12,25 +12,25 @@
  *
  * НАСТРОЕНИЕ (владелец, 2026-12-09): «тревожно-аркадный, wolfenstein-doom, но
  * с пониманием Пелены и подстройкой под местоположение и врага». РЕВИЗИЯ
- * ЗВУКА (владелец, 2026-12-10, SUMWOLF-380): «аудио больше на эмбиент похоже —
- * нужно больше аркадности и энергии». Слои (собирает ambient.ts):
+ * ЗВУКА (SUMWOLF-380, 2026-12-10: «больше аркадности») и её REOPEN (владелец,
+ * 2026-12-14: «хочу аркадный fatboy slim», щётка-непрерывность убита). Слои
+ * (собирает ambient.ts):
  *  - «Рейд» — дрон (lowpass шума с медленным «дыханием») и поверхность
  *    (узкий bandpass: свист скалы, скрип металла) — MoodPreset, свой на
- *    каждый Рейд; в ревизии оба подвинуты под ритм-секцию (меньше в миксе);
- *  - «Тук» — аркадный низкий пульс: осциллятор с почти полным гейтом
- *    (pulseDepth ≈ pulseGain) — дискретные удары, а не медленное качание;
- *    громче и чаще дрона, чтобы не тонул в постели;
- *  - «Ритм» — бит: «ток» на слабую долю (BEAT) и «тик» восьмыми; сетка —
- *    темп тука, в бою ускоряется и громче (накал ведёт движок) — аркадный
- *    драйв wolfenstein-doom, чистый синтез;
+ *    каждый Рейд; подложка под битом (меньше в миксе);
+ *  - «Ритм» — big beat: КИК на сильную долю (sine с падением частоты 2×kickHz
+ *    → kickHz — punch вместо прежней «буханки»-тука), БАС-ГРУВ паттерном
+ *    «доля-пауза-доля» (saw/square через lowpass, на слабую долю или на 1 и 3
+ *    — по Рейду) и короткий КИК-КЛИК; удары дискретны — между ними
+ *    тишина (кривая → ОДПФ → createPeriodicWave, без таймеров и планирования);
  *  - «Зона» — глубина местоположения: DEPTH_SETUP по индексу зоны в
  *    MapSnapshot.zones (первая — Рубеж, последняя — Логово, DESIGN §2.5
  *    «багровое = глубина»); глубже — темнее и гуще;
  *  - «Пелена» — биение расстроенной пары и тьма: PELENA, растут с
- *    Деградацией Таймера (§4.9.6) и отступают на этапе эвакуации; в ревизии
- *    сохранена как была — тревожность не убирать;
+ *    Деградацией Таймера (§4.9.6) и отступают на этапе эвакуации; сохранена
+ *    как была — тревожность под битом не убирать;
  *  - «Враг» — накал боя: COMBAT, интенсивность задаёт движок по аггро рядом;
- *    в ревизии громче и ярче.
+ *    в ревизии громче и ярче, темп бита за ним.
  *
  * Все переходы слоёв — кроссфейд setTargetAtTime: ни один слой не рестартует,
  * в том числе при ходьбе (SUMWOLF-376).
@@ -60,116 +60,150 @@ export interface MoodPreset {
   /** Медленный ход поверхности: LFO на частоте фильтра. */
   readonly airLfoHz: number;
   readonly airLfoDepthHz: number;
-  /** Аркадный пульс — низкий осциллятор через lowpass, «тук» качает LFO. */
-  readonly pulseWave: OscillatorType;
-  readonly pulseHz: number;
-  readonly pulseLpHz: number;
-  readonly pulseGain: number;
-  /** Темп тука: он же сетка ритм-слоя. Глубина гейта — pulseDepth. */
-  readonly pulseRateHz: number;
-  readonly pulseDepth: number;
-  /** Ритм-слой (SUMWOLF-380): «ток» слабой доли — среднечастотный стук. */
-  readonly beatKnockHz: number;
-  readonly beatKnockGain: number;
-  /** «Тик» восьмыми: центр bandpass по шуму и его громкость. */
-  readonly beatTickHz: number;
-  readonly beatTickGain: number;
+  /**
+   * Ритм-секция (reopen SUMWOLF-380, «аркадный fatboy slim», синтез):
+   * кривая удара → ОДПФ → createPeriodicWave даёт дискретные удары
+   * (атака ~3 мс, спад, тишина до конца цикла — «щётки»-непрерывности нет).
+   *  - КИК на сильную долю: sine с падением частоты 2×kickHz → kickHz
+   *    (punch — в отличие от прежнего lowpass-тука «буханки»);
+   *  - БАС-ГРУВ паттерном «доля-пауза-доля»: saw/square через lowpass,
+   *    на слабую долю (offbeat) или на 1 и 3 — по Рейду;
+   *  - КИК-КЛИК — короткий (5–15 мс) среднечастотный щелчок вместе с киком:
+   *    слышимость на ноутбуках/телефонах (решение reopen — пометить на плейтест).
+   */
+  readonly beatRateHz: number;
+  /** Кик: тон (Гц, падает с 2×kickHz) и громкость. */
+  readonly kickHz: number;
+  readonly kickGain: number;
+  /** Бас: форма волны, тон (Гц), громкость, шаг паттерна (1 — каждую долю,
+   *  0.5 — через долю), доля цикла со звуком (< 0.5 — пауза!) и lowpass. */
+  readonly bassWave: OscillatorType;
+  readonly bassHz: number;
+  readonly bassGain: number;
+  readonly bassRateMul: number;
+  readonly bassOffbeat: boolean;
+  readonly bassDuty: number;
+  readonly bassLpHz: number;
+  /** Кик-клик: тон (150–300 Гц) и громкость короткого щелчка (5–15 мс) —
+   * слышимость кика на ноутбуках/телефонах, где суб 40–55 Гц не слышен. */
+  readonly clickHz: number;
+  readonly clickGain: number;
 }
 
 /**
- * Общие константы ритм-слоя (SUMWOLF-380): сетка бита = темп тука, «ток» —
- * слабая доля (минус-глубина LFO переворачивает фазу огибающей — удар звучит
- * между тука), «тик» — восьмые. Накал боя (движок, setCombat) ускоряет сетку
- * и поднимает громкости — бит ведёт энергию боя, без внешних файлов.
+ * Общие константы ритм-секции (reopen SUMWOLF-380, «аркадный fatboy slim»).
+ * Удар = кривая огибающей (атака ~3 мс, перкуссионный спад ² степени, тишина
+ * до конца цикла), собранная в ПЕРИОДИЧЕСКУЮ ВОЛНУ (ОДПФ кривой →
+ * createPeriodicWave с disableNormalization): форма и фаза детерминированы
+ * спекой во всех движках — ревью reopen (HIGH-1/2): у встроенной пилы
+ * Chromium фаза и полоса свои, WaveShaper поверх неё щёлкал и фазил.
+ * Накал боя (движок, setCombat) ускоряет сетку и поднимает громкости — бит
+ * ведёт энергию боя, без внешних файлов и без таймеров.
  */
 export const BEAT = {
-  /** «Тик» звучит вдвое чаще тука: восьмые при туке на сильную долю. */
-  tickRateMul: 2,
-  /** Глубина гейта «тика» от его громкости: почти полный гейт — щёлк, не свел. */
-  tickDepthShare: 0.85,
-  /** Минус-глубина «тока»: огибающая молчит на туке, пик — на слабой доле. */
-  knockDepthShare: 0.85,
-  /** Насколько бит ускоряется к накалу 1: сетка ×(1 + combat·combatTempo). */
+  /** Точек в кривой удара (степень двойки — радикс-2 ОДПФ в спектр волны). */
+  curvePoints: 2048,
+  /** Атака удара, доля цикла (~3 мс при 1.4 Гц; < 10 мс — пунч, не щелчок). */
+  attackShare: 0.004,
+  /** Спад кика, доля цикла (пресеты 1.0–1.9 Гц → 116–220 мс; канон 120–200). */
+  kickDecayShare: 0.22,
+  /** Падение частоты кика 2×kickHz → kickHz за эту долю цикла (~120 мс при 1.5 Гц). */
+  kickDropShare: 0.18,
+  /** Атака кик-клика, доля цикла (~2 мс): своя — общая атака 0.004 съедала бы
+   * треть короткого окна (ревью reopen: клик терял 46 % громкости). */
+  clickAttackShare: 0.001,
+  /** Спад кик-клика, доля цикла: 15 мс при 1.0 Гц, 8 мс при 1.9 Гц — щелчок
+   * не тянется (ревью reopen: короткий 150–300 Гц клик отдельной партией). */
+  clickDecayShare: 0.015,
+  /** Lowpass кик-клика: дерево/металл без верхнего шелеста. */
+  clickLpHz: 800,
+  /** Насколько бит ускоряется к накалу 1: сетка ×(1 + combat·combatTempo):
+   * пресеты 1.0–1.9 Гц (60–114 BPM), в бою до 2.85 Гц (171 BPM). */
   combatTempo: 0.5,
-  /** Насколько тук, «ток» и «тик» громче к накалу 1: ×(1 + combat·combatGain).
+  /** Насколько кик, бас и клик громче к накалу 1: ×(1 + combat·combatGain).
    * Умеренно (0.1): драйв боя — прежде темп (combatTempo), а не децибелы.
-   * Замер (пробник tmp/audio-380, SUMWOLF-380): при громкости 1.0 бой подводит
-   * эмбиент к порогу предохранителя −3 дБFS до ~1.8 % времени (гейн-редукция
-   * порядка 1 дБ), при громкости 0.8 (умолчание) — до 0.1 % (≤ 0.1 дБ);
-   * клиппинга нет — предохранитель жмёт всё выше −3 дБFS к −2.7 дБFS. */
+   * Замер (пробник tmp/audio-380): худший пик до предохранителя +2.2 дБFS при
+   * громкости 1.0 (1.4 % времени выше порога, редукция на пике ≈ 4.8 дБ), при
+   * 0.8 (умолчание) — +0.3 дБFS и 0.4 %; на выходе предохранитель держит
+   * ≈ −2.5 дБFS — клиппинга нет. */
   combatGain: 0.1,
-  /** Lowpass «тока»: дерево/металл без верхнего шелеста. */
-  knockLpHz: 800,
-  /** Скорость чтения общего буфера шума «тиком»: спектр светлее дрона. */
-  tickRate: 1.6,
-  /** Добротность bandpass «тика»: широкая полоса (ревизия ревью 380 — при
-   * Q 2.5 тик читался на ~20 дБ ниже тука, слой не слышался). */
-  tickQ: 1.1,
 } as const;
 
 /**
  * Шесть настроений — raid-1 и пять Рейдов владельца (2026-12-09), ключи —
- * RAID_MAPS из data/raids.ts. Ревизия звука (SUMWOLF-380, владелец
- * 2026-12-10): тук плотнее — громче дрона, почти полный гейт (глубина
- * ≈ 0.9 громкости), сетка 0.95–1.8 Гц (57–108 ударов/мин); ритм-слой —
- * «ток» слабой доли и «тик» восьмыми; дрон и поверхность подвинуты вниз
- * (постель под ритмом, а не поверх). Пелена не тронута — тревожность
- * сохранена.
+ * RAID_MAPS из data/raids.ts. Reopen звука (SUMWOLF-380, владелец 2026-12-14:
+ * «хочу аркадный fatboy slim», щётка убита): big beat — кик на сильную долю,
+ * бас-грув с паузами, кик-клик; постель (дрон/поверхность) под битом.
+ * Темп 60–114 BPM: krakow/highland/ural — медленнее и глухо (бас на 1 и 3),
+ * ship/hiroshima — плотнее и быстрее (бас на слабую долю — памп).
+ * Пелена не тронута — тревожность под битом сохранена.
  */
 export const MOODS: Readonly<Record<RaidMoodId, MoodPreset>> = {
-  /** raid-1 «Узел МИСП 7-Б»: сталь и тревога узла, мерный стальной марш. */
+  /** raid-1 «Узел МИСП 7-Б»: сталь и тревога узла, мерный стальной марш (90 BPM). */
   misp: {
     id: 'misp',
     title: 'Узел МИСП 7-Б',
     droneHz: 130, droneQ: 0.9, droneGain: 0.14, droneLfoHz: 0.06, droneLfoDepthHz: 45,
     airHz: 620, airQ: 5, airGain: 0.04, airLfoHz: 0.045, airLfoDepthHz: 180,
-    pulseWave: 'square', pulseHz: 62, pulseLpHz: 420, pulseGain: 0.13, pulseRateHz: 1.5, pulseDepth: 0.115,
-    beatKnockHz: 210, beatKnockGain: 0.082, beatTickHz: 2600, beatTickGain: 0.096,
+    beatRateHz: 1.5,
+    kickHz: 45, kickGain: 0.42,
+    bassWave: 'square', bassHz: 62, bassGain: 0.34, bassRateMul: 1, bassOffbeat: true, bassDuty: 0.3, bassLpHz: 320,
+    clickHz: 210, clickGain: 0.12,
   },
-  /** R1 Краков: городской пузырь, чуть светлее, бит мягче. */
+  /** R1 Краков: городской пузырь — медленнее, бас на 1 и 3 («доля-пауза-доля»). */
   krakow: {
     id: 'krakow',
     title: 'Краковский пузырь',
     droneHz: 150, droneQ: 0.8, droneGain: 0.13, droneLfoHz: 0.07, droneLfoDepthHz: 50,
     airHz: 760, airQ: 4, airGain: 0.045, airLfoHz: 0.05, airLfoDepthHz: 220,
-    pulseWave: 'triangle', pulseHz: 66, pulseLpHz: 480, pulseGain: 0.115, pulseRateHz: 1.4, pulseDepth: 0.1,
-    beatKnockHz: 190, beatKnockGain: 0.068, beatTickHz: 3000, beatTickGain: 0.088,
+    beatRateHz: 1.3,
+    kickHz: 42, kickGain: 0.4,
+    bassWave: 'sawtooth', bassHz: 55, bassGain: 0.32, bassRateMul: 0.5, bassOffbeat: false, bassDuty: 0.4, bassLpHz: 380,
+    clickHz: 190, clickGain: 0.1,
   },
-  /** R3 Горная стоянка: открытая скала — свист ветра выше и глубже, бит шире. */
+  /** R3 Горная стоянка: открытая скала — самый разреженный бит (66 BPM). */
   highland: {
     id: 'highland',
     title: 'Горная стоянка',
     droneHz: 110, droneQ: 0.9, droneGain: 0.16, droneLfoHz: 0.05, droneLfoDepthHz: 60,
     airHz: 980, airQ: 7, airGain: 0.06, airLfoHz: 0.03, airLfoDepthHz: 380,
-    pulseWave: 'sine', pulseHz: 55, pulseLpHz: 360, pulseGain: 0.13, pulseRateHz: 1.05, pulseDepth: 0.115,
-    beatKnockHz: 170, beatKnockGain: 0.075, beatTickHz: 2300, beatTickGain: 0.104,
+    beatRateHz: 1.1,
+    kickHz: 48, kickGain: 0.4,
+    bassWave: 'sawtooth', bassHz: 55, bassGain: 0.34, bassRateMul: 0.5, bassOffbeat: false, bassDuty: 0.4, bassLpHz: 340,
+    clickHz: 170, clickGain: 0.1,
   },
-  /** R4 Уральский бункер: бетон глухой и низкий, бит редкий и жёсткий. */
+  /** R4 Уральский бункер: бетон глухой и низкий — самый медленный и жёсткий (60 BPM). */
   ural: {
     id: 'ural',
     title: 'Уральский бункер',
     droneHz: 85, droneQ: 1, droneGain: 0.17, droneLfoHz: 0.04, droneLfoDepthHz: 30,
     airHz: 420, airQ: 3, airGain: 0.032, airLfoHz: 0.03, airLfoDepthHz: 140,
-    pulseWave: 'sawtooth', pulseHz: 48, pulseLpHz: 300, pulseGain: 0.135, pulseRateHz: 0.95, pulseDepth: 0.12,
-    beatKnockHz: 150, beatKnockGain: 0.09, beatTickHz: 2000, beatTickGain: 0.084,
+    beatRateHz: 1.0,
+    kickHz: 40, kickGain: 0.45,
+    bassWave: 'square', bassHz: 55, bassGain: 0.36, bassRateMul: 0.5, bassOffbeat: false, bassDuty: 0.32, bassLpHz: 220,
+    clickHz: 150, clickGain: 0.09,
   },
-  /** R8 Корабль Кровавых Корсаров: металл и качка — самый медленный ход поверхности. */
+  /** R8 Корабль Кровавых Корсаров: металл и качка — памп на слабую долю (96 BPM). */
   ship: {
     id: 'ship',
     title: 'Корабль Кровавых Корсаров',
     droneHz: 120, droneQ: 0.9, droneGain: 0.14, droneLfoHz: 0.08, droneLfoDepthHz: 70,
     airHz: 520, airQ: 9, airGain: 0.045, airLfoHz: 0.025, airLfoDepthHz: 240,
-    pulseWave: 'square', pulseHz: 58, pulseLpHz: 400, pulseGain: 0.12, pulseRateHz: 1.25, pulseDepth: 0.105,
-    beatKnockHz: 240, beatKnockGain: 0.075, beatTickHz: 2800, beatTickGain: 0.096,
+    beatRateHz: 1.6,
+    kickHz: 46, kickGain: 0.42,
+    bassWave: 'sawtooth', bassHz: 65, bassGain: 0.34, bassRateMul: 1, bassOffbeat: true, bassDuty: 0.35, bassLpHz: 300,
+    clickHz: 240, clickGain: 0.12,
   },
-  /** R9 Подземелья Хиросимы: самый тревожный — ниже, плотнее, бит чаще и жёстче. */
+  /** R9 Подземелья Хиросимы: самый тревожный и плотный (114 BPM, бас E2). */
   hiroshima: {
     id: 'hiroshima',
     title: 'Подземелья Хиросимы',
     droneHz: 95, droneQ: 1, droneGain: 0.18, droneLfoHz: 0.09, droneLfoDepthHz: 80,
     airHz: 340, airQ: 6, airGain: 0.04, airLfoHz: 0.06, airLfoDepthHz: 200,
-    pulseWave: 'sawtooth', pulseHz: 52, pulseLpHz: 340, pulseGain: 0.14, pulseRateHz: 1.8, pulseDepth: 0.125,
-    beatKnockHz: 260, beatKnockGain: 0.098, beatTickHz: 3200, beatTickGain: 0.116,
+    beatRateHz: 1.9,
+    kickHz: 44, kickGain: 0.46,
+    bassWave: 'sawtooth', bassHz: 82, bassGain: 0.36, bassRateMul: 1, bassOffbeat: true, bassDuty: 0.42, bassLpHz: 340,
+    clickHz: 260, clickGain: 0.14,
   },
 };
 

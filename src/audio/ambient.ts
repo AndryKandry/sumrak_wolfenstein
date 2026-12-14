@@ -1,14 +1,15 @@
 /**
- * Эмбиент-микшер Рейда (ADR-0003, SUMWOLF-377; ревизия звука SUMWOLF-380):
- * постоянные слои — «Рейд» (пресет настроения Рейда по ключу RAID_MAPS: дрон,
- * поверхность, аркадный «тук»), «Ритм» (бит: «ток» слабой доли и «тик»
- * восьмыми на сетке тука; в бою ускоряется и громче — накал ведёт движок),
- * «Зона» (глубина местоположения), «Пелена» (Деградация Таймера) и «Враг»
- * (аггро рядом). Параметры слоёв — чистые таблицы mood-presets.ts.
+ * Эмбиент-микшер Рейда (ADR-0003, SUMWOLF-377; reopen SUMWOLF-380 «fatboy
+ * slim»): постоянные слои — «Рейд» (пресет настроения Рейда по ключу
+ * RAID_MAPS: дрон, поверхность — постель), «Ритм» (big beat: кик на сильную
+ * долю, бас-грув «доля-пауза-доля», кик-клик; в бою быстрее и громче —
+ * накал ведёт движок), «Зона» (глубина местоположения), «Пелена»
+ * (Деградация Таймера) и «Враг» (аггро рядом). Параметры слоёв — чистые
+ * таблицы mood-presets.ts.
  *
  * БЕЗ РЕСТАРТОВ (SUMWOLF-376/377): источники стартуют один раз в start() и
  * живут весь Рейд; каждый переход — кроссфейд setTargetAtTime (темп бита —
- * ход частоты LFO, тоже без рестарта). Шаги и прочие разовые звуки идут
+ * ход частоты пилы, тоже без рестарта). Шаги и прочие разовые звуки идут
  * отдельной SFX-шиной (engine.ts) и слоёв не касаются: смена зоны/этапа/
  * накала — фронты полей снапшота, не события шагов. Пресет задаётся ДО
  * start() (beginRaid) и живёт весь Рейд — смена настроения только через
@@ -40,6 +41,113 @@ interface LfoPair {
   readonly depth: GainNode;
 }
 
+/**
+ * Кривая ударной огибающей (reopen SUMWOLF-380): вход — фаза цикла φ
+ * осциллятора-огибающей ∈ [0, 1) (последняя точка не дублирует φ=0 следующего
+ * цикла — i/points), удар на φ = hitAt: атака attackShare цикла (≈3 мс),
+ * перкуссионный спад ² степени за decayShare цикла, дальше — тишина до конца
+ * цикла. Амплитуда = gain × форма; кривая идёт в ОДПФ (beatSpectrum) →
+ * createPeriodicWave.
+ */
+function hitCurve(points: number, gain: number, attackShare: number, decayShare: number, hitAt: number): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(points);
+  for (let i = 0; i < points; i++) {
+    const xHit = i / points - hitAt; // время от удара, доли цикла
+    if (xHit < 0 || xHit >= decayShare) continue; // до удара / после спада — тишина
+    const decay = (1 - xHit / decayShare) * (1 - xHit / decayShare);
+    curve[i] = gain * decay * Math.min(1, xHit / attackShare);
+  }
+  return curve;
+}
+
+/** Спектр периодической волны: real — косинусы ряда, imag — синусы, real[0] — DC. */
+interface BeatWaveSpec {
+  readonly real: Float32Array<ArrayBuffer>;
+  readonly imag: Float32Array<ArrayBuffer>;
+}
+
+/**
+ * ОДПФ кривой удара в спектр createPeriodicWave (ревью reopen: PeriodicWave
+ * вместо WaveShaper поверх встроенной пилы). real[k] = a_k (косинусы),
+ * imag[k] = b_k (синусы), real[0] = среднее (огибающая однополярная — несёт
+ * DC). Радикс-2 FFT — сборка графа Рейда не виснет на прямом суммировании
+ * гармоник; гармоник n/2−1 (без бина Найквиста): при темпах 1.0–1.9 Гц это
+ * ≤ 1.9 кГц контента огибающей — браузер не бандлимитит волну (алиасинга нет).
+ * Фаза и уровень совпадают с расчётом в пределах ~1 дБ (атака в браузере чуть
+ * глаже — пик кика на 0.5–0.7 дБ ниже, безопасная сторона).
+ */
+function beatSpectrum(curve: Float32Array<ArrayBuffer>): BeatWaveSpec {
+  const n = curve.length;
+  const re = new Float64Array(n);
+  const im = new Float64Array(n);
+  re.set(curve);
+  fftInPlace(re, im);
+  const harmonics = (n >> 1) - 1;
+  const real = new Float32Array(harmonics + 1);
+  const imag = new Float32Array(harmonics + 1);
+  real[0] = (re[0] ?? 0) / n;
+  for (let k = 1; k <= harmonics; k++) {
+    real[k] = (2 * (re[k] ?? 0)) / n;
+    imag[k] = -(2 * (im[k] ?? 0)) / n;
+  }
+  return { real, imag };
+}
+
+/** Радикс-2 FFT (прямое, e^{−iωt}) на месте; длина — степень двойки. */
+function fftInPlace(re: Float64Array, im: Float64Array): void {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; (bit & j) !== 0; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      const tr = re[i] ?? 0;
+      re[i] = re[j] ?? 0;
+      re[j] = tr;
+      const ti = im[i] ?? 0;
+      im[i] = im[j] ?? 0;
+      im[j] = ti;
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (-2 * Math.PI) / len;
+    const wr = Math.cos(ang);
+    const wi = Math.sin(ang);
+    const half = len >> 1;
+    for (let i = 0; i < n; i += len) {
+      let cwr = 1;
+      let cwi = 0;
+      for (let j = 0; j < half; j++) {
+        const a = i + j;
+        const b = a + half;
+        const ar = re[a] ?? 0;
+        const ai = im[a] ?? 0;
+        const vr = (re[b] ?? 0) * cwr - (im[b] ?? 0) * cwi;
+        const vi = (re[b] ?? 0) * cwi + (im[b] ?? 0) * cwr;
+        re[b] = ar - vr;
+        im[b] = ai - vi;
+        re[a] = ar + vr;
+        im[a] = ai + vi;
+        const nwr = cwr * wr - cwi * wi;
+        cwi = cwr * wi + cwi * wr;
+        cwr = nwr;
+      }
+    }
+  }
+}
+
+/** Кривая падения частоты кика: 1 на старте удара (φ=0) → 0 за dropShare цикла. */
+function dropCurve(points: number, dropShare: number): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(points);
+  for (let i = 0; i < points; i++) {
+    const x = i / points;
+    if (x >= dropShare) continue;
+    const k = 1 - x / dropShare;
+    curve[i] = k * Math.sqrt(k);
+  }
+  return curve;
+}
+
 /** Постоянная времени кроссфейда слоёв, с. */
 const TAU_SEC = 0.6;
 /** Фейд всей эмбиент-шины (вход/выход Рейда), с. */
@@ -57,14 +165,12 @@ export class RaidAmbient {
   private droneLfo: LfoPair | null = null;
   private airFilter: BiquadFilterNode | null = null;
   private airLfo: LfoPair | null = null;
-  private pulseAmp: GainNode | null = null;
-  private pulseLfo: LfoPair | null = null;
-  // Слой «Ритм» (в составе «Рейда», SUMWOLF-380): «ток» слабой доли, «тик»
-  // восьмыми; темп — ход частот их LFO (кроссфейд, без рестарта).
-  private beatKnockAmp: GainNode | null = null;
-  private beatKnockLfo: LfoPair | null = null;
-  private beatTickAmp: GainNode | null = null;
-  private beatTickLfo: LfoPair | null = null;
+  // Слой «Ритм» (в составе «Рейда», reopen SUMWOLF-380): big beat — кик, бас,
+  // кик-клик; периодические осцилляторы-огибающие (их частота — темп,
+  // кроссфейд без рестарта) и общий трим накала боя.
+  private readonly beatOscs: OscillatorNode[] = [];
+  private bassEnvOsc: OscillatorNode | null = null;
+  private beatTrim: GainNode | null = null;
   // Слой «Зона».
   private zoneSub: OscillatorNode | null = null;
   private zoneSubAmp: GainNode | null = null;
@@ -126,7 +232,7 @@ export class RaidAmbient {
     this.nodes.push(raidGain);
 
     this.buildRaid(ctx, env.noise);
-    this.buildBeat(ctx, env.noise);
+    this.buildBeat(ctx);
     this.buildZone(ctx, env.noise);
     this.buildPelena(ctx, env.noise);
     this.buildCombat(ctx);
@@ -136,7 +242,7 @@ export class RaidAmbient {
     this.apply();
   }
 
-  /** Слой «Рейд»: дрон с дыханием, поверхность со slow-ходом, аркадный пульс. */
+  /** Слой «Рейд»: дрон с дыханием, поверхность со slow-ходом и трим ритм-секции. */
   private buildRaid(ctx: AudioContext, noise: AudioBuffer): void {
     const p = this.preset;
     const dest = this.raidGain!;
@@ -157,56 +263,99 @@ export class RaidAmbient {
     this.airFilter = airFilter;
     this.airLfo = this.lfoOn(ctx, airFilter.frequency, p.airLfoHz, p.airLfoDepthHz);
 
-    const pulse = ctx.createOscillator();
-    pulse.type = p.pulseWave;
-    pulse.frequency.value = p.pulseHz;
-    const pulseLp = this.biquadNode(ctx, 'lowpass', p.pulseLpHz, 1);
-    const pulseAmp = this.gainNode(ctx, p.pulseGain, dest);
-    pulse.connect(pulseLp);
-    pulseLp.connect(pulseAmp);
-    this.sources.push(pulse);
-    this.nodes.push(pulse);
-    this.pulseAmp = pulseAmp;
-    // «Тук»: LFO гейтирует громкость пульса — дискретный удар на сильную долю
-    // (глубина ≈ громкости), его частота — сетка ритм-слоя.
-    this.pulseLfo = this.lfoOn(ctx, pulseAmp.gain, p.pulseRateHz, p.pulseDepth);
+    this.beatTrim = this.gainNode(ctx, 1, dest);
   }
 
   /**
-   * Слой «Ритм» (SUMWOLF-380): бит под сетку тука, без внешних файлов —
-   * «ток» (среднечастотный стук) на слабую долю и «тик» (шум через узкий
-   * bandpass — аркадный хай-хэт) восьмыми. Оба под raidGain: этап глушит их
-   * вместе со слоем «Рейда», накал боя ускоряет сетку и поднимает громкости
-   * (apply). Живут весь Рейд, переходы — кроссфейд, как у всех слоёв.
+   * Слой «Ритм» (reopen SUMWOLF-380, «аркадный fatboy slim»): big beat без
+   * внешних файлов и без таймеров. Огибающие ударов — ПЕРИОДИЧЕСКИЕ волны:
+   * кривая удара (атака ~3 мс, перкуссионный спад, тишина до конца цикла)
+   * через ОДПФ превращается в real/imag спектры createPeriodicWave — форма и
+   * фаза детерминированы спекой во всех движках (ревью reopen HIGH-1/2:
+   * у встроенной пилы Chromium фаза и полоса свои, WaveShaper поверх неё
+   * щёлкал на каждом ударе и сдвигал фазу баса между киками):
+   *  - КИК (сильная доля, φ=0): sine + огибающая (спад kickDecayShare) и
+   *    падение частоты 2×kickHz → kickHz (punch);
+   *  - БАС (грув «доля-пауза-доля»): saw/square через lowpass, огибающая с
+   *    bassDuty < 0.5 (пауза), удар на φ=0 (при темпе f/2 — доли 1 и 3) или
+   *    на φ=0.5 (слабая доля — памп);
+   *  - КИК-КЛИК: короткий среднечастотный щелчок (5–15 мс, своя атака
+   *    clickAttackShare — общая атака съедала бы треть короткого окна) вместе
+   *    с киком — слышимость на ноутбуках/телефонах.
+   * Все — через beatTrim (накал боя ×heat), под raidGain (этап глушит вместе
+   * со слоем «Рейда»). Живут весь Рейд; темп — кроссфейд частот осцилляторов,
+   * без рестарта.
    */
-  private buildBeat(ctx: AudioContext, noise: AudioBuffer): void {
+  private buildBeat(ctx: AudioContext): void {
     const p = this.preset;
-    const dest = this.raidGain!;
 
-    // «Ток»: минус-глубина LFO переворачивает фазу огибающей — на сильной
-    // доле (туке) он молчит, пик попадает на слабую. Push ритма без сдвига
-    // фаз и без планирования.
-    const knock = ctx.createOscillator();
-    knock.type = 'triangle';
-    knock.frequency.value = p.beatKnockHz;
-    const knockLp = this.biquadNode(ctx, 'lowpass', BEAT.knockLpHz, 1);
-    const knockAmp = this.gainNode(ctx, p.beatKnockGain, dest);
-    knock.connect(knockLp);
-    knockLp.connect(knockAmp);
-    this.sources.push(knock);
-    this.nodes.push(knock);
-    this.beatKnockAmp = knockAmp;
-    this.beatKnockLfo = this.lfoOn(ctx, knockAmp.gain, p.pulseRateHz, -p.beatKnockGain * BEAT.knockDepthShare);
+    // КИК: sine + периодическая огибающая (громкость запечена в спектре) и
+    // периодическое падение частоты (масштаб ×kickHz → 2×kickHz на старте).
+    const kick = ctx.createOscillator();
+    kick.type = 'sine';
+    kick.frequency.value = p.kickHz;
+    const kickEnvOsc = this.beatOsc(ctx, hitCurve(BEAT.curvePoints, p.kickGain, BEAT.attackShare, BEAT.kickDecayShare, 0), p.beatRateHz);
+    this.beatOscs.push(kickEnvOsc);
+    const kickAmp = this.gainNode(ctx, 0, this.beatTrim!);
+    kickEnvOsc.connect(kickAmp.gain);
+    kick.connect(kickAmp);
+    const kickPitchOsc = this.beatOsc(ctx, dropCurve(BEAT.curvePoints, BEAT.kickDropShare), p.beatRateHz);
+    this.beatOscs.push(kickPitchOsc);
+    const kickDropScale = ctx.createGain();
+    kickDropScale.gain.value = p.kickHz; // падение в герцах: +kickHz → 2×kickHz на старте удара
+    kickPitchOsc.connect(kickDropScale);
+    kickDropScale.connect(kick.frequency);
+    this.sources.push(kick);
+    this.nodes.push(kick, kickDropScale);
 
-    // «Тик»: луп общего шума через узкий bandpass, восьмыми — щёлк поверх
-    // тука, собирать отдельный буфер не нужно (общий шум движка).
-    const tick = this.noiseSource(ctx, noise, BEAT.tickRate);
-    const tickBp = this.biquadNode(ctx, 'bandpass', p.beatTickHz, BEAT.tickQ);
-    const tickAmp = this.gainNode(ctx, p.beatTickGain, dest);
-    tick.connect(tickBp);
-    tickBp.connect(tickAmp);
-    this.beatTickAmp = tickAmp;
-    this.beatTickLfo = this.lfoOn(ctx, tickAmp.gain, p.pulseRateHz * BEAT.tickRateMul, p.beatTickGain * BEAT.tickDepthShare);
+    // БАС-ГРУВ: огибающая с ударом на φ=0 («1 и 3» при темпе f/2) или на
+    // φ=0.5 (слабая доля, памп). Бас — вне общего цикла beatOscs: его шаг
+    // ×bassRateMul (иначе лишняя запись била бы его темпом без множителя).
+    const bassEnvOsc = this.beatOsc(ctx, hitCurve(BEAT.curvePoints, p.bassGain, BEAT.attackShare, p.bassDuty, p.bassOffbeat ? 0.5 : 0), p.beatRateHz * p.bassRateMul);
+    this.bassEnvOsc = bassEnvOsc;
+    const bass = ctx.createOscillator();
+    bass.type = p.bassWave;
+    bass.frequency.value = p.bassHz;
+    const bassLp = this.biquadNode(ctx, 'lowpass', p.bassLpHz, 1);
+    const bassAmp = this.gainNode(ctx, 0, this.beatTrim!);
+    bassEnvOsc.connect(bassAmp.gain);
+    bass.connect(bassLp);
+    bassLp.connect(bassAmp);
+    this.sources.push(bass);
+    this.nodes.push(bass);
+
+    // КИК-КЛИК: короткий щелчок (спад clickDecayShare — 5–15 мс, своя атака
+    // clickAttackShare — общая атака съедала бы треть короткого окна) вместе с
+    // киком; слышимость кика на ноутбуках/телефонах (ревью reopen п. 7).
+    const clickOsc = this.beatOsc(ctx, hitCurve(BEAT.curvePoints, p.clickGain, BEAT.clickAttackShare, BEAT.clickDecayShare, 0), p.beatRateHz);
+    this.beatOscs.push(clickOsc);
+    const clickAmp = this.gainNode(ctx, 0, this.beatTrim!);
+    clickOsc.connect(clickAmp.gain);
+    const click = ctx.createOscillator();
+    click.type = 'triangle';
+    click.frequency.value = p.clickHz;
+    const clickLp = this.biquadNode(ctx, 'lowpass', BEAT.clickLpHz, 1);
+    click.connect(clickLp);
+    clickLp.connect(clickAmp);
+    this.sources.push(click);
+    this.nodes.push(click);
+  }
+
+  /**
+   * Периодический осциллятор-огибающая ритма: кривая удара → спектр
+   * (beatSpectrum) → createPeriodicWave с disableNormalization (амплитуда
+   * запечена в коэффициентах, форма не перекалибруется). Частота = темп —
+   * её кроссфейд ведёт apply (без рестарта).
+   */
+  private beatOsc(ctx: AudioContext, curve: Float32Array<ArrayBuffer>, rateHz: number): OscillatorNode {
+    const osc = ctx.createOscillator();
+    const spec = beatSpectrum(curve);
+    const wave = ctx.createPeriodicWave(spec.real, spec.imag, { disableNormalization: true });
+    osc.setPeriodicWave(wave);
+    osc.frequency.value = rateHz;
+    this.sources.push(osc);
+    this.nodes.push(osc);
+    return osc;
   }
 
   /** Слой «Зона»: под-тон «дна» и шорох — стартуют с таргетов текущей глубины. */
@@ -392,25 +541,16 @@ export class RaidAmbient {
     tgt(this.droneLfo!.depth.gain, p.droneLfoDepthHz * st.freqMul);
     tgt(this.airFilter!.frequency, p.airHz * st.freqMul);
     tgt(this.airLfo!.depth.gain, p.airLfoDepthHz * st.freqMul);
-    // «Тук»: громче в бою (накал поднимает ритм-секцию), сетка — темп его LFO.
-    // Глубина гейта масштабируется тем же heat: форма удара (отношение
-    // глубины к громкости) не мельчает к накалу 1.
+    // «Ритм» (reopen SUMWOLF-380, big beat): громкости кик/баса/клика запечены
+    // в спектрах периодических волн, поэтому накал боя ведёт их через общий
+    // beatTrim (×heat), а темп — ходом частот осцилляторов-огибающих
+    // (кроссфейд, без рестарта). Этап (gainMul) глушит ритм вместе со слоем
+    // «Рейда» через raidGain.
     const tempo = 1 + this.combat * BEAT.combatTempo;
     const heat = 1 + this.combat * BEAT.combatGain;
-    tgt(this.pulseAmp!.gain, p.pulseGain * st.gainMul * heat);
-    tgt(this.pulseLfo!.depth.gain, p.pulseDepth * st.gainMul * heat);
-    tgt(this.pulseLfo!.osc.frequency, p.pulseRateHz * tempo);
-
-    // «Ритм» (SUMWOLF-380): «ток» слабой доли и «тик» восьмыми на сетке тука;
-    // в бою сетка ускоряется (×1.5 к накалу 1) и бит громче — аркадный драйв
-    // ведёт накал боя. Глубины гейта — с тем же heat; переходы — кроссфейд
-    // частот LFO, без рестарта.
-    tgt(this.beatKnockAmp!.gain, p.beatKnockGain * st.gainMul * heat);
-    tgt(this.beatKnockLfo!.depth.gain, -p.beatKnockGain * BEAT.knockDepthShare * st.gainMul * heat);
-    tgt(this.beatKnockLfo!.osc.frequency, p.pulseRateHz * tempo);
-    tgt(this.beatTickAmp!.gain, p.beatTickGain * st.gainMul * heat);
-    tgt(this.beatTickLfo!.depth.gain, p.beatTickGain * BEAT.tickDepthShare * st.gainMul * heat);
-    tgt(this.beatTickLfo!.osc.frequency, p.pulseRateHz * BEAT.tickRateMul * tempo);
+    tgt(this.beatTrim!.gain, heat);
+    for (const osc of this.beatOscs) tgt(osc.frequency, p.beatRateHz * tempo);
+    tgt(this.bassEnvOsc!.frequency, p.beatRateHz * p.bassRateMul * tempo);
 
     // «Зона»: глубже — дно ниже и гуще, шорох глуше.
     const zone = this.zoneTargets();
@@ -456,12 +596,9 @@ export class RaidAmbient {
     this.droneLfo = null;
     this.airFilter = null;
     this.airLfo = null;
-    this.pulseAmp = null;
-    this.pulseLfo = null;
-    this.beatKnockAmp = null;
-    this.beatKnockLfo = null;
-    this.beatTickAmp = null;
-    this.beatTickLfo = null;
+    this.beatOscs.length = 0;
+    this.bassEnvOsc = null;
+    this.beatTrim = null;
     this.zoneSub = null;
     this.zoneSubAmp = null;
     this.zoneAirFilter = null;
