@@ -73,6 +73,7 @@ import type { FrameBuffer, Viewport } from './frame';
 import { toPixel, shadeInt32 } from './pixel';
 import type { DistanceShading } from './shading';
 import { TEX_SIZE } from './texture';
+import { createFloorPoint, floorHeightAtPoint, type FloorPoint } from './floor-height';
 import type { RenderStyle, ZonePlaneStyle } from './style';
 import { HEIGHT_UNITS_PER_CELL, type EngineWorld } from './world';
 
@@ -139,6 +140,8 @@ export class PlaneRenderer {
   private horizonShift = 0;
   /** Горизонт, от которого посчитаны текущие строки: сравнение на draw — без лишней пересборки. */
   private builtHorizon = Number.NaN;
+  /** Точка камеры для вопроса непрерывной высоты пола — запись с double-полями (SUMWOLF-373). */
+  private readonly camPoint: FloorPoint = createFloorPoint();
   private readonly shading: DistanceShading;
   private readonly floorPixels: Int32Array;
   private readonly ceilingPixels: Int32Array;
@@ -224,7 +227,7 @@ export class PlaneRenderer {
     this.ceilingPixels = ceilings;
     this.rowDepthFloor = new Float64Array(height);
     this.rowDepthCeil = new Float64Array(height);
-    this.buildRows(horizon, focal, shading, floors, ceilings, 0.5, 0.5);
+    this.buildRows();
     this.cameraX = new Float64Array(width);
     // Центр пикселя: столбцы симметричны относительно направления взгляда.
     for (let col = 0; col < width; col++) this.cameraX[col] = (2 * (col + 0.5)) / width - 1;
@@ -257,21 +260,21 @@ export class PlaneRenderer {
    * ADR-0005 п. 4) и на eyeToCeil клетки под потолком клетки камеры
    * (ADR-0008 п. 13). Обе высоты приходят из camera.z — литерала 0,5 нет.
    */
-  private buildRows(
-    horizon: number,
-    focal: number,
-    shading: DistanceShading,
-    floors: Int32Array,
-    ceilings: Int32Array,
-    eyeToCeil: number,
-    eyeToFloor: number,
-  ): void {
+  private buildRows(): void {
+    // Всё — из полей: горизонт, фокус и высоты глаза — double, через границу
+    // вызова они боксились бы на каждом кадре с Наклоном (SUMWOLF-373);
+    // глаз, изменившийся на draw, записан в поля ДО вызова.
     const height = this.height;
     const pairs = this.pairs;
+    const horizon = this.horizon;
+    const focal = this.focal;
+    const shading = this.shading;
+    const floors = this.floorPixels;
+    const ceilings = this.ceilingPixels;
+    const eyeToCeil = this.eyeToCeil;
+    const eyeToFloor = this.eyeToFloor;
     const eye = eyeToFloor * focal;
     const eyeCeil = eyeToCeil * focal;
-    this.eyeToCeil = eyeToCeil;
-    this.eyeToFloor = eyeToFloor;
     this.builtHorizon = horizon;
     for (let y = this.viewport.y; y < this.viewport.y + this.viewport.height; y++) {
       const isCeiling = y + 0.5 < horizon;
@@ -352,20 +355,23 @@ export class PlaneRenderer {
       // плоскости считаются от пола ПОД ТОЧКОЙ камеры (глаз стоит на нём), не от
       // «от»-высоты клетки. Без рамп floorHeightAt отвечает тем же числом, что
       // floorAt клетки, — бит в бит прежнее значение.
-      const floorUnderCam =
-        typeof world.floorHeightAt === 'function'
-          ? world.floorHeightAt(camera.x, camera.y)
-          : world.floorAt(camX | 0, camY | 0);
+      // Точка камеры — записью: double через границу вызова боксит (SUMWOLF-373);
+      // ответ — тот же, что world.floorHeightAt, бит в бит.
+      this.camPoint.x = camera.x;
+      this.camPoint.y = camera.y;
+      const floorUnderCam = floorHeightAtPoint(world, this.camPoint, world.floorAt(camX | 0, camY | 0));
       const eyeToFloor = camera.z - floorUnderCam / HEIGHT_UNITS_PER_CELL;
       // Строки пересобираются при реальном изменении: просвет клетки камеры
       // (ADR-0008) или горизонт (Наклон взгляда, ADR-0010 §Е — setHorizonShift).
       if (eyeToCeil !== this.eyeToCeil || eyeToFloor !== this.eyeToFloor || this.horizon !== this.builtHorizon) {
-        this.buildRows(this.horizon, this.focal, this.shading, this.floorPixels, this.ceilingPixels, eyeToCeil, eyeToFloor);
+        this.eyeToCeil = eyeToCeil;
+        this.eyeToFloor = eyeToFloor;
+        this.buildRows();
       }
     } else if (this.horizon !== this.builtHorizon) {
       // Сдвиг горизонта без мира и камеры (фон без высот): строки — от нового
       // горизонта, глаза прежние (0,5 / 0,5).
-      this.buildRows(this.horizon, this.focal, this.shading, this.floorPixels, this.ceilingPixels, this.eyeToCeil, this.eyeToFloor);
+      this.buildRows();
     }
     // Глубина строк базовой плоскости — только на картах с высотами: поэлементная
     // запись (fill боксил бы double дистанции в HeapNumber на каждой строке).

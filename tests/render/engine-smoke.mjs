@@ -25,6 +25,19 @@
  *    силуэт, колормап семейства по L*, спад дизером Байера; обрезка о стены,
  *    сортировка, затемнение и заглушка-ошибка — как у обычного спрайта
  *    (SUMWOLF-100);
+ *  - CR: центр ядра — светящееся ядро меньше пикселя рисуется в пикселе центра
+ *    своего габарита: глаза куклы ровно 2 px и весь класс ядер — в 100 % фаз на
+ *    8–30 клетках; крупнее пикселя — ближайшая выборка, как прежде; за стеной,
+ *    за гранью высоты и вне вида ядро не светится; на кадры вспышек правило не
+ *    действует; многоцветное ядро не перекрашивается; фаза ядер не аллоцирует
+ *    (SUMWOLF-372);
+ *  - SEG: стены на карте с высотами и Рампами — кеш строк сегментов стареет
+ *    эпохой и пересчитывается на месте (кадр и по-пиксельная глубина = свежему
+ *    движку на кадр, зоны с листами и без), ключей не больше пространства
+ *    «пара × высота × глаз»; double уходит из аргументов горячего пути: 0 GC
+ *    при смене сдвига каждым кадром, пока рампа вне поля зрения; рампа в виду —
+ *    не хуже HEAD (SUMWOLF-373); GC-замеры — дочерним процессом
+ *    (tests/render/gc-core.mjs, gc-walls.mjs, semi-space 1 МБ);
  *  - устойчивость, детерминизм, скорость.
  * Кадры для визуальной проверки складываются в tmp/engine-smoke/*.png.
  */
@@ -33,6 +46,7 @@ import { writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
+import { execFileSync } from 'node:child_process';
 import { build } from 'vite';
 import { framesToPng } from './png.mjs';
 
@@ -68,6 +82,10 @@ async function bundle() {
           palette: 'src/render/palette.ts',
           cv: 'src/render/canvas-renderer.ts',
           hud: 'src/ui/hud/overlay.ts',
+          // Таблица видов спрайтов (ключ → id текстуры): FB3/CR берут id по ключу.
+          sprites: 'src/assets/sprites.ts',
+          // Краков (Секторы высоты, рампы, зоны с листами): предел кеша стен на реальной карте (SEG5).
+          krakow: 'src/sim/data/krakow-map.ts',
         },
         formats: ['es'],
         fileName: (_format, entryName) => `${entryName}.mjs`,
@@ -87,8 +105,48 @@ async function bundle() {
     palette: await load('palette'),
     cv: await load('cv'),
     hud: await load('hud'),
+    sprites: await load('sprites'),
+    krakow: await load('krakow'),
   };
 }
+
+/**
+ * Замер GC — в СВЕЖЕМ дочернем процессе с --max-semi-space-size=1 на том же
+ * собранном бандле (tmp/engine-smoke): методика tests/render/gc-a5.mjs и
+ * A-секции смоука wiring (SUMWOLF-379). В процессе смоука счёт GC меряет и
+ * адаптивный размер young generation V8, а без флага порог окна — единицы МБ
+ * (слеп к утечке в десятки байт на кадр); в свежем процессе с малым semi-space
+ * мера детерминирована и ловит одну аллокацию на кадр. Сценарии —
+ * tests/render/gc-core.mjs (фаза ядер спрайтов) и tests/render/gc-walls.mjs
+ * (стены на рамповой карте): в замеряемом цикле сами проба держит только
+ * объекты и Smi (накопление пикселя в переменную и литерал [] аллоцируют —
+ * это были «1 GC» самого замера). Прогрев, ТРИ окна, минимум; калибровка —
+ * эталон обязан ловиться в каждом окне.
+ *
+ * Сбой ребёнка — не крэш родителя: вывод ребёнка идёт в деталь пина, пин
+ * роняет честное число (гигиена rc, SUMWOLF-379 — образец A13 смоука wiring).
+ */
+function gcChild(script) {
+  try {
+    return execFileSync(process.execPath, ['--max-semi-space-size=1', resolve(ROOT, 'tests/render', script)], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 240000,
+    });
+  } catch (e) {
+    return `${e.stdout ?? ''}${e.stderr ?? ''}`;
+  }
+}
+/** Число из строки `<NAME>=<число>` вывода ребёнка; нет — NaN (пин упадёт честно). */
+const gcField = (text, name) => Number(new RegExp(`^${name}=(-?\\d+)$`, 'm').exec(text)?.[1] ?? Number.NaN);
+/** Три числа строки `<NAME>=a/b/c` вывода ребёнка; нет — пусто. */
+const gcWindowsOf = (text, name) => (new RegExp(`^${name}=(\\d+(?:/\\d+)*)$`, 'm').exec(text)?.[1] ?? '').split('/').filter((v) => v !== '').map(Number);
+/** Эталон пойман в каждом из трёх окон — иначе минимум по окнам ослеп. */
+const gcCalibrated = (text, name) => {
+  const wins = gcWindowsOf(text, name);
+  return wins.length === 3 && wins.every((c) => c >= 1);
+};
+const gcDetail = (text) => text.trim().split('\n').join('; ');
 
 // ---------- учёт результатов ----------
 const results = [];
@@ -104,7 +162,7 @@ const equal = (label, actual, expected) =>
 const isTrue = (label, cond, detail = '') => report(Boolean(cond), label, detail);
 const hex = (n) => `0x${n.toString(16).padStart(6, '0')}`;
 
-const { engine, tex, ids, simWorld, view, simMod, combat, raidmap, palette, cv, hud } = await bundle();
+const { engine, tex, ids, simWorld, view, simMod, combat, raidmap, palette, cv, hud, sprites: spriteAssets, krakow } = await bundle();
 const {
   GridMap,
   Camera,
@@ -1745,8 +1803,11 @@ console.log('\n== FB. Светящиеся текселы (SUMWOLF-21, DESIGN §
 
   // ---------------------------------------------------------------- FB3
   // Глаза кукол за dark-far: текстуры assets, маска художника (ADR-0004 п. 10).
-  // Кукловод — два глаза 3×3 тексела (18 светящихся текселов), у прочих нет.
-  const puppeteerId = spriteTex.findIndex((t) => t.fullbright && [...t.fullbright].reduce((s, v) => s + v, 0) === 18);
+  // Кукловод — два глаза 3×3 тексела (18 светящихся текселов). id текстуры — по
+  // ключу таблицы видов: число светящихся текселов — лимит visuals, по нему
+  // вид не опознаётся (с SUMWOLF-372 ядра маски считает движок).
+  const puppeteerId = spriteAssets.createSpriteTable().get('puppeteer').texture;
+  equal('FB3 Кукловод найден по ключу таблицы видов: два глаза 3×3 — 18 светящихся текселов', spriteTex[puppeteerId].fullbright.reduce((sum, v) => sum + v, 0), 18);
   cam.set(2.5, 1.5, 0);
   rc.render(frame, MAP_OPEN, cam, [sprite(puppeteerId, 2.5 + 20, 1.5, 0.9, 0.9)]);
   let pureEyes = 0;
@@ -1808,6 +1869,841 @@ console.log('\n== FB. Светящиеся текселы (SUMWOLF-21, DESIGN §
     threw = e;
   }
   isTrue('FB5 createTexture: светящийся прозрачный тексел — исключение', threw !== null, threw ? String(threw.message).slice(0, 60) : 'не бросил');
+}
+
+// ============================================================================
+console.log('\n== CR. Центр ядра: светящееся ядро меньше пикселя (SUMWOLF-372, DESIGN §2.7) ==');
+// До правила выборка — ближайший тексел к центру пикселя: ядро (глаз куклы 2×2,
+// ядро узла, знак маяка) с дистанцией становится меньше пикселя и попадало в
+// кадр, только если в его прямоугольник попадал центр пикселя, — мерцание и
+// слепые полосы по дистанции (SUMWOLF-38: кукла 100 / 100 / 100 / 0 / 47 / 57 /
+// 0 % положений на 8 / 11 / 14 / 16 / 18 / 22 / 30 клетках). Правило: ось, на
+// которой габарит ядра меньше пикселя, — строка/столбец ЦЕНТРА габарита; ядро,
+// не показанное столбцами ни одним пикселем, — ровно пиксель центра.
+// Ожидания — числа правила и независимая проекция (как V-секция), а не «кадр
+// движка равен кадру движка»: вид 320×160 (VIEW_3D), камера (1,5; 1,5), взгляд
+// вдоль +x, открытая карта; фаза — сдвиг спрайта вбок на i/N px по экрану и
+// сдвиг горизонта (Наклон) на j/N px.
+{
+  const VIEW = view.VIEW_3D;
+  const HORIZON = VIEW.y + VIEW.height / 2;
+  const table = spriteAssets.createSpriteTable();
+  const textures = tex.createSpriteTextures();
+  const crRc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, spriteTextures: textures, viewport: VIEW });
+  const crFrame = new FrameBuffer(W, H);
+  const pct = (v) => `${Math.round(v * 100)} %`;
+  /** Боковой сдвиг спрайта, кл, который сдвигает его по экрану ровно на phi px на глубине D. */
+  const phaseLateral = (phi, D) => phi * ((D * PLANE) / 160);
+  const tokenSets = new Map();
+  /** Чистые токены светящихся текселов текстуры — в int32-виде, как кадр. */
+  const litTokens = (texture) => {
+    let set = tokenSets.get(texture);
+    if (set === undefined) {
+      set = new Set();
+      if (texture.fullbright !== undefined) {
+        for (let i = 0; i < texture.fullbright.length; i++) if (texture.fullbright[i] !== 0) set.add(texture.pixels[i] | 0);
+      }
+      tokenSets.set(texture, set);
+    }
+    return set;
+  };
+  /** Независимая проекция спрайта (та же геометрия, что V-секция): размеры в px, центр, левый край, верх. */
+  const project = (spec, D, lateral, shift) => {
+    const wpx = (FOCAL * spec.width) / D;
+    const hpx = (FOCAL * spec.height) / D;
+    const centre = ((lateral / PLANE / D + 1) * W) / 2 - 0.5;
+    return { wpx, hpx, centre, left: centre - wpx / 2, top: HORIZON + shift + (spec.vMove * FOCAL) / D - hpx / 2 };
+  };
+  /** Окно спрайта в кадре с запасом 4 px (центр ядра может лечь и в частичный краевой пиксель). */
+  const windowOf = (rect) => {
+    const x0 = Math.max(0, Math.floor(rect.left) - 4);
+    const x1 = Math.min(W, Math.ceil(rect.left + rect.wpx) + 4);
+    const y0 = Math.max(VIEW.y, Math.floor(rect.top) - 4);
+    const y1 = Math.min(VIEW.y + VIEW.height, Math.ceil(rect.top + rect.hpx) + 4);
+    return { x0, x1, y0, y1 };
+  };
+  /** Светящиеся пиксели кадра в окне спрайта и разбор «лево / право от центра спрайта» — для симметричных глаз. */
+  const litOf = (texture, rect, pixels = crFrame.pixels) => {
+    const tokens = litTokens(texture);
+    const { x0, x1, y0, y1 } = windowOf(rect);
+    const at = [];
+    for (let y = y0; y < y1; y++) {
+      const row = y * W;
+      for (let x = x0; x < x1; x++) if (tokens.has(pixels[row + x] | 0)) at.push([x, y]);
+    }
+    let left = 0;
+    let right = 0;
+    for (const [x] of at) {
+      if (x + 0.5 < rect.centre) left++;
+      else right++;
+    }
+    return { count: at.length, left, right, at };
+  };
+  /** Спрайт вида на глубине D (боковой сдвиг lateral кл) — запись EngineSprite. */
+  const entity = (spec, D, lateral, extra = {}) => ({ texture: spec.texture, x: 1.5 + D, y: 1.5 + lateral, width: spec.width, height: spec.height, vMove: spec.vMove, ...extra });
+  /** Кадр движка: один спрайт, Наклон — сдвиг горизонта на shift px. */
+  const drawOne = (rcLocal, spec, D, lateral, shift, world = MAP_OPEN, extra = {}) => {
+    rcLocal.setHorizonShift(shift);
+    cam.set(1.5, 1.5, 0);
+    crFrame.pixels.fill(0);
+    rcLocal.render(crFrame, world, cam, [entity(spec, D, lateral, extra)]);
+    return project(spec, D, lateral, shift);
+  };
+  /** Светящиеся px спрайта в кадре crRc. */
+  const shoot = (spec, D, lateral, shift, world = MAP_OPEN, extra = {}) => litOf(textures[spec.texture], drawOne(crRc, spec, D, lateral, shift, world, extra));
+  /**
+   * Эталон прежней выборки (до правила): пиксель светится ⇔ ближайший к центру
+   * пикселя тексел светится. Независимая реализация — сколько px ядер давал
+   * старый закон на той же проекции.
+   */
+  const nearestCount = (texture, rect) => {
+    const texW = texture.width;
+    const texH = texture.height;
+    const mask = texture.fullbright;
+    const stepX = texW / rect.wpx;
+    const stepY = texH / rect.hpx;
+    const x0 = Math.max(VIEW.x, Math.ceil(rect.left));
+    const x1 = Math.min(VIEW.x + VIEW.width, Math.ceil(rect.left + rect.wpx));
+    const y0 = Math.max(VIEW.y, Math.ceil(rect.top));
+    const y1 = Math.min(VIEW.y + VIEW.height, Math.ceil(rect.top + rect.hpx));
+    let count = 0;
+    for (let x = x0; x < x1; x++) {
+      const texX = Math.min(texW - 1, ((x + 0.5 - rect.left) * stepX) | 0);
+      for (let y = y0; y < y1; y++) {
+        const texY = Math.min(texH - 1, ((y + 0.5 - rect.top) * stepY) | 0);
+        if (mask[texY * texW + texX] !== 0) count++;
+      }
+    }
+    return count;
+  };
+  /**
+   * Ансамбль равномерных фаз: N×N положений на дистанции D — сдвиг вбок на
+   * i/N px × сдвиг горизонта на shiftPx + j/N px. Светящиеся px движка против
+   * эталона ближайшей выборки: any / anyNearest — доля положений с хоть одним
+   * px, both — с пикселем и слева, и справа от центра спрайта.
+   */
+  const ensemble = (spec, D, N, shiftPx = 0) => {
+    const texture = textures[spec.texture];
+    let any = 0;
+    let anyNearest = 0;
+    let both = 0;
+    let min = Number.POSITIVE_INFINITY;
+    let max = 0;
+    for (let i = 0; i < N; i++) {
+      for (let j = 0; j < N; j++) {
+        const lateral = phaseLateral(i / N, D);
+        const rect = project(spec, D, lateral, shiftPx + j / N);
+        const r = shoot(spec, D, lateral, shiftPx + j / N);
+        if (r.count > 0) any++;
+        if (nearestCount(texture, rect) > 0) anyNearest++;
+        if (r.left > 0 && r.right > 0) both++;
+        if (r.count < min) min = r.count;
+        if (r.count > max) max = r.count;
+      }
+    }
+    return { any: any / (N * N), anyNearest: anyNearest / (N * N), both: both / (N * N), min, max, n: N * N };
+  };
+  const span = (e) => `${e.min === e.max ? e.min : `${e.min}–${e.max}`} px`;
+
+  // ---------------------------------------------------------------- CR1
+  // Глаза куклы 2×2 (субпиксель с 11,5 кл): ровно 2 px — по глазу, оба — в
+  // каждом положении на 12…22 кл (ансамбль 16×16).
+  const puppet = table.get('puppet');
+  const puppeteer = table.get('puppeteer');
+  const eyes = [12, 14, 16, 18, 22].map((D) => ({ D, e: ensemble(puppet, D, 16) }));
+  isTrue('CR1 кукла (глаза 2×2): на 12 / 14 / 16 / 18 / 22 кл глаза — ровно 2 px, оба, в 100 % фаз (слепных полос нет)',
+    eyes.every(({ e }) => e.any === 1 && e.both === 1 && e.min === 2 && e.max === 2),
+    eyes.map(({ D, e }) => `${D}: ${pct(e.any)}/${span(e)}`).join('  '));
+  isTrue('CR1 …эталон ближайшей выборки на том же ансамбле: с 16 кл глаза не видны минимум в 20 % фаз — правило именно то, что их возвращает',
+    eyes.filter(({ D }) => D >= 16).every(({ e }) => e.anyNearest <= 0.8),
+    eyes.map(({ D, e }) => `${D}: ${pct(e.anyNearest)}`).join('  '));
+  const pitched = [40, -40].map((px) => ensemble(puppet, 16, 8, px));
+  isTrue('CR1 …с Наклоном (сдвиг горизонта +40 и −40 px) — те же ровно 2 px в 100 % фаз: центр ядра считается от сдвинутого горизонта',
+    pitched.every((e) => e.any === 1 && e.both === 1 && e.min === 2 && e.max === 2),
+    pitched.map((e) => `${pct(e.any)}/${span(e)}`).join('  '));
+
+  // ---------------------------------------------------------------- CR2
+  // Граница правила: габарит ядра не меньше пикселя (кукла — до 11,5 кл) —
+  // ближайшая выборка: светящиеся px совпадают с эталоном прежнего закона.
+  {
+    const near = [4, 6, 8, 10, 11].map((D) => {
+      const N = 8;
+      let same = 0;
+      for (let i = 0; i < N; i++) {
+        for (let j = 0; j < N; j++) {
+          const lateral = phaseLateral(i / N, D);
+          const count = shoot(puppet, D, lateral, j / N).count;
+          if (count === nearestCount(textures[puppet.texture], project(puppet, D, lateral, j / N))) same++;
+        }
+      }
+      return { D, same, n: N * N };
+    });
+    isTrue('CR2 ядро не меньше пикселя (кукла на 4 / 6 / 8 / 10 / 11 кл): светящиеся px — как у ближайшей выборки, правило кадр не меняет',
+      near.every(({ same, n }) => same === n),
+      near.map(({ D, same, n }) => `${D}: ${same}/${n}`).join('  '));
+  }
+
+  // ---------------------------------------------------------------- CR3
+  // Класс дефекта: все спрайты со светящимися ядрами видны в 100 % фаз на
+  // 8…30 клетках. Квадратные ядра — ровно по пикселю на ядро.
+  const CLASS = ['puppeteer', 'preacher', 'fx:preacher-jet', 'item:anomaly-node', 'projectile:ball', 'item:entry', 'item:evac'];
+  const classRows = CLASS.map((key) => ({ key, cells: [8, 12, 16, 18, 22, 30].map((D) => ({ D, e: ensemble(table.get(key), D, 12) })) }));
+  for (const { key, cells } of classRows) {
+    console.log(`       ${key}: ${cells.map(({ D, e }) => `${D}: ${pct(e.anyNearest)} → ${pct(e.any)} (${span(e)})`).join('  ')}`);
+  }
+  isTrue('CR3 класс (Кукловод 3×3, Пламенный проповедник, струя, узел, Шар, оба маяка; выше — ближайшая выборка → движок): ядро есть в 100 % фаз на 8 / 12 / 16 / 18 / 22 / 30 кл',
+    classRows.every(({ cells }) => cells.every(({ e }) => e.any === 1)),
+    classRows.flatMap(({ key, cells }) => cells.filter(({ e }) => e.any !== 1).map(({ D }) => `${key}@${D}`)).join(' ') || 'все 100 %');
+  const square = ['fx:preacher-jet', 'item:anomaly-node', 'projectile:ball'].map((key) => ({ key, cells: [14, 18, 22, 30].map((D) => ({ D, e: ensemble(table.get(key), D, 12) })) }));
+  isTrue('CR3 …одно квадратное ядро 2×2 (струя, узел, Шар): ровно 1 px на 14 / 18 / 22 / 30 кл — во всех фазах',
+    square.every(({ cells }) => cells.every(({ e }) => e.any === 1 && e.min === 1 && e.max === 1)),
+    square.map(({ key, cells }) => `${key}: ${cells.map(({ D, e }) => `${D}:${span(e)}`).join(' ')}`).join('  '));
+  const wide = [
+    { name: 'Кукловод (два глаза 3×3)', cells: [22, 30].map((D) => ({ D, e: ensemble(puppeteer, D, 12) })), lo: 2, hi: 2 },
+    { name: 'Пламенный проповедник (три ядра 2×2)', cells: [14, 18, 22, 30].map((D) => ({ D, e: ensemble(table.get('preacher'), D, 12) })), lo: 2, hi: 3 },
+  ];
+  // Пламенный проповедник: глаза на 22–30 кл ближе пикселя друг к другу и сливаются в один px, печь груди — второй.
+  isTrue('CR3 …Кукловод: ровно 2 px на 22 и 30 кл; Пламенный проповедник: 2–3 px (три ядра или два слитых глаза + печь) на 14…30 кл',
+    wide.every(({ cells, lo, hi }) => cells.every(({ e }) => e.min >= lo && e.max <= hi)),
+    wide.map(({ name, cells }) => `${name}: ${cells.map(({ D, e }) => `${D}:${span(e)}`).join(' ')}`).join('  '));
+  // Маяки — тонкие неквадратные ядра: на 45 и 60 кл обе оси меньше пикселя,
+  // знак держится пикселем центра (до правила — 0 % на 44 кл по пробе).
+  const beacons = ['item:entry', 'item:evac'].map((key) => ({ key, cells: [44, 60].map((D) => ({ D, e: ensemble(table.get(key), D, 12) })) }));
+  isTrue('CR3 …оба маяка на 44 и 60 кл (обе оси ядра меньше пикселя): знак виден в 100 % фаз',
+    beacons.every(({ cells }) => cells.every(({ e }) => e.any === 1)),
+    beacons.flatMap(({ key, cells }) => cells.map(({ D, e }) => `${key}@${D}: ${pct(e.anyNearest)}→${pct(e.any)}`)).join('  '));
+  const damaged = ['puppet:dmg1', 'puppet:dmg2', 'puppeteer:dmg1', 'puppeteer:dmg2', 'preacher:heat1', 'preacher:heat2', 'preacher:heat3', 'preacher:dmg1', 'preacher:dmg2'];
+  isTrue('CR3 …кадры ран и замаха (9 текстур с маской): ядро есть в 100 % фаз на 16 и 22 кл',
+    damaged.every((key) => [16, 22].every((D) => ensemble(table.get(key), D, 8).any === 1)),
+    damaged.map((key) => `${key}: ${[16, 22].map((D) => pct(ensemble(table.get(key), D, 8).any)).join('/')}`).join('  '));
+  const jet = [9.5, 10, 11, 12].map((D) => ({ D, e: ensemble(table.get('fx:preacher-jet'), D, 12) }));
+  // Высота ядра на 12 кл — 1,03 px: одна строка выборки (две — в редких фазах).
+  isTrue('CR3 …струя (тексел 0,6×0,8 кл) на 9,5 / 10 / 11 / 12 кл: ядро у́же пикселя по горизонтали (с 9,2 кл), по вертикали — ещё нет (с 12,3 кл): центр по одной оси, строки — ближайшие, 1–2 px; в 100 % фаз (ближайшая выборка — 92 / 92 / 92 / 83 %)',
+    jet.every(({ e }) => e.any === 1 && e.min === 1 && e.max <= 2),
+    jet.map(({ D, e }) => `${D}: ${pct(e.anyNearest)} → ${pct(e.any)}/${span(e)}`).join('  '));
+
+  // ---------------------------------------------------------------- CR4
+  // Глаз за стеной не светится — и правилом: фаза ядер проходит тот же z-буфер
+  // столбца (первая стена или дверь). Кукла на 16 кл — бывшая слепая полоса.
+  {
+    equal('CR4 контроль: кукла на 16 кл без стены — 2 px (глаза)', shoot(puppet, 16, 0, 0).count, 2);
+    // Коридор 20×3: камера (1,5; 1,5), перегородка или дверь в (8; 1), кукла на 16 кл.
+    const wall = mapFromAscii(['####################', '#.......#..........#', '####################']);
+    equal('CR4 …за стеной (7 кл, коридор) — ни одного светящегося px: центр ядра не светится сквозь стену', shoot(puppet, 16, 0, 0, wall).count, 0);
+    const doorway = mapFromAscii(['####################', '#.......D..........#', '####################']);
+    const door = doorway.addDoor(8, 1, 'x', tex.DOOR_TEXTURE);
+    door.openness = 0;
+    equal('CR4 …за закрытой дверью — 0 px', shoot(puppet, 16, 0, 0, doorway).count, 0);
+    door.openness = 1;
+    equal('CR4 …за открытой дверью — 2 px: открытая дверь столбец не закрывает', shoot(puppet, 16, 0, 0, doorway).count, 2);
+    // Приоткрытая на 0,5: полотно занимает правую половину столбцов спрайта —
+    // один глаз за полотном (глубина плоскости двери ближе), второй виден.
+    door.openness = 0.5;
+    equal('CR4 …за приоткрытой дверью (0,5): светится один глаз — второй за полотном', shoot(puppet, 16, 0, 0, doorway).count, 1);
+  }
+
+  // ---------------------------------------------------------------- CR5
+  // Границы вида: центр ядра обрезается только краями 3D-вида — частичный
+  // краевой пиксель спрайта, который столбцы не обходят, ядро не теряет.
+  {
+    const base = shoot(puppet, 16, 0, 0);
+    const yEye = base.at[0][1];
+    const xR = base.at[1][0];
+    const shifted = (dX, dY) => shoot(puppet, 16, phaseLateral(dX, 16), dY);
+    const rightEdge = shifted(VIEW.x - xR, 0);
+    const rightOut = shifted(VIEW.x - 1 - xR, 0);
+    equal('CR5 правый глаз в столбце 0 вида — светится (левый уже вне вида); столбцом левее — вне вида, 0 px',
+      `${rightEdge.count}/${rightEdge.at[0]?.[0]}/${rightOut.count}`, '1/0/0');
+    const topEdge = shifted(0, VIEW.y - yEye);
+    const topOut = shifted(0, VIEW.y - 1 - yEye);
+    equal('CR5 …глаза в строке 0 вида (Наклон) — 2 px; строкой выше — вне вида, 0 px', `${topEdge.count}/${topOut.count}`, '2/0');
+    // Спрайт целиком в частичном пикселе: столбцы [ceil(left); ceil(left + wpx))
+    // пусты — ядро всё равно в пикселе центра.
+    const tiny = { texture: puppet.texture, width: 0.02, height: 0.02, vMove: puppet.vMove };
+    let empty = 0;
+    let lit = 0;
+    for (let i = 0; i < 8; i++) {
+      for (let j = 0; j < 8; j++) {
+        const rect = drawOne(crRc, tiny, 16, phaseLateral(i / 8, 16), j / 8);
+        if (Math.ceil(rect.left) >= Math.ceil(rect.left + rect.wpx) || Math.ceil(rect.top) >= Math.ceil(rect.top + rect.hpx)) empty++;
+        if (litOf(textures[puppet.texture], rect).count > 0) lit++;
+      }
+    }
+    isTrue('CR5 спрайт 0,02 кл на 16 кл (прямоугольник 0,3 px): без единого столбца или строки выборки глаза всё равно в кадре — пиксель центра',
+      empty > 0 && lit === 64, `${lit}/64 положений светятся, из них ${empty} без столбцов выборки`);
+    // Вырожденные данные (STB): нулевой размер и бесконечная глубина — шаг
+    // выборки бесконечен; правило не превращает такой спрайт в светящуюся точку.
+    let degenerate = 0;
+    let threw = null;
+    try {
+      for (const bad of [
+        { texture: puppet.texture, x: 1.5 + 16, y: 1.5, width: 0, height: 0.75, vMove: puppet.vMove },
+        { texture: puppet.texture, x: 1.5 + 16, y: 1.5, width: 0.75, height: 0, vMove: puppet.vMove },
+        { texture: puppet.texture, x: Number.POSITIVE_INFINITY, y: 1.5, width: 0.75, height: 0.75, vMove: puppet.vMove },
+        { texture: puppet.texture, x: Number.NaN, y: 1.5, width: 0.75, height: 0.75, vMove: puppet.vMove },
+      ]) {
+        crRc.setHorizonShift(0);
+        cam.set(1.5, 1.5, 0);
+        crFrame.pixels.fill(0);
+        crRc.render(crFrame, MAP_OPEN, cam, [bad]);
+        // Весь вид: фон чистых токенов куклы не даёт — считать можно по всему кадру.
+        degenerate += litOf(textures[puppet.texture], { left: 0, top: VIEW.y, wpx: W, hpx: VIEW.height, centre: CENTER }).count;
+      }
+    } catch (e) {
+      threw = e;
+    }
+    equal('CR5 …вырожденный спрайт с маской (ширина 0, высота 0, x = ∞, NaN): без исключения и без светящихся px', `${threw === null}/${degenerate}`, 'true/0');
+  }
+
+  // ---------------------------------------------------------------- CR6
+  // По-пиксельная глубина (ADR-0008 п. 16): грань высоты ближе глаза в его
+  // столбце отсекает и пиксель центра — той же строкой глубины.
+  {
+    const zOpen = new Float32Array(W).fill(Number.POSITIVE_INFINITY);
+    const pixelDepth = new Float32Array(W * H).fill(Number.POSITIVE_INFINITY);
+    const depthColumns = new Uint8Array(W);
+    const rect = project(puppet, 16, 0, 0);
+    crRc.setHorizonShift(0);
+    cam.set(1.5, 1.5, 0);
+    const direct = (depth, columns, heights) => {
+      crFrame.pixels.fill(0);
+      crRc.sprites.draw(crFrame, cam, [entity(puppet, 16, 0)], zOpen, crRc.shading, depth, columns, heights);
+      return litOf(textures[puppet.texture], rect);
+    };
+    const open = direct(null, null, false);
+    equal('CR6 контроль: прямой вызов sprites.draw без глубины — 2 px', open.count, 2);
+    for (const [x, y] of open.at) {
+      pixelDepth[y * W + x] = 10; // грань на 10 клетках — ближе куклы (16)
+      depthColumns[x] = 1;
+    }
+    equal('CR6 грань высоты в строках глаз (глубина 10 < 16): глаз не светится — по флагу столбца и на карте с высотами',
+      `${direct(pixelDepth, depthColumns, false).count}/${direct(pixelDepth, null, true).count}`, '0/0');
+    for (const [x, y] of open.at) pixelDepth[y * W + x] = 30; // грань дальше — не отсекает
+    equal('CR6 …та же строка глубины 30 > 16: глаза светятся (2 px)', direct(pixelDepth, depthColumns, false).count, 2);
+    const [xR, yR] = open.at[1];
+    pixelDepth.fill(Number.POSITIVE_INFINITY);
+    depthColumns.fill(0);
+    pixelDepth[yR * W + xR] = 10;
+    depthColumns[xR] = 1; // грань только перед правым глазом
+    equal('CR6 …грань перед одним глазом: светится только левый', direct(pixelDepth, depthColumns, false).count, 1);
+  }
+
+  // ---------------------------------------------------------------- CR7
+  // Кадры эффектов маски не несут: у спрайта с вспышкой попадания (hit-flash,
+  // §2.8) на 16 кл чистого pelena4 нет ни в пикселе центра, ни в столбцах.
+  {
+    const flashRc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, spriteTextures: textures, viewport: VIEW, hitFlash: { solid: 0xf2656b, family: [0x000000, 0x1c0509, 0x480c15, 0x8e1620, 0xf2656b], ticks: 4 } });
+    const PELENA4 = toPixel(0xf2656b) | 0;
+    const pure = (age) => {
+      const win = windowOf(drawOne(flashRc, puppet, 16, 0, 0, MAP_OPEN, age === undefined ? {} : { flashAge: age }));
+      let count = 0;
+      for (let y = win.y0; y < win.y1; y++) for (let x = win.x0; x < win.x1; x++) if ((crFrame.pixels[y * W + x] | 0) === PELENA4) count++;
+      return count;
+    };
+    equal('CR7 спрайт со вспышкой попадания (возраст 0 / 1 / 2 / 3) на 16 кл: чистых pelena4 нет — фаза ядер на кадры вспышек не действует', [0, 1, 2, 3].map(pure).join('/'), '0/0/0/0');
+    equal('CR7 …без вспышки тот же спрайт — 2 чистых pelena4 (глаза)', pure(undefined), 2);
+  }
+
+  // ---------------------------------------------------------------- CR8
+  // Правило добавляет только пиксели ядер: кадр куклы с маской против той же
+  // текстуры без маски отличается ровно в пикселях глаз.
+  {
+    const puppetTex = textures[puppet.texture];
+    const plain = createTexture(puppetTex.width, puppetTex.height, (x, y) => {
+      const pixel = puppetTex.pixels[y * puppetTex.width + x];
+      return pixel === 0 ? null : pixelToRgb(pixel);
+    });
+    const plainRc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, spriteTextures: [plain], viewport: VIEW });
+    let same = 0;
+    let checked = 0;
+    for (const D of [16, 22]) {
+      for (let i = 0; i < 8; i++) {
+        const lateral = phaseLateral(i / 8, D);
+        const masked = shoot(puppet, D, lateral, 0);
+        const maskedFrame = Uint32Array.from(crFrame.pixels);
+        const rect = drawOne(plainRc, { ...puppet, texture: 0 }, D, lateral, 0);
+        const win = windowOf(rect);
+        let diff = 0;
+        let eyesOnly = true;
+        for (let y = win.y0; y < win.y1; y++) {
+          for (let x = win.x0; x < win.x1; x++) {
+            const a = maskedFrame[y * W + x] | 0;
+            const b = crFrame.pixels[y * W + x] | 0;
+            if (a === b) continue;
+            diff++;
+            // Отличие — только глаз: с маской чистый токен, без маски этот пиксель затемнён или прозрачен.
+            if (!masked.at.some(([ex, ey]) => ex === x && ey === y) || litTokens(puppetTex).has(b)) eyesOnly = false;
+          }
+        }
+        checked++;
+        if (eyesOnly && diff === masked.count) same++;
+      }
+    }
+    equal('CR8 кукла с маской против той же текстуры без маски (16 и 22 кл, по 8 фаз): кадры отличаются ровно в пикселях глаз, прочие текселы — как прежде', `${same}/${checked}`, `${checked}/${checked}`);
+  }
+
+  // ---------------------------------------------------------------- CR9
+  // Где центр: ядро — один тексел в (5; 6) холста 8×8 — светится ровно в пикселе
+  // ЦЕНТРА этого тексела (независимая проекция), не «где попало по фазе».
+  {
+    const single = createTexture(8, 8, (x, y) => (x === 5 && y === 6 ? 0xf2656b : null), (x, y) => x === 5 && y === 6);
+    const twin = createTexture(8, 8, (x, y) => ((x === 1 && y === 1) || (x === 6 && y === 6) ? 0xf2656b : null), (x, y) => (x === 1 && y === 1) || (x === 6 && y === 6));
+    const oneRc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, spriteTextures: [single, twin], viewport: VIEW });
+    const spec = { texture: 0, width: 0.25, height: 0.25, vMove: 0 };
+    let ok = 0;
+    let total = 0;
+    for (const D of [8, 14, 30]) {
+      for (let i = 0; i < 8; i++) {
+        for (let j = 0; j < 8; j++) {
+          const rect = drawOne(oneRc, spec, D, phaseLateral(i / 8, D), j / 8);
+          const at = litOf(single, rect).at;
+          // Центр тексела (5; 6): 5,5 и 6,5 текселов от края холста.
+          const expected = [Math.floor(rect.left + (5.5 * rect.wpx) / 8), Math.floor(rect.top + (6.5 * rect.hpx) / 8)];
+          total++;
+          if (at.length === 1 && at[0][0] === expected[0] && at[0][1] === expected[1]) ok++;
+        }
+      }
+    }
+    equal('CR9 ядро из одного тексела (холст 8×8, спрайт 0,25 кл) на 8 / 14 / 30 кл: ровно 1 px — в пикселе центра тексела по независимой проекции, во всех 64 фазах на дистанцию', `${ok}/${total}`, `${total}/${total}`);
+    const twinSpec = { ...spec, texture: 1 };
+    equal('CR9 …два несвязных ядра-тексела на 14 кл — 2 px (по пикселю на ядро)', litOf(twin, drawOne(oneRc, twinSpec, 14, 0, 0)).count, 2);
+  }
+
+  // ---------------------------------------------------------------- CR10
+  // Ядро показано столбцами — правило его не трогает: у кольца крупнее пикселя
+  // дыра остаётся прозрачной (центр не подкрашивается), px — как у ближайшей
+  // выборки. Тонкий крест, целиком прошедший между центрами пикселей, —
+  // пиксель центра: ядро не исчезает ни в одном положении.
+  {
+    const ring = (x, y) => x >= 0 && x < 7 && y >= 0 && y < 7 && !(x >= 2 && x <= 4 && y >= 2 && y <= 4);
+    const cross = (x, y) => x === 4 || y === 4;
+    const ringTex = createTexture(7, 7, (x, y) => (ring(x, y) ? 0x7dbb4e : null), ring);
+    const crossTex = createTexture(9, 9, (x, y) => (cross(x, y) ? 0x7dbb4e : null), cross);
+    const shapeRc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, spriteTextures: [ringTex, crossTex], viewport: VIEW });
+    const spec = { texture: 0, width: 1, height: 1, vMove: 0 };
+    cam.set(1.5, 1.5, 0);
+    shapeRc.setHorizonShift(0);
+    shapeRc.render(crFrame, MAP_OPEN, cam, []); // фон без спрайта
+    const background = Uint32Array.from(crFrame.pixels);
+    const rect = drawOne(shapeRc, spec, 60, 0, 0);
+    equal('CR10 кольцо 7×7 на 60 кл (габарит 29 px, правило активно): пиксели — как у ближайшей выборки, столбцы ядро уже показали', litOf(ringTex, rect).count, nearestCount(ringTex, rect));
+    // Прозрачные текселы дыры в кадре — фон, пиксель в пиксель: центр ядра не подкрашен.
+    const win = windowOf(rect);
+    const step = 7 / rect.wpx;
+    let hole = 0;
+    let painted = 0;
+    for (let y = Math.max(VIEW.y, Math.ceil(rect.top)); y < Math.min(VIEW.height, Math.ceil(rect.top + rect.hpx)); y++) {
+      for (let x = Math.max(0, Math.ceil(rect.left)); x < Math.min(W, Math.ceil(rect.left + rect.wpx)); x++) {
+        const texY = Math.min(6, ((y + 0.5 - rect.top) * step) | 0);
+        const texX = Math.min(6, ((x + 0.5 - rect.left) * step) | 0);
+        const texel = ringTex.pixels[texY * 7 + texX];
+        if (texel !== 0) continue;
+        hole++;
+        if ((crFrame.pixels[y * W + x] | 0) !== (background[y * W + x] | 0)) painted++;
+      }
+    }
+    isTrue('CR10 …дыра кольца прозрачна: все её пиксели показывают фон, центром ядра не подкрашены', hole >= 2 && painted === 0, `${hole} px дыры, подкрашено ${painted}`);
+    let any = 0;
+    let anyNearest = 0;
+    const N = 12;
+    for (let i = 0; i < N; i++) {
+      for (let j = 0; j < N; j++) {
+        const lateral = phaseLateral(i / N, 36);
+        const far = drawOne(shapeRc, { ...spec, texture: 1 }, 36, lateral, j / N);
+        if (litOf(crossTex, far).count > 0) any++;
+        if (nearestCount(crossTex, far) > 0) anyNearest++;
+      }
+    }
+    isTrue('CR10 крест 9×9 (линия 1 тексел, 0,75 px) на 36 кл: ближайшая выборка теряет его в части фаз, движок показывает во всех — пиксель центра',
+      any === N * N && anyNearest < N * N,
+      `движок ${any}/${N * N}, ближайшая выборка ${anyNearest}/${N * N}`);
+  }
+
+  // Кадр для просмотра глазами: класс ядер, строки — вид, ряды — 16 / 22 / 30 кл,
+  // в ряду три фазы (сдвиг вбок 0 / ⅓ / ⅔ px). Кроп 24×24 вокруг верха спрайта.
+  {
+    const SIZE = 24;
+    const COLS = 9;
+    const keys = ['puppet', 'puppeteer', 'preacher', 'fx:preacher-jet', 'item:anomaly-node', 'projectile:ball', 'item:entry', 'item:evac'];
+    const sheet = new Uint32Array((COLS * (SIZE + 1)) * (keys.length * (SIZE + 1)));
+    keys.forEach((key, row) => {
+      const spec = table.get(key);
+      [16, 22, 30].forEach((D, block) => {
+        [0, 1 / 3, 2 / 3].forEach((phi, col) => {
+          const rect = drawOne(crRc, spec, D, phaseLateral(phi, D), 0);
+          const cx = Math.round(rect.centre);
+          const cy = Math.round(rect.top + rect.hpx * 0.3);
+          const ox = (block * 3 + col) * (SIZE + 1);
+          const oy = row * (SIZE + 1);
+          for (let y = 0; y < SIZE; y++) {
+            for (let x = 0; x < SIZE; x++) {
+              const sx = cx - 12 + x;
+              const sy = cy - 12 + y;
+              if (sx < 0 || sy < 0 || sx >= W || sy >= VIEW.height) continue;
+              sheet[(oy + y) * COLS * (SIZE + 1) + ox + x] = crFrame.pixels[sy * W + sx];
+            }
+          }
+        });
+      });
+    });
+    const file = resolve(OUT, 'core-centre.png');
+    writeFileSync(file, framesToPng([{ width: COLS * (SIZE + 1), height: keys.length * (SIZE + 1), pixels: sheet }], pixelToRgb, 4));
+    console.log(`  (кадр: ${file.slice(ROOT.length + 1)})`);
+  }
+
+  // ---------------------------------------------------------------- CR11
+  // Без аллокаций в цикле (SUMWOLF-28): фаза ядер идёт по переиспользуемым
+  // таблицам ядер. Замер — дочерний процесс tests/render/gc-core.mjs (gcChild):
+  // SpriteRenderer.draw на 7 спрайтах с ядрами (субпиксельные фазы меняются
+  // каждый кадр), 300 000 кадров × 3 окна, semi-space 1 МБ — порог около
+  // 3,5 Б/кадр. Замер — последним в секции: пины, читающие вид, идут до него.
+  {
+    const out = gcChild('gc-core.mjs');
+    isTrue('CR11 калибровка метода (дочерний процесс, semi-space 1 МБ): эталон 16 Б/кадр × 300 000 ловится в каждом из трёх окон', gcCalibrated(out, 'GCC_ETALON'), `окна эталона ${gcWindowsOf(out, 'GCC_ETALON').join('/') || '—'} GC`);
+    equal('CR11 фаза ядер не аллоцирует: 300 000 кадров × 3 окна, 7 спрайтов с ядрами (субпиксельные фазы каждый кадр) — минимум по окнам 0 GC', gcField(out, 'GCC_GC'), 0);
+    console.log(`     (окна GC: ${gcWindowsOf(out, 'GCC_WINDOWS').join('/') || gcDetail(out)})`);
+  }
+
+  // ---------------------------------------------------------------- CR12
+  // Многоцветное ядро (защита будущего): фаза ядер берёт тексел ТОЙ ЖЕ выборки
+  // и не перекрашивает ядро, показанное столбцами. Ядро 4×4: левая половина
+  // текселов pelena4, правая — signal.
+  {
+    const A = 0xf2656b; // pelena4
+    const B = 0x7dbb4e; // signal
+    const inCore = (x, y) => x >= 6 && x < 10 && y >= 6 && y < 10;
+    const two = createTexture(16, 16, (x, y) => (inCore(x, y) ? (x < 8 ? A : B) : null), inCore);
+    const twoRc = new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, spriteTextures: [two], viewport: VIEW });
+    const tokenA = toPixel(A) | 0;
+    const tokenB = toPixel(B) | 0;
+    /** Пиксели обеих красок ядра в окне спрайта: {a, b}. */
+    const paints = (rect) => {
+      const { x0, x1, y0, y1 } = windowOf(rect);
+      let a = 0;
+      let b = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const value = crFrame.pixels[y * W + x] | 0;
+          if (value === tokenA) a++;
+          else if (value === tokenB) b++;
+        }
+      }
+      return { a, b };
+    };
+    // Вблизи (тексел ≥ 1 px): каждая краска — в тех пикселях, что даёт
+    // ближайшая выборка по её текселам; фаза ядер ничего не перекрашывает.
+    {
+      const spec = { texture: 0, width: 0.5, height: 0.5, vMove: 0 };
+      const D = 6;
+      const N = 8;
+      let same = 0;
+      let detail = '';
+      for (let i = 0; i < N; i++) {
+        for (let j = 0; j < N; j++) {
+          const rect = drawOne(twoRc, spec, D, phaseLateral(i / N, D), j / N);
+          const got = paints(rect);
+          // Эталон по краскам: столбцы texX ∈ {6; 7} → A, ∈ {8; 9} → B; строки texY ∈ 6…9.
+          const stepX = 16 / rect.wpx;
+          const stepY = 16 / rect.hpx;
+          const texX = (x) => Math.min(15, ((x + 0.5 - rect.left) * stepX) | 0);
+          const texY = (y) => Math.min(15, ((y + 0.5 - rect.top) * stepY) | 0);
+          let colsA = 0;
+          let colsB = 0;
+          let rows = 0;
+          for (let x = Math.max(VIEW.x, Math.ceil(rect.left)); x < Math.min(W, Math.ceil(rect.left + rect.wpx)); x++) {
+            const t = texX(x);
+            if (t === 6 || t === 7) colsA++; // левая половина ядра — pelena4
+            else if (t === 8 || t === 9) colsB++; // правая — signal
+          }
+          for (let y = Math.max(VIEW.y, Math.ceil(rect.top)); y < Math.min(VIEW.height, Math.ceil(rect.top + rect.hpx)); y++) if (texY(y) >= 6 && texY(y) < 10) rows++;
+          if (got.a === colsA * rows && got.b === colsB * rows) same++;
+          else if (detail === '') detail = `фаза ${i}/${j}: движок ${got.a}+${got.b}, эталон ${colsA * rows}+${colsB * rows}`;
+        }
+      }
+      isTrue('CR12 многоцветное ядро 4×4 вблизи (6 кл, 64 фазы): обе краски — по пикселям ближайшей выборки, фаза ядер ничего не перекрашивает', same === N * N && detail === '', `${same}/${N * N} ${detail}`);
+    }
+    // Субпиксель по обеим осям (40 кл: ядро 0,77 px): ровно один пиксель; если
+    // столбцы показали правую (signal) краску — она и остаётся, центра-тексел
+    // (pelena4, ближний к центру с меньшим индексом) её не подменяет.
+    {
+      const spec = { texture: 0, width: 0.5, height: 0.5, vMove: 0 };
+      const D = 40;
+      const N = 12;
+      let single = 0;
+      let sawA = 0;
+      let sawB = 0;
+      for (let i = 0; i < N; i++) {
+        for (let j = 0; j < N; j++) {
+          const got = paints(drawOne(twoRc, spec, D, phaseLateral(i / N, D), j / N));
+          if (got.a + got.b === 1) single++;
+          if (got.a > 0) sawA++;
+          if (got.b > 0) sawB++;
+        }
+      }
+      isTrue('CR12 …то же ядро субпиксельно по обеим осям (40 кл, 144 фазы): ровно 1 px, и в части фаз — signal: показанное столбцами ядро центровой краской не перекрашивается', single === N * N && sawA > 0 && sawB > 0, `${single}/${N * N} кадров по 1 px; pelena4 в ${sawA}, signal в ${sawB}`);
+    }
+    // Одна ось субпиксельна (спрайт 0,25×0,5: ядро 0,77 × 1,54 px на 20 кл): центр
+    // по горизонтали, строки — ближайшие; все пиксели кадра — одной краски
+    // (тексел одного столбца выборки), 1–2 px.
+    {
+      const spec = { texture: 0, width: 0.25, height: 0.5, vMove: 0 };
+      const D = 20;
+      const N = 12;
+      let ok = 0;
+      let detail = '';
+      for (let i = 0; i < N; i++) {
+        for (let j = 0; j < N; j++) {
+          const got = paints(drawOne(twoRc, spec, D, phaseLateral(i / N, D), j / N));
+          const total = got.a + got.b;
+          if (total >= 1 && total <= 2 && (got.a === 0 || got.b === 0)) ok++;
+          else if (detail === '') detail = `фаза ${i}/${j}: ${got.a}+${got.b}`;
+        }
+      }
+      isTrue('CR12 …ядро субпиксельно по одной оси (20 кл, 144 фазы): 1–2 px одной краски — цвет строк несёт тот же столбец выборки', ok === N * N, `${ok}/${N * N} ${detail}`);
+    }
+  }
+}
+
+// ============================================================================
+console.log('\n== SEG. Стены на карте с высотами и Рампами: кеш строк сегментов in-place, без аллокаций (SUMWOLF-373) ==');
+// Кеш цветов и глубин строк небазовых сегментов раньше очищался на каждую смену
+// сдвига горизонта (Наклон взгляда — каждый кадр) и отводил заново все таблицы.
+// Теперь смена лишь старит записи эпохой: запись прошлой эпохи пересчитывается
+// НА МЕСТЕ, когда ключ снова нужен. Эталон корректности — СВЕЖИЙ движок на кадр
+// (никакого переиспользования): кадры обязаны совпадать бит в бит при любой
+// истории сдвигов, стилей и высот глаз. Здесь же — вторая находка задачи: на
+// рамповой карте столбцы спрашивали непрерывную высоту пола с double-аргументами
+// на каждой клетке (бокс на границе вызова — ~100 КБ мусора на кадр на Кракове,
+// 770 сборок за 6000 кадров независимо от Наклона); теперь целые вопросы миру,
+// double — только рамповым клеткам.
+{
+  const VIEW = view.VIEW_3D;
+  const SW = 26;
+  const SH = 5;
+  // Коридор вдоль x: рампа 0→6 в клетках (6..7), пол 6 до x = 16, потолок 12
+  // с x = 13 до 15, спуск на пол 3 с x = 16; зоны A (x < 13) и B (x ≥ 13).
+  const cells = [];
+  for (let y = 0; y < SH; y++) for (let x = 0; x < SW; x++) cells.push(y === 0 || y === SH - 1 || x === 0 || x === SW - 1 ? 1 : 0);
+  const floorH = new Uint8Array(SW * SH);
+  const ceilH = new Uint8Array(SW * SH).fill(16);
+  const fill = (array, x0, x1, value) => {
+    for (let y = 1; y < SH - 1; y++) for (let x = x0; x < x1; x++) array[y * SW + x] = value;
+  };
+  fill(floorH, 8, 16, 6);
+  fill(floorH, 16, SW - 1, 3);
+  fill(ceilH, 13, 16, 12);
+  const RAMP = { axis: 'x', from: 0, to: 6, x: 6, y: 1, w: 2, h: SH - 2 };
+  const rampId = new Uint8Array(SW * SH);
+  for (let y = RAMP.y; y < RAMP.y + RAMP.h; y++) for (let x = RAMP.x; x < RAMP.x + RAMP.w; x++) rampId[y * SW + x] = 1;
+  const segMap = { width: SW, height: SH, cells, zones: [{ zone: 'A', rects: [{ x: 0, y: 0, w: 13, h: SH }] }, { zone: 'B', rects: [{ x: 13, y: 0, w: SW - 13, h: SH }] }], floorH, ceilH, rampId, ramps: [RAMP] };
+  // Зона B — с ЛИСТАМИ пола и потолка (§2.5.3): её сегменты и грани идут
+  // per-pixel casting'ом (blitSheetSegment / blitSheetFace) с глубинами строк
+  // ИЗ ТОГО ЖЕ КЕША (segmentDepthRows) — в SEG1 сверяются и пиксели, и
+  // по-пиксельная глубина кадра. Зона A — сплошные токены: плоские цвета строк.
+  const SHEET_FLOOR = createTexture(64, 64, (x, y) => 0x30503a + ((x * 5 + y * 3) & 0x1f) * 0x010001);
+  const SHEET_CEIL = createTexture(64, 64, (x, y) => 0x2a3038 + ((x * 7 ^ y * 11) & 0x0f) * 0x000101);
+  const ZONES = [
+    { zone: 'A', floor: 0x3a4a3a, ceiling: 0x202830 },
+    { zone: 'B', floor: 0x4a3a30, ceiling: 0x302820, floorSheet: SHEET_FLOOR, ceilingSheet: SHEET_CEIL },
+  ];
+  const segWorld = new SnapshotWorld(new Map(), ZONES);
+  segWorld.setMap(segMap);
+  const STYLE_B = { ...STYLE, floor: 0x2a2020, ceiling: 0x171214, darkFar: 24 };
+  const makeRc = () => new Raycaster({ width: W, height: H, style: STYLE, missingTexture: MISSING_TEXTURE, textures: wallTex, spriteTextures: spriteTex, viewport: VIEW, zoneStyles: ZONES });
+  const frameA = new FrameBuffer(W, H);
+  const frameB = new FrameBuffer(W, H);
+  const camSeg = new Camera();
+  const SHIFTS = Array.from({ length: 37 }, (_, i) => -Math.round((24 * i) / 36));
+  const eyeAt = (x) => segWorld.floorHeightAt(x, 2.5) / 16 + 0.5;
+  isTrue('SEG0 сцена: рампа есть, пол непрерывный (3 в середине рампы), Секторы высоты есть', segWorld.hasRamps() === true && segWorld.hasHeightSectors() === true && segWorld.floorHeightAt(7, 2.5) === 3 && segWorld.floorHeightAt(5, 2.5) === 0, `${segWorld.hasRamps()}/${segWorld.hasHeightSectors()}/${segWorld.floorHeightAt(7, 2.5)}/${segWorld.floorHeightAt(5, 2.5)}`);
+
+  // ---------------------------------------------------------------- SEG1
+  // Корректность кеша: один движок при непрерывной смене сдвига, стиля и
+  // высоты глаз против свежего движка на каждый кадр — бит в бит.
+  const shared = makeRc();
+  const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
+  /** Глубины — Float32: +Infinity у горизонта сравнивается обычным равенством. */
+  const sameDepth = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
+  {
+    let mismatch = 0;
+    let frames = 0;
+    let first = '';
+    let differing = 0; // кадров, где сдвиг горизонта меняет вид (сцена не пустая)
+    let previous = null;
+    for (let step = 0; step < 222; step++) {
+      const x = 1.5 + (step % 19);
+      const px = SHIFTS[step % 37];
+      const style = step % 60 < 30 ? STYLE : STYLE_B;
+      camSeg.set(x, 2.5, step % 2 ? 0.3 : -0.2, eyeAt(x));
+      shared.setHorizonShift(px);
+      shared.render(frameA, segWorld, camSeg, [], style);
+      const fresh = makeRc();
+      fresh.setHorizonShift(px);
+      fresh.render(frameB, segWorld, camSeg, [], style);
+      frames++;
+      // Пиксели И по-пиксельная глубина: глубины строк сегментов — вторая
+      // половина записи кеша (segmentDepthRows → blitSheetSegment, грани).
+      if (!same(frameA.pixels, frameB.pixels) || !sameDepth(shared.pixelDepth, fresh.pixelDepth)) {
+        mismatch++;
+        if (first === '') first = `шаг ${step}`;
+      }
+      if (previous !== null && step % 37 !== 0 && !same(previous, frameA.pixels)) differing++;
+      previous = Uint32Array.from(frameA.pixels);
+    }
+    equal('SEG1 кеш строк сегментов при смене сдвига горизонта, стиля и высоты глаз (222 кадра; зоны с листами и без) = свежий движок на кадр: пиксели и по-пиксельная глубина совпадают', `${mismatch}/${frames}`, `0/${frames}`);
+    isTrue('SEG1 …сцена живая: сдвиг горизонта меняет кадр, кеш сегментов не пуст', differing > 100 && shared.walls.segments.size > 0, `${differing} кадров меняются от сдвига, записей кеша ${shared.walls.segments.size}`);
+  }
+
+  // ---------------------------------------------------------------- SEG2
+  // Перезапись НА МЕСТЕ: дальнейшая смена сдвигов не добавляет записей и не
+  // отводит новых массивов — те же записи-объекты; устаревшая строка
+  // пересчитывается (кадр верный — SEG1).
+  {
+    const cache = shared.walls.segments;
+    const before = [...cache.entries()];
+    camSeg.set(9.5, 2.5, 0, eyeAt(9.5));
+    for (let step = 0; step < 148; step++) {
+      shared.setHorizonShift(SHIFTS[step % 37]);
+      shared.render(frameA, segWorld, camSeg, [], step % 2 ? STYLE_B : STYLE);
+    }
+    const after = [...cache.entries()];
+    isTrue('SEG2 148 кадров со сменой сдвига и стиля: записи кеша — те же объекты (цвета и глубины переписаны в свои же массивы), новых нет', cache.size === before.length && after.every(([key, rows], i) => before[i][0] === key && before[i][1] === rows), `${before.length} → ${cache.size} записей`);
+    isTrue('SEG2 …ключей меньше пары сотен: кеш растёт только на новую комбинацию «зона × высота × глаз»', cache.size < 200, `${cache.size} записей`);
+  }
+
+  // ---------------------------------------------------------------- SEG3
+  // Механизм: double-вопрос миру (floorHeightAt) уходит только РАМПОВЫМ
+  // клеткам; остальным клеткам движок сам отвечает floorAt по целым вопросам
+  // (клетка точки и rampAxisAt). Счётчики — обёртки над методами мира теста;
+  // до правки оба вопроса шли на КАЖДОЙ клетке столбца (2 × число клеток).
+  {
+    const counted = (x, frames) => {
+      const z = eyeAt(x); // глаз считаем ДО счётчика: сам тест мир об этом не спрашивает
+      let heightCalls = 0;
+      let cellCalls = 0;
+      const heightOf = segWorld.floorHeightAt;
+      const cellOf = segWorld.cellAt;
+      segWorld.floorHeightAt = function (px, py) {
+        heightCalls++;
+        return heightOf.call(this, px, py);
+      };
+      segWorld.cellAt = function (cx, cy) {
+        cellCalls++;
+        return cellOf.call(this, cx, cy);
+      };
+      const rcSeg = makeRc();
+      for (let i = 0; i < frames; i++) {
+        camSeg.set(x, 2.5, 0, z);
+        rcSeg.setHorizonShift(SHIFTS[i % 37]);
+        rcSeg.render(frameB, segWorld, camSeg, [], STYLE);
+      }
+      segWorld.floorHeightAt = heightOf;
+      segWorld.cellAt = cellOf;
+      return { heightCalls, cellCalls };
+    };
+    // Рампа (x 6..7) позади: в поле зрения только плоские клетки — ни одного
+    // double-вопроса миру за 200 кадров, включая пол под камерой (стены и фон
+    // спрашивают его теми же целыми вопросами).
+    const behind = counted(9.5, 200);
+    isTrue('SEG3 …сцена живая: столбцы прошли тысячи клеток', behind.cellCalls > 1000, `${behind.cellCalls} клеток`);
+    equal('SEG3 рампа позади (200 кадров): ни одного double-вопроса миру — ни на клетках, ни под камерой', behind.heightCalls, 0);
+    // Рампа на весь вид: double-вопрос — только выборкам в рамповых клетках
+    // (2 выборки × 2 рамповые клетки на столбец ≤ 4 × 320 за кадр); до правки —
+    // два на КАЖДОЙ клетке: 2 × 4714 ≈ 9400.
+    const front = counted(1.5, 1);
+    isTrue('SEG3 …рампа на весь вид: не больше 4 double-вопросов на столбец (выборки только в рампе; до правки — два на каждой клетке, ≈ 9400)', front.heightCalls > 0 && front.heightCalls <= 4 * W, `${front.heightCalls} вопросов floorHeightAt на ${front.cellCalls} клеток`);
+  }
+
+  // ---------------------------------------------------------------- SEG4
+  // Без аллокаций в цикле (SUMWOLF-28). Замер — дочерний процесс
+  // tests/render/gc-walls.mjs (gcChild, semi-space 1 МБ): та же геометрия,
+  // сдвиг горизонта меняется каждый кадр. Две сцены — честно по названию:
+  //  — рампа ВНЕ поля зрения (камера на плоском полу): 0 GC;
+  //  — рампа В ПОЛЕ ЗРЕНИЯ: выборкам рамповых клеток остаётся double-вопрос
+  //    миру (бокс на границе вызова; снимается только контрактом EngineWorld —
+  //    SUMWOLF-383) — пин «не хуже HEAD»: оценка аллокаций по линейке эталона.
+  // Эталон HEAD (та же проба, движок до правки): рампа позади — 2947 GC за
+  // 50 000 кадров (double-вопрос на каждой клетке), рампа в виду — 431 GC за
+  // 5000 кадров ≈ 88 КБ/кадр. Замер — последним в секции: пины, читающие
+  // вид, идут до него.
+  {
+    const out = gcChild('gc-walls.mjs');
+    isTrue('SEG4 калибровка метода (дочерний процесс, semi-space 1 МБ): эталон 1 КБ/кадр × 5000 ловится в каждом из трёх окон', gcCalibrated(out, 'GCW_ETALON_WINDOWS'), `окна эталона ${gcWindowsOf(out, 'GCW_ETALON_WINDOWS').join('/') || '—'} GC`);
+    equal('SEG4 стены на рамповой карте, рампа ВНЕ поля зрения, сдвиг горизонта каждым кадром: 50 000 кадров × 3 окна — минимум по окнам 0 GC (HEAD: 2947)', gcField(out, 'GCW_BEHIND'), 0);
+    const front = gcField(out, 'GCW_FRONT_BPC');
+    isTrue('SEG4 …рампа В ПОЛЕ ЗРЕНИЯ: не хуже HEAD — оценка аллокаций ≤ 45 КБ/кадр (½ замера HEAD 88 КБ/кадр; остаток — double-вопрос рамповым клеткам, SUMWOLF-383)', front >= 0 && front <= 45000, `${front} Б/кадр; окна GC: вне вида ${gcWindowsOf(out, 'GCW_BEHIND_WINDOWS').join('/') || '—'}, в виду ${gcWindowsOf(out, 'GCW_FRONT_WINDOWS').join('/') || '—'} (HEAD: 2960/2954/2947 и 432/431/431)`);
+  }
+
+  // ---------------------------------------------------------------- SEG5
+  // Предел кеша. Записи не выгружаются никогда, значит их число — это число
+  // РАЗНЫХ ключей «пара × высота × глаз × пол/потолок», которые встретились:
+  //  — реальная карта: Краков (рампы, Секторы высоты, зоны), два прохода одного
+  //    маршрута с Наклоном на одном движке — второй не добавляет записи;
+  //  — предельный состав: игрушечная карта SEG из КАЖДОЙ клетки, три сдвига,
+  //    два стиля — два обхода; предел — пространство ключей карты
+  //    (2 пары × 5 высот × 7 высот глаза × 2 стороны = 140 записей ≈ 180 КБ).
+  {
+    const makeCanvasStub = () => {
+      const ctx = {
+        createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData: () => {},
+      };
+      return { canvas: { width: 0, height: 0, getContext: () => ctx } };
+    };
+    const game = new cv.CanvasRenderer(makeCanvasStub().canvas, { viewHeight: 160 }); // без HUD: меряем кеш стен
+    const focal = game.raycaster.focal;
+    /** Сетка «идём и поворачиваем» — как DTH-секции: вперёд, три поворота в конце цикла. */
+    const walkSeg = (i) => {
+      const cmds = [];
+      if (i % 140 < 70) cmds.push({ kind: 'move', dir: 1 });
+      const phase = i % 140;
+      if (phase === 30 || phase === 31 || phase === 32) cmds.push({ kind: 'turn', dir: 1 });
+      return cmds;
+    };
+    const TICKS = 1200;
+    const krakowPass = () => {
+      const sim = new simMod.Sim(20261209, krakow.createKrakowRaidMap(), 'assault');
+      let size = -1;
+      for (let i = 0; i < TICKS; i++) {
+        for (const cmd of walkSeg(i)) sim.apply(cmd);
+        sim.update(1000 / 60);
+        const snap = sim.getSnapshot();
+        const pitch = Math.round((SHIFTS[i % 37] * 256) / focal);
+        const players = snap.players.map((player, at) => (at === snap.leadPlayerId ? { ...player, pitch } : player));
+        game.draw({ ...snap, players });
+        size = game.raycaster.walls.segments.size;
+      }
+      return size;
+    };
+    const krakowFirst = krakowPass();
+    const krakowSecond = krakowPass();
+    equal('SEG5 Краков (1200 тиков с Наклоном): второй проход того же маршрута не добавил записей кеша строк', krakowSecond, krakowFirst);
+    isTrue('SEG5 …Краков: кеш в пределах тысячи записей (сегодня все небазовые сегменты идут листами зон, плоских цветов нет — записей нет)', krakowFirst >= 0 && krakowFirst <= 1000, `${krakowFirst} записей`);
+
+    // Игрушечная карта: плоские сегменты есть (зона A без листов) — предел по
+    // пространству ключей. Камера из каждой открытой клетки, взгляд вдоль +x.
+    const sweep = () => {
+      let size = -1;
+      for (let y = 1; y < SH - 1; y++) {
+        for (let x = 1; x < SW - 1; x++) {
+          for (const px of [0, 24, -24]) {
+            for (const style of [STYLE, STYLE_B]) {
+              const cx = x + 0.5;
+              camSeg.set(cx, y + 0.5, 0, segWorld.floorHeightAt(cx, y + 0.5) / 16 + 0.5);
+              shared.setHorizonShift(px);
+              shared.render(frameA, segWorld, camSeg, [], style);
+              size = shared.walls.segments.size;
+            }
+          }
+        }
+      }
+      return size;
+    };
+    const sweepFirst = sweep();
+    const sweepSecond = sweep();
+    equal('SEG5 …игрушечная карта из каждой клетки (3 сдвига × 2 стиля): второй обход не добавил записей', sweepSecond, sweepFirst);
+    isTrue('SEG5 …предел — пространство ключей карты: 2 пары × 5 высот × 7 высот глаза × 2 стороны = 140 записей (≈ 180 КБ)', sweepFirst > 0 && sweepFirst <= 140, `${sweepFirst} записей ≈ ${(sweepFirst * 1.3).toFixed(0)} КБ`);
+  }
 }
 
 // ============================================================================

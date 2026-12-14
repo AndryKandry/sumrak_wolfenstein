@@ -15,6 +15,28 @@
  * Texture.fullbright; у текстуры без маски цикл прежний. Обрезка о стены по
  * z-буферу действует и на светящийся тексел: глаз не светится сквозь стену.
  *
+ * ЦЕНТР ЯДРА (SUMWOLF-372). Обычная выборка — ближайший тексел к центру пикселя.
+ * Светящееся ядро (компонента связности маски: глаз 2×2, ядро узла, знак маяка)
+ * с дистанцией становится меньше пикселя, и тогда в кадр попадает, только если
+ * в его экранный прямоугольник попал центр какого-то пикселя — глаз мерцает при
+ * движении, а на некоторых дистанциях не виден ни в одном положении (глаза куклы
+ * 2×2 субпиксельны с 11,5 клеток). Правило — только при миниформации (текселов
+ * на пиксель больше одного), только для текселов текстуры и только для ядра,
+ * которого столбцы НЕ показали ни одним пикселем: показанное ближайшей выборкой
+ * ядро правило не трогает (в том числе не перекрашивает многоцветное). Непоказанному:
+ *  - ось, на которой габарит ядра меньше пикселя, — строка/столбец пикселя, где
+ *    лежит ЦЕНТР габарита; по прочим осям — ближайний тексел внутри габарита,
+ *    как в столбцах. Цвет пикселя — тот же тексел этой выборки (по разрезанной
+ *    оси — тексел ядра, ближайший к центру), пиксель пишется, только если он
+ *    светится. Глаз куклы — ровно пиксель на любой дистанции;
+ *  - не показалось и там (тонкий знак крупнее пикселя, но между центрами
+ *    пикселей) — ровно пиксель центра цветом тексела ядра, ближайшего к центру.
+ * Лимиты канона (§2.7) движок не знает: ядра — компоненты связности маски по
+ * 4 соседям, считаются в setTextures; данные текстур это не меняет.
+ * Действует только на текселы текстуры: кадры вспышек (ниже) маски не несут.
+ * Фаза ядер идёт после столбцов и проходит те же отсечения: края вида, z-буфер
+ * столбца и по-пиксельная глубина — глаз за стеной по-прежнему не светится.
+ *
  * Вспышка попадания (hit-flash.ts, DESIGN.md §2.8): спрайту, у которого задан
  * flashAge моложе жизни вспышки, вместо текселов текстуры читается кадр
  * вспышки — той же маски прозрачности и того же формата, поэтому цикл тот же.
@@ -143,6 +165,105 @@ export function onFloor(height: number): number {
 /** Спрайт ближе к камере не рисуется: вплотную к глазу кадр закрывает весь экран. */
 const MIN_DEPTH = 0.01;
 
+/**
+ * Число значений на ядро в таблице ядер текстуры, тексели: [x0, y0, x1, y1 —
+ * габарит (x1, y1 — исключая), x0 + x1 и y0 + y1 — удвоенный центр габарита,
+ * tx, ty — тексел ядра, ближайший к центру]. Целые (Smi): таблица читается в кадре.
+ */
+const CORE_STRIDE = 8;
+
+/**
+ * Ядра текстуры (SUMWOLF-372): таблица ядер и номер ядра по текселу
+ * (ids: индекс ядра + 1, 0 — тексел не светится) — тот же индекс, что у pixels.
+ */
+interface TextureCores {
+  readonly cores: Int32Array;
+  readonly ids: Int32Array;
+}
+
+/** Ядра текстуры без светящихся текселов — общая пустая запись. */
+const NO_CORES: TextureCores = Object.freeze({ cores: new Int32Array(0), ids: new Int32Array(0) });
+
+/**
+ * Ядра текстуры — компоненты связности маски светящихся текселов по 4 соседям:
+ * для каждой — габарит, его центр и тексел, ближайший к центру (при равенстве —
+ * с меньшим индексом). Глаз куклы 2×2 — два ядра, знак маяка (шеврон, стрела)
+ * — одно-два ядра неквадратной формы. Считается один раз на таблицу текстур
+ * (setTextures), не в кадре.
+ */
+function coresOfTexture(texture: Texture): TextureCores {
+  const mask = texture.fullbright;
+  if (mask === undefined) return NO_CORES;
+  const texW = texture.width;
+  const size = mask.length;
+  const visited = new Uint8Array(size);
+  // Очередь обхода в ширину: после обхода queue[0..count) — все текселы ядра.
+  const queue = new Int32Array(size);
+  const ids = new Int32Array(size);
+  const out: number[] = [];
+  for (let start = 0; start < size; start++) {
+    if (mask[start] === 0 || visited[start] !== 0) continue;
+    const core = out.length / CORE_STRIDE; // номер ядра в таблице
+    let head = 0;
+    let count = 0;
+    queue[count++] = start;
+    visited[start] = 1;
+    while (head < count) {
+      const cur = queue[head++]!;
+      const cx = cur % texW;
+      const cy = (cur - cx) / texW;
+      if (cx > 0 && mask[cur - 1] !== 0 && visited[cur - 1] === 0) {
+        visited[cur - 1] = 1;
+        queue[count++] = cur - 1;
+      }
+      if (cx + 1 < texW && mask[cur + 1] !== 0 && visited[cur + 1] === 0) {
+        visited[cur + 1] = 1;
+        queue[count++] = cur + 1;
+      }
+      if (cy > 0 && mask[cur - texW] !== 0 && visited[cur - texW] === 0) {
+        visited[cur - texW] = 1;
+        queue[count++] = cur - texW;
+      }
+      if (cur + texW < size && mask[cur + texW] !== 0 && visited[cur + texW] === 0) {
+        visited[cur + texW] = 1;
+        queue[count++] = cur + texW;
+      }
+    }
+    let x0 = texW;
+    let y0 = texture.height;
+    let x1 = 0;
+    let y1 = 0;
+    for (let i = 0; i < count; i++) {
+      const cur = queue[i]!;
+      const cx = cur % texW;
+      const cy = (cur - cx) / texW;
+      if (cx < x0) x0 = cx;
+      if (cx >= x1) x1 = cx + 1;
+      if (cy < y0) y0 = cy;
+      if (cy >= y1) y1 = cy + 1;
+      ids[cur] = core + 1;
+    }
+    const centreX = x0 + x1; // удвоенный центр габарита: расстояния — в удвоенных текселях
+    const centreY = y0 + y1;
+    let best = -1;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < count; i++) {
+      const cur = queue[i]!;
+      const cx = cur % texW;
+      const cy = (cur - cx) / texW;
+      // Удвоенное манхэттенское расстояние центра тексела до центра габарита.
+      const distance = Math.abs(2 * cx + 1 - centreX) + Math.abs(2 * cy + 1 - centreY);
+      // Строго меньше: при равенстве остаётся тексел с меньшим индексом.
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = cur;
+      }
+    }
+    out.push(x0, y0, x1, y1, centreX, centreY, best % texW, (best - (best % texW)) / texW);
+  }
+  return out.length === 0 ? NO_CORES : { cores: Int32Array.from(out), ids };
+}
+
 export class SpriteRenderer {
   /** Фокус проекции, px на клетку (DESIGN.md §11.5): обе оси спрайта — от него. */
   private readonly focal: number;
@@ -173,7 +294,19 @@ export class SpriteRenderer {
   private inverseDet = 0;
   /** Дистанция текущего спрайта — для затемнения: запись, не аргумент (см. шапку). */
   private readonly sample: DistanceSample = { dist: Number.NaN };
-  private textures: Texture[] = [];
+  private textures: Texture[] = []
+  /** Ядра текстур (SUMWOLF-372, coresOfTexture) — по id, как textures; без маски — NO_CORES. */
+  private cores: TextureCores[] = [];
+  /** Ядра заглушки-ошибки: спрайт с негодным id рисуется ею — с её же ядрами. */
+  private readonly missingCores: TextureCores;
+  /**
+   * Ядра, показанные столбцами в текущем спрайте (SUMWOLF-372), по номеру ядра
+   * + 1: 1 — у ядра есть записанный пиксель. Сбрасывается на спрайт, ёмкость
+   * — под самую богатую ядрами текстуру (reserveCores), в кадре не растёт.
+   */
+  private coreShown = new Uint8Array(1);
+  /** Число ядер, которое выдерживает coreShown: нули старой ёмкости не копируются — они и не нужны. */
+  private coreShownCapacity = 1;
   /** Стиль вспышки попадания — тот, для которого собраны кадры; не задан — вспышки нет. */
   private flashStyle: HitFlashStyle | undefined;
   /** Кадры вспышки по id текстуры (hit-flash.ts); null — вспышка выключена. */
@@ -190,6 +323,16 @@ export class SpriteRenderer {
     this.viewport = viewport;
     this.horizon = viewport.y + viewport.height / 2;
     this.missing = missing;
+    this.missingCores = coresOfTexture(missing);
+    this.reserveCores(this.missingCores.cores.length);
+  }
+
+  /** coreShown вмещает ядра таблицы из `cores` значений (по записи на ядро + 1). */
+  private reserveCores(cores: number): void {
+    const count = cores / CORE_STRIDE + 1;
+    if (count <= this.coreShownCapacity) return;
+    this.coreShownCapacity = count;
+    this.coreShown = new Uint8Array(count);
   }
 
   /**
@@ -206,9 +349,16 @@ export class SpriteRenderer {
     this.horizon = this.viewport.y + this.viewport.height / 2 + px;
   }
 
-  /** Текстуры спрайтов по id; вместо отсутствующей — заглушка. Кадры вспышек пересобираются под новую таблицу. */
+  /** Текстуры спрайтов по id; вместо отсутствующей — заглушка. Кадры вспышек и ядра пересобираются под новую таблицу. */
   setTextures(textures: readonly Texture[]): void {
     this.textures = [...textures];
+    let most = this.missingCores.cores.length;
+    this.cores = this.textures.map((texture) => {
+      const table = coresOfTexture(texture);
+      if (table.cores.length > most) most = table.cores.length;
+      return table;
+    });
+    this.reserveCores(most);
     if (this.flashStyle !== undefined) this.flash = bakeHitFlash(this.textures, this.flashStyle);
     if (this.fieldStyle !== undefined) this.field = bakeFieldFlash(this.textures, this.fieldStyle);
   }
@@ -401,12 +551,17 @@ export class SpriteRenderer {
     const lift = camera.z - (sprite.z ?? 0) - 0.5;
     const top = this.horizon + ((sprite.vMove + lift) * this.focal) / depth - hpx / 2;
 
-    // Обрезка краями вида — наравне с краями кадра.
-    const x0 = Math.max(this.viewport.x, Math.ceil(left));
-    const x1 = Math.min(this.viewport.x + this.viewport.width, Math.ceil(left + wpx));
-    const y0 = Math.max(this.viewport.y, Math.ceil(top));
-    const y1 = Math.min(this.viewport.y + this.viewport.height, Math.ceil(top + hpx));
-    if (x0 >= x1 || y0 >= y1) return;
+    // Обрезка краями вида — наравне с краями кадра. Раннего выхода по пустым
+    // диапазонам нет (SUMWOLF-372): пустой диапазон — пустой цикл, а фаза ядер
+    // ниже рисует и спрайт, целиком лежащий в частичном пикселе.
+    const viewX0 = this.viewport.x;
+    const viewX1 = viewX0 + this.viewport.width;
+    const viewY0 = this.viewport.y;
+    const viewY1 = viewY0 + this.viewport.height;
+    const x0 = Math.max(viewX0, Math.ceil(left));
+    const x1 = Math.min(viewX1, Math.ceil(left + wpx));
+    const y0 = Math.max(viewY0, Math.ceil(top));
+    const y1 = Math.min(viewY1, Math.ceil(top + hpx));
 
     const stepX = texW / wpx;
     const stepY = texH / hpx;
@@ -416,6 +571,15 @@ export class SpriteRenderer {
     // (глаза кукол); «маски нет» решено на текстуру, в цикле проверки нет.
     // На кадр вспышки маска не действует: его текселы — обычные, затемняются все.
     const bright = flashPixels === null && fieldPixels === null ? texture.fullbright : undefined;
+    // Ядра (SUMWOLF-372) — только у текстуры с маской и только при миниформации:
+    // столбцы помечают показанные ядра, фаза ядер ниже дорисует непоказанные.
+    // Вырожденный спрайт (нулевая ширина, бесконечная глубина — шаг выборки
+    // бесконечен) остаётся невидимым, как прежде.
+    const cores = bright === undefined ? NO_CORES : (this.cores[id] ?? this.missingCores);
+    const minified = cores.cores.length !== 0 && wpx > 0 && hpx > 0 && (stepX > 1 || stepY > 1);
+    const coreIds = cores.ids;
+    const coreShown = this.coreShown;
+    if (minified) coreShown.fill(0, 0, cores.cores.length / CORE_STRIDE + 1);
 
     // Силуэт видимых текселов (см. шапку): первый записанный тексел столбца
     // даёт верх, столбцы с записью — размах. Спрайт, закрытый стеной целиком,
@@ -457,7 +621,14 @@ export class SpriteRenderer {
           // Прозрачность — первой и сильнее флага; светящийся тексел — своим
           // токеном, без затемнения по глубине; прочие — как прежде.
           if (texel !== 0 && (!deep || depth < (pixelDepth![offset] ?? 0))) {
-            buf[offset] = bright[texelIndex] !== 0 ? texel : shadeInt32(texel, factor);
+            if (bright[texelIndex] !== 0) {
+              // Светящийся тексел — своим токеном, без затемнения по глубине;
+              // при миниформации ядро отмечается показанным (фаза ядер ниже).
+              buf[offset] = texel;
+              if (minified) coreShown[coreIds[texelIndex]!] = 1;
+            } else {
+              buf[offset] = shadeInt32(texel, factor);
+            }
             if (firstY < 0) firstY = y;
           }
           texY += stepY;
@@ -472,6 +643,111 @@ export class SpriteRenderer {
         silTop = firstY;
       }
       silRight = x;
+    }
+    // ФАЗА ЯДЕР (SUMWOLF-372, см. шапку) — только ядра, которых столбцы НЕ
+    // показали. Попытка по осям ядра: ось с габаритом меньше пикселя —
+    // строка/столбец ЦЕНТРА габарита (обрезка — только краями вида: центр может
+    // лежать в частичном краевом пикселе спрайта, который столбцы выше не
+    // обходят, иначе ядро терялось бы по фазе); прочие оси — ближайшие текселы
+    // внутри габарита, как в столбцах. Попытка «в центр»: ровно пиксель центра
+    // — она же первая для ядра, которое крупнее пикселя по обеим осям (тонкий
+    // знак между центрами пикселей). Цвет пикселя — тексел той же выборки
+    // (по оси «в центр» — тексел ядра, ближайший к центру габарита); пишется
+    // только светящийся тексел — многоцветное ядро не перекрашивается.
+    // Отсечения те же: z-буфер столбца, по-пиксельная глубина; записанный
+    // пиксель входит в силуэт.
+    const table = cores.cores;
+    if (minified) {
+      // Удвоенный центр габарита (текселы) → пиксель центра: (x0 + x1)·inv/2 —
+      // умножение на степень двойки точно, это центр габарита, а не его округление.
+      const invStepX = 0.5 / stepX;
+      const invStepY = 0.5 / stepY;
+      for (let k = 0, core = 1; k < table.length; k += CORE_STRIDE, core++) {
+        if (coreShown[core] !== 0) continue; // показано столбцами — не трогается
+        const coreX0 = table[k]!;
+        const coreY0 = table[k + 1]!;
+        const coreX1 = table[k + 2]!;
+        const coreY1 = table[k + 3]!;
+        const subX = coreX1 - coreX0 < stepX; // габарит у́же пикселя
+        const subY = coreY1 - coreY0 < stepY; // габарит ниже пикселя
+        let centrePass = !subX && !subY; // крупнее пикселя по обеим осям — сразу пиксель центра
+        for (let attempt = centrePass ? 1 : 0; attempt < 2; attempt++, centrePass = true) {
+          const axisX = centrePass || subX; // ось «в центр»
+          const axisY = centrePass || subY;
+          // Столбцы.
+          let colA: number;
+          let colB: number;
+          if (axisX) {
+            colA = Math.floor(left + table[k + 4]! * invStepX);
+            if (colA < viewX0) break; // вне вида: пиксель центра и там же
+            colB = colA + 1;
+            if (colB > viewX1) break;
+          } else {
+            // Ближайший тексел столбца в габарите: (x + 0,5 − left)·stepX ∈ [coreX0; coreX1);
+            // границы — с запасом в столбец, членство — той же выборкой, что в столбцах.
+            colA = Math.ceil(left + (coreX0 + 0.5) / stepX - 0.5) - 1;
+            if (colA < x0) colA = x0;
+            colB = Math.ceil(left + (coreX1 + 0.5) / stepX - 0.5);
+            if (colB > x1) colB = x1;
+          }
+          // Строки.
+          let rowA: number;
+          let rowB: number;
+          if (axisY) {
+            rowA = Math.floor(top + table[k + 5]! * invStepY);
+            if (rowA < viewY0) break;
+            rowB = rowA + 1;
+            if (rowB > viewY1) break;
+          } else {
+            rowA = Math.ceil(top + (coreY0 + 0.5) / stepY - 0.5) - 1;
+            if (rowA < y0) rowA = y0;
+            rowB = Math.ceil(top + (coreY1 + 0.5) / stepY - 0.5);
+            if (rowB > y1) rowB = y1;
+          }
+          let shown = false;
+          for (let x = colA; x < colB; x++) {
+            let texX: number;
+            if (axisX) {
+              texX = table[k + 6]!; // тексел ядра, ближайший к центру габарита
+            } else {
+              texX = Math.min(texW - 1, ((x + 0.5 - left) * stepX) | 0);
+              if (texX < coreX0 || texX >= coreX1) continue;
+            }
+            if (depth >= (zBuffer[x] ?? 0)) continue; // за стеной или дверью — не светится
+            const deep = pixelDepth !== null && (heights || (depthColumns !== null && depthColumns[x] !== 0));
+            for (let y = rowA; y < rowB; y++) {
+              let texY: number;
+              if (axisY) {
+                texY = table[k + 7]!;
+              } else {
+                texY = Math.min(texH - 1, ((y + 0.5 - top) * stepY) | 0);
+                if (texY < coreY0 || texY >= coreY1) continue;
+              }
+              const texelIndex = texY * texW + texX;
+              // minified ⇒ у текстуры есть маска (ядра бывают только у маски).
+              if (bright![texelIndex] === 0) continue; // мимо светящихся текселов ядра
+              const offset = y * width + x;
+              if (deep && depth >= (pixelDepth![offset] ?? 0)) continue; // за гранью высоты — не светится
+              buf[offset] = (texels[texelIndex] ?? 0) | 0;
+              shown = true;
+              if (silTop < 0) {
+                silTop = y;
+                silLeft = x;
+                silRight = x;
+              } else {
+                if (y < silTop) silTop = y;
+                if (x < silLeft) silLeft = x;
+                else if (x > silRight) silRight = x;
+              }
+            }
+          }
+          if (shown) {
+            coreShown[core] = 1;
+            break;
+          }
+          if (axisX && axisY) break; // пиксель центра уже пробован — за преградой или вне вида
+        }
+      }
     }
     const at = index * SILHOUETTE_STRIDE;
     silhouette[at] = silTop;
