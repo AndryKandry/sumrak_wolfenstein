@@ -31,20 +31,27 @@ const repeat = (body, n) => {
   for (let i = 0; i < n; i++) body();
 };
 
-/** Число GC за n вызовов body (после разогрева). */
+/**
+ * Минимум числа GC за окно из n вызовов body, по 3 окнам (после разогрева тем
+ * же body). Шум счёта односторонний (SUMWOLF-287/379): лишние сборки в окне
+ * дают редьюсер памяти V8 и адаптивный размер young generation на паузах между
+ * окнами, минимум одиночную лишнюю сборку отсекает; устойчивая аллокация
+ * (≥ размера young generation за окно) даёт сборки в каждом окне — минимум её
+ * ловит. Метод и обоснование — A-секция tests/render/wiring-smoke.mjs.
+ */
 export async function gcsDuring(body, n) {
   repeat(body, 20000);
-  let result = 0;
-  for (let w = 0; w < 2; w++) {
+  let min = Number.POSITIVE_INFINITY;
+  for (let w = 0; w < 3; w++) {
     await tick();
     await tick();
     const before = gcEvents;
     repeat(body, n);
     await tick();
     await tick();
-    result = gcEvents - before;
+    min = Math.min(min, gcEvents - before);
   }
-  return result;
+  return min;
 }
 
 /** Среднее время вызова body, мс (после разогрева). */

@@ -473,14 +473,7 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
     a5 = `${e.stdout ?? ''}${e.stderr ?? ''}`;
   }
   const gcsView = Number(/A5_GC=(-?\d+)/.exec(a5)?.[1] ?? Number.NaN);
-  check(!Number.isNaN(gcsView) && gcsView === 0, 'A5 этап оружия на пути (240 снапшотов: ходьба, стрельба): 0 GC за 100000 вызовов — изолированный процесс', a5.trim());
-  // Целый кадр — справочно: в движке есть фоновый мусор ~125 Б/кадр вне этого этапа (есть и на baseline).
-  k = 0;
-  const whole = () => {
-    g5.game.draw(path[k++ % path.length]);
-  };
-  const gcs = await gcsDuring(whole, 20000);
-  console.log(`  (справочно: целый CanvasRenderer.draw на том же пути — ${gcs} GC за 20 000 кадров: фоновый мусор вне этапа оружия, есть и на baseline)`);
+  check(!Number.isNaN(gcsView) && gcsView === 0, 'A5 этап оружия на пути (240 снапшотов: ходьба, стрельба): 0 GC за 100000 вызовов (минимум из 3 окон) — изолированный процесс', a5.trim().split('\n').join('; '));
   sim5.apply({ kind: 'move', dir: 0 });
   let stillBad = null;
   for (let i = 0; i < 30; i++) {
@@ -489,6 +482,19 @@ console.log('\n== A. Точка сборки: настоящая цепочка 
     if (g5.game.weaponView.bobX !== 0 || g5.game.weaponView.bobY !== 0 || g5.game.weaponView.frameName !== 'idle') stillBad = `${g5.game.weaponView.bobX},${g5.game.weaponView.bobY} ${g5.game.weaponView.frameName}`;
   }
   check(stillBad === null && bobs.size >= 8, 'A5 …остановился — покачивания нет; в движении сдвиги менялись', `${bobs.size} разных сдвигов; после остановки ${stillBad ?? 'сдвиг 0, idle'}`);
+  // Целый кадр — справочно: в движке есть фоновый мусор ~125 Б/кадр вне этого этапа (есть и на baseline).
+  // Замер стоит ПОСЛЕ пина «остановился»: он крутит СТАРЫЕ кадры пути — вид
+  // остаётся на позиции последнего из них, и следующий свежий кадр читает этот
+  // прыжок как ШАГ (travel растёт, покачивание не ноль). Число окон замера
+  // сдвигает, на каком индексе пути он остановился, — пин «остановился» стал бы
+  // зависеть от арифметики замера (SUMWOLF-379: третье окно поймало это на
+  // k % 240 = 80). Справочный счёт от порядка пинов не зависит.
+  k = 0;
+  const whole = () => {
+    g5.game.draw(path[k++ % path.length]);
+  };
+  const gcs = await gcsDuring(whole, 20000);
+  console.log(`  (справочно: целый CanvasRenderer.draw на том же пути — ${gcs} GC за 20 000 кадров, минимум из 3 окон: фоновый мусор вне этапа оружия, есть и на baseline)`);
   // Дамп: покачивание — 6 кадров пути подряд (idle/idle2, сдвиги).
   console.log(writeSheet('weapon-bob', path.slice(40, 52).map((sn) => crop(rgbFrame(pixelsOf(g5, sn), pixelToRgb), { x0: 200, x1: 320, y0: 84, y1: 160 }, 2)), 1), '— покачивание при ходьбе: 12 кадров пути');
   console.log(writeSheet('weapon-perseus', perseusFrames.map((p) => rgbFrame(p, pixelToRgb)), 2), '— «Персей»: готовность / выстрел / пересборка');

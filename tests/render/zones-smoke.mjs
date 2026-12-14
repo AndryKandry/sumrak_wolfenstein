@@ -388,7 +388,7 @@ console.log('\n== A. Точка сборки: зоны A/B/C на настоящ
   const draw = () => game.draw(path[k++ % path.length]);
   const ms = msPerCall(draw, 6000);
   const gcs = await gcsDuring(draw, 20000);
-  console.log(`  (замер: CanvasRenderer.draw, 7 точек A/B/C и стыков: ${ms.toFixed(4)} мс/кадр, ${gcs} GC / 20 000 кадров)`);
+  console.log(`  (замер: CanvasRenderer.draw, 7 точек A/B/C и стыков: ${ms.toFixed(4)} мс/кадр, ${gcs} GC / 20 000 кадров — минимум из 3 окон)`);
 }
 
 console.log('\n== K. Краков: зоны D/E/F — словарь §2.5.1, настоящая таблица сборщика и карта R1 (SUMWOLF-269) ==');

@@ -722,7 +722,7 @@ console.log('\n== H9. Бенч: точка сборки на высотной с
     ms = Math.min(ms, Number(msPerCall(() => game.draw(heightsSnap), 4000)));
   }
   const gcs = await gcsDuring(() => game.draw(heightsSnap), 20000);
-  console.log(`  (замер: CanvasRenderer.draw — плоская ${flatMs.toFixed(4)} мс/кадр, высотная ${ms.toFixed(4)} мс/кадр (мин из 3 × 4000, чередование), ${gcs} GC / 20 000 кадров)`);
+  console.log(`  (замер: CanvasRenderer.draw — плоская ${flatMs.toFixed(4)} мс/кадр, высотная ${ms.toFixed(4)} мс/кадр (мин из 3 × 4000, чередование), ${gcs} GC / 20 000 кадров — минимум из 3 окон)`);
   // Порог 0,32 мс — ратификация [К] SUMWOLF-286 (журнал §11, 116a9f0): был 0,30
   // из оценки ADR-0008, но на горячих машинах замеры дают узкий кластер
   // 0,308–0,314 — «вечно-красный гейт нормализует красное». Потолок замеров

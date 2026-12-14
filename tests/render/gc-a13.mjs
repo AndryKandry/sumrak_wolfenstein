@@ -13,7 +13,8 @@
  * счётчик EDGE_LEN без усадки, результат проекции — модульная запись
  * PROJECTED, строки — таблицы: ни одной аллокации на вызов.
  *
- * Вывод: строка `A13_GC=<число>`; код возврата 1, если число не ноль.
+ * Вывод: строка `A13_GC=<минимум по 3 окнам>` (+ справочная строка
+ * `A13_WINDOWS=<счёт каждого окна>`); код возврата 1, если минимум не ноль.
  * Флаги --max-semi-space-size=1 задаёт родитель (как npm run test:wiring).
  */
 import url from 'node:url';
@@ -82,18 +83,23 @@ const run = (n) => {
   }
 };
 // Прогрев тем же замыканием (компиляция нового замыкания сама даёт GC —
-// методика A-секции смоука), затем два окна — берём второе.
+// методика A-секции смоука wiring), затем ТРИ окна — пин берёт МИНИМУМ
+// (SUMWOLF-379): шум счёта односторонний (редьюсер памяти V8 и адаптивный
+// размер young generation на паузах между окнами), одиночная лишняя сборка
+// пином не считается, устойчивая аллокация даёт сборки в каждом окне.
 run(20000);
-let result = 0;
-for (let w = 0; w < 2; w++) {
+const counts = [];
+for (let w = 0; w < 3; w++) {
   await tick();
   await tick();
   const before = gcEvents;
   run(100000);
   await tick();
   await tick();
-  result = gcEvents - before;
+  counts.push(gcEvents - before);
 }
+const result = Math.min(...counts);
 
 console.log(`A13_GC=${result}`);
+console.log(`A13_WINDOWS=${counts.join('/')}`);
 process.exit(result === 0 ? 0 : 1);

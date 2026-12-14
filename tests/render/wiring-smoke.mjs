@@ -1293,7 +1293,7 @@ console.log('\n== A. Аллокации: число GC за большой пр�
 // Метод: цикл, который ничего не создаёт, сборщик мусора не будит вовсе; любое
 // создание в young generation рано или поздно даёт Scavenge. Чувствительность
 // проверяется эталоном — 16 Б на вызов при том же N обязаны ловиться.
-// Два правила измерения, найденные опытным путём:
+// Правила измерения, найденные опытным путём:
 //  - прогрев — тем же замыканием, что и замер: компиляция нового замыкания
 //    внутри окна сама даёт GC;
 //  - никаких литералов объектов в теле измеряемого цикла: опции создаются
@@ -1306,34 +1306,51 @@ console.log('\n== A. Аллокации: число GC за большой пр�
 // запускается с --max-semi-space-size=1 (npm run test:wiring).
 // Сэмплирующий профилировщик здесь не годится: он не видит inline-аллокации
 // скомпилированного кода и занижает объём в сотни раз.
+//
+// Шум замера односторонний (SUMWOLF-287/379): лишние сборки в окне дают
+// редьюсер памяти V8 и адаптивный размер young generation на паузах между
+// окнами — в процессе смоука (вить-сборки, сотни кадров, PNG-дампы до секции)
+// счёт «плавает» на ±1 независимо от измеряемого кода. Поэтому замер — ТРИ
+// окна, пин берёт МИНИМУМ (SUMWOLF-379, прецеденты: «мин из 3 замеров» H9,
+// «медиана прогонов» аудио-380): одиночная лишняя сборка больше не роняет пин,
+// а УСТОЙЧИВАЯ аллокация даёт сборки в каждом окне (аллокация ≥ размера
+// young generation за окно будит Scavenge всегда). Что минимум не ослеп,
+// проверяет калибровка A0: эталон обязан ловиться в КАЖДОМ окне.
 let gcEvents = 0;
 new PerformanceObserver((list) => {
   gcEvents += list.getEntries().length;
 }).observe({ entryTypes: ['gc'] });
 const tick = () => new Promise((resolve_) => setImmediate(resolve_));
+const GC_WINDOWS = 3;
 /**
- * Число GC за n вызовов run(n). Прогрев — тем же run; замер — два окна
- * подряд, возвращается второе (в первом могут осесть GC от компиляции).
+ * Числа GC в каждом из GC_WINDOWS окон по n вызовов run(n). Прогрев — тем же
+ * run (компиляция нового замыкания внутри окна сама даёт GC — оседает в первом
+ * окне и минимумом отсекается).
  */
-async function gcsDuring(run, n) {
+async function gcsWindows(run, n) {
   run(20000);
-  let result = 0;
-  for (let w = 0; w < 2; w++) {
+  const counts = [];
+  for (let w = 0; w < GC_WINDOWS; w++) {
     await tick();
     await tick();
     const before = gcEvents;
     run(n);
     await tick();
     await tick();
-    result = gcEvents - before;
+    counts.push(gcEvents - before);
   }
-  return result;
+  return counts;
+}
+/** Минимум по окнам — устойчивый к одностороннему шуму счёт GC (см. выше). */
+async function gcsDuring(run, n) {
+  return Math.min(...(await gcsWindows(run, n)));
 }
 /** Проверка «GC нет» и сразу проверка самого метода на эталоне с аллокацией. */
 async function noGC(label, run, n) {
-  const gcs = await gcsDuring(run, n);
-  report(gcs === 0, label, `${gcs} GC`);
-  return gcs;
+  const counts = await gcsWindows(run, n);
+  const min = Math.min(...counts);
+  report(min === 0, label, `${min} GC (окна ${counts.join('/')})`);
+  return min;
 }
 {
   const N = 400_000;
@@ -1344,7 +1361,13 @@ async function noGC(label, run, n) {
   const smi = (n) => {
     for (let i = 0; i < n; i++) sink.value = i;
   };
-  isTrue(`A0 калибровка метода: эталон 16 Б/вызов × ${N} ловится`, (await gcsDuring(make, N)) >= 1);
+  {
+    // Калибровка обязана ловить эталон в КАЖДОМ окне (6,4 МБ за окно при
+    // semi-space ≤ 1 МБ — Scavenge будится всегда): иначе минимум по окнам
+    // ослеп бы и пины «0 GC» перестали ловить устойчивую аллокацию.
+    const wins = await gcsWindows(make, N);
+    isTrue(`A0 калибровка метода: эталон 16 Б/вызов × ${N} ловится в каждом из окон`, wins.every((c) => c >= 1), `окна ${wins.join('/')} GC`);
+  }
   await noGC(`A0 …пустой цикл × ${N}`, smi, N);
 
   // Адаптер снапшота.
@@ -1516,13 +1539,16 @@ async function noGC(label, run, n) {
   const squadGame = new CanvasRenderer(makeCanvas().canvas);
   for (let i = 0; i < 3000; i++) squadGame.draw(squadReal);
   const K_SQUAD = 1000;
-  const squadGcs = await gcsDuring(
+  const squadWins = await gcsWindows(
     (n) => {
       for (let i = 0; i < n; i++) squadGame.draw(squadReal);
     },
     K_SQUAD,
   );
-  report(squadGcs === 0, `A12 CanvasRenderer.draw с Отрядом из пяти (союзники, бейджи, силуэты): 0 GC за ${K_SQUAD} кадров`, `${squadGcs} GC`);
+  // Минимум из трёх окон (SUMWOLF-379): устойчивая аллокация ≥ ~1 КБ/кадр
+  // (размер young generation за окно) даёт Scavenge в каждом окне — минимум её
+  // ловит; одиночная сборка редьюсера памяти на паузе окна пином не считается.
+  report(Math.min(...squadWins) === 0, `A12 CanvasRenderer.draw с Отрядом из пяти (союзники, бейджи, силуэты): 0 GC за ${K_SQUAD} кадров — минимум из 3 окон`, `окна ${squadWins.join('/')} GC`);
 
   // Справочно, вне итога этой задачи: целый кадр движка и его компоненты.
   world.setMap(real.map);
@@ -1540,7 +1566,7 @@ async function noGC(label, run, n) {
     for (let i = 0; i < 3000; i++) body();
     console.log(`     ${name.padEnd(26)} ${String(await gcsDuring(body, K)).padStart(4)} GC`);
   };
-  console.log(`     СПРАВОЧНО, вне итога (SUMWOLF-${KNOWN_ALLOC_TASK}): GC за ${K} вызовов`);
+  console.log(`     СПРАВОЧНО, вне итога (SUMWOLF-${KNOWN_ALLOC_TASK}): минимум GC за ${K} вызовов по 3 окнам`);
   // A13 — путь маркеров изолированно (по образцу A11: прямой вызов компонента
   // на готовых кадре и снапшоте, без рендера). Приёмник блоков — пул
   // (HudBlocks), ведро маркеров — счётчик EDGE_LEN без усадки, результат
@@ -1556,13 +1582,21 @@ async function noGC(label, run, n) {
     // прямой вызов drawSquadPointers на готовых кадре и снапшоте (по образцу
     // A11), 4 маркера на двух кромках, приёмник блоков — пул HudBlocks,
     // n = 100000 — как в эталоне A0 (16 Б/вызов × 400000).
-    const a13 = execFileSync(
-      process.execPath,
-      ['--max-semi-space-size=1', resolve(ROOT, 'tests/render/gc-a13.mjs')],
-      { cwd: ROOT, encoding: 'utf8', timeout: 120000 },
-    );
+    // Сбой ребёнка (не ноль GC / вырожденный путь) — не крэш родителя: вывод
+    // ребёнка идёт в деталь пина, честный rc роняет сам пин (гигиена rc,
+    // SUMWOLF-379 — образец: A5 смоука оружия).
+    let a13 = null;
+    try {
+      a13 = execFileSync(
+        process.execPath,
+        ['--max-semi-space-size=1', resolve(ROOT, 'tests/render/gc-a13.mjs')],
+        { cwd: ROOT, encoding: 'utf8', timeout: 120000 },
+      );
+    } catch (e) {
+      a13 = `${e.stdout ?? ''}${e.stderr ?? ''}`;
+    }
     const a13Gc = Number(/A13_GC=(-?\d+)/.exec(a13)?.[1] ?? Number.NaN);
-    report(!Number.isNaN(a13Gc) && a13Gc === 0, 'A13 drawSquadPointers (4 маркера на двух кромках): 0 GC за 100000 вызовов — изолированный процесс', a13.trim());
+    report(!Number.isNaN(a13Gc) && a13Gc === 0, 'A13 drawSquadPointers (4 маркера на двух кромках): 0 GC за 100000 вызовов (минимум из 3 окон) — изолированный процесс', a13.trim().split('\n').join('; '));
   }
   console.log(`     ${'CanvasRenderer.draw'.padEnd(26)} ${String(full).padStart(4)} GC`);
   await part('Raycaster.planes.draw', () => rc.planes.draw(game.frame, world, game.camera));
@@ -2741,7 +2775,7 @@ const single220 = (pose, extra = {}) => ({
     const base = await gcsDuring((n) => {
       for (let i = 0; i < n; i++) coopGame.draw(snapBase);
     }, 1000);
-    console.log(`     СПРАВОЧНО, вне итога (SUMWOLF-233): полный кадр оверлея — с маркерами ${withPtr} GC, без ${base} GC за 1000 кадров`);
+    console.log(`     СПРАВОЧНО, вне итога (SUMWOLF-233): полный кадр оверлея — с маркерами ${withPtr} GC, без ${base} GC за 1000 кадров (минимум из 3 окон)`);
     seatsLost220.length = 0;
   }
   console.log('     кадры ряда Отряда и указателей: 2');
