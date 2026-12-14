@@ -96,6 +96,11 @@ export class RecordingCtx {
     this.panners = [];
     /** Фильтры в порядке создания — пины слоёв эмбиента (SUMWOLF-377). */
     this.filters = [];
+    /**
+     * Сатурации партий в порядке создания (SUMWOLF-382): пин «шейперы на
+     * партиях ритм-секции, dispose размыкает» читает кривую (.curve) и счёт.
+     */
+    this.shapers = [];
   }
   resume() { return Promise.resolve(); }
   close() { return Promise.resolve(); }
@@ -111,6 +116,14 @@ export class RecordingCtx {
     n.Q = new Param(1);
     n.frequency = new Param(350);
     this.filters.push(n);
+    return n;
+  }
+  /** WaveShaper сатурации партий (SUMWOLF-382): кривая записывается — пин
+   * «мягкая сатурация на кике/басе/гитаре» читает её из состояния графа. */
+  createWaveShaper() {
+    const n = new FNode(this);
+    n.curve = null;
+    this.shapers.push(n);
     return n;
   }
   /** PeriodicWave ритм-секции: real/imag записываются — пины фаз читают спектр. */

@@ -5,9 +5,9 @@
 // командами с адресатом (ADR-0007), урон конкретному месту, снапшот ядра.
 // Пресеты эмбиента и ключи Рейдов — пины слоёв per-Рейд (SUMWOLF-377):
 // покрытие RAID_MAPS настроениями и различимость настроений сверяются на
-// ключах из data/raids.ts. measureBeatLayout — замер раскладки big beat
-// (reopen 380): работает и в браузере (OfflineAudioContext), и в Node на
-// ДСП-эмуляторе спеки (audio-emulator.mjs).
+// ключах из data/raids.ts. measureBeatLayout — замер раскладки рок-бита
+// (reopen 380, РОК-ревизия 382): работает и в браузере (OfflineAudioContext),
+// и в Node на ДСП-эмуляторе спеки (audio-emulator.mjs).
 import { RaidAmbient } from '../../src/audio/ambient';
 export { AudioEngine } from '../../src/audio/engine';
 export { RaidAmbient } from '../../src/audio/ambient';
@@ -28,7 +28,7 @@ export { OPERATIVE_DOWN, RELOAD_START, RELOAD_END, STEP } from '../../src/audio/
 export { shotSound } from '../../src/audio/weapon-sounds';
 export { EVENT_SOUNDS } from '../../src/audio/event-sounds';
 import { createNoiseBuffer, VoiceBudget } from '../../src/audio/synth';
-export { createNoiseBuffer, VoiceBudget, distanceGain, specTailSec } from '../../src/audio/synth';
+export { createNoiseBuffer, VoiceBudget, distanceGain, specTailSec, renderSpec, NEUTRAL } from '../../src/audio/synth';
 
 /** Результат замера раскладки big beat: времена ударов и вердикты фаз. */
 export interface BeatLayout {
@@ -106,12 +106,14 @@ export async function measureBeatLayout(
     const post = { ...orig };
     MOODS[c.id as keyof typeof MOODS] = post;
     try {
-      // только кик (бас и клик заглушены) и только бас (кик и клик заглушены):
-      // времена ударов каждого слоя без смешивания
+      // только кик (бас, клик и гитара заглушены) и только бас (кик, клик и
+      // гитара заглушены): времена ударов каждого слоя без смешивания.
+      // Гитара молчит и в solo-рендере: её рифф восьмыми давал бы ложные
+      // удары в огибающей кика (слой РОК-ревизии 382).
       post.droneGain = 0;
       post.airGain = 0;
-      const kickData = await renderIsolated(makeCtx, renderFn, sampleRate, seconds, post, { bassGain: 0, clickGain: 0 });
-      const bassData = await renderIsolated(makeCtx, renderFn, sampleRate, seconds, post, { kickGain: 0, clickGain: 0 });
+      const kickData = await renderIsolated(makeCtx, renderFn, sampleRate, seconds, post, { bassGain: 0, clickGain: 0, guitarGain: 0, guitarIdle: 0 });
+      const bassData = await renderIsolated(makeCtx, renderFn, sampleRate, seconds, post, { kickGain: 0, clickGain: 0, guitarGain: 0, guitarIdle: 0 });
       const kickEnv = beatEnvelope(kickData, sampleRate);
       const bassEnv = beatEnvelope(bassData, sampleRate);
       const kickTimes = beatOnsets(kickEnv, sampleRate, 0.6);
