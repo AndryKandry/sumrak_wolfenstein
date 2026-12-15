@@ -937,13 +937,15 @@ const emptyingTick = (log) => {
       m.raidMoodOf('constructor') === null && m.raidMoodOf('toString') === null,
       '21.6 незнакомый/неподанный/прототипный ключ raidMoodOf — null, не пресет (Object.hasOwn)');
     // Reopen 380 (fatboy slim) + РОК-ревизия 382: кик — punch-партия с
-    // сатурацией, бас — грув с паузами, гитара — свой слой.
-    // (Дрон — полосный шум: его слышимый уровень много ниже громкости узла,
-    // поэтому сравнение «громкостей» статикой нечестно; долю ритм-секции и
+    // сатурацией, бас — грув с паузами, гитара — свой слой. Громкость партий —
+    // НЕ номинал константы (факс ревью волны B): «kickGain ≥ 0.3» о слышимости
+    // не говорил — реальный RMS дрона −41…−43.5 дБ, на ~25 дБ ниже тука;
+    // честные отношения «ток ≥ 0.55 и тик ≥ 0.6 громкости тука» меряются
+    // пиками соло-партий на эмуляторе спеки — пин 24.3. Долю ритм-секции и
     // гитары в мощности микса, паузы между ударами и «шаг впереди кика»
-    // держит пробник tmp/audio-382.)
-    check(Object.values(m.MOODS).every((p) => p.kickGain >= 0.3 && p.kickHz >= 40 && p.kickHz <= 55),
-      '21.7 кик — punch-партия: тон 40–55 Гц (падает с 2×kickHz) и громкость ≥ 0.3 в каждом пресете');
+    // держит пробник tmp/audio-382.
+    check(Object.values(m.MOODS).every((p) => p.kickHz >= 40 && p.kickHz <= 55),
+      '21.7 кик — punch-партия: тон 40–55 Гц (падает с 2×kickHz); громкость — честными отношениями в 24.3 (ток ≥ 0.55 и тик ≥ 0.6 громкости тука, замер на эмуляторе)');
     check(Object.values(m.MOODS).every((p) => p.clickGain >= 0.08 && p.clickHz >= 150 && p.clickHz <= 300),
       '21.7b кик-клик у каждого пресета: 150–300 Гц, громкость ≥ 0.08 — слышимость кика на ноутбуках/телефонах (решение reopen, пометить на плейтест)');
     check(Object.values(m.MOODS).every((p) => p.droneGain <= 0.15 && p.airGain <= 0.06),
@@ -1217,6 +1219,54 @@ const emptyingTick = (log) => {
   console.log(`[24] полоса шага 100–300 Гц: кик-соло ${dbfs(kickBand).toFixed(1)} дБFS, шаг ${dbfs(stepBand).toFixed(1)} дБFS`);
   check(dbfs(kickBand) <= -6 && dbfs(stepBand) <= -17,
     `24.2 пин полосы шага: сатурация кика не лезет в полосу шага 100–300 Гц дальше замеренной (кик ≤ −6 дБFS — сейчас ${dbfs(kickBand).toFixed(1)}). Шаг в этой полосе тише кика (сейчас ${dbfs(stepBand).toFixed(1)}) — РИСК МАСКИРОВКИ шага на совпадении долей: пункт плейтеста владельца; регрессия кика выше −6 дБFS — режь BEAT.kickDrive`);
+
+  // Факс ревью волны B (NIT 21.7 → честный критерий): громкость партий — НЕ
+  // номиналы констант, а отношения пиков соло-партий: «ток» (кик-клик,
+  // среднечастотный щелчок вместе с киком — словарь 380-ревизии) ≥ 0.55 и
+  // «тик» (гитара-рифф — периодическая партия поверх сетки тука) ≥ 0.6
+  // громкости тука (кика) в КАЖДОМ пресете. Пик — соло-рендер партии на
+  // эмуляторе спеки: прочие партии заглушены, постель жива (условия микса, как
+  // в beat-замере measureBeatLayout); детерминировано (EmuCtx — тот же шум на
+  // каждом прогоне). Фактика замера: клик/кик 0.55–0.69, гитара/кик 0.64–0.88.
+  // Пороги держат балансовые правки: пин упадёт — перемер (art v1.5.27 §2.6 —
+  // правило долей закрепляется, не пересматривается молча).
+  const soloPeak = (id, mute) => {
+    const orig = { ...m.MOODS[id] };
+    m.MOODS[id] = { ...orig, ...mute };
+    try {
+      const ctx = new EmuCtx(SR);
+      const vol = ctx.createGain();
+      vol.gain.value = 1.0;
+      vol.connect(ctx.destination);
+      const amb = new m.RaidAmbient();
+      amb.setRaid(id);
+      amb.start({ ctx, dest: vol, noise: m.createNoiseBuffer(ctx, 2), voices: new m.VoiceBudget(24) }, vol);
+      amb.setActive(true);
+      amb.setStage('hunt');
+      amb.setZone(-1);
+      amb.setDegradation(0);
+      amb.setCombat(1);
+      const data = ctx.render(DUR);
+      let peak = 0;
+      for (let i = Math.floor(SKIP * SR); i < data.length; i++) {
+        const a = Math.abs(data[i] ?? 0);
+        if (a > peak) peak = a;
+      }
+      return peak;
+    } finally {
+      m.MOODS[id] = orig;
+    }
+  };
+  const span = (a) => `${Math.min(...a).toFixed(2)}–${Math.max(...a).toFixed(2)}`;
+  const clickRatios = [];
+  const guitarRatios = [];
+  for (const id of Object.keys(m.MOODS)) {
+    const kick = soloPeak(id, { bassGain: 0, clickGain: 0, guitarGain: 0, guitarIdle: 0 });
+    clickRatios.push(soloPeak(id, { kickGain: 0, bassGain: 0, guitarGain: 0, guitarIdle: 0 }) / kick);
+    guitarRatios.push(soloPeak(id, { kickGain: 0, bassGain: 0, clickGain: 0 }) / kick);
+  }
+  check(Math.min(...clickRatios) >= 0.55 && Math.min(...guitarRatios) >= 0.6,
+    `24.3 «ток ≥ 0.55 и тик ≥ 0.6 громкости тука» (замер пиков соло-партий на эмуляторе, постель жива): клик/кик ${span(clickRatios)}, гитара/кик ${span(guitarRatios)} по ${clickRatios.length} пресетам`);
 }
 
 finish();

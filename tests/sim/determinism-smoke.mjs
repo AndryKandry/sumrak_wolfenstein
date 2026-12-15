@@ -1073,6 +1073,17 @@ console.log('\n== 12. Юнит: спавн, занятость и ключ пр�
   isTrue('ключ предмета переходит в сущность и снимок как есть; предмет никуда не смотрит', it.spriteKey === 'item:key' && toEntitySnapshot(it, 0).spriteKey === 'item:key' && toEntitySnapshot(it, 0).angle === 0);
   const stubKeys = STUB_SPAWNS.map((sp) => (sp.kind === 'item' ? sp.spriteKey : sp.kind));
   isTrue('ключи всех спавнов-заглушек есть в словаре спрайтов src/assets', stubKeys.every((k) => SPRITE_KEYS.has(k)), `${stubKeys.join(' ')} | словарь: ${[...SPRITE_KEYS].join(' ')}`);
+
+  // Единственность габаритов узла (SUMWOLF-345, контракт адаптера разряда в
+  // EntitySnapshot): эффект опознаёт запись спрайта узла КОНТРАКТОМ — позиция
+  // (double бит в бит) и габариты вида из таблицы спрайтов. Свойство 2
+  // опознаёт запись ПО ГАБАРИТАМ, поэтому в таблице не должно быть второй
+  // записи 0,35×0,35 — иначе по габаритам узла опознаётся чужая запись.
+  // Прецедент — словарные пины этого блока (12/12b): пин по данным таблицы.
+  const table = assets.createSpriteTable();
+  const node = table.get('item:anomaly-node');
+  const sameSize = [...table].filter(([k, sp]) => k !== 'item:anomaly-node' && sp.width === node.width && sp.height === node.height).map(([k]) => k);
+  isTrue('габариты узла аномалии 0,35×0,35 уникальны в таблице спрайтов (контракт разряда: запись узла опознаётся по позиции и габаритам вида, SUMWOLF-345)', node.width === 0.35 && node.height === 0.35 && sameSize.length === 0, `узел ${node.width}×${node.height}, совпадений с другими ключами ${sameSize.length}`);
 }
 
 console.log('\n== 12b. Юнит: словари ключей — роды, имена и их связь (validatePassKinds / validatePassNames) ==');

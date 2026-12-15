@@ -16,15 +16,17 @@
  *           только плоские клетки, непрерывная высота — целыми вопросами миру.
  *           Ожидание — 0 GC (до правки double-вопрос шёл на каждой клетке и
  *           кеш очищался на каждом сдвиге).
- *  FRONT  — рампа по всему виду (x 1,5): выборки в рамповых клетках остаются
- *           double-вопросами миру (бокс на границе вызова; снимается только
- *           контрактом EngineWorld — SUMWOLF-383). Оценка аллокаций — по
- *           линейке эталона (`GCW_FRONT_BPC`, байт/кадр): до правки double-вопрос
- *           шёл на КАЖДОЙ клетке столбца — на порядок больше.
+ *  FRONT  — рампа по всему виду (x 1,5): выборкам в рамповых клетках движок
+ *           задаёт вопрос ЗАПИСЬЮ (EngineWorld.floorHeightAtPoint, SUMWOLF-383):
+ *           через границу вызова идут только объекты — ноль аллокаций. До
+ *           контракта (движок на double-вопросе floorHeightAt) здесь оставалось
+ *           ~12 КБ/кадр: 60 GC за 5000 кадров. Эталон HEAD до SUMWOLF-373
+ *           (та же проба): BEHIND — 2947 GC, FRONT — 431 GC за 5000 кадров
+ *           (double-вопрос на каждой клетке).
  *
  * Вывод: `GCW_BEHIND=<минимум по 3 окнам>`, `GCW_BEHIND_WINDOWS=…`,
- * `GCW_FRONT_GC=…`, `GCW_FRONT_WINDOWS=…`, `GCW_ETALON_WINDOWS=…`,
- * `GCW_FRONT_BPC=…`; код возврата 1, если BEHIND не ноль или путь выродился.
+ * `GCW_FRONT_GC=…`, `GCW_FRONT_WINDOWS=…`, `GCW_ETALON_WINDOWS=…`;
+ * код возврата 1, если хоть один минимум не ноль или путь выродился.
  */
 import url from 'node:url';
 import nodePath from 'node:path';
@@ -121,27 +123,26 @@ const min = (counts) => Math.min(...counts);
 
 // Калибровка — первой (после аллоцирующего цикла young generation растёт):
 // эталон обязан ловиться в каждом окне, иначе минимум по окнам ослеп.
-const ETALON_BPC = 1024;
+// Окна: BEHIND 50 000 кадров (1 МБ / 50 000 ≈ 21 Б/кадр — ловит один бокс на
+// кадр), FRONT 5000 (порог ≈ 210 Б/кадр: возврат double-вопроса, ≈ 12 КБ/кадр,
+// виден сразу).
 const N_FRONT = 5000;
-const N_BEHIND = 50000; // 1 МБ / 50 000 ≈ 21 Б/кадр — ловит один бокс на кадр (24 Б)
+const N_BEHIND = 50000;
 const box = { value: null };
 const etalon = await windows((n) => {
-  for (let i = 0; i < n; i++) box.value = new Array(120).fill(i); // ≈ 1 КБ/вызов
+  for (let i = 0; i < n; i++) box.value = new Array(120).fill(i); // ≈ 1 КБ/кадр: 5 МБ за окно — Scavenge в каждом
 }, N_FRONT);
 if (min(etalon) < 1) {
-  console.log(`GCW_BEHIND=неизвестно (эталон ${ETALON_BPC} Б/кадр × ${N_FRONT} не пойман в каждом окне: ${etalon.join('/')})`);
+  console.log(`GCW_BEHIND=неизвестно (эталон 1 КБ/кадр × ${N_FRONT} не пойман в каждом окне: ${etalon.join('/')})`);
   process.exit(1);
 }
 
 const behind = await windows(loop(CAMERAS_BEHIND), N_BEHIND);
 const front = await windows(loop(CAMERAS_FRONT), N_FRONT);
-// Линейка: во сколько раз аллокации цикла больше эталона — по минимуму окон.
-const frontBpc = Math.round((min(front) / min(etalon)) * ETALON_BPC);
 
 console.log(`GCW_BEHIND=${min(behind)}`);
 console.log(`GCW_BEHIND_WINDOWS=${behind.join('/')}`);
 console.log(`GCW_FRONT_GC=${min(front)}`);
 console.log(`GCW_FRONT_WINDOWS=${front.join('/')}`);
 console.log(`GCW_ETALON_WINDOWS=${etalon.join('/')}`);
-console.log(`GCW_FRONT_BPC=${frontBpc}`);
-process.exit(min(behind) === 0 ? 0 : 1);
+process.exit(min(behind) === 0 && min(front) === 0 ? 0 : 1);

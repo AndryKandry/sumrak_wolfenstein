@@ -51,12 +51,19 @@ const ALIGN_TOLERANCE = 0.015;
 /** Огибающая удара: порог входа/выхода (гистерезис против нулей синуса кика). */
 const ONSET_ON = 0.2;
 const ONSET_OFF = 0.15;
+/** Постоянная времени follower'а огибающей, с (≥ 100 мс — факс ревью волны B).
+ *  100 мс дробили бас-ноту: октавный ход (вторая половина ноты — октавой
+ *  вверх) опускал огибающую ниже порога выхода 0.15 и поднимал снова —
+ *  детектор давал лишний «удар» внутри ноты. 150 мс держит ноту целой
+ *  (провал между сегментами хода не успевает опуститься ниже 0.15);
+ *  формульные счётчики browser-beat-smoke пинят это числом нот. */
+const BEAT_ENVELOPE_SEC = 0.15;
 
-/** Огибающая (однополюсный follower, 100 мс) — удары, а не нули синуса кика
- * и подноты баса (короткий follower давал лишние «удары» внутри ноты). */
+/** Огибающая (однополюсный follower, BEAT_ENVELOPE_SEC) — удары, а не нули
+ * синуса кика и подноты баса. */
 function beatEnvelope(data: Float32Array, sampleRate: number): Float32Array {
   const env = new Float32Array(data.length);
-  const decay = Math.exp(-1 / (0.1 * sampleRate));
+  const decay = Math.exp(-1 / (BEAT_ENVELOPE_SEC * sampleRate));
   let e = 0;
   for (let i = 0; i < data.length; i++) {
     e = Math.max(Math.abs(data[i] ?? 0), e * decay);
@@ -100,7 +107,7 @@ export async function measureBeatLayout(
     { id: 'krakow', onBeat: true }, // бас на 1 и 3 (rateMul 0.5, φ=0)
     { id: 'misp', onBeat: false }, // бас на слабой доле (rateMul 1, φ=0.5)
   ];
-  const out: { id: string; onBeat: boolean; kickTimes: number[]; bassTimes: number[]; aligned: boolean; clickFree: boolean; preHitMax: number; attackRatio: number }[] = [];
+  const out: { id: string; onBeat: boolean; kickTimes: number[]; bassTimes: number[]; aligned: boolean; clickFree: boolean; phaseOk: boolean; slopeRatio: number; hitPeak: number }[] = [];
   for (const c of cases) {
     const orig = { ...MOODS[c.id as keyof typeof MOODS] };
     const post = { ...orig };
@@ -157,21 +164,25 @@ export async function measureBeatLayout(
         if (!c.onBeat && kickAt > 0.15) aligned = false;
       }
       // щелчок на старте удара: максимальный СКАЧОК сигнала за соседние отсчёты
-      // на сетке кика (окно k/f − 5 мс … конец спада — ВСЕ удары, не первый),
+      // на СЕТКЕ кика k/f (окно [−5 мс; конец спада] — ВСЕ удары, не первый),
       // отнесённый к пику (ревью reopen HIGH-2: всплеск 0.404 на 1–4 отсчёта =
       // щелчок). Атака-рампа с формулы PeriodicWave даёт ~0.03 пика, клик с
-      // полного размаха — ~1.
+      // полного размаха — ~1. Окно — именно от сетки, а не от детектора 0.2:
+      // гистерезис срабатывает ПОЗЖЕ старта атаки (первые мс атаки огибающая
+      // ещё ниже порога) — привязка к детектору начинала бы окно через ~5 мс
+      // после старта и не ловила бы скачок ниже 0.2; −5 мс от сетки накрывает
+      // начало атаки во всех фазах (фаза детерминирована спекой PeriodicWave).
       const decayLen = BEAT.kickDecayShare * period;
       let hitPeak = 0;
       let slopeMax = 0;
       for (let k = 1; k * period < seconds - 0.5; k++) {
-        const onsetIdx = Math.floor(k * period * sampleRate);
-        const windowEnd = onsetIdx + Math.floor(decayLen * sampleRate);
-        for (let i = onsetIdx; i < windowEnd && i < kickEnv.length; i++) {
+        const gridIdx = Math.floor(k * period * sampleRate); // сетка k/f, не детектор
+        const windowEnd = gridIdx + Math.floor(decayLen * sampleRate);
+        for (let i = gridIdx; i < windowEnd && i < kickEnv.length; i++) {
           hitPeak = Math.max(hitPeak, kickEnv[i] ?? 0);
         }
-        const slopeStart = onsetIdx - Math.floor(0.005 * sampleRate);
-        const slopeEnd = onsetIdx + Math.floor(decayLen * sampleRate);
+        const slopeStart = gridIdx - Math.floor(0.005 * sampleRate);
+        const slopeEnd = gridIdx + Math.floor(decayLen * sampleRate);
         for (let i = Math.max(1, slopeStart); i < slopeEnd && i < kickData.length; i++) {
           slopeMax = Math.max(slopeMax, Math.abs((kickData[i] ?? 0) - (kickData[i - 1] ?? 0)));
         }
@@ -184,7 +195,7 @@ export async function measureBeatLayout(
       MOODS[c.id as keyof typeof MOODS] = orig;
     }
   }
-  return { ok: out.every((c) => c.aligned && c.clickFree && (c as { phaseOk?: boolean }).phaseOk === true), cases: out };
+  return { ok: out.every((c) => c.aligned && c.clickFree && c.phaseOk), cases: out };
 }
 
 /** Рендер одного варианта: только ритм-секция (постель заглушена в пресете). */

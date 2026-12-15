@@ -451,6 +451,9 @@ R.section('G. Телеграф замаха preacher:heat1..3 и fx-канал �
     if (snap.fx.length > 0) life.add(s.tick);
   }
   const lastFx = life.size > 0 ? Math.max(...life) : shot;
+  // Окно жизни — данные сегмента (SUMWOLF-374): пока луч виден, каждый сегмент
+  // несёт untilTick = последний тик луча; по нему переход смерти гасит струю.
+  R.ok('окно жизни — данные сегмента: у каждого сегмента луча untilTick = последний тик луча (выстрел + 7)', shotFx.every((f) => f.untilTick === lastFx), `untilTick ${[...new Set(shotFx.map((f) => f.untilTick))].join(', ')}; последний тик ${lastFx}`);
   R.ok('луч живёт 8 тиков (выстрел + 7 ≈ 0,13 с) и гаснет без остатка', life.size === 7 && lastFx === shot + 7, `последний тик луча ${lastFx}, выстрел ${shot}`);
 
   // Убитый В ЗАМАХЕ босс — покой-ключ (контракт 307: кадры смерти требуют

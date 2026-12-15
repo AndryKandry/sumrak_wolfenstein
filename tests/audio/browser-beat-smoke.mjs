@@ -40,8 +40,28 @@ for (const c of layout.cases) {
   console.log(`      фаза/паузы: ${c.phaseOk ? 'ок' : 'ПРОМАХ'}, совпадение с киком: ${c.aligned ? 'ок' : 'ПРОМАХ'}, щелчок: ${c.clickFree ? 'нет' : 'ЕСТЬ'} (скачок сигнала за отсчёт/пик ${c.slopeRatio.toFixed(3)}, пик удара ${c.hitPeak.toFixed(3)})`);
 }
 check(layout.ok, 'beat.1 big beat по формуле PeriodicWave: кик на долях с паузами, бас на своей фазе («1 и 3»/слабая доля) и в паузах паттерна, щелчка на старте нет');
-check(layout.cases.every((c) => c.kickTimes.length >= 4 && c.bassTimes.length >= 2),
-  'beat.2 пины сцены: замер поймал удары (кик ≥ 4, бас ≥ 2 за окно) — сцена не пустая');
+// Формульные счётчики (факс ревью волны B): «ударов» огибающей — ровно столько,
+// сколько нот даёт сетка пресета, а не «сколько-то поймалось» (прежний пин
+// «кик ≥ 4, бас ≥ 2» пропускал лишние удары внутри бас-ноты). Кик — целое
+// число периодов в окне детекции [0.6; 5 − 0.05), бас — ноты своей фазы
+// (offset слабой доли) в том же окне. follower огибающей 150 мс
+// (entry.BEAT_ENVELOPE_SEC ≥ 100 мс) держит бас-ноту целой: бас krakow —
+// ровно 3 ноты «1 и 3»; короткий follower дробил её октавным ходом.
+const seconds = 5;
+const expected = layout.cases.map((c) => {
+  const preset = m.MOODS[c.id];
+  const period = 1 / preset.beatRateHz;
+  const kickExpected = Math.floor((seconds - 0.05) / period);
+  const bassPeriod = period / preset.bassRateMul;
+  const bassOffset = preset.bassOffbeat ? period / 2 : 0;
+  let bassExpected = 0;
+  for (let n = 0; n * bassPeriod + bassOffset < seconds - 0.05; n++) {
+    if (n * bassPeriod + bassOffset >= 0.6) bassExpected++;
+  }
+  return { id: c.id, kick: [c.kickTimes.length, kickExpected], bass: [c.bassTimes.length, bassExpected] };
+});
+check(expected.every((e) => e.kick[0] === e.kick[1] && e.bass[0] === e.bass[1]),
+  `beat.2 формульные счётчики ударов (окно детекции 0.6–4.95 с): кик и бас — ровно ноты сетки пресета (${expected.map((e) => `${e.id}: кик ${e.kick[0]}/${e.kick[1]}, бас ${e.bass[0]}/${e.bass[1]}`).join('; ')}); follower 150 мс бас-ноту не дробит — krakow ровно 3 ноты «1 и 3»`);
 
 // ── 2. Страница-стенд: инлайн-бандл одним файлом + HTTP-раздача ──
 const outDir = resolve(ROOT, 'tmp', 'audio-380-browser');

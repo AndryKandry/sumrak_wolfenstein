@@ -2482,6 +2482,30 @@ console.log('\n== CR. Центр ядра: светящееся ядро мен�
 }
 
 // ============================================================================
+console.log('\n== SPR. Доля подписи ближника Скар’ло Дей — треть впритык (art v1.5.27 §2.6) ==');
+// Доля подписи ближника Скар’ло Дей — треть впритык, ЗАКРЕПЛЕНА ПИНОМ
+// (art v1.5.27 §2.6: «доля закрепляется пином смоука, правки кадров ближника —
+// с перемером»): сталь `g5`–`g8` (булава, шлем-ведро, наруч, поножи) в живом
+// базовом кадре — 34,1 % силуэта (160/469; DESIGN §2.6, строка «Ближник
+// Скар’ло Дей», и комментарий кадров в sprites.ts). Пин держит ОБА числа, а
+// не только процент: ни правка кадров, ни смена палитры не проскочит молча.
+// Доли остальных врагов §2.6 — строки той же таблицы (доля — не [К]-число,
+// границы принадлежат арту); закреплена та, что держит треть впритык.
+{
+  const bruiser = spriteAssets.createSpriteTable().get('skarlo-bruiser');
+  const bruiserTex = tex.createSpriteTextures()[bruiser.texture];
+  const steelTokens = new Set([palette.P.G5, palette.P.G6, palette.P.G7, palette.P.G8]);
+  let steel = 0;
+  let silhouette = 0;
+  for (const pixel of bruiserTex.pixels) {
+    if (pixel === 0) continue; // тексел за силуэтом (art: «.»)
+    silhouette++;
+    if (steelTokens.has(pixelToRgb(pixel))) steel++;
+  }
+  equal('SPR доля подписи ближника Скар’ло Дей (сталь g5–g8 / силуэт, живой базовый кадр) — 160/469 = 34,1 %: треть впритык', `${steel}/${silhouette}`, '160/469');
+}
+
+// ============================================================================
 console.log('\n== SEG. Стены на карте с высотами и Рампами: кеш строк сегментов in-place, без аллокаций (SUMWOLF-373) ==');
 // Кеш цветов и глубин строк небазовых сегментов раньше очищался на каждую смену
 // сдвига горизонта (Наклон взгляда — каждый кадр) и отводил заново все таблицы.
@@ -2531,8 +2555,41 @@ console.log('\n== SEG. Стены на карте с высотами и Рам�
   const frameB = new FrameBuffer(W, H);
   const camSeg = new Camera();
   const SHIFTS = Array.from({ length: 37 }, (_, i) => -Math.round((24 * i) / 36));
-  const eyeAt = (x) => segWorld.floorHeightAt(x, 2.5) / 16 + 0.5;
-  isTrue('SEG0 сцена: рампа есть, пол непрерывный (3 в середине рампы), Секторы высоты есть', segWorld.hasRamps() === true && segWorld.hasHeightSectors() === true && segWorld.floorHeightAt(7, 2.5) === 3 && segWorld.floorHeightAt(5, 2.5) === 0, `${segWorld.hasRamps()}/${segWorld.hasHeightSectors()}/${segWorld.floorHeightAt(7, 2.5)}/${segWorld.floorHeightAt(5, 2.5)}`);
+  // Непрерывная высота под точкой — контрактной ЗАПИСЬЮ (EngineWorld.
+  // floorHeightAtPoint, SUMWOLF-383): точка — поля x/y, ответ — поле height.
+  const probePoint = { x: Number.NaN, y: Number.NaN, height: Number.NaN };
+  const floorUnder = (x, y) => {
+    probePoint.x = x;
+    probePoint.y = y;
+    segWorld.floorHeightAtPoint(probePoint);
+    return probePoint.height;
+  };
+  const eyeAt = (x) => floorUnder(x, 2.5) / 16 + 0.5;
+  isTrue('SEG0 сцена: рампа есть, пол непрерывный (3 в середине рампы), Секторы высоты есть', segWorld.hasRamps() === true && segWorld.hasHeightSectors() === true && floorUnder(7, 2.5) === 3 && floorUnder(5, 2.5) === 0, `${segWorld.hasRamps()}/${segWorld.hasHeightSectors()}/${floorUnder(7, 2.5)}/${floorUnder(5, 2.5)}`);
+  {
+    // Контракт (SUMWOLF-383): ответ записью — бит в бит sim floorHeightAt
+    // (src/sim/world.ts — как H18 heights-smoke): плоские клетки, рампа внутри
+    // и на краях, вне карты. Мир пишет только height — точка в записи не
+    // меняется. Прежний double-вопрос floorHeightAt с контракта снят и на
+    // SnapshotWorld удалён — sim-эталон остался единственным оракулом.
+    let same = 0;
+    let total = 0;
+    let first = '';
+    const probe = { x: Number.NaN, y: Number.NaN, height: Number.NaN };
+    const at = (x, y) => {
+      probe.x = x;
+      probe.y = y;
+      probe.height = Number.NaN;
+      segWorld.floorHeightAtPoint(probe);
+      total++;
+      const simH = simWorld.floorHeightAt(segMap, x, y);
+      if (Object.is(probe.height, simH) && probe.x === x && probe.y === y) same++;
+      else if (first === '') first = `(${x}, ${y}): записью ${probe.height}, sim ${simH}`;
+    };
+    for (let i = 0; i <= 80; i++) for (const y of [1.25, 2.5, 3.75]) at(5 + (i / 10) * 0.5, y);
+    for (const [x, y] of [[-0.5, -0.5], [SW + 0.5, 2.5], [6, 2.5], [8, 2.5], [0, 0]]) at(x, y);
+    isTrue(`SEG0 …вопрос записью = sim floorHeightAt бит в бит (${total} точек: плоские, рампа внутри и на краях, вне карты); мир пишет только height`, same === total && first === '', `${same}/${total} ${first}`);
+  }
 
   // ---------------------------------------------------------------- SEG1
   // Корректность кеша: один движок при непрерывной смене сдвига, стиля и
@@ -2589,20 +2646,22 @@ console.log('\n== SEG. Стены на карте с высотами и Рам�
   }
 
   // ---------------------------------------------------------------- SEG3
-  // Механизм: double-вопрос миру (floorHeightAt) уходит только РАМПОВЫМ
-  // клеткам; остальным клеткам движок сам отвечает floorAt по целым вопросам
-  // (клетка точки и rampAxisAt). Счётчики — обёртки над методами мира теста;
-  // до правки оба вопроса шли на КАЖДОЙ клетке столбца (2 × число клеток).
+  // Механизм (SUMWOLF-373/383): плоской клетке движок сам отвечает floorAt по
+  // целым вопросам (клетка точки и rampAxisAt) — без записи вовсе; рамповой —
+  // задаёт вопрос ЗАПИСЬЮ (floorHeightAtPoint). Прежний double-вопрос
+  // (floorHeightAt) снят с контракта и на SnapshotWorld удалён — рендеру
+  // физически нечего звать кроме записи. Счётчики — обёртки над методами мира
+  // теста; до правок double-вопрос шёл на КАЖДОЙ клетке столбца.
   {
     const counted = (x, frames) => {
-      const z = eyeAt(x); // глаз считаем ДО счётчика: сам тест мир об этом не спрашивает
-      let heightCalls = 0;
+      const z = eyeAt(x); // глаз считаем ДО счётчиков: сам тест мир об этом не спрашивает
+      let askCalls = 0;
       let cellCalls = 0;
-      const heightOf = segWorld.floorHeightAt;
+      const askOf = segWorld.floorHeightAtPoint;
       const cellOf = segWorld.cellAt;
-      segWorld.floorHeightAt = function (px, py) {
-        heightCalls++;
-        return heightOf.call(this, px, py);
+      segWorld.floorHeightAtPoint = function (point) {
+        askCalls++;
+        return askOf.call(this, point);
       };
       segWorld.cellAt = function (cx, cy) {
         cellCalls++;
@@ -2614,41 +2673,44 @@ console.log('\n== SEG. Стены на карте с высотами и Рам�
         rcSeg.setHorizonShift(SHIFTS[i % 37]);
         rcSeg.render(frameB, segWorld, camSeg, [], STYLE);
       }
-      segWorld.floorHeightAt = heightOf;
+      segWorld.floorHeightAtPoint = askOf;
       segWorld.cellAt = cellOf;
-      return { heightCalls, cellCalls };
+      return { askCalls, cellCalls };
     };
-    // Рампа (x 6..7) позади: в поле зрения только плоские клетки — ни одного
-    // double-вопроса миру за 200 кадров, включая пол под камерой (стены и фон
-    // спрашивают его теми же целыми вопросами).
+    // Рампа (x 6..7) позади: в поле зрения только плоские клетки — за 200
+    // кадров ни одного вопроса непрерывной высоты записью (пол под камерой —
+    // тоже целыми вопросами).
     const behind = counted(9.5, 200);
     isTrue('SEG3 …сцена живая: столбцы прошли тысячи клеток', behind.cellCalls > 1000, `${behind.cellCalls} клеток`);
-    equal('SEG3 рампа позади (200 кадров): ни одного double-вопроса миру — ни на клетках, ни под камерой', behind.heightCalls, 0);
-    // Рампа на весь вид: double-вопрос — только выборкам в рамповых клетках
-    // (2 выборки × 2 рамповые клетки на столбец ≤ 4 × 320 за кадр); до правки —
-    // два на КАЖДОЙ клетке: 2 × 4714 ≈ 9400.
+    equal('SEG3 рампа позади (200 кадров): ни одного вопроса непрерывной высоты миру — плоским клеткам движок отвечает floorAt целыми, без записи', behind.askCalls, 0);
+    // Снятый double-вопрос (floorHeightAt) на SnapshotWorld больше не живёт:
+    // контрактный вопрос — только записью (floorHeightAtPoint).
+    equal('SEG3 …double-вопрос floorHeightAt снят с контракта: метода на SnapshotWorld нет, контрактный — только записью (floorHeightAtPoint)', `${Object.getOwnPropertyNames(SnapshotWorld.prototype).includes('floorHeightAt')}/${Object.getOwnPropertyNames(SnapshotWorld.prototype).includes('floorHeightAtPoint')}`, 'false/true');
+    // Рампа на весь вид: вопрос записью — только выборкам в рамповых клетках
+    // (2 выборки × 2 рамповые клетки на столбец ≤ 4 × 320 за кадр); до правок —
+    // два double-вопроса на КАЖДОЙ клетке: 2 × 4714 ≈ 9400.
     const front = counted(1.5, 1);
-    isTrue('SEG3 …рампа на весь вид: не больше 4 double-вопросов на столбец (выборки только в рампе; до правки — два на каждой клетке, ≈ 9400)', front.heightCalls > 0 && front.heightCalls <= 4 * W, `${front.heightCalls} вопросов floorHeightAt на ${front.cellCalls} клеток`);
+    isTrue('SEG3 …рампа на весь вид: не больше 4 вопросов записью на столбец (выборки только в рампе; до правок — два double-вопроса на каждой клетке, ≈ 9400)', front.askCalls > 0 && front.askCalls <= 4 * W, `${front.askCalls} вопросов floorHeightAtPoint на ${front.cellCalls} клеток`);
   }
 
   // ---------------------------------------------------------------- SEG4
   // Без аллокаций в цикле (SUMWOLF-28). Замер — дочерний процесс
   // tests/render/gc-walls.mjs (gcChild, semi-space 1 МБ): та же геометрия,
-  // сдвиг горизонта меняется каждый кадр. Две сцены — честно по названию:
-  //  — рампа ВНЕ поля зрения (камера на плоском полу): 0 GC;
-  //  — рампа В ПОЛЕ ЗРЕНИЯ: выборкам рамповых клеток остаётся double-вопрос
-  //    миру (бокс на границе вызова; снимается только контрактом EngineWorld —
-  //    SUMWOLF-383) — пин «не хуже HEAD»: оценка аллокаций по линейке эталона.
-  // Эталон HEAD (та же проба, движок до правки): рампа позади — 2947 GC за
-  // 50 000 кадров (double-вопрос на каждой клетке), рампа в виду — 431 GC за
-  // 5000 кадров ≈ 88 КБ/кадр. Замер — последним в секции: пины, читающие
-  // вид, идут до него.
+  // сдвиг горизонта меняется каждый кадр; обе сцены названы честно:
+  //  — рампа ВНЕ поля зрения (камера на плоском полу): плоским клеткам движок
+  //    отвечает floorAt целыми, без записи;
+  //  — рампа В ПОЛЕ ЗРЕНИЯ: вопрос непрерывной высоты — ЗАПИСЬЮ (контракт
+  //    EngineWorld.floorHeightAtPoint, SUMWOLF-383): ноль аллокаций. До
+  //    контракта здесь оставалось ~12 КБ/кадр (60 GC за 5000 кадров).
+  // Эталон HEAD (та же проба, движок до SUMWOLF-373, double-вопрос на каждой
+  // клетке): рампа вне вида — 2947 GC за 50 000 кадров, в виду — 431 за 5000.
+  // Замер — последним в секции: пины, читающие вид, идут до него.
   {
     const out = gcChild('gc-walls.mjs');
     isTrue('SEG4 калибровка метода (дочерний процесс, semi-space 1 МБ): эталон 1 КБ/кадр × 5000 ловится в каждом из трёх окон', gcCalibrated(out, 'GCW_ETALON_WINDOWS'), `окна эталона ${gcWindowsOf(out, 'GCW_ETALON_WINDOWS').join('/') || '—'} GC`);
-    equal('SEG4 стены на рамповой карте, рампа ВНЕ поля зрения, сдвиг горизонта каждым кадром: 50 000 кадров × 3 окна — минимум по окнам 0 GC (HEAD: 2947)', gcField(out, 'GCW_BEHIND'), 0);
-    const front = gcField(out, 'GCW_FRONT_BPC');
-    isTrue('SEG4 …рампа В ПОЛЕ ЗРЕНИЯ: не хуже HEAD — оценка аллокаций ≤ 45 КБ/кадр (½ замера HEAD 88 КБ/кадр; остаток — double-вопрос рамповым клеткам, SUMWOLF-383)', front >= 0 && front <= 45000, `${front} Б/кадр; окна GC: вне вида ${gcWindowsOf(out, 'GCW_BEHIND_WINDOWS').join('/') || '—'}, в виду ${gcWindowsOf(out, 'GCW_FRONT_WINDOWS').join('/') || '—'} (HEAD: 2960/2954/2947 и 432/431/431)`);
+    equal('SEG4 стены на рамповой карте, рампа ВНЕ поля зрения, сдвиг горизонта каждым кадром: 50 000 кадров × 3 окна — минимум по окнам 0 GC (HEAD до 373: 2947)', gcField(out, 'GCW_BEHIND'), 0);
+    equal('SEG4 …рампа В ПОЛЕ ЗРЕНИЯ (вопросы записью, SUMWOLF-383): 5000 кадров × 3 окна — минимум по окнам 0 GC (до контракта: 60; HEAD до 373: 431)', gcField(out, 'GCW_FRONT_GC'), 0);
+    console.log(`     (окна GC: вне вида ${gcWindowsOf(out, 'GCW_BEHIND_WINDOWS').join('/') || '—'}, в виду ${gcWindowsOf(out, 'GCW_FRONT_WINDOWS').join('/') || '—'}; HEAD до 373: 2960/2954/2947 и 432/431/431)`);
   }
 
   // ---------------------------------------------------------------- SEG5
@@ -2706,7 +2768,7 @@ console.log('\n== SEG. Стены на карте с высотами и Рам�
           for (const px of [0, 24, -24]) {
             for (const style of [STYLE, STYLE_B]) {
               const cx = x + 0.5;
-              camSeg.set(cx, y + 0.5, 0, segWorld.floorHeightAt(cx, y + 0.5) / 16 + 0.5);
+              camSeg.set(cx, y + 0.5, 0, floorUnder(cx, y + 0.5) / 16 + 0.5);
               shared.setHorizonShift(px);
               shared.render(frameA, segWorld, camSeg, [], style);
               size = shared.walls.segments.size;
@@ -3227,6 +3289,33 @@ function dump(name, frames, scale = 3) {
   isTrue('F1 на виде 132 подъём тот же — 24 px (пиксели кадра, не доля вида)',
     shiftedBy(framesC.get(45), framesC.get(9), 24, { x0: 40, x1: 200, y0: 84, y1: 104 }) &&
       shiftedBy(framesC.get(45), framesC.get(9), 24, { x0: 40, x1: 200, y0: 30, y1: 46 }));
+
+  // ── G. Струя в переходе смерти (SUMWOLF-374; ADR-0006 «Дополнение») ──
+  // С тика исхода sim заморожен: канал fx стоит на тике гибели Отряда, и без
+  // окна жизни струя била бы пламенем всё падение камеры. Сегмент показывают
+  // ⇔ виртуальный тик «тик снапшота + возраст перехода» не прошёл его untilTick
+  // (тот же виртуальный тик, каким стареют отклики боя — scanCombatAges выше).
+  // Запись без untilTick не стареет; вне перехода канал идёт как есть.
+  // Сцена — фикстура комнаты: сегмент струи в двух клетках перед Ведущим.
+  {
+    const tick = snapB.tick;
+    const jet = { x: 4.5, y: 4.5, z: 0.5, angle: Math.PI, spriteKey: 'fx:preacher-jet' };
+    const withFx = (fx) => ({ ...fixture(), fx });
+    /** Виден ли канал при возрасте age: кадр с каналом отличается от кадра без него (камера в переходе едет — базы снимаются на том же возрасте). */
+    const shown = (fx, age) => {
+      const base = shooter(newGame(160, false), withFx([]))(age);
+      const channel = shooter(newGame(160, false), withFx(fx))(age);
+      return !sameFrame(base, channel);
+    };
+    const window = [{ ...jet, untilTick: tick + 7 }];
+    const ages = [-1, 0, 1, 7, 8, 9, 30];
+    const visible = ages.map((age) => shown(window, age));
+    isTrue('G1 струя с окном untilTick = тик гибели + 7: видна в переходе на возрастах −1 / 0 / 1 / 7 и гаснет на 8 / 9 / 30 — по виртуальному тику «тик + возраст»',
+      visible.every((v, i) => v === (ages[i] <= 7)),
+      ages.map((age, i) => `${age}:${visible[i] ? 'видна' : 'погасла'}`).join('  '));
+    isTrue('G2 запись без untilTick не стареет: та же струя без окна видна и на 30-м тике перехода (фикстуры, эффект без окна жизни)', shown([jet], 30), '');
+    isTrue('G3 вне перехода канал идёт как есть: просроченная по untilTick запись в живом кадре (возраст −1) не отфильтровывается — sim просроченных не выдаёт, кадр прежний', shown([{ ...jet, untilTick: tick - 5 }], -1), '');
+  }
 
   dump('death-105-room', [9, 15, 21, 27, 33, 45].map((age) => ({ width: W, height: H, pixels: framesB.get(age) })), 2);
 }
