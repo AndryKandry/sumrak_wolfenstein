@@ -3314,13 +3314,14 @@ export class CanvasRenderer extends Base {
     { find: /^\.\/ui\/hud\/overlay$/, replacement: resolve(probeDir, 'hud-probe.ts') },
     { find: /^\.\/render\/canvas-renderer$/, replacement: resolve(probeDir, 'renderer-probe.ts') },
   ];
-  /** Хост и гость — независимые экземпляры main.ts (каждый — свой бандл); net — второй стороне комнаты. */
-  const buildNet = (name, entries) =>
+  /** Хост и гость — независимые экземпляры main.ts (каждый — свой бандл); net — второй стороне комнаты.
+   *  aliasList — своя подмена модулей: пробы по умолчанию, для NW — проба чанка sim. */
+  const buildNet = (name, entries, aliasList = alias) =>
     build({
       configFile: false,
       root: ROOT,
       logLevel: 'warn',
-      resolve: { alias },
+      resolve: { alias: aliasList },
       build: { outDir: resolve(netRoot, name), emptyOutDir: true, minify: false, lib: { entry: entries, formats: ['es'], fileName: (_f, n) => `${n}.mjs` } },
     });
   await buildNet('main-a', { main: 'src/main.ts' });
@@ -3750,6 +3751,61 @@ export class CanvasRenderer extends Base {
   await eventTurn();
   equal('N1 …hostless 15 с: relay закрыл гостя 4004 → rejected/hostLost, комната удалена', `${g1.room.netState}/${g1.states.at(-1)?.[1]}/${relay.stats().rooms}`, 'rejected/hostLost/0');
   g1.room.dispose();
+
+  // ---------------------------------------------------------------- NW: прогрев графа симуляции (ADR-0009 п. Е.15, SUMWOLF-332)
+  // Приёмка Е.15: «в сингл-пути до лобби чанк sim не запрашивается; первый
+  // показ netlobby запрашивает; повторные показы — нет». Прежде здесь не было
+  // пробы: wiring-пробы запросы import() не трекают, и откат прогрева на boot
+  // или повторный прогрев на каждый показ прошли бы зелёными. Свой «браузер»
+  // W на своём бандле main-w с пробой чанка (sim-chunk-probe): ИСПОЛНЕНИЕ
+  // модуля-пробы = загрузка чанка `./sim/sim` (в проде — сетевой запрос на
+  // холодном кэше; повторный import() кэша модулей исполнения не даёт, поэтому
+  // «повторные показы — нет» пинится числом загрузок: их ровно одна). Путь W —
+  // сингл-навигация до брифинга (сборку Sim делает только старт Рейда, которого
+  // здесь нет) и два показа лобби; проводка — флаг netLobbyWarmupDone + onIdle
+  // (main.ts, scheduleSimWarmup).
+  {
+    writeFileSync(
+      resolve(probeDir, 'sim-chunk-probe.ts'),
+      `export * from '${ROOT}/src/sim/sim';
+globalThis.__simChunkW = (globalThis.__simChunkW ?? 0) + 1;
+`,
+    );
+    await buildNet('main-w', { main: 'src/main.ts' }, [{ find: /^\.\/sim\/sim$/, replacement: resolve(probeDir, 'sim-chunk-probe.ts') }]);
+    const chunkLoads = () => globalThis.__simChunkW ?? 0;
+    equal('NW0 сцена чистая: до «браузера» W счётчик чанка sim пуст', chunkLoads(), 0);
+    const W = await browser('http://localhost:5173/', 'main-w');
+    const tap = (code) => {
+      W.dom.document.activeElement.dispatchEvent(keyEvent('keydown', code));
+      W.dom.document.activeElement.dispatchEvent(keyEvent('keyup', code));
+    };
+    // Сингл-путь до лобби: меню → Рейд → класс → Сложность → брифинг («Вход в
+    // пузырь» не жмём — сборку Sim делает только старт Рейда).
+    W.button('Одиночная игра').click();
+    await until(W, () => W.state() === 'sw-screen sw-raids', 50);
+    tap('Enter'); // первая строка Рейдов (roving tabindex)
+    await until(W, () => W.state() === 'sw-screen sw-class', 50);
+    tap('Enter');
+    await until(W, () => W.dom.created.filter((el) => el.classList.contains('sw-diff-row')).length === 4, 50);
+    tap('Enter');
+    equal('NW1 сцена: сингл-путь дошёл до брифинга, старт Рейда не жмётся', W.state(), 'sw-screen sw-briefing');
+    equal('NW2 сингл-путь до лобби (boot, меню и все экраны сингла): чанк sim не запрашивается — «греем только то, что видит каждый» (Е.14)', chunkLoads(), 0);
+    for (let i = 0; i < 4; i++) press(W, 'Escape'); // брифинг → Сложность → класс → Рейды → меню
+    equal('NW3 Esc-цепочка сингл-пути вернула в меню — прогрева по-прежнему не было', `${W.state()}/${chunkLoads()}`, 'sw-screen sw-menu/0');
+    // Лобби №1: прогрев по входу — флаг netLobbyWarmupDone ещё закрыт.
+    W.button('Сетевой Рейд').click();
+    await until(W, () => chunkLoads() === 1, 50); // прогрев idle: onIdle → setTimeout(0), кадры его не привязаны
+    equal('NW4 первый показ netlobby запрашивает чанк sim (прогрев по входу: флаг netLobbyWarmupDone + onIdle)', `${W.state() === 'sw-screen sw-netlobby'}/${chunkLoads()}`, 'true/1');
+    press(W, 'Escape'); // лобби → меню
+    equal('NW5 возврат лобби → меню: загрузок чанка по-прежнему одна', `${W.state()}/${chunkLoads()}`, 'sw-screen sw-menu/1');
+    // Повторный показ: прогрев не повторяется (флаг закрыл).
+    W.button('Сетевой Рейд').click();
+    await until(W, () => W.state() === 'sw-screen sw-netlobby', 50);
+    await run(W, 3); // кадры поверх показа: повторного запроса нет
+    equal('NW6 повторный показ netlobby: чанк sim не запрашивается повторно — загрузок ровно одна', chunkLoads(), 1);
+    press(W, 'Escape');
+    equal('NW7 …и после возврата в меню — одна', `${W.state()}/${chunkLoads()}`, 'sw-screen sw-menu/1');
+  }
 
   // ---------------------------------------------------------------- N2: main.ts — гость
   const B = await browser('http://192.168.1.10:5173/', 'main-b');
