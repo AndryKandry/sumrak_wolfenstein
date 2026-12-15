@@ -25,7 +25,8 @@ export * as engine from '../../src/render/engine';
 export { VIEW_3D } from '../../src/render/renderer';
 export { Sim, stepSim } from '../../src/sim/sim';
 // Непрерывная высота пола sim (ADR-0011 §А.1): равенство листов с движковым
-// адаптером (SnapshotWorld.floorHeightAt) проверяет heights-smoke H18.
+// адаптером (SnapshotWorld.floorHeightAtPoint — запись, контракт 383) проверяет
+// heights-smoke H18.
 export { floorHeightAt as simFloorHeightAt } from '../../src/sim/world';
 export { createSimState, snapshotOf } from '../../src/sim/state';
 export { killEnemy } from '../../src/sim/combat';

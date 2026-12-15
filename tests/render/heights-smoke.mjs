@@ -151,6 +151,23 @@ const HORIZON = 80; // вид 320×160 (сингл)
 const yScreen = (z, d, eye = 0.5) => HORIZON + (FOCAL * (eye - z)) / d;
 const rgb = (px) => e.pixelToRgb(px);
 
+/**
+ * Контрактный вопрос непрерывной высоты пола — ЗАПИСЬЮ (SUMWOLF-383,
+ * EngineWorld.floorHeightAtPoint; askFloorHeight-прецедент walls:void):
+ * точка — поля x/y записи FloorPoint {x, y, height}, ответ — height. Прежний
+ * double-вопрос floorHeightAt(x, y) снят с контракта (architect) — смоук
+ * зовёт его больше нигде. Запись своя у каждого спрашивающего, поля с
+ * рождения double; в горячих циклах — одна запись на блок.
+ */
+const makeFloorPoint = () => ({ x: Number.NaN, y: Number.NaN, height: Number.NaN });
+const floorPoint = makeFloorPoint();
+const floorHeightAtPoint = (world, x, y) => {
+  floorPoint.x = x;
+  floorPoint.y = y;
+  world.floorHeightAtPoint(floorPoint);
+  return floorPoint.height;
+};
+
 console.log('\n== H0. Контракты: константы, адаптер высот, низ спрайта ==');
 check(SIM_HEIGHT_UNITS_PER_CELL === U, 'H0 HEIGHT_UNITS_PER_CELL sim === engine', `${SIM_HEIGHT_UNITS_PER_CELL} / ${U}`);
 check(HEIGHTS.eyeHeightUnits === 8 && HEIGHTS.stepHeightUnits === 3 && HEIGHTS.minClearanceUnits === 16 && HEIGHTS.aimSlopeMax === 0.5, 'H0 HEIGHTS: ВЫ-1..4 = 3 / 8 / 16 / 0,5 (SUMWOLF-313)', `${HEIGHTS.stepHeightUnits}/${HEIGHTS.eyeHeightUnits}/${HEIGHTS.minClearanceUnits}/${HEIGHTS.aimSlopeMax}`);
@@ -1201,13 +1218,14 @@ console.log('\n== H18. Рампы-спаны в DDA (ADR-0011 §В, SUMWOLF-314-
   const rampFrame = new e.FrameBuffer(W, H);
   const rampCam = new e.Camera();
   const rampRender = (x, y, angle) => {
-    rampCam.set(x, y, angle, rampWorld.floorHeightAt(x, y) / U + HEIGHTS.eyeHeightUnits / U);
+    rampCam.set(x, y, angle, floorHeightAtPoint(rampWorld, x, y) / U + HEIGHTS.eyeHeightUnits / U);
     rampRc.render(rampFrame, rampWorld, rampCam, [], rampRc.style, -1);
     return { px: rampFrame.pixels, zb: rampRc.zBuffer, camera: rampCam };
   };
 
-  // ── ЛИСТОВОЙ ДУБЛЬ формулы (ADR-0011 §В.2): адаптер === sim floorHeightAt
-  // бит в бит по сетке точек (внутри рампы, на краях, вне её).
+  // ── ЛИСТОВОЙ ДУБЛЬ формулы (ADR-0011 §В.2): адаптер (контрактный вопрос
+  // записью floorHeightAtPoint) === sim floorHeightAt бит в бит по сетке
+  // точек (внутри рампы, на краях, вне её).
   {
     let same = true;
     let firstDiff = '';
@@ -1215,7 +1233,7 @@ console.log('\n== H18. Рампы-спаны в DDA (ADR-0011 §В, SUMWOLF-314-
       const x = 3 + (i / 10) * 3;
       for (let j = 0; j <= 4; j++) {
         const y = 2 + j / 4;
-        const a = rampWorld.floorHeightAt(x, y);
+        const a = floorHeightAtPoint(rampWorld, x, y);
         const b = m.simFloorHeightAt(rampMap, x, y);
         if (a !== b) {
           same = false;
@@ -1224,8 +1242,12 @@ console.log('\n== H18. Рампы-спаны в DDA (ADR-0011 §В, SUMWOLF-314-
         }
       }
     }
-    check(same, 'H18 лист-дубль: SnapshotWorld.floorHeightAt === sim floorHeightAt бит в бит (сетка 41×5 точек — «тело не висит»: один источник высоты)', firstDiff || 'равны');
-    check(rampWorld.floorHeightAt(4.0, 2.5) === 0 && rampWorld.floorHeightAt(6.0, 2.5) === 6 && rampWorld.floorHeightAt(5.5, 2.5) === 4.5 && rampWorld.floorHeightAt(3.5, 2.5) === 0, 'H18 …значения: край «от» 0, край «до» 6, середина 4,5, плоская клетка 0 (формула from + Δ·t/len)', `${rampWorld.floorHeightAt(4.0, 2.5)}/${rampWorld.floorHeightAt(6.0, 2.5)}/${rampWorld.floorHeightAt(5.5, 2.5)}/${rampWorld.floorHeightAt(3.5, 2.5)}`);
+    check(same, 'H18 лист-дубль: SnapshotWorld.floorHeightAtPoint (запись FloorPoint, контракт 383) === sim floorHeightAt бит в бит (сетка 41×5 точек — «тело не висит»: один источник высоты)', firstDiff || 'равны');
+    const hFrom = floorHeightAtPoint(rampWorld, 4.0, 2.5);
+    const hTo = floorHeightAtPoint(rampWorld, 6.0, 2.5);
+    const hMid = floorHeightAtPoint(rampWorld, 5.5, 2.5);
+    const hFlat = floorHeightAtPoint(rampWorld, 3.5, 2.5);
+    check(hFrom === 0 && hTo === 6 && hMid === 4.5 && hFlat === 0, 'H18 …значения: край «от» 0, край «до» 6, середина 4,5, плоская клетка 0 (формула from + Δ·t/len)', `${hFrom}/${hTo}/${hMid}/${hFlat}`);
     check(rampWorld.hasRamps() === true && rampWorld.rampAxisAt(4, 2) === 1 && rampWorld.rampAxisAt(1, 1) === 0, 'H18 …hasRamps/rampAxisAt: рампа есть, ось x (1), плоская клетка 0', `${rampWorld.hasRamps()}/${rampWorld.rampAxisAt(4, 2)}/${rampWorld.rampAxisAt(1, 1)}`);
   }
 
@@ -1285,7 +1307,7 @@ console.log('\n== H18. Рампы-спаны в DDA (ADR-0011 §В, SUMWOLF-314-
   {
     const walker = { id: 1, x: 4.75, y: 2.5, spriteKey: 'raider', dead: false, anim: 'idle', animPhase: 0, hp: 100, maxHp: 100 };
     const z = rampWorld.sprites([walker])[0].z;
-    const expectZ = rampWorld.floorHeightAt(4.75, 2.5) / U;
+    const expectZ = floorHeightAtPoint(rampWorld, 4.75, 2.5) / U;
     check(z === expectZ && z === (6 * 0.75) / 2 / U, 'H18 тело на рампе: z-ноги = непрерывный пол под точкой (4,75 → 2,25/16), не «от»-высота клетки', `${z} = ${expectZ}`);
   }
 
@@ -1482,8 +1504,8 @@ console.log('\n== H20. Честный торец на проходной сту�
   ];
   // Слой рамп ОБЯЗАТЕЛЕН (иначе hasRamps = false и клетки идут через floorAt —
   // баг не воспроизводится): на картах с рампами ВСЕ клетки, включая плоские,
-  // опрашиваются floorHeightAt в точках входа/выхода луча. Рампа в сцене —
-  // далеко от взгляда, на ступень не влияет.
+  // опрашиваются floorHeightAtPoint (записью, контракт 383) в точках
+  // входа/выхода луча. Рампа в сцене — далеко от взгляда, на ступень не влияет.
   const stepMap20 = heightMap(
     ['#######', '#.....#', '#.....#', '#.....#', '#######'],
     [{ floorH: 3, ceilH: 16, rects: [rect(3, 2, 2, 1)] }],
@@ -1578,8 +1600,9 @@ console.log('\n== H21. Срез базовых строк и узкие спан
     ],
     [zoneRect(0, 0, 7, 5)],
   );
-  // Слой рамп ОБЯЗАТЕЛЕН: выборки floorHeightAt идут только при hasRamps
-  // (см. H20). Рампа — в дальнем углу, на ступень и столбец не влияет.
+  // Слой рамп ОБЯЗАТЕЛЕН: выборки floorHeightAtPoint (записью, контракт 383)
+  // идут только при hasRamps (см. H20). Рампа — в дальнем углу, на ступень и
+  // столбец не влияет.
   mapB.rampId = new Uint8Array(7 * 5);
   mapB.rampId[1 * 7 + 1] = 1;
   mapB.ramps = [{ axis: 'x', from: 0, to: 3, x: 1, y: 1, w: 1, h: 1 }];
@@ -1613,8 +1636,8 @@ console.log('\n== H21. Срез базовых строк и узкие спан
   const dMidB = rB.rc.pixelDepth[Math.min(159, yTopB + 8) * W + 160];
   check(dMidB > tIn21 - 1e-3 && dMidB < tIn21 + 1e-3, 'H21 (б) сливер < 2·eps: подступёнок ступени 16 в столбце сливера несёт свою высоту и дистанцию (до кламма — ложная грань 6 от соседней клетки)', `${dMidB.toFixed(4)} против t=${tIn21.toFixed(4)}`);
 
-  // (в) Низ спрайта = опора сима: адаптер floorHeightAt = sim на границах
-  // рамп/полок настоящего Кракова (швы клеток — точки тел на кромках).
+  // (в) Низ спрайта = опора сима: адаптер (контрактный вопрос записью) = sim
+  // на границах рамп/полок настоящего Кракова (швы клеток — точки тел на кромках).
   const kw = m.createKrakowRaidMap();
   const kwWorld = new e.SnapshotWorld(new Map());
   kwWorld.setMap(kw.map);
@@ -1628,9 +1651,9 @@ console.log('\n== H21. Срез базовых строк и узкие спан
   ];
   let okEdge = 0;
   for (const [x, y] of edgePts) {
-    if (kwWorld.floorHeightAt(x, y) === m.simFloorHeightAt(kw.map, x, y)) okEdge++;
+    if (floorHeightAtPoint(kwWorld, x, y) === m.simFloorHeightAt(kw.map, x, y)) okEdge++;
   }
-  check(okEdge === edgePts.length, 'H21 (в) адаптер floorHeightAt = sim на границах клеток высот Кракова (низ спрайта = опора сима, гипотеза «спрайт-граница»)', `${okEdge}/${edgePts.length}`);
+  check(okEdge === edgePts.length, 'H21 (в) адаптер floorHeightAtPoint (запись, контракт 383) = sim на границах клеток высот Кракова (низ спрайта = опора сима, гипотеза «спрайт-граница»)', `${okEdge}/${edgePts.length}`);
   dump('heights-cut325', [{ width: W, height: H, pixels: copy(a1.px) }, { width: W, height: H, pixels: copy(b1.px) }]);
 }
 
@@ -1904,7 +1927,7 @@ console.log('\n== H24. Обратимый срез базовых строк: в
     ray24.dy = dy;
     walk24.start(kwWorld, ray24);
     const zAt = (t) => eye24 - (shift * t) / FOCAL;
-    const flAt = (t) => kwWorld.floorHeightAt(kwCamera.x + dx * t, kwCamera.y + dy * t) / U;
+    const flAt = (t) => floorHeightAtPoint(kwWorld, kwCamera.x + dx * t, kwCamera.y + dy * t) / U;
     let first = true;
     for (;;) {
       const seg = walk24.next();
