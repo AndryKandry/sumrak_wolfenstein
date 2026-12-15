@@ -1,45 +1,58 @@
 /**
- * Непрерывная высота пола в точке — целыми вопросами миру (SUMWOLF-373).
+ * Непрерывная высота пола в точке — целыми вопросами миру и записью (SUMWOLF-373,
+ * SUMWOLF-383; ADR-0011 §В.2, §В.5).
  *
- * EngineWorld.floorHeightAt принимает координаты точки (double), и на рамповой
- * карте столбцы спрашивали его на каждой клетке, а фон и стены — на каждом
- * кадре: double через границу вызова V8 боксит в HeapNumber, если вызов не
- * инлайнен (SUMWOLF-28), — ~100 КБ мусора на кадр на Кракове. По контракту
- * (ADR-0011 §В.2) плоской клетке floorHeightAt отвечает floorAt её клетки, а
- * «рампа ли клетка» говорит rampAxisAt — оба вопроса целые. Поэтому: клетка
- * точки и её ось — целыми аргументами, сам double-вопрос — только рамповым
- * клеткам (для них бокс на границе вызова остаётся; снять его можно лишь
- * контрактом — точка записью).
+ * ПОЧЕМУ. Прежний вопрос EngineWorld.floorHeightAt(x, y) нёс два double
+ * аргументами и один возвращал: на рамповой карте столбцы спрашивали его на
+ * каждой клетке, а фон и стены — на каждом кадре, и double через границу
+ * неинлайненного вызова V8 боксит в HeapNumber (правило SUMWOLF-28) — ~100 КБ
+ * мусора на кадр на Кракове. Метод СНЯТ с контракта (2026-12-15, architect):
+ * после миграции рендера на запись его не задаёт никто, ветки отката к нему
+ * здесь больше нет.
  *
- * Ответ — бит в бит world.floorHeightAt. Точка — записью с полями double:
- * владелец (стены, фон) держит свою запись и пишет координаты в поля перед
- * вопросом; через границу вызова идут только объекты и Smi.
+ * КАК. По контракту плоской клетке отвечает floorAt её клетки, а «рампа ли
+ * клетка» говорит rampAxisAt — оба вопроса целые. Поэтому:
+ *  - плоская клетка — БЕЗ записи вовсе: floorAt клетки точки (Smi-вопросы),
+ *    быстрый путь SUMWOLF-373;
+ *  - рамповая клетка — вопрос ЗАПИСЬЮ, контракт EngineWorld.floorHeightAtPoint
+ *    (SUMWOLF-383): точка — поля x/y записи, ответ — её поле height; через
+ *    границу идут только объекты;
+ *  - мира без записи (GridMap, плоская фикстура) — floorAt клетки точки:
+ *    непрерывной высоты в плоском мире нет.
+ *
+ * Запись точки — своя у каждого спрашивающего (столбцы, фон, глаз Ведущего),
+ * с рождения double-поля: спрашивающий пишет точку ДО вопроса и читает height
+ * ПОСЛЕ. Эта функция возвращает void и берёт только объекты: сами числа через
+ * границу вызова не идут ни туда, ни обратно.
  */
-import type { EngineWorld } from './world';
+import type { EngineWorld, FloorPoint } from './world';
 
-/** Точка вопроса непрерывной высоты пола, клетки. Поля — double, их пишет владелец записи. */
-export interface FloorPoint {
-  x: number;
-  y: number;
-}
+export type { FloorPoint };
 
 /** Своя запись точки для рендера: поля с первого дня double (NaN), без смены представления. */
 export function createFloorPoint(): FloorPoint {
-  return { x: Number.NaN, y: Number.NaN };
+  return { x: Number.NaN, y: Number.NaN, height: Number.NaN };
 }
 
 /**
- * Непрерывная высота пола в точке point, Единицы высоты. Метода floorHeightAt
- * у мира нет (плоский мир) — fallback вызывающего.
+ * Спросить непрерывную высоту пола в точке point — ответ в point.height,
+ * Единицы высоты. Плоская клетка — floorAt без записи; рамповая — контрактный
+ * вопрос записью; мира без записи — floorAt клетки точки (плоский мир).
  */
-export function floorHeightAtPoint(world: EngineWorld, point: FloorPoint, fallback: number): number {
-  const heightAt = world.floorHeightAt;
-  if (heightAt === undefined) return fallback;
+export function askFloorHeight(world: EngineWorld, point: FloorPoint): void {
   const cx = Math.floor(point.x);
   const cy = Math.floor(point.y);
-  // rampAxisAt: 0 — клетка не рамповая. Метода нет — вопрос остаётся
-  // floorHeightAt целиком (обе функции необязательны, контракт аддитивный).
+  // rampAxisAt: 0 — клетка не рамповая. Метода нет — быстрый путь не срабатывает,
+  // вопрос уходит миру целиком (обе функции необязательные, контракт аддитивный).
   const axisAt = world.rampAxisAt;
-  if (axisAt !== undefined && axisAt.call(world, cx, cy) === 0) return world.floorAt(cx, cy);
-  return heightAt.call(world, point.x, point.y);
+  if (axisAt !== undefined && axisAt.call(world, cx, cy) === 0) {
+    point.height = world.floorAt(cx, cy);
+    return;
+  }
+  const askPoint = world.floorHeightAtPoint;
+  if (askPoint !== undefined) {
+    askPoint.call(world, point);
+    return;
+  }
+  point.height = world.floorAt(cx, cy);
 }

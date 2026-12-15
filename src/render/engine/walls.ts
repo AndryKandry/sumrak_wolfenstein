@@ -96,10 +96,12 @@
  * в V8, и после него каждый тексел боксится (см. texY в цикле).
  *
  * НА РАМПОВОЙ КАРТЕ (SUMWOLF-373) тот же закон держали не все вызовы: столбцы
- * спрашивали непрерывную высоту пола (EngineWorld.floorHeightAt) с double-
- * аргументами на каждой клетке, пол камеры и дистанция среза шли double через
- * границу вызова — ~100 КБ мусора на кадр на Кракове. Теперь эти числа — в
- * полях, а высота в точке — целыми вопросами миру (floorHeightAtPoint).
+ * спрашивали непрерывную высоту пола прежним double-вопросом floorHeightAt(x, y)
+ * — снят с контракта, SUMWOLF-383 — на каждой клетке, пол камеры и дистанция
+ * среза шли double через границу вызова — ~100 КБ мусора на кадр на Кракове.
+ * Теперь эти числа — в полях, а высота в точке — целыми вопросами миру и
+ * записью (floor-height.ts, askFloorHeight: плоской клетке отвечает floorAt,
+ * рамповой — контракт EngineWorld.floorHeightAtPoint, SUMWOLF-383).
  */
 import { createRay, createRayHit, createRayWalk, type Ray, type RayHit, type RayWalk } from './raycast';
 import { shadeInt32, toPixel } from './pixel';
@@ -107,7 +109,7 @@ import { TEX_SIZE, type Texture } from './texture';
 import type { FrameBuffer, Viewport } from './frame';
 import type { Camera } from './camera';
 import type { DistanceSample, DistanceShading } from './shading';
-import { createFloorPoint, floorHeightAtPoint, type FloorPoint } from './floor-height';
+import { askFloorHeight, createFloorPoint, type FloorPoint } from './floor-height';
 import { NO_FRAME_TICK, type WallPulse } from './wall-pulse';
 import { HEIGHT_UNITS_PER_CELL, type EngineWorld } from './world';
 import type { RenderStyle, ZonePlaneStyle } from './style';
@@ -123,7 +125,8 @@ const MIN_WALL_DIST = 1e-6;
 
 /**
  * Отступ выборки пола внутрь КЛЕТКИ (SUMWOLF-323, «вижу всё сквозь текстуры»
- * с прода): floorHeightAt опрашивается в точке входа/выхода луча, которая при
+ * с прода): непрерывная высота (askFloorHeight → контракт floorHeightAtPoint,
+ * SUMWOLF-383) спрашивается в точке входа/выхода луча, которая при
  * пересечении границы по −оси лежит РОВНО на сетке, где floor() читает
  * ОСТАВЛЕННУЮ клетку — выборка зависела от направления луча: подъём с юга
  * (−y) давал floor входа = пол оставленной клетки. Итог: честные
@@ -559,7 +562,8 @@ export class WallRenderer {
       // Пол ПОД КАМЕРОЙ — непрерывный: точка камеры — записью, без double в аргументах.
       this.point.x = camera.x;
       this.point.y = camera.y;
-      camFloor = floorHeightAtPoint(world, this.point, camFloor);
+      askFloorHeight(world, this.point);
+      camFloor = this.point.height;
     }
     const camCeil = hasHeights ? world.ceilAt(camCellX, camCellY) : HEIGHT_UNITS_PER_CELL;
     const pdepth = pixelDepth ?? null;
@@ -718,10 +722,12 @@ export class WallRenderer {
           const eps = Math.min(RAY_SAMPLE_EPS, (seg.exit - seg.enter) / 2);
           this.point.x = ray.x + (seg.enter + eps) * ray.dx;
           this.point.y = ray.y + (seg.enter + eps) * ray.dy;
-          floorH = floorHeightAtPoint(world, this.point, floorH);
+          askFloorHeight(world, this.point);
+          floorH = this.point.height;
           this.point.x = ray.x + (seg.exit - eps) * ray.dx;
           this.point.y = ray.y + (seg.exit - eps) * ray.dy;
-          hOut = floorHeightAtPoint(world, this.point, floorH);
+          askFloorHeight(world, this.point);
+          hOut = this.point.height;
         }
         draws = floorH !== camFloor || cellCeil !== camCeil || hOut !== floorH || (!first && (floorH > prevFloor || cellCeil < prevCeil));
       }
@@ -942,7 +948,7 @@ export class WallRenderer {
     // Высоты клетки (стена — всегда 0/16; у стартовой клетки луч начинается
     // внутри, стену в ней не проверяем — как прежний traceRay).
     // РАМПА (ADR-0011 §В.1, SUMWOLF-314-Ф3): пол клетки — непрерывная высота
-    // НА ВХОДЕ (floorHeightAt в точке входа луча; без рамп — то же floorAt бит
+    // НА ВХОДЕ (askFloorHeight в точке входа луча; без рамп — то же floorAt бит
     // в бит); hOut — высота на ВЫХОДЕ: рамповая клетка (hOut ≠ floorH) рисует
     // пер-колоночный СПАН поверхности вместо плоского сегмента. Все решения
     // клетки (подступёнок, «не базовый», открытый вид) — от высоты ВХОДА:
@@ -957,10 +963,12 @@ export class WallRenderer {
       const eps = Math.min(RAY_SAMPLE_EPS, (this.cellExit - tIn) / 2);
       this.point.x = ray.x + (tIn + eps) * ray.dx;
       this.point.y = ray.y + (tIn + eps) * ray.dy;
-      floorH = floorHeightAtPoint(world, this.point, floorH);
+      askFloorHeight(world, this.point);
+      floorH = this.point.height;
       this.point.x = ray.x + (this.cellExit - eps) * ray.dx;
       this.point.y = ray.y + (this.cellExit - eps) * ray.dy;
-      hOut = floorHeightAtPoint(world, this.point, floorH);
+      askFloorHeight(world, this.point);
+      hOut = this.point.height;
     }
     if (hasRamps) rampAxis = world.rampAxisAt?.(cellX, cellY) ?? 0;
     const ceilH = hasHeights ? this.cellCeil : HEIGHT_UNITS_PER_CELL;

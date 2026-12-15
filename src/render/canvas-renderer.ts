@@ -206,6 +206,7 @@ import {
   type DeathTransitionStyle,
   type DegradationStyle,
   type FieldFlashStyle,
+  type FloorPoint,
   type NodeDischargeNode,
   type NodeDischargeStyle,
   type DrawTextOptions,
@@ -227,6 +228,10 @@ import {
   type WeaponViewStyle,
   type ZonePlaneStyle,
 } from './engine';
+// Вопрос непрерывной высоты пола — движковый помощник (плоской клетке отвечает
+// floorAt целыми, рамповой — контракт записью): в публичной поверхности движка
+// только тип записи (FloorPoint), сам вопрос — внутренняя забота рендера.
+import { askFloorHeight, createFloorPoint } from './engine/floor-height';
 import { createSpriteTextures, createWallTextures } from '../assets/textures';
 import { CEILING_KRAKOW_CONCRETE, CEILING_KRAKOW_METAL, FLOOR_KRAKOW_ASPHALT, FLOOR_KRAKOW_DECK, FLOOR_KRAKOW_SOIL, createHorizontalTextures } from '../assets/horizontals';
 import { WALL_BARRACKS, WALL_KRAKOW_BRICK, WALL_KRAKOW_CONCRETE, WALL_KRAKOW_METAL, WALL_PELENA_GROWTH, WALL_PELENA_SPARK, WALL_PELENA_SPARK2, WALL_STONE } from '../assets/texture-ids';
@@ -236,7 +241,7 @@ import { MELEE_TIMING, RECOIL_STEP, RECOIL_TICKS, createWeaponViews, type Weapon
 import { OPERATIVE_CLASSES, SEAT_ACCENTS, operativeKey } from '../assets/operatives';
 import { P } from './palette';
 import { HEIGHTS, TICKS_PER_SEC, TIMER, WEAPONS, type WeaponId } from '../sim/data/stats';
-import { leadOf, type PlayerId, type Snapshot, type ZoneId } from '../sim/types';
+import { leadOf, type FxSnapshot, type PlayerId, type Snapshot, type ZoneId } from '../sim/types';
 
 /**
  * Базовый стиль кадра (DESIGN.md §2.5, §2.7) — как у зоны A «Рубеж»: пол `g2`,
@@ -1202,6 +1207,13 @@ export class CanvasRenderer implements Renderer {
    */
   private deathAge: number = NO_DEATH_AGE;
   /**
+   * Пул канала fx на кадр перехода смерти (SUMWOLF-374): сегменты, чьё окно
+   * жизни ещё не прошло, — без filter() и без нового списка на кадр. Длина
+   * меняется только при реальном изменении числа видимых сегментов (запись
+   * length выбрасывает backing store — как у spriteList адаптера, SUMWOLF-28).
+   */
+  private fxVisible: FxSnapshot[] = [];
+  /**
    * Визуальная высота глаз, клетки (SUMWOLF-299, кривая EYE_* выше) —
    * презентационное состояние: подходит к z снапшота с ограниченной скоростью,
    * чтобы ступень Сектора высоты не «хлопала» кадром перехода. NaN — ещё не
@@ -1210,6 +1222,12 @@ export class CanvasRenderer implements Renderer {
   private eyeZ: number = Number.NaN;
   /** Тик снапшота, на котором eyeZ в последний раз шёл (шаг кривой — по тикам, не по вызовам draw). */
   private eyeZTick = 0;
+  /**
+   * Запись вопроса непрерывной высоты пола под Ведущим (SUMWOLF-383): точка и
+   * ответ — полями, ни одно число не идёт через границу вызова; поля с рождения
+   * double. Одна на сборщик, аллокаций на кадр нет.
+   */
+  private readonly eyePoint: FloorPoint = createFloorPoint();
   /**
    * Неприкосновенные блоки HUD текущего кадра для кайм попадания — блоки
    * оверлея плюс бейджи мест; тот же массив на все кадры, без аллокаций.
@@ -1555,10 +1573,12 @@ export class CanvasRenderer implements Renderer {
     // и края столбцов walls.ts отрицательными не бывают).
     // Пол под Ведущим — НЕПРЕРЫВНО на рампах (ADR-0011 §В.2): глаз «едет» по
     // наклонной без скачков кромки, та же функция, что у сима и спрайтов.
-    // Без рамп floorHeightAt отвечает полу клетки, бит в бит прежнее число.
-    const eyeTargetZ =
-      this.world.floorHeightAt(lead.x, lead.y) / HEIGHT_UNITS_PER_CELL +
-      HEIGHTS.eyeHeightUnits / HEIGHT_UNITS_PER_CELL;
+    // Без рамп это пол клетки, бит в бит прежнее число. Вопрос — записью
+    // (SUMWOLF-383): точка Ведущего и ответ — поля eyePoint.
+    this.eyePoint.x = lead.x;
+    this.eyePoint.y = lead.y;
+    askFloorHeight(this.world, this.eyePoint);
+    const eyeTargetZ = this.eyePoint.height / HEIGHT_UNITS_PER_CELL + HEIGHTS.eyeHeightUnits / HEIGHT_UNITS_PER_CELL;
     {
       const eyeSteps = snap.tick - this.eyeZTick;
       if (!Number.isFinite(this.eyeZ) || leadChanged || eyeSteps < 0 || eyeSteps > HEIGHT_WARP_TICKS) {
@@ -1630,7 +1650,29 @@ export class CanvasRenderer implements Renderer {
     // Канал fx (SUMWOLF-308): восьмой аргумент — сегменты короткоживущих
     // эффектов кадра (струя Проповедника); канал есть всегда, вне окна жизни
     // луча пуст — список сегментов пуст, кадр прежний.
-    const sprites = this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits, phantom?.override, players, leadId, combat, snap.fx);
+    // Струя в переходе смерти (SUMWOLF-374; ADR-0006 «Дополнение — переход
+    // смерти»): с тика исхода sim заморожен, канал fx стоит на тике гибели —
+    // без окна жизни луч бил бы пламенем всё падение камеры. Сегмент показывают
+    // ⇔ виртуальный тик «тик снапшота + возраст перехода» не прошёл его
+    // untilTick — тот же виртуальный тик, каким выше стареют отклики боя.
+    // Запись без untilTick не стареет (фикстуры, эффект без окна). Вне перехода
+    // канал идёт как есть: sim не выдаёт просроченных сегментов, кадр прежний.
+    // Логика — здесь, без нового члена прототипа (T0 wiring-смоука).
+    let fx = snap.fx;
+    if (deathAge >= 0) {
+      const segments = snap.fx;
+      const virtualTick = snap.tick + deathAge;
+      const visible = this.fxVisible;
+      let count = 0;
+      for (let i = 0; i < segments.length; i++) {
+        const segment = segments[i]!;
+        if (segment.untilTick !== undefined && virtualTick > segment.untilTick) continue; // окно жизни луча прошло
+        visible[count++] = segment;
+      }
+      if (visible.length !== count) visible.length = count;
+      fx = visible;
+    }
+    const sprites = this.world.sprites(snap.entities, snap.projectiles, combat.enemyHits, phantom?.override, players, leadId, combat, fx);
     // Время кадра — тик снапшота: пульсация обрастания стен выбирает кадр
     // материала по клетке и тику. Стиль — тот, что применён (в v1 один на Рейд).
     this.raycaster.render(this.frame, this.world, this.camera, sprites, this.raycaster.style, snap.tick);

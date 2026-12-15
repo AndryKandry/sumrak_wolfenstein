@@ -43,16 +43,21 @@
  * ceilAt/16 − eyeZ, для клетки с просветом 16 это те же 0,5 клетки (прочие
  * просветы — пересчёт строк потолка по значению, тем же циклом).
  *
- * По-пиксельная глубина (ADR-0008 п. 16) — Float32Array кадра (width × height),
- * её пишут только колонки (walls.ts: грани и небазовые сегменты — своя
- * дистанция); фон её НЕ трогает: строки базовой плоскости стоят в +Infinity.
- * Отклонение от буквального «инициализация строки = rowDist[y]» (п. 16):
- * глубина базового пола/потолка резала бы спрайты, пересекающие базовую
- * плоскость (низ квадрата ниже пола — тестовые фикстуры с vMove ≠ onFloor) и
- * частичные строки ног, — кадр плоской карты перестал бы быть побитно
- * прежним. Окклюзию спрайтов стенами по-прежнему выполняет столбцовый
- * z-буфер (первая стена/дверь), а граней высоты и небазовых полов —
- * по-пиксельная глубина: «за подступёнком», «в яме ниже кромки», «в окне».
+ * По-пиксельная глубина (ADR-0008 п. 16) — Float32Array кадра (width × height).
+ * ПЛОСКАЯ КАРТА: буфер стоит в +Infinity (сбрасывает Raycaster.render), фон его
+ * не трогает, колонки не пишут — кадр и обрезка спрайтов побитно прежние,
+ * спрайты режет один столбцовый z-буфер (первая стена/дверь). КАРТА С
+ * ВЫСОТАМИ: ФОН заполняет строки базовой плоскости дистанцией строки —
+ * дальним краем пикселя (rowDepthFloor / rowDepthCeil; частичная строка ног
+ * остаётся нарисованной, как до высот; у горизонта — +Infinity): спрайт ниже
+ * кромки пола камеры скрыт этим полом. Затем колонки (walls.ts) пишут свою
+ * дистанцию граням высоты, небазовым сегментам, стенам и дверям (SUMWOLF-326:
+ * столбцовый тест видит лишь первую стену столбца — за проёмом она дальняя), а
+ * за концом базовой плоскости СРЕЗАЮТ её строки в +Infinity и ВОЗВРАЩАЮТ
+ * глубину, когда плоскость возобновляется (SUMWOLF-325/327; срез — только
+ * ещё-фон, по записям backgroundDepth этого рендера). Спрайты рисуют тексел
+ * ⇔ глубина спрайта < глубина его строки (sprites.ts): «за подступёнком»,
+ * «в яме ниже кромки», «в окне», «за стеной за проёмом».
  *
  * Без аллокаций в цикле (SUMWOLF-28): цвета строк хранятся в int32-виде.
  * Непрозрачный пиксель как Uint32 (0xFFxxxxxx) не влезает в Smi, и на вызове
@@ -73,7 +78,7 @@ import type { FrameBuffer, Viewport } from './frame';
 import { toPixel, shadeInt32 } from './pixel';
 import type { DistanceShading } from './shading';
 import { TEX_SIZE } from './texture';
-import { createFloorPoint, floorHeightAtPoint, type FloorPoint } from './floor-height';
+import { askFloorHeight, createFloorPoint, type FloorPoint } from './floor-height';
 import type { RenderStyle, ZonePlaneStyle } from './style';
 import { HEIGHT_UNITS_PER_CELL, type EngineWorld } from './world';
 
@@ -353,13 +358,16 @@ export class PlaneRenderer {
       const eyeToCeil = world.ceilAt(camX | 0, camY | 0) / HEIGHT_UNITS_PER_CELL - camera.z;
       // Пол под камерой — НЕПРЕРЫВНО на рампах (ADR-0011 §В.2): строки базовой
       // плоскости считаются от пола ПОД ТОЧКОЙ камеры (глаз стоит на нём), не от
-      // «от»-высоты клетки. Без рамп floorHeightAt отвечает тем же числом, что
-      // floorAt клетки, — бит в бит прежнее значение.
+      // «от»-высоты клетки. Без рамп непрерывная высота (floorHeightAtPoint)
+      // отвечает тем же числом, что floorAt клетки, — бит в бит прежнее значение.
       // Точка камеры — записью: double через границу вызова боксит (SUMWOLF-373);
-      // ответ — тот же, что world.floorHeightAt, бит в бит.
+      // ответ — тот же, что формула sim (floorHeightAt в src/sim/world.ts), бит
+      // в бит; плоской клетке отвечает floorAt без записи, рамповой — контракт
+      // floorHeightAtPoint (SUMWOLF-383).
       this.camPoint.x = camera.x;
       this.camPoint.y = camera.y;
-      const floorUnderCam = floorHeightAtPoint(world, this.camPoint, world.floorAt(camX | 0, camY | 0));
+      askFloorHeight(world, this.camPoint);
+      const floorUnderCam = this.camPoint.height;
       const eyeToFloor = camera.z - floorUnderCam / HEIGHT_UNITS_PER_CELL;
       // Строки пересобираются при реальном изменении: просвет клетки камеры
       // (ADR-0008) или горизонт (Наклон взгляда, ADR-0010 §Е — setHorizonShift).
