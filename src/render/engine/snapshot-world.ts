@@ -42,6 +42,26 @@
  *    ставит бейдж (seat-badges.ts). Адаптер по оперативнику между кадрами
  *    не хранит ничего.
  *
+ * КОНТРАКТ ОПОЗНАНИЯ «СПРАЙТ ЭТОЙ СУЩНОСТИ» (SUMWOLF-345; канон — у
+ * EntitySnapshot.id, src/sim/types.ts). id сущности в запись спрайта не
+ * пишется, а эффект, которому нужен спрайт узла (node-discharge.ts findLift:
+ * низ спрайта узла задаёт разряду место в кадре), ищет его в списке кадра по
+ * позиции, габаритам вида и текстуре. Поэтому три свойства записей сущностей —
+ * КОНТРАКТ адаптера, а не случайность реализации:
+ *  - позиция записи — те же double, что в записи снапшота (place:
+ *    `record.x = item.x`, без пересчёта и округления) — строгое равенство
+ *    корректно;
+ *  - width / height — габариты вида (asset.width / asset.height — та же запись
+ *    таблицы, из которой сборщик берёт вид узла для эффекта), texture —
+ *    asset.texture (тот же объект Texture, что в таблице спрайтов по id);
+ *    запись ПОДМЕНЫ вида (override.texture, фантом-пугало) контракт не несёт —
+ *    узла подмена не касается, иначе эффект его не опознает (подъём 0);
+ *  - одна запись на живую сущность: призрак распада — запись УБРАННОГО с карты
+ *    поля (живого поля в списке нет).
+ * Менять любое из них — значит пересматривать и поиск в findLift, и контроль
+ * R9b/R9c (tests/render/living-world.mjs). Снимается контракт введением
+ * EngineSprite.id (architect) — поводы перечислены у EntitySnapshot.id.
+ *
  * Аллокаций в стационаре нет (смоук считает GC за большой прогон). Для этого
  * индекс дверей живёт в типизированных массивах, а length JS-массива спрайтов
  * меняется только при реальном изменении числа спрайтов: установка length
@@ -104,7 +124,7 @@ import type { DoorSnapshot, EntitySnapshot, FxSnapshot, MapSnapshot, PlayerSnaps
 import { NO_EVENT_AGE, type EnemyHitAges, type FieldDecayGhost, type FieldEventAges } from './combat-events';
 import { HEIGHT_WARP_TICKS, approachHeight } from './height-curve';
 import type { ZonePlaneStyle } from './style';
-import { HEIGHT_UNITS_PER_CELL, type Door, type EngineWorld } from './world';
+import { HEIGHT_UNITS_PER_CELL, type Door, type EngineWorld, type FloorPoint } from './world';
 import type { EngineSprite } from './sprites';
 import type { OperativeAssetSource, OperativeTable, SpriteAsset, SpriteFrameAsset, SpriteTable } from './sprite-table';
 
@@ -491,38 +511,49 @@ export class SnapshotWorld implements EngineWorld {
   }
 
   /**
-   * НЕПРЕРЫВНАЯ высота пола в точке (x, y), Единицы высоты (EngineWorld.
-   * floorHeightAt, ADR-0011 §В.2): рамповая клетка — линейная формула
-   * from + (to − from)·t/len, t — осевая координата точки внутри рампы, зажатая
-   * в [0, len] (гвард float-края); плоская клетка — floorAt, то же число бит в
-   * бит. ФОРМУЛА — ЛИСТОВОЙ ДУБЛЬ sim (floorHeightAt в src/sim/world.ts,
-   * ADR-0011 §А.1): движок импортирует из sim только типы; экранная опора тела
-   * обязана совпадать с симом до бита (расхождение «тело висит» исключено
-   * одним источником — равенство двух листов проверяет смоук H18).
+   * Непрерывная высота пола в точке — ЗАПИСЬЮ (EngineWorld.floorHeightAtPoint,
+   * SUMWOLF-383; ADR-0011 §В.2, §В.5): точка — поля x/y записи, ответ — её поле
+   * height, Единицы высоты; через границу вызова не проходит ни одно число
+   * вне Smi. ЕДИНСТВЕННЫЙ способ задать вопрос: прежний double-вопрос
+   * floorHeightAt(x, y) снят с контракта (SUMWOLF-383) и удалён — второго
+   * способа нет, рендеру физически нечего звать кроме записи. Плоской клетке
+   * движок и вовсе не задаёт этот вопрос — отвечает floorAt целыми
+   * (floor-height.ts).
+   *
+   * Значение: рамповая клетка — линейная формула from + (to − from)·t/len, t —
+   * осевая координата точки внутри рампы, зажатая в [0, len] (гвард
+   * float-края); плоская клетка — floorAt, то же число бит в бит. ФОРМУЛА —
+   * ЛИСТОВОЙ ДУБЛЬ sim (floorHeightAt в src/sim/world.ts, ADR-0011 §А.1):
+   * движок импортирует из sim только типы; экранная опора тела обязана
+   * совпадать с симом до бита (расхождение «тело висит» исключено одним
+   * источником — равенство записи с симом проверяют смоуки H18/SEG0).
    *
    * САМА ФОРМУЛА — в heightAtPoint, с точкой и ответом в ПОЛЯХ (SUMWOLF-28,
-   * SUMWOLF-384): внешние вызывающие (стены, глаз) приходят с double-аргументами
-   * и отвечают double, как прежде, — это граница контракта EngineWorld; телам
-   * спрайтов (floorZ) точка и ответ нужны без единого числа через границу
-   * вызова — они идут полями.
+   * SUMWOLF-384). Вход в неё — этот вопрос записью: столбцы, фон и глаз
+   * Ведущего. Телам спрайтов (floorZ) точка и ответ нужны без единого числа
+   * через границу вызова — они идут полями.
    */
-  floorHeightAt(x: number, y: number): number {
-    this.heightX = x;
-    this.heightY = y;
+  floorHeightAtPoint(point: FloorPoint): void {
+    this.heightX = point.x;
+    this.heightY = point.y;
     this.heightAtPoint();
-    return this.heightValue;
+    point.height = this.heightValue;
   }
 
   /**
-   * Точка вопроса непрерывной высоты пола и ответ (поля double): точку пишет
-   * floorHeightAt (чужие вызывающие) или floorZ (тела спрайтов), ответ —
-   * heightAtPoint. Поля с рождения double (NaN) — карта записи не меняется.
+   * Точка вопроса непрерывной высоты пола и ответ (поля double): точку пишут
+   * floorHeightAtPoint (столбцы, фон, глаз Ведущего — контракт) и floorZ
+   * (тела спрайтов), ответ — heightAtPoint. Поля с рождения double (NaN) —
+   * карта записи не меняется.
    */
   private heightX = Number.NaN;
   private heightY = Number.NaN;
   private heightValue = Number.NaN;
 
-  /** Непрерывная высота пола в точке heightX/heightY → heightValue (формула — у floorHeightAt). */
+  /**
+   * Непрерывная высота пола в точке heightX/heightY → heightValue: формула —
+   * листовой дубль sim (floorHeightAt в src/sim/world.ts, ADR-0011 §А.1).
+   */
   private heightAtPoint(): void {
     const x = this.heightX;
     const y = this.heightY;

@@ -361,6 +361,12 @@ export function preacherSpriteKey(boss: EntityState, tick: number): string {
  * цели, ВЫ-4; на плоской карте 0,5), угол — направление луча. Детерминизм:
  * производная записи и тика, rng нет (ADR-0002). Читает state.ts (snapshotOf);
  * Кукловод и прочие враги канала не пишут (у них jetBeam null).
+ *
+ * untilTick — окно жизни луча тем же числом, что JetBeamState.untilTick
+ * (SUMWOLF-374, контракт — FxSnapshot): снимок заморожен на исходе 'death',
+ * и кадр гасит струю в переходе смерти по нему, а не по тику снапшота. Новое
+ * состояние не добавляется и в хеш не входит (hash.ts: hashFx) — поток байт
+ * прежний.
  */
 export function preacherFx(boss: EntityState, tick: number): readonly FxSnapshot[] {
   const beam = boss.jetBeam;
@@ -371,6 +377,7 @@ export function preacherFx(boss: EntityState, tick: number): readonly FxSnapshot
   if (count <= 0) return [];
   const dirX = cos(beam.angle);
   const dirY = sin(beam.angle);
+  const untilTick = beam.untilTick;
   const segments: FxSnapshot[] = [];
   for (let i = 0; i < count; i++) {
     const d = JET_MOUTH_CELLS + i * JET_STEP_CELLS;
@@ -380,6 +387,7 @@ export function preacherFx(boss: EntityState, tick: number): readonly FxSnapshot
       z: beam.z + beam.dz * d,
       angle: beam.angle,
       spriteKey: JET_SPRITE_KEY,
+      untilTick,
     });
   }
   return segments;

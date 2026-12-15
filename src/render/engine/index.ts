@@ -16,6 +16,8 @@
  *              EngineWorld.floorAt / ceilAt (Единицы высоты,
  *              HEIGHT_UNITS_PER_CELL), ZonePlaneStyle.riser / soffit (материалы
  *              граней), Camera.z (высота глаз), EngineSprite.z (низ спрайта).
+ *              Непрерывная высота пола — вопрос ЗАПИСЬЮ: FloorPoint и
+ *              EngineWorld.floorHeightAtPoint (SUMWOLF-383; ADR-0011 §В.2).
  * Геометрия:   Camera (camera.ts), castRay / traceRay (raycast.ts); пошаговый
  *              обход луча RayWalk → RaySegment (raycast.ts, ADR-0008 п. 12).
  * Кадр:        FrameBuffer (frame.ts), Viewport — прямоугольник 3D-вида в кадре
@@ -102,7 +104,7 @@ export type { RenderStyle, ZonePlaneStyle } from './style';
 export { TEX_SIZE, createTexture } from './texture';
 export type { FullbrightMask, Texture, TexturePainter } from './texture';
 export { HEIGHT_UNITS_PER_CELL, PITCH_UNITS_PER_SLOPE, WALL_HEIGHT, GridMap } from './world';
-export type { Door, DoorAxis, DoorState, EngineWorld } from './world';
+export type { Door, DoorAxis, DoorState, EngineWorld, FloorPoint } from './world';
 export {
   HEIGHT_APPROACH_PER_TICK,
   HEIGHT_FALL_APPROACH_PER_TICK,
