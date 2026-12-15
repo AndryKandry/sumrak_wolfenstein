@@ -499,24 +499,58 @@ export class SnapshotWorld implements EngineWorld {
    * ADR-0011 §А.1): движок импортирует из sim только типы; экранная опора тела
    * обязана совпадать с симом до бита (расхождение «тело висит» исключено
    * одним источником — равенство двух листов проверяет смоук H18).
+   *
+   * САМА ФОРМУЛА — в heightAtPoint, с точкой и ответом в ПОЛЯХ (SUMWOLF-28,
+   * SUMWOLF-384): внешние вызывающие (стены, глаз) приходят с double-аргументами
+   * и отвечают double, как прежде, — это граница контракта EngineWorld; телам
+   * спрайтов (floorZ) точка и ответ нужны без единого числа через границу
+   * вызова — они идут полями.
    */
   floorHeightAt(x: number, y: number): number {
+    this.heightX = x;
+    this.heightY = y;
+    this.heightAtPoint();
+    return this.heightValue;
+  }
+
+  /**
+   * Точка вопроса непрерывной высоты пола и ответ (поля double): точку пишет
+   * floorHeightAt (чужие вызывающие) или floorZ (тела спрайтов), ответ —
+   * heightAtPoint. Поля с рождения double (NaN) — карта записи не меняется.
+   */
+  private heightX = Number.NaN;
+  private heightY = Number.NaN;
+  private heightValue = Number.NaN;
+
+  /** Непрерывная высота пола в точке heightX/heightY → heightValue (формула — у floorHeightAt). */
+  private heightAtPoint(): void {
+    const x = this.heightX;
+    const y = this.heightY;
     const map = this.map;
     const cx = Math.floor(x);
     const cy = Math.floor(y);
     const flat = this.floorAt(cx, cy);
     const ids = map?.rampId;
-    if (!ids || !map || cx < 0 || cy < 0 || cx >= map.width || cy >= map.height) return flat;
+    if (!ids || !map || cx < 0 || cy < 0 || cx >= map.width || cy >= map.height) {
+      this.heightValue = flat;
+      return;
+    }
     const id = ids[cy * map.width + cx] ?? 0;
-    if (id === 0) return flat;
+    if (id === 0) {
+      this.heightValue = flat;
+      return;
+    }
     const ramp = map.ramps?.[id - 1];
-    if (ramp === undefined) return flat;
+    if (ramp === undefined) {
+      this.heightValue = flat;
+      return;
+    }
     const axial = ramp.axis === 'x' ? x : y;
     const base = ramp.axis === 'x' ? ramp.x : ramp.y;
     const len = ramp.axis === 'x' ? ramp.w : ramp.h;
     const t = axial - base;
     const span = t < 0 ? 0 : t > len ? len : t;
-    return ramp.from + ((ramp.to - ramp.from) * span) / len;
+    this.heightValue = ramp.from + ((ramp.to - ramp.from) * span) / len;
   }
 
   /** Число построений индекса дверей за жизнь адаптера — диагностика и тесты. */
@@ -617,7 +651,11 @@ export class SnapshotWorld implements EngineWorld {
    *    задают id явно;
    *  - общая для врагов и союзников place() аллоцировала при двух callers
    *    (1002 GC на 400 000 вызовов с Отрядом из пяти), при том что каждый путь
-   *    по отдельности чист, — союзник записывается своим кодом (placeOperative).
+   *    по отдельности чист, — союзник записывается своим кодом (placeOperative);
+   *  - высота тела шла аргументами place → glideZ → floorZ и возвратом обратно
+   *    (SUMWOLF-384): на 87 сущностях кадр терял 16–17 сборок на 6000 кадров —
+   *    весь свой остаток; теперь точка тела и ответ — поля (bodyX / bodyY /
+   *    bodyZ), через границу идёт только id. Пин — смоук движка, GCA.
    */
   sprites(
     entities?: readonly EntitySnapshot[],
@@ -689,22 +727,49 @@ export class SnapshotWorld implements EngineWorld {
   }
 
   /**
-   * Низ спрайта тела — пол ПОД ТОЧКОЙ, клетки (ADR-0008 п. 6, п. 16; ADR-0011
-   * §В.2): на Рампе — непрерывный floorHeightAt (та же функция, что у сима и
-   * столбцов), без рамп — прежний floorAt клетки, бит в бит прежнее число.
-   * Ветвление по флагу карты обязательно: floorHeightAt отвечает double, и на
-   * рамповой развилке старый путь (floorAt — Smi до деления) не боксит результат
-   * на горячем вызове — смоук A1 (wiring): 400 000 вызовов sprites() без GC.
+   * Тело кадра и его низ: позиция (x, y — double) и ответы цепочки высоты —
+   * ПОЛЯ, не аргументы и не возвраты (SUMWOLF-28, SUMWOLF-384). Тело пишут
+   * place / placeDecay / placeFx / placeOperative перед вопросом, читают
+   * floorZ и glideZ. До правки цепочка принимала x/y аргументами и отвечала
+   * double: на каждом теле каждого кадра вызов floorZ двумя double-аргументами
+   * из встроенной glideZ оставался неинлайненым (глубина place → glideZ →
+   * floorZ), и V8 боксил оба в HeapNumber — 16–17 сборок на 6000 кадров на
+   * 87 сущностях, весь остаток кадра (замер tmp/engine-336: placeEntity — 16
+   * GC, весь кадр — 17; place → floorZ напрямую или без строки z — 0).
    */
-  private floorZ(x: number, y: number): number {
-    const floorUnits = this.rampsPresent ? this.floorHeightAt(x, y) : this.floorAt(Math.floor(x) | 0, Math.floor(y) | 0);
-    return floorUnits / HEIGHT_UNITS_PER_CELL;
+  private bodyX = Number.NaN;
+  private bodyY = Number.NaN;
+  /** Низ спрайта тела, клетки — ответ floorZ / glideZ вызывающему. */
+  private bodyZ = Number.NaN;
+
+  /**
+   * Низ спрайта тела — пол ПОД ТОЧКОЙ bodyX/bodyY, клетки (ADR-0008 п. 6,
+   * п. 16; ADR-0011 §В.2): на Рампе — непрерывная высота (та же формула, что у
+   * сима и столбцов, — heightAtPoint полями), без рамп — прежний floorAt
+   * клетки, бит в бит прежнее число. Ответ — bodyZ.
+   * Ветвление по флагу карты обязательно: плоская карта не задаёт точку
+   * непрерывной высоты и не платит её double — floorAt (Smi до деления) —
+   * смоук A1 (wiring): 400 000 вызовов sprites() без GC.
+   */
+  private floorZ(): void {
+    const x = this.bodyX;
+    const y = this.bodyY;
+    let floorUnits: number;
+    if (this.rampsPresent) {
+      this.heightX = x;
+      this.heightY = y;
+      this.heightAtPoint();
+      floorUnits = this.heightValue;
+    } else {
+      floorUnits = this.floorAt(Math.floor(x) | 0, Math.floor(y) | 0);
+    }
+    this.bodyZ = floorUnits / HEIGHT_UNITS_PER_CELL;
   }
 
   /**
    * ВИЗУАЛЬНАЯ высота тела — низ спрайта, клетки (SUMWOLF-311): пол клетки
    * тела, докатывающий к ней по ратифицированной кривой глаза (height-curve.ts,
-   * SUMWOLF-299), когда кромка под телом сменилась. Цель — floorZ(x, y) снапшота
+   * SUMWOLF-299), когда кромка под телом сменилась. Цель — floorZ снапшота
    * (сим стоит на полу мгновенно, ADR-0008 п. 6 — правильно для логики);
    * плавность — презентационная, здесь. Правила времени — как у глаза:
    *  - тик не задан (setTick не звали — смоуки, эталонные сцены): без кривой,
@@ -723,25 +788,34 @@ export class SnapshotWorld implements EngineWorld {
    * докате (редкие переходы кромки, как перестройка индекса дверей на кадр).
    * Записи не удаляются по достижении цели — стационарный кадр не пишет в
    * карту вовсе; чистка — варпом.
+   *
+   * ЧИСЛА — ПОЛЯМИ (SUMWOLF-28, SUMWOLF-384): точка тела — bodyX/bodyY, ответ —
+   * bodyZ; через границу идёт только id (Smi). Значение bodyZ после вызова —
+   * ровно то, что прежде возвращалось: цель (без времени, первое зрение, варп),
+   * хранимое (тот же тик), шаг кривой.
    */
-  private glideZ(id: number, x: number, y: number): number {
-    const target = this.floorZ(x, y);
+  private glideZ(id: number): void {
+    this.floorZ(); // bodyZ = цель — пол под телом
+    const target = this.bodyZ;
     const tick = this.spriteTick;
-    if (tick === undefined) return target;
+    if (tick === undefined) return;
     const stored = this.zGlide.get(id);
     if (stored === undefined) {
       this.zGlide.set(id, target);
-      return target;
+      return;
     }
     const steps = tick - (this.spriteSteppedTick ?? tick);
     if (steps < 0 || steps > HEIGHT_WARP_TICKS) {
       this.zGlide.clear();
-      return target;
+      return;
     }
-    if (steps === 0) return stored;
+    if (steps === 0) {
+      this.bodyZ = stored;
+      return;
+    }
     const z = approachHeight(stored, target, steps);
     if (z !== stored) this.zGlide.set(id, z);
-    return z;
+    this.bodyZ = z;
   }
 
   /**
@@ -799,8 +873,11 @@ export class SnapshotWorld implements EngineWorld {
     record.seat = NO_SEAT;
     // Тот же низ спрайта, что у тел (glideZ, SUMWOLF-311): поле стояло на этой
     // клетке — её пол и есть цель; докат от z поля, если клетка под призраком
-    // сменилась, — как у всякого тела.
-    record.z = this.glideZ(ghost.entityId, ghost.x, ghost.y);
+    // сменилась, — как у всякого тела. Точка тела — полями (SUMWOLF-384).
+    this.bodyX = ghost.x;
+    this.bodyY = ghost.y;
+    this.glideZ(ghost.entityId);
+    record.z = this.bodyZ;
     this.spriteList[slot] = record;
     return slot + 1;
   }
@@ -841,7 +918,11 @@ export class SnapshotWorld implements EngineWorld {
     record.fieldDecayAge = undefined;
     record.seat = NO_SEAT;
     const line = item.z;
-    record.z = line === PROJECTILE_EYE_Z ? this.floorZ(item.x, item.y) : line - PROJECTILE_EYE_Z;
+    // Точка тела — полями, ответ — bodyZ (SUMWOLF-384): пол клетки сегмента.
+    this.bodyX = item.x;
+    this.bodyY = item.y;
+    this.floorZ();
+    record.z = line === PROJECTILE_EYE_Z ? this.bodyZ : line - PROJECTILE_EYE_Z;
     this.spriteList[slot] = record;
     return slot + 1;
   }
@@ -870,7 +951,11 @@ export class SnapshotWorld implements EngineWorld {
     // спускается по маршам так же плавно, как выглядит спуск камеры. Ключ —
     // со сдвигом PLAYER_GLIDE_KEY_BASE: место players[i].id === i совпадало
     // с голым id врага и делило с ним запись доката (HIGH ревью 311).
-    record.z = this.glideZ(PLAYER_GLIDE_KEY_BASE + item.id, item.x, item.y);
+    // Точка тела — полями, ответ — bodyZ (SUMWOLF-384).
+    this.bodyX = item.x;
+    this.bodyY = item.y;
+    this.glideZ(PLAYER_GLIDE_KEY_BASE + item.id);
+    record.z = this.bodyZ;
     this.spriteList[slot] = record;
     return slot + 1;
   }
@@ -1013,10 +1098,14 @@ export class SnapshotWorld implements EngineWorld {
     record.seat = NO_SEAT;
     // Низ спрайта — визуальная высота тела (SUMWOLF-311): пол клетки тела,
     // в докате кривой — между высотами пола. Снаряд (glide=false) — пол клетки
-    // напрямую, без записи в zGlide. Считается здесь, а не приходит
-    // аргументом (double через границу вызова — HeapNumber на запись; плоская
-    // карта — Smi 0).
-    record.z = glide ? this.glideZ(item.id, item.x, item.y) : this.floorZ(item.x, item.y);
+    // напрямую, без записи в zGlide. Точка тела и ответ — ПОЛЯ (SUMWOLF-28,
+    // SUMWOLF-384): double не идёт через границу вызова ни аргументом, ни
+    // возвратом — боксил два HeapNumber на запись (весь остаток GC кадра).
+    this.bodyX = item.x;
+    this.bodyY = item.y;
+    if (glide) this.glideZ(item.id);
+    else this.floorZ();
+    record.z = this.bodyZ;
     this.spriteList[slot] = record;
     return slot + 1;
   }

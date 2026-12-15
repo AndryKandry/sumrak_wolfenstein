@@ -683,7 +683,6 @@ export class WallRenderer {
       const cellX = seg.cellX;
       const cellY = seg.cellY;
       const texture = first ? 0 : world.cellAt(cellX, cellY);
-      let draws = texture !== 0 || seg.doorPlane !== undefined;
       // Номинальные высоты клетки (floorAt / ceilAt) — один вопрос к миру на
       // клетку: их читают решение о рисовании, срез/возврат плоскости (ниже) и
       // cell (поля cellFloor / cellCeil — Smi, без бокса, SUMWOLF-28) вместо
@@ -696,12 +695,18 @@ export class WallRenderer {
         this.cellFloor = cellFloor;
         this.cellCeil = cellCeil;
       }
+      // РЕШЕНИЕ О РИСОВАНИИ клетки (draws) — одно, до среза/возврата плоскости
+      // и до развилки «пустая — дальше, рисующая — в cell». Стена и полотно
+      // двери рисуют всегда; пустая клетка с высотами — если её пол или потолок
+      // не базовые, пол меняется внутри клетки (рампа) или к предыдущей есть
+      // грань перепада. Пол клетки: с рампами — непрерывная высота на ВХОДЕ и
+      // ВЫХОДЕ сегмента (рамповая клетка с hOut ≠ floorH рисует спан, даже если
+      // оба конца на базовой высоте); без рамп — прежнее чтение floorAt, бит в
+      // бит.
+      let floorH = cellFloor;
+      let hOut = floorH;
+      let draws = texture !== 0 || seg.doorPlane !== undefined;
       if (!draws && hasHeights) {
-        // Пол клетки: с рампами — непрерывная высота на ВХОДЕ и ВЫХОДЕ сегмента
-        // (рамповая клетка с hOut ≠ hIn рисует спан, даже если оба конца на
-        // базовой высоте); без рамп — прежнее чтение floorAt, бит в бит.
-        let floorH = cellFloor;
-        let hOut = floorH;
         if (hasRamps) {
           // Выборка внутрь клетки (RAY_SAMPLE_EPS, SUMWOLF-323): точка входа
           // на границе по −оси читала оставленную клетку — фальшивые спаны и
@@ -718,60 +723,56 @@ export class WallRenderer {
           this.point.y = ray.y + (seg.exit - eps) * ray.dy;
           hOut = floorHeightAtPoint(world, this.point, floorH);
         }
-        const ceilH = cellCeil;
-        draws = floorH !== camFloor || ceilH !== camCeil || hOut !== floorH || (!first && (floorH > prevFloor || ceilH < prevCeil));
-        if (!draws) {
-          // ВОЗВРАТ НА БАЗОВУЮ ПЛОСКОСТЬ СПУСКОМ (SUMWOLF-327): за перепадом
-          // пол (потолок) снова базовый, но ГРАНИ нет — спуск не рисуется
-          // (задник), клетка пустая. Срез всё равно снимается: дальше луч снова
-          // видит базовую плоскость, её строкам возвращается фоновая глубина.
-          // Флаг снимается ТОЛЬКО при фактическом возврате (ответ метода): без
-          // данных фона возврат невозможен, и срез остаётся одним на столбец,
-          // как до 327, — иначе второй уход резал бы безусловно (bg === null)
-          // поверх граней и сегментов первого перепада.
-          if ((floorAway || ceilAway) && pdepth !== null) {
-            this.planeT = seg.enter;
-            if (floorAway && floorH === camFloor && this.resumeBaseDepth(true, pdepth)) floorAway = false;
-            if (ceilAway && ceilH === camCeil && this.resumeBaseDepth(false, pdepth)) ceilAway = false;
+        draws = floorH !== camFloor || cellCeil !== camCeil || hOut !== floorH || (!first && (floorH > prevFloor || cellCeil < prevCeil));
+      }
+      // СРЕЗ / ВОЗВРАТ БАЗОВОЙ ПЛОСКОСТИ — один блок на пустую и рисующую
+      // клетку, сразу после решения draws (SUMWOLF-336: до — две копии, пустая
+      // судила по непрерывному полу входа, рисующая — по номиналу клетки).
+      // Базовые строки глубины за концом базовой плоскости — в +Infinity: фон
+      // заполнил их дистанцией своей строки, но за первой клеткой с другой
+      // высотой этой плоскости нет (яма, зал под балконом), и спрайт на нижнем
+      // полу не должен ею закрываться. Уход с плоскости — РИСУЮЩАЯ клетка с
+      // номиналом (floorAt / ceilAt) не базовым; срез бежит до граней и
+      // сегментов этой клетки: они впишут свою глубину. Только на картах с
+      // высотами.
+      // ОБРАТИМОСТЬ (SUMWOLF-327): возврат — клетка на базовой высоте при луче,
+      // который был за перепадом; он возвращает ещё-срезанные строки (до граней
+      // и сегментов: написанное ближе не трогается), и срез ложится снова у
+      // следующего перепада. ПУСТАЯ клетка — всегда возврат, и без сравнения с
+      // номиналом: её непрерывный пол на входе равен базовому по самому
+      // решению draws, потолок — тоже, даже когда спуск не рисует грани
+      // (задник). Номинал клетки на рампе может отличаться от базового (камера
+      // стоит на рампе, луч поперёк её оси) — срез по номиналу резал бы базовый
+      // пол, который реально под лучом. Флаг снимается только при ФАКТИЧЕСКОМ
+      // возврате (ответ resumeBaseDepth): без данных фона возврат невозможен,
+      // и второй уход тогда не режет — срез остаётся одним на столбец, как до
+      // 327. Условие «draws или флаг» — пустая клетка без среза не пишет поле.
+      if (hasHeights && pdepth !== null && (draws || floorAway || ceilAway)) {
+        this.planeT = seg.enter;
+        if (draws && cellFloor !== camFloor) {
+          if (!floorAway) {
+            floorAway = true;
+            this.cutBaseDepth(true, pdepth);
           }
-          prevFloor = floorH;
-          prevCeil = ceilH;
-          first = false;
-          continue;
-        }
-      } else if (!draws) {
+        } else if (floorAway && this.resumeBaseDepth(true, pdepth)) floorAway = false;
+        if (draws && cellCeil !== camCeil) {
+          if (!ceilAway) {
+            ceilAway = true;
+            this.cutBaseDepth(false, pdepth);
+          }
+        } else if (ceilAway && this.resumeBaseDepth(false, pdepth)) ceilAway = false;
+      }
+      // Пустая клетка — без вызова cell; пол на выходе — вход следующей (у рампы
+      // это непрерывная высота дальнего края, у плоской — та же floorH бит в
+      // бит).
+      if (!draws) {
+        prevFloor = floorH;
+        prevCeil = cellCeil;
         first = false;
         continue;
       }
       // Числа сегмента и состояние столбца — в полях: double через границу
       // вызова не идёт (SUMWOLF-28).
-      // Базовые строки глубины за концом базовой плоскости — в +Infinity: фон
-      // заполнил их дистанцией её строки, но за первой клеткой с другой
-      // высотой этой плоскости нет (яма, зал под балконом), и спрайт на нижнем
-      // полу не должен ею закрываться. Срез — до граней и сегментов этой
-      // клетки: они впишут свою глубину. Только на картах с высотами.
-      // ОБРАТИМОСТЬ (SUMWOLF-327): уход с плоскости (высота клетки ≠ базовой)
-      // и возврат на неё (высота клетки = базовой, луч был за перепадом) —
-      // два события одной пары флагов; возврат возвращает ещё-срезанные строки
-      // (до граней и сегментов: написанное ближе не трогается), и срез
-      // срабатывает снова у следующего перепада. Флаг снимается только при
-      // ФАКТИЧЕСКОМ возврате (ответ resumeBaseDepth): без данных фона возврат
-      // невозможен, второй уход тогда не режет — срез одним на столбец, как до 327.
-      if (hasHeights && pdepth !== null) {
-        this.planeT = seg.enter;
-        if (cellFloor === camFloor) {
-          if (floorAway && this.resumeBaseDepth(true, pdepth)) floorAway = false;
-        } else if (!floorAway) {
-          floorAway = true;
-          this.cutBaseDepth(true, pdepth);
-        }
-        if (cellCeil === camCeil) {
-          if (ceilAway && this.resumeBaseDepth(false, pdepth)) ceilAway = false;
-        } else if (!ceilAway) {
-          ceilAway = true;
-          this.cutBaseDepth(false, pdepth);
-        }
-      }
       this.cellT = seg.enter;
       this.cellExit = seg.exit;
       this.cellDoorT = seg.doorPlane;
