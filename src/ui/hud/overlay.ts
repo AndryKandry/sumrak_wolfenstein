@@ -22,6 +22,15 @@
  * (snap.tick − event.tick), мигание — фазой номера тика. Date.now() и
  * performance.now() здесь запрещены: под паузой HUD замирает вместе с сим.
  *
+ * ВРЕМЯ В ПЕРЕХОДЕ СМЕРТИ (SUMWOLF-375): с тиком исхода 'death' sim заморожен
+ * (ADR-0006 п. 6), и по чистому snap.tick отклики в переходе стояли бы на
+ * месте. Кадр старит их виртуальным тиком hudTickOf(snap.tick) — «тик
+ * снапшота + возраст перехода», тем же, что питает мировые отклики движка
+ * (scanCombatAges, canvas-renderer.ts). Возраст ведут часы точки сборки
+ * (deathAgeTicks в OutcomeData): showOutcome публикует его хранителю
+ * (death-age.ts), show('game') сбрасывает с новым Рейдом; своих часов у ui
+ * нет. Без перехода тик снапшота — прежний вид бит в бит.
+ *
  * ОЧЕРЕДЬ ПЛАШЕК (§4.12.2, SUMWOLF-220): два списка — видимые (не больше
  * MSG_ROWS) и ожидающие (не больше MSG_PENDING) — записи {prio, seq, row,
  * until/left}. Показывается более высокий приоритет, внутри него — порядок
@@ -66,6 +75,7 @@ import type { FrameText, HudBlocksSource } from '../../render/canvas-renderer';
 import type { Viewport } from '../../render/engine/frame';
 import { P } from '../../render/palette';
 import { leadOf, type PlayerId } from '../../sim/types';
+import { hudTickOf } from './death-age';
 import { drawStatusBar } from './statusbar';
 import { SQUAD_ROW_H, drawSquadRow, squadRowVisible, squadRowY } from './squad-row';
 import { drawSquadPointers } from './squad-pointers';
@@ -97,6 +107,14 @@ import {
   drawReticle,
   drawTargetLine,
 } from './view';
+
+/**
+ * Хранитель возраста перехода — поверхность HUD-откликов (SUMWOLF-375):
+ * publisher — screens.ts (showOutcome/show), читатель — draw ниже. Ре-экспорт
+ * держит пины честными: они ставят возраст ТОМУ ЖЕ экземпляру хранителя, что
+ * читает оверлей (в бандле-смоука модуль один).
+ */
+export { noteDeathAge, deathAgeOf, hudTickOf } from './death-age';
 
 /** Мигание сегмента добора — одна фаза --t-alarm = 200 мс = 12 тиков (§5.1). */
 export const REGEN_BLINK_TICKS = 12;
@@ -498,7 +516,10 @@ export function createHudOverlay(
 
   const draw: FrameOverlay = (frame, snap) => {
     const p = leadOf(snap); // панель HUD и фронт ресурса — Ведущего (ADR-0007 п. 4)
-    const tick = snap.tick;
+    // Тик HUD-откликов (SUMWOLF-375): в переходе смерти — виртуальный «тик
+    // снапшота + возраст» (прецедент scanCombatAges), без перехода — тик
+    // снапшота бит в бит.
+    const tick = hudTickOf(snap.tick);
     const events = snap.events;
     coop = squadRowVisible(snap); // Отряд из двух и больше (§4.12)
     lastTick = tick;
@@ -508,7 +529,7 @@ export function createHudOverlay(
     for (let i = 0; i < events.length; i++) {
       const e = events[i]!;
       if (e.seq > maxSeq) maxSeq = e.seq;
-      if (e.kind === 'bossKilled' && snap.tick - e.tick < EVAC_BLINK_TICKS) evacTick = e.tick;
+      if (e.kind === 'bossKilled' && tick - e.tick < EVAC_BLINK_TICKS) evacTick = e.tick;
     }
     // Первый снапшот: курсор = seq последнего события — историю не проигрывают.
     if (primeSeq < 0) primeSeq = maxSeq;
@@ -570,19 +591,19 @@ export function createHudOverlay(
     syncRows();
 
     // Фронт роста ресурса: сегмент добора Щита Сил мигает после роста (§4.9.3).
-    if (prevResource >= 0 && p.resource > prevResource) lastGrowTick = snap.tick;
+    if (prevResource >= 0 && p.resource > prevResource) lastGrowTick = tick;
     const regen =
       prevResource >= 0 &&
       p.resourceMax > 0 &&
       p.resource < p.resourceMax &&
-      snap.tick - lastGrowTick <= REGEN_BLINK_TICKS;
+      tick - lastGrowTick <= REGEN_BLINK_TICKS;
     prevResource = p.resource;
 
     // Блоки — только нарисованные в этом кадре: список начинается заново.
     // Отдельный пул «неприкосновенных для Пелены» (§5.3) — тоже с начала кадра.
     blocks.begin();
     pelena.begin();
-    drawSquadRow(frame, ft, snap, seatsLost?.()); // ряд Отряда (§4.12.1) — вне 3D-вида
+    drawSquadRow(frame, ft, snap, seatsLost?.(), tick); // ряд Отряда (§4.12.1) — вне 3D-вида
     if (coop) {
       // Ряд — поверхность HUD (§4.12.1: кайма его не пишет, как статусбар);
       // как блок кадра он неприкосновенен и для бейджей мест движка (§2.10):
@@ -591,7 +612,7 @@ export function createHudOverlay(
       // нижней кромки иначе лёг бы на ряд поверх оверлея.
       blocks.add(0, squadRowY(frame), frame.width, SQUAD_ROW_H);
     }
-    drawStatusBar(frame, ft, snap, regen, reducedMotion);
+    drawStatusBar(frame, ft, snap, regen, reducedMotion, tick);
     drawReticle(frame);
     // Указатели союзников — после номеров (движок, позже оверлея — известное
     // отклонение §4.9.6) и до направления урона; каждый — блок HUD (§4.12.3)
@@ -602,8 +623,8 @@ export function createHudOverlay(
     // стирал «Цель» и значки плашек на всё время отклика (~120 мс = 7 тиков).
     // Полоса, которую он написал, — запись damageBand (SUMWOLF-76): разность
     // с блоками считается в конце кадра.
-    drawDamageDirection(frame, snap.events, snap, primeSeq, damageBand);
-    drawTargetLine(frame, ft, snap, evacTick, blocks, goalLine);
+    drawDamageDirection(frame, snap.events, snap, primeSeq, damageBand, tick);
+    drawTargetLine(frame, ft, snap, evacTick, blocks, goalLine, tick);
     drawPuppeteerBar(frame, ft, snap, blocks);
     drawMessages(frame, ft, visibleRows, blocks); // живой канал, без копии на кадр
     // Разность «полоса минус блоки» — последним делом кадра: все блоки уже

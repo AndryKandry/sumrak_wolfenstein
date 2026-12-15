@@ -33,7 +33,7 @@
  * Кадры для арт-директора: tmp/wiring-smoke/*.png
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1898,6 +1898,22 @@ const keyPlaques = []; // кадры для арт-директора (см. р�
   equal('H13b doorLocked misp с name (R9 ярус 1): формула 346 родо-нейтральна, соло 44 зн ≤ 50 — имя печатается', md1.text, 'Заперто — ключ: пропуск МИСП погибшей группы');
   const md1c = row({ kind: 'doorLocked', playerId: 1, x: 4, y: 22, tier: 1, name: 'пропуск МИСП погибшей группы', passKind: 'misp', tick: 0, seq: 14 }, true);
   equal('H13b …coop 53 зн > 50 (текст 318 px, плашка 336 > 320) — форма без имени, полный род «нужен пропуск МИСП» (37 зн, блок 236 px, 4+236 = 240 ≤ 320)', md1c.text, 'Игрок 2: заперто — нужен пропуск МИСП');
+  // Кросс-пин раскладки (ревью волны A, N2/MEDIUM): пределы имени яруса —
+  // числа РАСКЛАДКИ ui (канал 50 зн), продублированные в sim
+  // (state.ts PASS_NAME_MAX_CHARS {misp: 31, trophy: 25}) без связующего
+  // пина: правка MSG_CHANNEL_CHARS или формы плашки расхолила бы валидатор
+  // словаря имён молча. Константы не экспортированы (экспорт — architect,
+  // отдельная задача) — пин читает их ИЗ ИСТОЧНИКА, не дублирует литералом:
+  // трофей — «Игрок 1» (7) + «: заперто — ключ: » (18) + имя 25 == 50;
+  // misp — «Игрок 1» (7) + « подобрал «» (11) + имя 31 + «»» (1) == 50.
+  const stateSrc = readFileSync(resolve(ROOT, 'src/sim/state.ts'), 'utf8');
+  const passMax = /PASS_NAME_MAX_CHARS[^=]*=\s*\{[^}]*misp:\s*(\d+),\s*trophy:\s*(\d+)/.exec(stateSrc);
+  const msgChars = Number(/const MSG_CHANNEL_CHARS\s*=\s*(\d+)/.exec(readFileSync(resolve(ROOT, 'src/ui/hud/view.ts'), 'utf8'))?.[1]);
+  equal(
+    'H13b кросс-пин раскладки (PASS_NAME_MAX_CHARS ↔ MSG_CHANNEL_CHARS): зачины форм плашек + пределы рода == каналу сообщений',
+    `${passMax !== null}/${'Игрок 1'.length + ': заперто — ключ: '.length + Number(passMax?.[2]) === msgChars}/${'Игрок 1'.length + ' подобрал «'.length + Number(passMax?.[1]) + 1 === msgChars}`,
+    'true/true/true',
+  );
   const t8 = row({ kind: 'passPicked', playerId: 0, tier: 1, name: 'знак корабля', passKind: 'trophy', tick: 0, seq: 15 }, false);
   equal('H13b passPicked trophy (R8 ярус 1, род задан): формула 346 неизменна, g7, icon:pass ярусом', `${t8.text}/${t8.color === P.G7}/${t8.color === P.MISP2}/${t8.iconColor === P.MISP2}`, 'Ключ-трофей «знак корабля»/true/false/true');
   const t8c = row({ kind: 'passPicked', playerId: 1, tier: 2, name: 'ключ капитана', passKind: 'trophy', tick: 0, seq: 16 }, true);
@@ -2856,6 +2872,91 @@ console.log('\n== K76. SUMWOLF-76/239: «неприкосновенные для
 }
 
 // ============================================================================
+// SUMWOLF-375 (волна 105, прецедент scanCombatAges canvas-renderer.ts): в
+// переходе смерти sim заморожен (ADR-0006 п. 6), и по чистому snap.tick
+// HUD-отклики стояли бы на месте — индикатор направления урона (§4.9.6),
+// мигание ячеек §4.9.2 и старение плашек §4.12.2. Кадр старит их виртуальным
+// тиком hudTickOf(snap.tick) = «тик снапшота + возраст» — та же формула, что у
+// мировых откликов движка. Часы одни — точка сборки: publisher showOutcome
+// (deathAgeTicks в OutcomeData), сброс show('game'); пины ставят возраст тому
+// ЖЕ хранителю, что читает оверлей (ре-экспорт overlay.ts) — проводка честная.
+// ============================================================================
+console.log('\n== K375. SUMWOLF-375: HUD-отклики в переходе смерти стареют по deathAge ==');
+{
+  const { noteDeathAge, hudTickOf, deathAgeOf } = overlayMod;
+  const POSE375 = { x: 10.5, y: 10.5, angle: 0 };
+  const low3 = { timerRemainMs: Math.round(real.timerTotalMs * 0.03), timerTotalMs: real.timerTotalMs };
+  const hit375 = [{ kind: 'playerHit', tick: 240, seq: 1, playerId: 0, damage: 10, hpLost: 10, fromX: POSE375.x + 5, fromY: POSE375.y }];
+  /** Сцена → кадр → список Пелены: полоса индикатора направления урона. */
+  const keepOut375 = (snap) => {
+    const st = makeCanvas();
+    const r = new CanvasRenderer(st.canvas);
+    const hud = createHudOverlay(frameText);
+    r.setOverlay(hud);
+    r.draw({ ...snap, tick: 0, events: [] }); // первый кадр — курсор событий HUD
+    r.draw(snap);
+    return hud.getPelenaKeepOut().map((rect) => `${rect.width}x${rect.height}@${rect.x},${rect.y}`).join(' ') || '(пусто)';
+  };
+  // Формула виртуального тика — та же, что у scanCombatAges движка
+  // (deathAge < 0 ? snap.tick : snap.tick + deathAge); без перехода — бит в бит.
+  noteDeathAge(7);
+  equal('K375-1 виртуальный тик — «тик снапшота + возраст» (прецедент scanCombatAges)', hudTickOf(240), 247);
+  equal('K375-1b хранитель отдаёт опубликованный возраст читателю', deathAgeOf(), 7);
+  noteDeathAge(undefined);
+  equal('K375-2 без перехода — тик снапшота бит в бит', hudTickOf(240), 240);
+  equal('K375-2b сброс виден читателю: undefined', deathAgeOf(), undefined);
+  // Индикатор направления (§4.9.6, 120 мс = 7 тиков): удар спереди на
+  // замороженном тике 240 — без перехода виден, в переходе гаснет по возрасту.
+  const BAND375 = '320x3@0,0 79x9@0,3 79x9@241,3'; // эталон K76-2 (удар спереди, сингл)
+  const snapHit375 = single220(POSE375, { tick: 240, ...low3, events: hit375 });
+  equal('K375-3 без перехода: индикатор рисуется — эталон K76-2 бит в бит', keepOut375(snapHit375), BAND375);
+  noteDeathAge(0);
+  equal('K375-4 возраст 0 (переход только начался): кадр тот же', keepOut375(snapHit375), BAND375);
+  noteDeathAge(7);
+  equal('K375-5 возраст 7 тиков: индикатор ПОГАС по deathAge — на замороженном тике стоял бы до конца перехода', keepOut375(snapHit375), '(пусто)');
+  noteDeathAge(undefined);
+  equal('K375-6 возраст снят: прежний вид бит в бит', keepOut375(snapHit375), BAND375);
+  // Мигание ячейки §4.9.2: погибший Ведущий — «пусто» здоровья, значение и ▲
+  // мигают фазой blink (полупериод --t-alarm 12 тиков, §5.1); на замороженном
+  // тике фаза стояла бы — значение вечно видно или вечно скрыто.
+  const dead375 = single220({ ...POSE375, hp: 0, dead: true, anim: 'death', animPhase: 1 }, { tick: 240, events: [] });
+  const st375 = makeCanvas();
+  const r375 = new CanvasRenderer(st375.canvas);
+  r375.setOverlay(createHudOverlay(frameText));
+  const hpPeles375 = () => {
+    r375.draw(dead375);
+    const buf = shown(st375.state);
+    let n = 0;
+    for (let y = VIEW_END + 18; y <= VIEW_END + 31; y++) {
+      for (let x = 69; x <= 122; x++) if (buf[y * W + x] === toPixel(P.PELENA4)) n++; // строка значения ячейки «Здоровье» (§4.9.1)
+    }
+    return n;
+  };
+  noteDeathAge(undefined);
+  isTrue('K375-7 «пусто» здоровья видно (фаза blink чётная на тике 240)', hpPeles375() > 0, 'пикселей pelena4 в строке значения');
+  noteDeathAge(12);
+  equal('K375-8 мигание стареет по deathAge: +12 тиков (полупериод §5.1) — значение скрыто', hpPeles375(), 0);
+  noteDeathAge(24);
+  isTrue('K375-9 …ещё 12 тиков: фаза вернулась — мигание живёт в переходе', hpPeles375() > 0, 'пикселей pelena4 в строке значения');
+  noteDeathAge(undefined);
+  // Плашки §4.12.2: срок считается тиком постановки — в переходе канал стареет
+  // виртуальным тиком, плашка уходит по deathAge, а не висит до экрана смерти.
+  const snapMsg375 = single220(POSE375, { tick: 240, events: [{ kind: 'medkitPicked', tick: 240, seq: 1, playerId: 0, heal: 25 }] });
+  const stMsg375 = makeCanvas();
+  const rMsg375 = new CanvasRenderer(stMsg375.canvas);
+  const hudMsg375 = createHudOverlay(frameText);
+  rMsg375.setOverlay(hudMsg375);
+  rMsg375.draw({ ...snapMsg375, tick: 0, events: [] }); // курсор: история до монтирования не проигрывается
+  const plate375 = () => hudMsg375.getHudBlocks().filter((rect) => rect.y === VIEW_3D.y + 35).length; // плашка — блок §2.8 у строки 36
+  rMsg375.draw(snapMsg375); // постановка: until = 240 + 96 (--t-msg)
+  equal('K375-10 плашка «Аптечка» в канале (блок §2.8)', plate375(), 1);
+  noteDeathAge(96);
+  rMsg375.draw(snapMsg375);
+  equal('K375-11 плашка ушла по deathAge (96 тиков §4.12.2), не по замороженному тику', plate375(), 0);
+  noteDeathAge(undefined);
+}
+
+// ============================================================================
 console.log('\n== V. SUMWOLF-229: высота вида по составу — 132 в коопе, 160 в сингле (DESIGN §4.1, §4.12.1, ADR-0005 п. 1–3) ==');
 // Канон — числа DESIGN, независимые от src/render/canvas-renderer.ts: вид —
 // верхние строки кадра во всю ширину, горизонт — середина вида; в коопе под
@@ -3690,7 +3791,10 @@ export class CanvasRenderer extends Base {
   const guestDriver = probe.drivers.at(-1).inst;
   const guestSim = () => probe.raids.at(-1).sim;
   await until(B, () => h2.hub.emittedTick >= 125, 2500, pollAll2);
-  await settle(pollAll2);
+  // Фикс ревью волны A (N2, гонка как в B2): until выходит на хосте, WS-доставка
+  // гостям ещё в полёте — фиксированный settle сравнивал стороны раньше догонa
+  // (127/126/126/false серийно). Ждём applied обоих гостей ДОД emitted.
+  await settleUntil(() => guestDriver.appliedTick >= h2.hub.emittedTick && g2.driver.appliedTick >= h2.hub.emittedTick, 25, pollAll2);
   const h2sha = sha(h2.sim.getSnapshot());
   equal('N2 125+ тиков: хост, гость main.ts и второй гость применили поровну; sha256 равны; хеши чекпоинта обоих гостей совпали', `${h2.hub.emittedTick}/${guestDriver.appliedTick}/${g2.driver.appliedTick}/${sha(guestSim().getSnapshot()) === h2sha && sha(g2.sim.getSnapshot()) === h2sha}/${h2.room.stats.hashMatched}/${h2.room.stats.hashMismatched}`, `${h2.hub.emittedTick}/${h2.hub.emittedTick}/${h2.hub.emittedTick}/true/2/0`);
   equal('N2 камера гостя: снимок кадра — глаза СВОЕГО оперативника (leadPlayerId 1); sim по-прежнему пишет Ведущего 0; вид 132', `${probe.lastFrame.leadPlayerId}/${guestSim().getSnapshot().leadPlayerId}/${probe.renderers.at(-1).inst.viewHeight}`, '1/0/132');
@@ -3702,7 +3806,8 @@ export class CanvasRenderer extends Base {
   await until(B, () => guestSim().getSnapshot().tick >= tickW + 20, 600, pollAll2);
   B.dom.document.body.dispatchEvent(keyEvent('keyup', 'KeyW'));
   await run(B, 2, pollAll2);
-  await settle(pollAll2);
+  // Тот же класс гонки (см. выше): стороны сравниваются после догонa обоих гостей.
+  await settleUntil(() => guestDriver.appliedTick >= h2.hub.emittedTick && g2.driver.appliedTick >= h2.hub.emittedTick, 25, pollAll2);
   const hostNow = h2.sim.getSnapshot().players;
   const guestNow = guestSim().getSnapshot().players;
   isTrue('N2 W гостя ведёт место 1: оперативник 1 сдвинулся (у хоста и у гостя одинаково — ввод дошёл с местом 1), оперативник 0 стоит на Точке входа', (hostNow[1].x !== spawn1.x || hostNow[1].y !== spawn1.y) && hostNow[1].x === guestNow[1].x && hostNow[1].y === guestNow[1].y && hostNow[0].x === spawn0.x && hostNow[0].y === spawn0.y, `место 1: ${spawn1.x.toFixed(2)},${spawn1.y.toFixed(2)} → ${hostNow[1].x.toFixed(2)},${hostNow[1].y.toFixed(2)}; место 0: ${hostNow[0].x.toFixed(2)},${hostNow[0].y.toFixed(2)}`);

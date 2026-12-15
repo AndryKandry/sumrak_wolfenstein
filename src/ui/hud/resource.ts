@@ -47,24 +47,36 @@ const PIP_MAX = 6;
 
 /** Порядок Схем не нужен здесь — Схемы рисует weapons.ts; тут только классы. */
 
-/** Ячейка «Ресурс класса». regen — ресурс растёт: сегмент добора мигает. */
-export function drawResourceCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot, regen: boolean): void {
+/**
+ * Ячейка «Ресурс класса». regen — ресурс растёт: сегмент добора мигает.
+ * tick (SUMWOLF-375) — тик HUD-откликов кадра: мигания шкалы и «Перегрева»
+ * стареют по нему (в переходе смерти — виртуальный тик hudTickOf, overlay.ts);
+ * не задан — snap.tick (прежний вид вызова).
+ */
+export function drawResourceCell(
+  frame: FrameBuffer,
+  ft: FrameText,
+  snap: Snapshot,
+  regen: boolean,
+  tick?: number,
+): void {
   const p = leadOf(snap);
   const balance = p.classId in CLASSES ? CLASSES[p.classId as keyof typeof CLASSES] : undefined;
   const c = cell(RESOURCE_CELL);
   const labelX = c.x + 4;
   const labelY = BAR_Y + LABEL_ROW;
   const valueY = BAR_Y + VALUE_ROW;
+  const blinkTick = tick ?? snap.tick;
 
   switch (balance?.resource) {
     case 'shield':
-      scaleCell(frame, ft, c, labelX, labelY, valueY, 'Щит Сил', p.resource, p.resourceMax, P.G8, regen, snap.tick);
+      scaleCell(frame, ft, c, labelX, labelY, valueY, 'Щит Сил', p.resource, p.resourceMax, P.G8, regen, blinkTick);
       return;
     case 'aura':
-      scaleCell(frame, ft, c, labelX, labelY, valueY, 'Аура', p.resource, p.resourceMax, P.G7, false, snap.tick);
+      scaleCell(frame, ft, c, labelX, labelY, valueY, 'Аура', p.resource, p.resourceMax, P.G7, false, blinkTick);
       return;
     case 'heat':
-      heatCell(frame, ft, c, labelX, labelY, valueY, p, snap.tick);
+      heatCell(frame, ft, c, labelX, labelY, valueY, p, blinkTick);
       return;
     case 'adrenaline':
       pipsCell(frame, ft, c, labelX, labelY, valueY, 'Адреналин', '●', p.resource, p.resourceMax, P.RUST3, 0, 0);

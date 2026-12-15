@@ -100,8 +100,14 @@ function reserveText(): (reserve: number) => string {
 }
 const reserveStr = reserveText();
 
-/** Ячейка «Патроны». Стабильна: на выстрел не реагирует (§4.9.5 v1.3). */
-export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
+/**
+ * Ячейка «Патроны». Стабильна: на выстрел не реагирует (§4.9.5 v1.3).
+ * tick (SUMWOLF-375) — тик HUD-откликов кадра: мигание «пусто» §4.9.2 стареет
+ * по нему (в переходе смерти — виртуальный тик hudTickOf, overlay.ts); не
+ * задан — snap.tick (прежний вид вызова).
+ */
+export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot, tick?: number): void {
+  const blinkTick = tick ?? snap.tick;
   const c = cell(AMMO_CELL);
   const p = leadOf(snap);
   // Ствол в руках — индексный цикл: замыкание .find аллоцировало бы на кадре.
@@ -143,7 +149,7 @@ export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot):
   // мигает фазой blink() — чётная фаза, значение видно, как у Таймера и
   // Здоровья.
   const color = ammoColor(state);
-  if (state !== 'empty' || blink(snap.tick)) {
+  if (state !== 'empty' || blink(blinkTick)) {
     ft.draw(frame, ammoStr(p.ammo), c.x + 3, valueY, hudOpts(color, 2));
   }
 
@@ -152,7 +158,7 @@ export function drawAmmoCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot):
   // что число. reloading и норма — без ▲ (§4.9.2 v1.5.5).
   if (state === 'attention') {
     drawWarnMark(frame, ft, warnSlotX(c.faceR), valueY, P.AMBER);
-  } else if (state === 'empty' && blink(snap.tick)) {
+  } else if (state === 'empty' && blink(blinkTick)) {
     drawWarnMark(frame, ft, warnSlotX(c.faceR), valueY, P.PELENA4);
   }
 

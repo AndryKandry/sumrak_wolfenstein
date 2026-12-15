@@ -18,7 +18,9 @@
  * снапшота, в его окне (60 тиков). Плашки сообщений — из очереди оверлея
  * (overlay.ts): строка живёт 1600 мс (96 тиков) от рождения и переживает окно
  * снапшота. Курсор событий: события с seq ≤ primeSeq (курсор первого снапшота)
- * не проигрываются — история Рейда до монтирования HUD не показывается.
+ * не проигрываются — история Рейда до монтирования HUD не показывается. В
+ * переходе смерти возраст считается от виртуального тика HUD-откликов —
+ * «тик снапшота + возраст перехода» (hudTickOf, SUMWOLF-375), см. вызовы.
  *
  * Отдача живёт только у оружия от первого лица (§4.9.5 v1.3): ячейки
  * статусбара стоят на месте, playerShot на них не влияет.
@@ -234,6 +236,10 @@ export function drawReticle(frame: FrameBuffer): void {
  * аллокационный бюджет кадра (A11); умолчание — прежняя строка raid-1: смоуки
  * и фикстуры без Рейда (без класса) не врут. Блок для keep-out каймы (§2.8) —
  * прямоугольник полосы.
+ *
+ * tick (SUMWOLF-375) — тик HUD-откликов кадра: в переходе смерти — виртуальный
+ * «тик снапшота + возраст» (hudTickOf, overlay.ts), без перехода — тик
+ * снапшота; не задан — берётся snap.tick (прежний вид вызова, смоуки).
  */
 export function drawTargetLine(
   frame: FrameBuffer,
@@ -242,6 +248,7 @@ export function drawTargetLine(
   evacTick: number | undefined,
   blocks: HudBlockSink,
   goalLine: string = 'Цель: уничтожить Кукловода',
+  tick?: number,
 ): void {
   const evacuate = snap.stage === 'evacuate';
   const text = evacuate ? 'Цель: Точка эвакуации' : goalLine;
@@ -254,7 +261,7 @@ export function drawTargetLine(
   if (evacuate) {
     color = P.SIGNAL;
     if (evacTick !== undefined) {
-      const age = snap.tick - evacTick;
+      const age = (tick ?? snap.tick) - evacTick;
       if (Math.floor(age / 15) % 2 === 1) color = P.G1; // фон полосы: «мигает два раза»
     }
   }
@@ -687,6 +694,11 @@ export interface DamageBand {
  * прямоугольник ТОГО, что нарисовано в этом кадре: тот же прямоугольник, что
  * индикатор реально написал, — «полосу брать от того же прямоугольника, что
  * индикатор написал». Не задан — запись не ведётся (вызовы вне оверлея).
+ *
+ * tick (SUMWOLF-375) — тик HUD-откликов кадра: в переходе смерти — виртуальный
+ * «тик снапшота + возраст» (hudTickOf, overlay.ts; тот же класс, что у
+ * scanCombatAges движка), иначе отклик стоял бы на замороженном тике исхода.
+ * Не задан — snap.tick (прежний вид вызова, смоуки), вид бит в бит.
  */
 export function drawDamageDirection(
   frame: FrameBuffer,
@@ -694,6 +706,7 @@ export function drawDamageDirection(
   snap: Snapshot,
   primeSeq: number,
   band?: DamageBand,
+  tick?: number,
 ): void {
   if (band !== undefined) band.active = false; // в этом кадре пока не рисовался
   const lead = leadOf(snap);
@@ -702,7 +715,7 @@ export function drawDamageDirection(
     const e = events[i]!;
     if (side !== undefined) break;
     if (e.kind !== 'playerHit' || e.seq <= primeSeq) continue;
-    if (snap.tick - e.tick >= DAMAGE_TICKS) continue;
+    if ((tick ?? snap.tick) - e.tick >= DAMAGE_TICKS) continue;
     if (e.playerId !== lead.id) continue; // удар по союзнику — не под этой камерой
     side = hitSide(lead, e.fromX, e.fromY);
   }

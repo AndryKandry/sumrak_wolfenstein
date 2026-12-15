@@ -104,14 +104,16 @@ export function drawSquadRow(
   ft: FrameText,
   snap: Snapshot,
   lost: readonly PlayerId[] | undefined,
+  tick?: number,
 ): void {
   if (!squadRowVisible(snap)) return;
   const y0 = squadRowY(frame);
   fillRect(frame, P.G2, 0, y0, frame.width, SQUAD_ROW_H); // панель ряда (§4.12.1)
   const players = snap.players;
   const leadId = snap.leadPlayerId;
+  const blinkTick = tick ?? snap.tick; // мигание тревоги — по тику HUD-откликов (SUMWOLF-375)
   for (let seat = 0; seat < players.length && seat < SEAT_ACCENTS.length; seat++) {
-    drawCell(frame, ft, snap, players[seat]!, seat as PlayerId, seat * SQUAD_CELL_W, y0, seat === leadId, isLost(lost, seat));
+    drawCell(frame, ft, snap, players[seat]!, seat as PlayerId, seat * SQUAD_CELL_W, y0, seat === leadId, isLost(lost, seat), blinkTick);
   }
 }
 
@@ -133,6 +135,7 @@ function drawCell(
   y0: number,
   lead: boolean,
   lost: boolean,
+  tick: number,
 ): void {
   // Углубление 2 px: верхняя и левая грани g0, нижняя и правая g4, лицо g1.
   fillRect(frame, P.G0, x0, y0, SQUAD_CELL_W, 2);
@@ -156,7 +159,7 @@ function drawCell(
   const alarm = !dead && mate.maxHp > 0 && ratio <= HP_ALARM_RATIO;
   // HP число: от x 30 до правого края x 47, М-8 1× (§4.12.1). Погибший — 0.
   const hpText = HP_TEXT[Math.max(0, Math.min(100, Math.round(dead ? 0 : mate.hp)))]!;
-  if (dead || !alarm || blink(snap.tick)) {
+  if (dead || !alarm || blink(tick)) {
     ft.draw(frame, hpText, x0 + 48 - ft.measure(hpText), y0 + 3, hudOpts(stateColor(state)));
   }
   // HP полоса 32×3: трек g3, заполнение слева направо; у живого с HP > 0 —

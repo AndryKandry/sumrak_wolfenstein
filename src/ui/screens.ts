@@ -60,6 +60,7 @@
  */
 import { buildClassCards } from './class-cards';
 import { el } from './dom';
+import { noteDeathAge } from './hud/death-age';
 import { buildFullscreenButton, type FullscreenButton } from './fullscreen-button';
 import { buildMenuScreen, type MenuScreen } from './menu-screen';
 import { buildRaidSelectScreen, type RaidSelectScreen } from './raid-select-screen';
@@ -446,24 +447,56 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
    * (root экрана — не `.sw-screen`, иначе state показывал класс дважды), при
    * показе до сборки — статичная строка ожидания (§5, без спиннеров), после —
    * replaceChildren корнем экрана (view — display: contents, каркас один).
+   *
+   * ОТКАЗ ЗАГРУЗКИ ЧАНКА (SUMWOLF-334): без сообщения оболочка висела бы на
+   * «Сборка…» до ухода/возврата — игрок не знал бы, что показ не соберётся.
+   * fail() сменяет ожидание строкой отказа (тон строки состояния §4.13.2:
+   * danger/pelena4, role="alert") и подсказкой выхода; повтор остаётся
+   * механикой промиса (catch сбрасывает его) — следующий показ сначала
+   * reset() (снова строка ожидания, §5), затем новая загрузка.
    */
-  const lazyShell = (stateClass: string, label: string, wait: string): { root: HTMLElement; mount(viewRoot: HTMLElement): void } => {
+  const lazyShell = (
+    stateClass: string,
+    label: string,
+    wait: string,
+  ): {
+    root: HTMLElement;
+    mount(viewRoot: HTMLElement): void;
+    /** Вернуть строку ожидания: новый показ повторяет загрузку (SUMWOLF-334). */
+    reset(): void;
+    /** Отказ загрузки: строка отказа с подсказкой выхода вместо ожидания. */
+    fail(text: string): void;
+  } => {
     const root = el('section', stateClass);
     root.setAttribute('aria-label', label);
-    root.append(el('p', 'sw-notice', wait));
+    const waitNode = el('p', 'sw-notice', wait);
+    root.append(waitNode);
     return {
       root,
       mount(viewRoot: HTMLElement): void {
         root.replaceChildren(viewRoot);
       },
+      reset(): void {
+        root.replaceChildren(waitNode);
+      },
+      fail(text: string): void {
+        const notice = el('p', 'sw-notice sw-notice--error', text);
+        notice.setAttribute('role', 'alert');
+        root.replaceChildren(notice, el('p', 'sw-help sw-shell-hint', 'Esc — назад; повтор — при новом входе'));
+      },
     };
   };
+
+  /** Строка отказа оболочки; {what} — что не собралось, вин. падеж («лобби», «экран «Сложность»» — канон-имя шага §4.5.1). */
+  const CHUNK_FAIL_TEXT = (what: string): string =>
+    `Не удалось собрать ${what}. Проверь соединение и попробуй снова`;
 
   /**
    * once-промис сборки чанка «Сложности»: deps — sync-состояние экранной
    * машины (выбор и localStorage выше), данные пресетов — с модулем экрана.
    * Отказ (сеть офлайн) сбрасывает промис — следующий перевод повторит
-   * загрузку; warn в консоль — не молча (прецедент preloadRaids).
+   * загрузку; оболочка сообщает об отказе (SUMWOLF-334, та же ленивая
+   * механика, что у лобби), warn в консоль — не молча (прецедент preloadRaids).
    */
   let difficultyScreen: DifficultySelectScreen | null = null;
   let difficultyChunk: Promise<void> | null = null;
@@ -486,10 +519,23 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
           sounds,
         });
         difficultyShell.mount(difficultyScreen.root);
-        if (state === 'difficulty') difficultyScreen.onShow(); // открыт до сборки — фокус строке
+        if (state === 'difficulty') {
+          // Изоляция от общего .catch (SUMWOLF-334/303): бросок onShow УЖЕ
+          // собранного экрана — не отказ чанка. Без него catch показал бы
+          // отказ поверх смонтированного экрана, а screen остался бы non-null
+          // — повтор сборки невозможен, onShow ходил бы в откреплённый корень.
+          try {
+            difficultyScreen.onShow(); // открыт до сборки — фокус строке
+          } catch (error) {
+            console.warn('Экран «Сложность» не открылся после сборки', error);
+          }
+        }
       })
       .catch((error: unknown) => {
         difficultyChunk = null;
+        // Канон-имя шага §4.5.1 в строке отказа (арт-находка): «Сложность» —
+        // именем собственным, как экран лобби называет себя в заголовке.
+        difficultyShell.fail(CHUNK_FAIL_TEXT('экран «Сложность»'));
         console.warn('Экран «Сложность» не собран', error);
         throw error;
       });
@@ -499,7 +545,10 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     root: difficultyShell.root,
     onShow(): void {
       if (difficultyScreen !== null) difficultyScreen.onShow();
-      else void ensureDifficultyScreen().catch(() => {}); // warn — внутри ensure
+      else {
+        difficultyShell.reset(); // отказ прошлого показа не переживает новый (повтор идёт)
+        void ensureDifficultyScreen().catch(() => {}); // warn и сообщение — внутри ensure
+      }
     },
   };
 
@@ -517,7 +566,18 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
    * точки сборки; пока идёт загрузка, игрок видит строку ожидания оболочки.
    * Once-гвардия одна на страницу (netLobbyChunk): повторные показы, в том
    * числе двойной клик по пункту меню, ждут тот же промис — второй загрузки
-   * нет; отказ сбрасывает промис — следующий показ повторяет.
+   * нет; отказ сбрасывает промис — следующий показ повторяет, и оболочка
+   * сообщает об отказе строкой (SUMWOLF-334: без неё показ висел бы на
+   * «Сборка лобби…» до ухода/возврата).
+   *
+   * ОЧЕРЕДЬ СТАТУСОВ (SUMWOLF-303): до сборки чанка сеттеры стоят в
+   * pendingNetLobby. Отказ чанка её чистит — статусы прошлого показа
+   * (комната, «Начать Рейд», строка состояния) устарели и на повторной
+   * сборке не всплывут. Конфигурация релея в очереди не теряется: она живёт
+   * в модели обёртки (storedRelayUrl) и применяется при каждой сборке
+   * следом (drainNetLobbyQueue). Каждый apply изолирован try/catch: бросающий
+   * сеттер не обрывает очередь и не выдаёт себя за отказ чанка — иначе catch
+   * показал бы ошибку оболочки на УЖЕ собранном экране (SUMWOLF-303).
    */
   let netLobbyScreen: NetLobbyScreen | null = null;
   let netLobbyChunk: Promise<void> | null = null;
@@ -541,21 +601,58 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
           back: () => netBack(),
         });
         netLobbyShell.mount(netLobbyScreen.root);
-        pendingNetLobby.splice(0).forEach((apply) => apply());
-        if (state === 'netlobby') netLobbyScreen.onShow(); // открыт до сборки — фокус рейлу
+        drainNetLobbyQueue();
+        if (state === 'netlobby') {
+          // Изоляция от общего .catch — как у «Сложности» выше: бросок onShow
+          // собранного экрана не есть отказ чанка (иначе shell.fail подменил
+          // бы смонтированный экран, а повтор стал бы невозможен).
+          try {
+            netLobbyScreen.onShow(); // открыт до сборки — фокус рейлу
+          } catch (error) {
+            console.warn('Сетевое лобби не открылось после сборки', error);
+          }
+        }
       })
       .catch((error: unknown) => {
         netLobbyChunk = null;
+        pendingNetLobby.length = 0; // статусы прошлого показа устарели (SUMWOLF-303)
+        netLobbyShell.fail(CHUNK_FAIL_TEXT('лобби'));
         console.warn('Сетевое лобби не собрано', error);
         throw error;
       });
     return netLobbyChunk;
   };
+  /**
+   * Применить очередь статусов собранному экрану (SUMWOLF-303): каждый
+   * стоящий сеттер — своим try/catch, чтобы один бросок не обрывал остальные;
+   * конфигурация релея — СЛЕДОМ из модели обёртки (последнее значение точки
+   * сборки, она же источник до сборки): она не статус, чистка очереди в
+   * .catch её не теряет, а бросок стоящего в очереди setRelayUrl — не срывает.
+   */
+  const drainNetLobbyQueue = (): void => {
+    const screen = netLobbyScreen;
+    if (screen === null) return;
+    for (const apply of pendingNetLobby.splice(0)) {
+      try {
+        apply();
+      } catch (error) {
+        console.warn('Статус лобби не применён', error);
+      }
+    }
+    try {
+      screen.setRelayUrl(storedRelayUrl);
+    } catch (error) {
+      console.warn('Адрес релея лобби не применён', error);
+    }
+  };
   const netLobbyView: ScreenView = {
     root: netLobbyShell.root,
     onShow(): void {
       if (netLobbyScreen !== null) netLobbyScreen.onShow();
-      else void ensureNetLobbyScreen().catch(() => {});
+      else {
+        netLobbyShell.reset(); // отказ прошлого показа не переживает новый: снова «Сборка лобби…»
+        void ensureNetLobbyScreen().catch(() => {}); // warn и сообщение — внутри ensure
+      }
     },
   };
   const netLobby: NetLobbyScreen = {
@@ -570,7 +667,16 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
     },
     setRelayUrl(url: string): void {
       storedRelayUrl = url;
-      applyOrQueue(() => netLobbyScreen!.setRelayUrl(url));
+      // Модель — всегда (она же источник при сборке, SUMWOLF-303); применение
+      // собранному экрану — сразу, не собранному — в drainNetLobbyQueue
+      // следом за очередью статусов: обёртка в очереди давала ВТОРОЕ
+      // применение тем же значением при сборке (пин NL8).
+      if (netLobbyScreen === null) return;
+      try {
+        netLobbyScreen.setRelayUrl(url);
+      } catch (error) {
+        console.warn('Адрес релея лобби не применён', error);
+      }
     },
     seats(): number {
       return netLobbyScreen === null ? 2 : netLobbyScreen.seats();
@@ -846,6 +952,11 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
 
   function show(next: ScreenState): void {
     state = next;
+    // Возраст перехода — с нового Рейда (SUMWOLF-375): 'game' — новый Рейд или
+    // продолжение из паузы, возраст не течёт из прошлого Рейда (тот же сброс,
+    // что deathStartedAt = -1 у точки сборки). Переход смерти паузу не
+    // открывает (escapeGuard), прервать его show('game') не может.
+    if (next === 'game') noteDeathAge(undefined);
     // Вуаль перехода смерти живёт только в 'game' (и паузе поверх неё, если
     // гвард обошли): любой другой экран — вуаль снять, переход не переживает
     // уход из Рейда. show('death') вуаль снимает сам (stepDeathVeil).
@@ -898,6 +1009,12 @@ export function mountScreens(frame: HTMLElement, audio?: UiAudio): ScreensHandle
       squadListener = listener;
     },
     showOutcome(data: OutcomeData): void {
+      // Возраст перехода — HUD-откликам (SUMWOLF-375): липкие вызовы showOutcome
+      // несут deathAgeTicks из часов точки сборки; хранитель — hud/death-age,
+      // оверлей HUD старит по нему индикатор направления урона, мигания и
+      // плашки. У 'fail'/'evacuation' поля нет — публикация undefined снимает
+      // возраст прошлого Рейда.
+      noteDeathAge(data.deathAgeTicks);
       const screen: OutcomeScreen =
         data.outcome === 'death' ? death : data.outcome === 'fail' ? fail : summary;
       // Смерть (SUMWOLF-105, §5.4): сначала переход кайма → падение → гашение,

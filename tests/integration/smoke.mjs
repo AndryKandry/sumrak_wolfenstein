@@ -61,6 +61,15 @@ const eq = (label, actual, expected) =>
 // ============================================================================
 const log = { raids: [], sinks: [], commands: [], pads: null, padOut: [], gateIn: [] };
 globalThis.__smoke = log;
+// Мок чанка лобби (SUMWOLF-334/303): режим и журнал применений — общие для
+// всех бандлов через globalThis.__smoke; заводится до load('main').
+log.netlobby = { mode: 'ok', builds: 0, failures: 0, applied: [] };
+// Мок чанка «Сложности» (SUMWOLF-334): отказ сборки — тот же catch screens.ts
+// (отдельная проба: у чанка свой динамический import, путь './difficulty-screen').
+log.difficulty = { mode: 'ok', builds: 0, failures: 0 };
+// Возраст перехода смерти (SUMWOLF-375): журнал публикаций showOutcome —
+// наполняет проба death-age (ниже).
+log.deathAgeLog = [];
 
 mkdirSync(PROBE, { recursive: true });
 // Проба Sim принимает ВСЕ аргументы и передаёт их в base как есть: сужение до
@@ -143,6 +152,89 @@ export class InputGate extends BaseInputGate {
 }
 `,
 );
+// Проба чанка лобби (SUMWOLF-334/303): заменяет './net-lobby-screen' для ВСЕХ
+// импортёров (screens.ts), сохраняя контракт. Режим — log.netlobby.mode:
+//  - 'ok' — реальный экран, журнал применений сеттеров (nl.applied);
+//  - 'fail' — сборка экрана бросает: тот же catch screens.ts, что у отказа
+//    сети, но управляемый (мок-отказ загрузки чанка);
+//  - 'setter-throws' — реальный экран, первый setStatus ПОСЛЕ сборки бросает:
+//    стоящий в очереди сеттер падает при drain, следующие (и модель релея) —
+//    нет (изоляция apply, SUMWOLF-303). Экран при этом собран — без изоляции
+//    .then отвергся бы и catch показал бы отказ на собранном экране.
+// Проба возраста перехода (SUMWOLF-375): журнал публикаций showOutcome в
+// хранитель HUD-откликов (hud/death-age). Ре-экспорт настоящей механики —
+// store один на бандл, оверлей читает то же значение; логирует только
+// noteDeathAge (showOutcome — возраст, show('game') — сброс undefined).
+writeFileSync(
+  resolve(PROBE, 'death-age-probe.ts'),
+  `export * from '${ROOT}/src/ui/hud/death-age';
+import { noteDeathAge as realNote } from '${ROOT}/src/ui/hud/death-age';
+const log = globalThis.__smoke;
+export function noteDeathAge(ticks) {
+  log.deathAgeLog.push(ticks);
+  realNote(ticks);
+}
+`,
+);
+writeFileSync(
+  resolve(PROBE, 'netlobby-probe.ts'),
+  `import { buildNetLobbyScreen as realBuild } from '${ROOT}/src/ui/net-lobby-screen';
+const nl = globalThis.__smoke.netlobby;
+export function buildNetLobbyScreen(deps) {
+  nl.builds += 1;
+  if (nl.mode === 'fail') {
+    nl.failures += 1;
+    throw new Error('smoke: мок-отказ сборки чанка лобби');
+  }
+  const screen = realBuild(deps);
+  const track = (name, call) => (...args) => { nl.applied.push(name); return call(...args); };
+  let statusThrows = nl.mode === 'setter-throws';
+  return {
+    root: screen.root,
+    onShow: screen.onShow,
+    relayUrl: () => screen.relayUrl(),
+    seats: () => screen.seats(),
+    classId: () => screen.classId(),
+    raidId: () => screen.raidId(),
+    difficultyId: () => screen.difficultyId(),
+    roomCode: () => screen.roomCode(),
+    setRelayUrl: track('setRelayUrl', screen.setRelayUrl),
+    setRoom: track('setRoom', screen.setRoom),
+    setStatus: (text) => {
+      nl.applied.push('setStatus');
+      if (statusThrows) {
+        statusThrows = false;
+        throw new Error('smoke: мок-отказ сеттера статуса');
+      }
+      screen.setStatus(text);
+    },
+    setBusy: track('setBusy', screen.setBusy),
+    setStartEnabled: track('setStartEnabled', screen.setStartEnabled),
+    setRole: track('setRole', screen.setRole),
+    setOwnSeat: track('setOwnSeat', screen.setOwnSeat),
+    setPhase: track('setPhase', screen.setPhase),
+  };
+}
+`,
+);
+// Проба чанка «Сложности» (SUMWOLF-334): заменяет './difficulty-screen' для
+// единственного импортёра (screens.ts), сохраняя контракт; режим —
+// log.difficulty.mode: 'ok' — реальный экран; 'fail' — сборка бросает — тот
+// же catch screens.ts, что у отказа сети/лобби (мок-отказ загрузки чанка).
+writeFileSync(
+  resolve(PROBE, 'difficulty-probe.ts'),
+  `import { buildDifficultyScreen as realBuild } from '${ROOT}/src/ui/difficulty-screen';
+const d = globalThis.__smoke.difficulty;
+export function buildDifficultyScreen(deps) {
+  d.builds += 1;
+  if (d.mode === 'fail') {
+    d.failures += 1;
+    throw new Error('smoke: мок-отказ сборки чанка «Сложности»');
+  }
+  return realBuild(deps);
+}
+`,
+);
 
 /**
  * Известные дефекты src/ui на момент смоука: сборка main.ts проверяется на
@@ -189,6 +281,10 @@ await build({
       { find: /^\.\/net\/sink$/, replacement: resolve(PROBE, 'sink-probe.ts') },
       { find: /^\.\/net\/gate$/, replacement: resolve(PROBE, 'gate-probe.ts') },
       { find: /^\.\/input\/gamepad$/, replacement: resolve(PROBE, 'gamepad-probe.ts') },
+      { find: /^\.\/hud\/death-age$/, replacement: resolve(PROBE, 'death-age-probe.ts') },
+      { find: /^\.\/death-age$/, replacement: resolve(PROBE, 'death-age-probe.ts') },
+      { find: /^\.\/net-lobby-screen$/, replacement: resolve(PROBE, 'netlobby-probe.ts') },
+      { find: /^\.\/difficulty-screen$/, replacement: resolve(PROBE, 'difficulty-probe.ts') },
     ],
   },
   build: {
@@ -204,6 +300,7 @@ await build({
         stats: 'src/sim/data/stats.ts',
         classCards: 'src/ui/class-cards.ts',
         outcome: 'src/ui/outcome-screen.ts',
+        screens: 'src/ui/screens.ts',
         netlobby: 'src/ui/net-lobby-screen.ts',
         hudview: 'src/ui/hud/view.ts',
         squadRow: 'src/ui/hud/squad-row.ts',
@@ -252,6 +349,7 @@ const { CLASSES, TIMER, PITCH } = await load('stats');
 const { buildClassCards } = await load('classCards');
 const { buildDeathScreen, buildFailScreen, buildSummaryScreen } = await load('outcome');
 const { buildNetLobbyScreen } = await load('netlobby');
+const { mountScreens } = await load('screens');
 const { P } = await load('palette');
 const {
   MSG_TICKS,
@@ -1223,6 +1321,20 @@ eq('D9 переход смерти держит Рейд в кадре (кайм
       seq[seq.length - 1] === null,
     `первый возраст выборки ${firstAge}, кадров ${seq.length}, 1/3 с возраста ${firstAge + firstOf('0.3333333333333333')}, 2/3 — с ${firstAge + firstOf('0.6666666666666666')}, экран — ${firstAge + seq.length - 1}`,
   );
+  // SUMWOLF-375: возраст доходит до HUD-откликов — showOutcome публикует
+  // deathAgeTicks хранителю (hud/death-age) с каждым липким вызовом: значения
+  // 0…81 без пропусков (мини-DOM: кадр = DEATH_TICK_MS; возраст может
+  // повториться на кадре, не пересёкшем границу тика — часы точки сборки
+  // считают floor'ом, липкие вызовы это не скрывают). Числа — исход 'death';
+  // публикации undefined — исход 'fail' (O), поля у него нет.
+  const ages = log.deathAgeLog.filter((v) => typeof v === 'number');
+  const distinct = [...new Set(ages)].sort((a, b) => a - b);
+  const noGaps = distinct.every((v, i) => i === 0 || v === distinct[i - 1] + 1);
+  check(
+    'D9d возраст перехода доходит до HUD (showOutcome → death-age): с 0 до 81 без пропусков',
+    distinct.length > 0 && distinct[0] === 0 && distinct[distinct.length - 1] === 81 && noGaps,
+    `публикаций ${ages.length}, значений ${distinct.length}, последнее ${distinct[distinct.length - 1]}`,
+  );
 }
 step(84);
 eq('D9b после перехода смерти — экран «Оперативник погиб»', state(), 'sw-screen sw-outcome sw-death');
@@ -1256,6 +1368,9 @@ eq(
   '5/[]/1',
 );
 eq('D14 экранная машина снова в game', state(), 'game');
+// SUMWOLF-375: с новым Рейдом возраст перехода сброшен (show('game')) — HUD
+// старит отклики по тику снапшота, пока нового исхода нет.
+eq('D14b возраст перехода сброшен с новым Рейдом (HUD-отклики — по тику снапшота)', String(log.deathAgeLog[log.deathAgeLog.length - 1]), 'undefined');
 
 // SUMWOLF-134: пауза — те же ↑/↓ и W/S по пунктам панели (§4.10); Esc
 // продолжает. Блок возвращает машину в game — секция RK дальше ждёт Рейд.
@@ -2273,6 +2388,202 @@ console.log('\n== NB. Сетевое лобби по канону §4.13 и пл
   );
   eq('NB29 сроки канона: P2 (гибель/отключение/расхождение/просьба) 180 тиков, P1 96', `${MSG_LOST_TICKS}/${MSG_TICKS}`, '180/96');
   screen.root.hidden = true;
+}
+
+// ============================================================================
+// SUMWOLF-334/303. Ленивый чанк лобби: отказ сборки, очередь статусов.
+// Вторая/третья экранная машина (mountScreens бандла screens) — у точки
+// сборки main.ts лобби уже собрано (N0), а once-гвардия живёт до конца
+// страницы: отказ и повтор проверяются на СВОЁМ экземпляре. Мок-отказ —
+// пробой netlobby-probe (mode fail): сборка экрана бросает — тот же catch
+// screens.ts, что и при отказе сети. Хелперы скоупятся по корню своего
+// экземпляра: остальные (state/uiText/button) сканируют весь документ, где
+// у main.ts всё уже проверено.
+// ============================================================================
+console.log('\n== NL. Отказ чанка лобби и очередь статусов (SUMWOLF-334/303) ==');
+{
+  const nl = log.netlobby;
+  /** Корень экземпляра экранной машины — последний собранный .sumwolf-ui. */
+  const lastUiRoot = () => all((el) => el.classList.contains('sumwolf-ui'))[all((el) => el.classList.contains('sumwolf-ui')).length - 1];
+  const frameNL = document.createElement('div');
+  document.body.appendChild(frameNL);
+  const screensNL = mountScreens(frameNL);
+  const rootNL = lastUiRoot();
+  const inRootNL = (el) => inTree(rootNL, el);
+  const lobbyNL = screensNL.netLobby;
+  const shellNL = () => lobbyNL.root; // до сборки чанка — оболочка
+  const noticesNL = (cls) => all((el) => el.classList.contains(cls)).filter((el) => inTree(shellNL(), el));
+  const viewsIn = (rootEl) => all((el) => el.classList.contains('sw-netlobby-view')).filter((el) => inTree(rootEl, el));
+
+  // Очередь ДО сборки (SUMWOLF-303): конфигурация релея + статусы прошлого
+  // показа, которые после отказа чанка устарели. Журнал применений — с нуля:
+  // в нём остался setRelayUrl сборки main.ts (N0).
+  nl.applied.length = 0;
+  lobbyNL.setRelayUrl('ws://queued.example:8099/relay');
+  lobbyNL.setStatus('Рейд окончен — создайте новую комнату или войдите по коду');
+  lobbyNL.setRoom({ code: 'ABC-DEF', seats: [null, null] });
+  lobbyNL.setStartEnabled(true);
+
+  nl.mode = 'fail';
+  screensNL.showNetLobby();
+  check(
+    'NL1 показ до сборки: оболочка со строкой ожидания, отказа ещё нет',
+    noticesNL('sw-notice').some((n) => n.textContent.includes('Сборка лобби…')) && noticesNL('sw-notice--error').length === 0,
+    `замечаний в оболочке ${noticesNL('sw-notice').length}`,
+  );
+  await settle();
+  const errNL = noticesNL('sw-notice--error');
+  eq(
+    'NL2 отказ чанка — сообщение об ошибке в оболочке, не молчаливое «Сборка лобби…» (SUMWOLF-334)',
+    errNL.length === 1 ? errNL[0]?.textContent.trim() : `строк отказа ${errNL.length}`,
+    'Не удалось собрать лобби. Проверь соединение и попробуй снова',
+  );
+  eq('NL2b строка отказа — role="alert" (тон строки состояния §4.13.2)', errNL[0]?.getAttribute('role'), 'alert');
+  {
+    // Фактический отступ подсказки — 8 px зазора оболочки (§4.13.2 v1.5.26):
+    // у .sw-shell-hint своего margin-top больше нет (он давал фактические
+    // 16 px), зазор gap: 8px — у .sw-netlobby/.sw-difficulty. Мини-DOM CSS не
+    // применяет и styleSheets не имеет — правила читаем из текста <style>.
+    const css = document.getElementById('sumwolf-ui-styles')?.textContent ?? '';
+    const hintRule = /\.sw-shell-hint\s*\{[^}]*\}/.exec(css)?.[0] ?? '(правила нет)';
+    const gapRule = /[^{}]*\.sw-netlobby,[^{]*\{[^}]*\}/.exec(css)?.[0] ?? '(нет)';
+    const hintIn = all((el) => el.classList.contains('sw-shell-hint')).some((el) => inTree(shellNL(), el));
+    check(
+      'NL2c подсказка выхода под отказом: Esc — назад; повтор — при новом входе; отступ 8 px — зазором оболочки',
+      hintIn &&
+        !hintRule.includes('margin-top') &&
+        gapRule.includes('gap: 8px'),
+      `подсказка ${hintIn}, правило: ${hintRule}, зазор: ${gapRule.slice(0, 64)}`,
+    );
+  }
+  eq('NL2d экран при отказе не собран: игрок не остаётся с полупустой оболочкой', viewsIn(rootNL).length, 0);
+  eq('NL2e catch прошёл: мок-отказ засчитан, промис сброшен', nl.failures, 1);
+  eq('NL2f очередь статусов чистится при отказе (SUMWOLF-303)', nl.applied.length, 0);
+
+  // Повтор при новом показе: механика промиса прежняя — оболочка снова
+  // показывает ожидание, сборка идёт заново, статусы прошлого показа не
+  // всплывают (очередь чистил catch), конфигурация релея — из модели обёртки.
+  screensNL.show('menu');
+  nl.mode = 'ok';
+  nl.applied.length = 0;
+  screensNL.showNetLobby();
+  check(
+    'NL3 новый показ после отказа: снова «Сборка лобби…» (отказ не переживает show)',
+    noticesNL('sw-notice').some((n) => n.textContent.includes('Сборка лобби…')) && noticesNL('sw-notice--error').length === 0,
+    `замечаний ${noticesNL('sw-notice').length}, отказов ${noticesNL('sw-notice--error').length}`,
+  );
+  await settle();
+  eq('NL3b повтор собрал экран: оболочка сменилась лобби', viewsIn(rootNL).length, 1);
+  eq(
+    'NL4 повторная сборка применила ТОЛЬКО конфигурацию релея — статусы прошлого показа не всплыли (SUMWOLF-303)',
+    JSON.stringify(nl.applied),
+    JSON.stringify(['setRelayUrl']),
+  );
+  {
+    const statusNL = all((el) => el.classList.contains('sw-net-status')).filter(inRootNL)[0];
+    const fieldNL = all((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === 'Адрес релея').filter(inRootNL)[0];
+    const startNL = all((el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Начать Рейд').filter(inRootNL)[0];
+    const rowsNL = all((el) => el.classList.contains('sw-net-seat')).filter(inRootNL);
+    check(
+      'NL5 устаревшие статусы не видны: idle-статус, «Начать Рейд» заблокирована, строк комнаты нет; релей — из модели',
+      statusNL?.textContent.trim() === 'Создайте комнату или войдите по коду' &&
+        startNL?.disabled === true &&
+        rowsNL.length === 0 &&
+        fieldNL?.value === 'ws://queued.example:8099/relay',
+      `статус «${statusNL?.textContent.trim()}», старт disabled=${startNL?.disabled}, строк ${rowsNL.length}, релей ${fieldNL?.value}`,
+    );
+  }
+
+  // SUMWOLF-303: бросающий сеттер очереди не обрывает drain и не выдаёт себя
+  // за отказ чанка — иначе catch показал бы ошибку на УЖЕ собранном экране
+  // (и разрушил бы его mount'ом сообщения об отказе). setRelayUrl в очередь
+  // больше не встаёт (модель — единственный источник, применение в drain
+  // одно) — бросающий сеттер сценария setStatus.
+  nl.mode = 'setter-throws';
+  const buildsBeforeNL6 = nl.builds; // сборки main.ts (N0) и NL-экземпляров уже были
+  const frameNL2 = document.createElement('div');
+  document.body.appendChild(frameNL2);
+  const screensNL2 = mountScreens(frameNL2);
+  const rootNL2 = lastUiRoot();
+  const inRootNL2 = (el) => inTree(rootNL2, el);
+  const errInNL2 = () => all((el) => el.classList.contains('sw-notice--error')).filter(inRootNL2);
+  screensNL2.netLobby.setStatus('Рейд окончен — создайте новую комнату или войдите по коду'); // встанет в очередь (чанк не собран)
+  screensNL2.netLobby.setRelayUrl('ws://throwing.example:8099/relay'); // ТОЛЬКО модель: применение — в drain
+  nl.applied.length = 0;
+  screensNL2.showNetLobby();
+  await settle();
+  const viewNL2 = viewsIn(rootNL2);
+  check(
+    'NL6 бросающий сеттер очереди изолирован: экран собран, отказа в оболочке нет (SUMWOLF-303)',
+    viewNL2.length === 1 && errInNL2().length === 0 && nl.builds === buildsBeforeNL6 + 1,
+    `корней ${viewNL2.length}, отказов в оболочке ${errInNL2().length}, сборок ${nl.builds} (до — ${buildsBeforeNL6})`,
+  );
+  {
+    const fieldNL2 = all((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === 'Адрес релея').filter(inRootNL2)[0];
+    eq(
+      'NL7 конфигурация релея применена следом из модели — бросок очереди её не потерял',
+      fieldNL2?.value,
+      'ws://throwing.example:8099/relay',
+    );
+  }
+  eq(
+    'NL8 drain применил бросившийся сеттер очереди и модель релея ЕДИНОЖДЫ (setRelayUrl из очереди больше не дублируется)',
+    JSON.stringify(nl.applied),
+    JSON.stringify(['setStatus', 'setRelayUrl']),
+  );
+  nl.mode = 'ok';
+}
+
+// ============================================================================
+// SUMWOLF-334 (дополнение NL). Отказ чанка «Сложности» — та же ленивая
+// механика на СВОЁМ экземпляре экранной машины и СВОЕЙ пробе
+// (difficulty-probe): у чанка свой динамический import, у точки сборки —
+// свой прогрев (Е.9), который здесь и приводит отказ до оболочки. Канон-имя
+// шага §4.5.1 («Сложность») — в строке отказа; повтор при новом показе
+// собирает экран (механика промиса — reset в onShow).
+// ============================================================================
+console.log('\n== ND. Отказ чанка «Сложности» и повтор сборки (SUMWOLF-334) ==');
+{
+  const d = log.difficulty;
+  const frameND = document.createElement('div');
+  document.body.appendChild(frameND);
+  const screensND = mountScreens(frameND); // прогрев чанка стартует маунтом (Е.9)
+  const rootND = all((el) => el.classList.contains('sumwolf-ui'))[all((el) => el.classList.contains('sumwolf-ui')).length - 1];
+  const inRootND = (el) => inTree(rootND, el);
+  const noticesND = (cls) => all((el) => el.classList.contains(cls)).filter(inRootND);
+  const viewsND = () => all((el) => el.classList.contains('sw-difficulty-view')).filter(inRootND);
+
+  d.mode = 'fail';
+  await settle(); // прогрев доводит сборку до мок-отказа и shell.fail
+  // Отказ читаем В ОБОЛОЧКЕ до показа: show('difficulty') звал бы onShow —
+  // reset и ПОВТОРНУЮ сборку (механика промиса), и отказ был бы прогнан дважды.
+  const errND = noticesND('sw-notice--error');
+  eq(
+    'ND1 отказ чанка — строка называет шаг канон-именем §4.5.1',
+    errND.length === 1 ? errND[0]?.textContent.trim() : `строк отказа ${errND.length}`,
+    'Не удалось собрать экран «Сложность». Проверь соединение и попробуй снова',
+  );
+  eq('ND1b строка отказа — role="alert" (тон строки состояния §4.13.2)', errND[0]?.getAttribute('role'), 'alert');
+  check(
+    'ND1c подсказка выхода под отказом — единственная, в своей оболочке',
+    noticesND('sw-shell-hint').length === 1,
+    noticesND('sw-shell-hint').map((el) => el.textContent).join(' | '),
+  );
+  eq('ND2 экран при отказе не собран', viewsND().length, 0);
+  eq('ND3 мок-отказ засчитан (catch прошёл, промис сброшен)', d.failures, 1);
+
+  // Повтор при новом показе: экранная машина сбрасывает оболочку в ожидание и
+  // собирает чанк заново — строки пресетов появляются, отказа больше нет.
+  d.mode = 'ok';
+  screensND.show('menu');
+  screensND.show('difficulty');
+  await settle();
+  const rowsND = all((el) => el.classList.contains('sw-diff-row')).filter(inRootND);
+  check(
+    'ND4 повтор при новом показе собрал экран: строки пресетов на месте, отказа нет',
+    viewsND().length === 1 && rowsND.length === 4 && noticesND('sw-notice--error').length === 0,
+    `корней ${viewsND().length}, строк пресетов ${rowsND.length}, отказов ${noticesND('sw-notice--error').length}`,
+  );
 }
 
 const failed = results.filter((r) => !r.ok);

@@ -165,6 +165,12 @@ function blitPanel(frame: FrameBuffer): void {
  * §4.9.3), reducedMotion — настройка §5.5 (фаза шума порчи портрета
  * зафиксирована, стадия статична). Ячейки стабильны: отдача только у оружия
  * от первого лица (§4.9.5 v1.3).
+ *
+ * tick (SUMWOLF-375) — тик HUD-откликов кадра: мигания тревоги/пусто §4.9.2
+ * стареют по нему — в переходе смерти это виртуальный «тик снапшота + возраст»
+ * (hudTickOf, overlay.ts), без перехода — тик снапшота; не задан — snap.tick.
+ * Шум порчи портрета — по тику снапшота: порча ведётся Таймером снапшота, мир
+ * в переходе заморожен вместе с Деградацией (§5.3), отклик не боевой.
  */
 export function drawStatusBar(
   frame: FrameBuffer,
@@ -172,35 +178,37 @@ export function drawStatusBar(
   snap: Snapshot,
   regen: boolean,
   reducedMotion = false,
+  tick?: number,
 ): void {
+  const blinkTick = tick ?? snap.tick;
   blitPanel(frame);
-  drawTimerCell(frame, ft, snap);
-  drawHealthCell(frame, ft, snap);
-  drawResourceCell(frame, ft, snap, regen);
-  drawAmmoCell(frame, ft, snap);
+  drawTimerCell(frame, ft, snap, blinkTick);
+  drawHealthCell(frame, ft, snap, blinkTick);
+  drawResourceCell(frame, ft, snap, regen, blinkTick);
+  drawAmmoCell(frame, ft, snap, blinkTick);
   drawPassCell(frame, ft, snap);
   drawWeaponCell(frame, ft, snap);
   drawPortraitCell(frame, snap, reducedMotion);
 }
 
 /** Ячейка 1 «Таймер»: М:СС 2×, состояния §4.9.2, тревога ≤ 60 с — мигание. */
-function drawTimerCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
+function drawTimerCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot, tick: number): void {
   const c = cell(0);
   const total = snap.timerTotalMs > 0 ? snap.timerRemainMs / snap.timerTotalMs : 1;
   const state = valueState(total);
   const alarm = snap.timerRemainMs <= TIMER_ALARM_MS;
   ft.draw(frame, 'Таймер', c.x + 4, BAR_Y + LABEL_ROW, hudOpts(P.G5));
 
-  if (!blink(snap.tick) && (alarm || state === 'empty')) return; // мигание значения
+  if (!blink(tick) && (alarm || state === 'empty')) return; // мигание значения
   ft.draw(frame, timerStr(snap.timerRemainMs), c.x + 4, BAR_Y + VALUE_ROW, valueOpts(state));
 
   // ▲: внимание — amber, критично/тревога — мигающий pelena4. Строка подписи:
   // «Таймер» занимает 36 px лица 66 — место есть (§4.9.1).
-  drawWarnCell(frame, ft, snap.tick, c.faceR, BAR_Y + LABEL_ROW, state, alarm);
+  drawWarnCell(frame, ft, tick, c.faceR, BAR_Y + LABEL_ROW, state, alarm);
 }
 
 /** Ячейка 2 «Здоровье»: число 0–100 2×; ≤ 10 % — мигание, 0 — пусто (§4.9.2). */
-function drawHealthCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void {
+function drawHealthCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot, tick: number): void {
   const c = cell(1);
   const p = leadOf(snap);
   const state = valueState(p.maxHp > 0 ? p.hp / p.maxHp : 1);
@@ -211,11 +219,11 @@ function drawHealthCell(frame: FrameBuffer, ft: FrameText, snap: Snapshot): void
   }
   ft.draw(frame, 'Здоровье', c.x + 4, BAR_Y + LABEL_ROW, hudOpts(state === 'empty' ? P.PELENA4 : P.G5));
 
-  if (!blink(snap.tick) && (alarm || state === 'empty')) return;
+  if (!blink(tick) && (alarm || state === 'empty')) return;
   ft.draw(frame, hpStr(p.hp), c.x + 4, BAR_Y + VALUE_ROW, valueOpts(state));
 
   // Подпись «Здоровье» занимает лицо целиком (48 px лица 54) — ▲ в строке значения.
-  drawWarnCell(frame, ft, snap.tick, c.faceR, BAR_Y + VALUE_ROW, state, alarm);
+  drawWarnCell(frame, ft, tick, c.faceR, BAR_Y + VALUE_ROW, state, alarm);
 }
 
 /** Знак ▲ по состоянию: внимание — amber, критично/тревога — мигающий pelena4. */
