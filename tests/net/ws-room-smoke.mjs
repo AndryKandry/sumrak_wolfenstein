@@ -583,7 +583,11 @@ await relayBB.listening;
   driverB.start();
   await waitFor(() => gb.driver !== null, 8000);
   isTrue('B0d start дошёл: Sim и драйвер гостя собраны', gb.driver !== null, `driver: ${gb.driver !== null}, start: ${gb.start !== null}, states: ${gb.states.map((x) => x[0]).join(',')}`);
-  /** Гнать до тика target: время → poll хоста и гостя (+ keepalive ссылок). */
+  /** Гнать до тика target: время → poll хоста и гостя (+ keepalive ссылок).
+   * Выход — как в runUntil: после последнего emitted гость ДОГНАЛ (WS-доставка —
+   * оборот петли событий, pumpB выходит по emitted хоста; без догона под
+   * нагрузкой хвост пакетов ещё в полёте — сравнение снапшотов ловило разные
+   * тики, флейк B2 1-2 из ~10 в полном прогоне). */
   const pumpB = async (target) => {
     let guard = 0;
     while (hubB.emittedTick < target && guard++ < 4000) {
@@ -593,6 +597,7 @@ await relayBB.listening;
       linkB.poll();
       await pause(1);
     }
+    await waitFor(() => gb.driver !== null && gb.driver.appliedTick >= hubB.emittedTick);
     return hubB.emittedTick;
   };
   await pumpB(60);
@@ -611,7 +616,9 @@ await relayBB.listening;
     `${gb.driver.appliedTick === hubB.emittedTick}/${gb.room.netState}/${gb.room.stats.rebuildDropped}/${gb.room.stats.replayedPackets >= targetB}`,
     'true/inRaid/0/true');
   await pumpB(hubB.emittedTick + 30);
-  equal('B2 …sha256 снапшотов равны: пересборка по буферизованному журналу вернула гостя в строй', snapshotHash(gb.sim.getSnapshot()) === snapshotHash(simB.getSnapshot()), 'true');
+  equal('B2 …sha256 снапшотов равны: пересборка по буферизованному журналу вернула гостя в строй',
+    `${gb.driver.appliedTick === hubB.emittedTick}/${snapshotHash(gb.sim.getSnapshot()) === snapshotHash(simB.getSnapshot())}`,
+    'true/true');
   gb.room.dispose();
   linkB.close();
 }
@@ -669,4 +676,9 @@ console.log('\n== B4. Desync в окне старт-сборки: rebuildApplied
 }
 
 await relay.close();
-process.exitCode = summary() ? 1 : 0;
+// Код возврата — по итогу смоука, ЯВНЫМ exit (прецедент fall-smoke 378 и
+// gc-пинов 379: строка после summary() не гарантирует честный rc — процесс
+// живёт на хвосте сокетов/таймеров и выходит по дренажу петли событий, т.е.
+// с чужим кодом, не дождавшись строки итога). Упавшая проверка роняет rc.
+const failed = summary();
+process.exit(failed ? 1 : 0);
