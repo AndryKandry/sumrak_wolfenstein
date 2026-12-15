@@ -16,7 +16,7 @@
 |---|---|
 | `docs/GLOSSARY.md` | Термины, Avoid, инварианты. Канон без синонимов |
 | `docs/SPEC.md` | Цели, сценарии, границы, контракты модулей |
-| `docs/adr/` | ADR-0001 рейкастер, ADR-0002 netcode-ready, ADR-0003 процедурные ассеты, ADR-0004 движок без палитры + контракт снапшота, ADR-0005 viewport 3D-вида и горизонт, ADR-0006 интеграция слоёв main.ts, ADR-0007 кооп: Отряд, lockstep, релей и Сетевой Рейд (п. 7.2) |
+| `docs/adr/` | ADR-0001 рейкастер, ADR-0002 netcode-ready, ADR-0003 процедурные ассеты, ADR-0004 движок без палитры + контракт снапшота, ADR-0005 viewport 3D-вида и горизонт, ADR-0006 интеграция слоёв main.ts, ADR-0007 кооп: Отряд, lockstep, релей и Сетевой Рейд (п. 7.2), ADR-0008 сектора высот, ADR-0009 код-сплит реестра Рейдов, ADR-0010 Наклон взгляда (протокол v4), ADR-0011 рампы, ADR-0012 ноты из CC0-MIDI (Фразы) |
 | `WORKFLOW.md` | Обязательный процесс: intake → design gate → exec → integration → review → validation → report |
 | `dev-report/` | Отчёты и E2E-сценарий (не коммитится) |
 
@@ -51,9 +51,9 @@
 | `visuals` | `src/assets/**` (процедурные текстуры/спрайты), `src/render/palette.ts` |
 | `content` | `src/sim/data/**` кроме `stats.ts` (карта Рейда, враги, оружие, классы, предметы) |
 | `game-designer` | `src/sim/data/stats.ts`, балансовые значения [К] |
-| `audio` | `src/audio/**` |
+| `audio` | `src/audio/**`, `third_party/midi/**` (ADR-0012), `tests/audio/**` |
 | `ui` | `src/ui/**`, `src/input/**` |
-| `test-devops` | тесты, смоук, e2e, сборка, `dev-report/`; деплой релея `server/deploy/**` (systemd, Caddy, ENV-примеры, README) |
+| `test-devops` | тесты, смоук, e2e, сборка, `dev-report/` — кроме `tests/audio/**` (scope `audio`); подключение аудио-смоуков в npm test/деплой — test-devops; деплой релея `server/deploy/**` (systemd, Caddy, ENV-примеры, README) |
 | `reviewer` | ревью diff перед REVIEW (обязательный гейт, без правок) |
 | `security` | аудит без постоянного scope (только анализ) |
 | `diagnostics` | воспроизведение багов (минимальные репро) |
