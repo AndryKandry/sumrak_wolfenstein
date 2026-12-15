@@ -869,7 +869,7 @@ const RAID_POST_PINS = {
     const r9 = run('R9 «Подземельи Хиросимы»', 'R9', m.hiroshimaMap.createHiroshimaRaidMap);
     const tiers8 = Object.entries(r8.raid.passTiers).sort((a, b) => Number(a[0]) - Number(b[0]));
     R.ok('R8: оба яруса — Ключи-трофеи (знак корабля, ключ капитана): словарь задан, имена перенесены в состояние; род не задан — события уходят без passKind (формула 346)', tiers8.map(([, key]) => key).join(',') === 'item:trophy-ship-sign,item:trophy-captain-key' && r8.s.passNames[1] === 'знак корабля' && r8.s.passNames[2] === 'ключ капитана' && Object.keys(r8.s.passKinds).length === 0, `${JSON.stringify(r8.raid.passTiers)} / ${JSON.stringify(r8.s.passNames)} / passKinds ${JSON.stringify(r8.s.passKinds)}`);
-    R.ok('R9: passKinds валидны — ярус 1 «пропуск МИСП погибшей группы» (misp), ярус 2 «ритуальный клинок палача» (trophy); validatePassKinds старт не остановил', r9.s.passKinds[1] === 'misp' && r9.s.passKinds[2] === 'trophy' && r9.s.passNames[1] === 'пропуск МИСП погибшей группы' && r9.s.passNames[2] === 'ритуальный клинок палача', `${JSON.stringify(r9.s.passKinds)} / ${JSON.stringify(r9.s.passNames)}`);
+    R.ok('R9: passKinds валидны — ярус 1 «пропуск МИСП погибшей группы» (misp), ярус 2 «ритуальный клинок палача» (trophy); validatePassKinds/validatePassNames старт не остановили (трофей с именем — 371; имя пропуска 28 зн называет род и в пределе 31 — 371/359)', r9.s.passKinds[1] === 'misp' && r9.s.passKinds[2] === 'trophy' && r9.s.passNames[1] === 'пропуск МИСП погибшей группы' && r9.s.passNames[2] === 'ритуальный клинок палача', `${JSON.stringify(r9.s.passKinds)} / ${JSON.stringify(r9.s.passNames)}`);
   }
 }
 

@@ -301,6 +301,41 @@ export interface SimState extends AiContext {
 }
 
 /**
+ * Предел длины имени ключа, знаков — по роду (SUMWOLF-359). Канон форм плашки
+ * с именем — art v1.5.22 §4.9.6: канал сообщений — 50 знаков (М-8 1×, 6 px
+ * знак; плашка 4 + иконка 8 + 2 + текст + 4 ≤ 320), зачины — у ui (view.ts,
+ * MSG_CHANNEL_CHARS): зачин + имя ≤ 50, длиннее — текст выходит за вид
+ * (x + width > 320). Это ошибка данных: sim не «чинит» слово, старт роняется.
+ *  - 'trophy' — 25: замок Отряда «Игрок N: заперто — ключ: {имя}» (зачин
+ *    25 зн) — имя влезает в замок всегда: безымянная форма («нужен
+ *    ключ-трофей») называет только род и теряет, КАКОЙ трофей.
+ *  - 'misp' — 31: подбор Отряда «Игрок N подобрал «{имя}»» (зачин 19 зн) —
+ *    запасной формы у подбора нет (32 зн → 51 зн = 324 px > 320). Предел трофея пропуску
+ *    не годится: каноническое имя R9 — «пропуск МИСП погибшей группы», 28 зн,
+ *    и замок Отряда при 26+ зн уходит в безымянную форму — это канон (§4.9.6,
+ *    «имя в Отряде не входит»), и она ничего не теряет: имя пропуска и есть
+ *    род (namesMispKind).
+ * Род яруса не задан (R3, R4, R8) — формы трофея (346): предел трофея.
+ * Число — не [К]: границы канала и зачины принадлежат ui.
+ */
+const PASS_NAME_MAX_CHARS: Readonly<Record<PassKind, number>> = { misp: 31, trophy: 25 };
+
+/** Предел имени яруса: род не задан — как у трофея (его формами печатается имя). */
+function passNameMaxChars(kind: PassKind | undefined): number {
+  return kind === 'misp' ? PASS_NAME_MAX_CHARS.misp : PASS_NAME_MAX_CHARS.trophy;
+}
+
+/**
+ * Называет ли имя род пропуска — словами «пропуск» и «МИСП» (регистр слова
+ * «пропуск» не важен: соло-плашка поднимает первую букву заголовком;
+ * «МИСП» — аббревиатура прописными, §3.2). Соседство слов не требуется:
+ * «пропуск узла МИСП 7-Б» — род назван.
+ */
+function namesMispKind(name: string): boolean {
+  return name.toLowerCase().includes('пропуск') && name.includes('МИСП');
+}
+
+/**
  * Имена ключей Рейда (RaidMapData.passNames, SUMWOLF-341): ярус — из словаря
  * ключей `passTiers` (у яруса без ключа имени нет), имя — непустая строка
  * (пустая плашка «Заперто — нужен …» осталась бы без слова). Проверяется ЗДЕСЬ,
@@ -309,10 +344,26 @@ export interface SimState extends AiContext {
  * ошибку до плашки (ревью Ф4-2). Поля нет — имён нет, проверять нечего
  * (raid-1, R1, синтетика смоуков). Данные могли прийти JSON-ом — типы не
  * спасают, поэтому проверяется и typeof.
+ *
+ * СВЯЗЬ С РОДОМ яруса (SUMWOLF-371/359): `passKinds` — третий аргумент (поля
+ * в данных может не быть). Плашки печатают имя как есть, поэтому его форму
+ * держат данные, а не ui (art v1.5.22 §4.9.6):
+ *  - длина — не выше предела рода (PASS_NAME_MAX_CHARS): длиннее — плашка
+ *    выходит за вид; знак = кодовая точка, как их считает мера шрифта;
+ *  - род 'misp' — имя называет род (namesMispKind): соло-плашка подбора
+ *    пропуска печатает ОДНО имя заголовком, род перед ним не повторяется
+ *    («Пропуск МИСП погибшей группы»). Имя без этих слов оставило бы соло
+ *    без рода, а «пропуск» без «МИСП» — Avoid глоссария (ст. «Пропуск
+ *    МИСП»). В Отряде род опущен при любом имени (его несёт цвет misp2) —
+ *    правило только о соло-форме. Имени нет — канон (raid-1, R1): проверять
+ *    нечего.
+ * Обратное правило (имя трофея не называется пропуском) здесь НЕ выводится:
+ * род задаёт запись passKinds, из имени он не читается (types.ts, PassKind).
  */
 export function validatePassNames(
   passNames: Readonly<Record<number, string>> | undefined,
   passTiers: Readonly<Record<number, string>>,
+  passKinds: Readonly<Record<number, PassKind>> | undefined,
 ): void {
   if (passNames === undefined) return;
   for (const [tierText, name] of Object.entries(passNames)) {
@@ -322,6 +373,24 @@ export function validatePassNames(
     }
     if (typeof name !== 'string' || name.trim().length === 0) {
       throw new Error(`Словарь имён ключей: ярус ${tierText} с пустым именем — плашка «Заперто — нужен …» останется без слова`);
+    }
+    const kind = passKinds === undefined ? undefined : passKinds[tier];
+    const maxChars = passNameMaxChars(kind);
+    const chars = [...name].length;
+    if (chars > maxChars) {
+      // Форма, которую предел и держит (PASS_NAME_MAX_CHARS выше).
+      const [kindLabel, plaque] =
+        kind === 'misp'
+          ? ["'misp'", 'подбора Отряда «Игрок N подобрал «{имя}»» (зачин 19 зн)']
+          : [kind === undefined ? 'не задан — формы трофея' : "'trophy'", 'замка Отряда «Игрок N: заперто — ключ: {имя}» (зачин 25 зн)'];
+      throw new Error(
+        `Словарь имён ключей: ярус ${tierText} — имя «${name}» длиннее предела: ${chars} зн > ${maxChars} (род ${kindLabel}; art v1.5.22 §4.9.6 — канал 50 зн): плашка ${plaque} выходит за вид`,
+      );
+    }
+    if (kind === 'misp' && !namesMispKind(name)) {
+      throw new Error(
+        `Словарь имён ключей: ярус ${tierText} — род 'misp' (Пропуск МИСП), а имя «${name}» род не называет (нужны слова «пропуск» и «МИСП»): соло-плашка подбора печатает одно имя заголовком и остаётся без рода (art v1.5.22 §4.9.6)`,
+      );
     }
   }
 }
@@ -337,10 +406,20 @@ export function validatePassNames(
  * а не уходит в плашку молчаливым «трофеем» (иначе «misp» с опечаткой
  * напечатал бы «Ключ-трофей «пропуск МИСП…»» — то, чего поле и заведено
  * избежать).
+ *
+ * СВЯЗЬ С ИМЕНЕМ яруса (SUMWOLF-371): `passNames` — третий аргумент (поля в
+ * данных может не быть — тогда имён нет ни у какого яруса). ЯРУС РОДА
+ * 'trophy' БЕЗ ИМЕНИ — ошибка данных: канон форм для трофея без имени не
+ * задаёт («Имени нет» бывает только у пропуска — raid-1, R1; art v1.5.22
+ * §4.9.6), а плашка без имени напечатала бы трофей пропуском МИСП (GLOSSARY
+ * Avoid, обе статьи). Род 'misp' — имя допустимо, но не обязательно: плашка
+ * с именем и без — обе канонны (§4.9.6, строки «Подбор»). Рода нет — правила
+ * нет: R3/R4/R8 печатаются формами трофея и с именами, а raid-1/R1 — без.
  */
 export function validatePassKinds(
   passKinds: Readonly<Record<number, PassKind>> | undefined,
   passTiers: Readonly<Record<number, string>>,
+  passNames: Readonly<Record<number, string>> | undefined,
 ): void {
   if (passKinds === undefined) return;
   for (const [tierText, kind] of Object.entries(passKinds)) {
@@ -350,6 +429,12 @@ export function validatePassKinds(
     }
     if (!isPassKind(kind)) {
       throw new Error(`Словарь родов ключей: ярус ${tierText} — род «${String(kind)}» неизвестен: допустимы 'misp' (Пропуск МИСП) и 'trophy' (Ключ-трофей) (PASS_KINDS, types.ts)`);
+    }
+    const name = passNames === undefined ? undefined : passNames[tier];
+    if (kind === 'trophy' && !(typeof name === 'string' && name.trim().length > 0)) {
+      throw new Error(
+        `Словарь родов ключей: ярус ${tierText} — род 'trophy' (Ключ-трофей) без имени в passNames: трофей без имени — ошибка данных (art v1.5.22 §4.9.6), плашка назвала бы его пропуском МИСП (GLOSSARY Avoid)`,
+      );
     }
   }
 }
@@ -363,8 +448,11 @@ export function validatePassKinds(
  *  - босс (вид из BOSS_KINDS, isBossKind) не больше одного; ни
  *    одного — Рейд без цели, допустим для
  *    фикстур смоуков (boss = null, этап 'evacuate' недостижим);
- *  - имена ключей (passNames) — ярусы из passTiers, имена непустые
- *    (validatePassNames, SUMWOLF-341);
+ *  - роды ключей (passKinds) — ярусы из passTiers, значения из PASS_KINDS,
+ *    ярус 'trophy' — с именем (validatePassKinds, SUMWOLF-360/371);
+ *  - имена ключей (passNames) — ярусы из passTiers, имена непустые, не
+ *    длиннее предела рода, имя пропуска называет род (validatePassNames,
+ *    SUMWOLF-341/359/371);
  *  - Точка эвакуации есть, и её позиция проходима (placeEvacPoint);
  *  - слой Ауры огня — производный: строится здесь из fire (fire.ts
  *    withFireAura); fireAura в данных без fire — ошибка (SUMWOLF-267).
@@ -401,10 +489,12 @@ export function createSimState(
       `Сложность Рейда «${String(difficulty)}» неизвестна: допустимы ${DIFFICULTY_ORDER.join(', ')} (types.ts, SUMWOLF-260)`,
     );
   }
-  // Имена ключей (SUMWOLF-341) и их роды (SUMWOLF-360): по самому объекту
-  // данных, до сборки мира.
-  validatePassNames(raid.passNames, raid.passTiers);
-  validatePassKinds(raid.passKinds, raid.passTiers);
+  // Рода ключей (SUMWOLF-360) и имена (SUMWOLF-341): по самому объекту данных,
+  // до сборки мира. Рода — первыми: на них стоят правила имён (предел длины и
+  // имя пропуска, SUMWOLF-359/371), и незнакомый род падает раньше предела,
+  // посчитанного по нему.
+  validatePassKinds(raid.passKinds, raid.passTiers, raid.passNames);
+  validatePassNames(raid.passNames, raid.passTiers, raid.passKinds);
   // Производный слой Ауры огня (SUMWOLF-267): sim строит его из fire при сборке
   // Рейда. Без огня — та же карта (ссылка стабильна, плоская регресс); с огнём —
   // новый объект с fireAura, прочие слои — те же ссылки (fire.ts withFireAura).

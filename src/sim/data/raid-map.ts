@@ -299,8 +299,10 @@ export interface RaidMapData {
    * отдаёт. Необязательное: поля нет — события уходят без имени и ui
    * показывает свой прежний текст («Пропуск МИСП» — raid-1, R1). Ярус без
    * имени в словаре — то же, что без поля. Проверяет сама сборка Рейда по
-   * объекту данных — state.ts validatePassNames (createSimState): ярус вне
-   * passTiers и пустое имя — ошибка старта.
+   * объекту данных — state.ts validatePassNames (createSimState): ошибка
+   * старта — ярус вне passTiers, пустое имя, имя длиннее предела рода (25 зн
+   * трофею, 31 пропуску — плашка выходит за вид, SUMWOLF-359) и имя пропуска
+   * без слов «пропуск» и «МИСП» (соло-плашка остаётся без рода, SUMWOLF-371).
    */
   readonly passNames?: Readonly<Record<number, string>>;
   /**
@@ -324,8 +326,9 @@ export interface RaidMapData {
    * Читают только события passPicked / doorLocked (поле `passKind`, types.ts);
    * sim хранит словарь как есть (SimState.passKinds), в снапшот и хеш не
    * отдаёт. Проверяет сама сборка Рейда по объекту данных — state.ts
-   * validatePassKinds (createSimState): ярус вне passTiers и значение не из
-   * реестра — ошибка старта (тот же приём, что passNames).
+   * validatePassKinds (createSimState): ошибка старта — ярус вне passTiers,
+   * значение не из реестра и ярус 'trophy' без имени в `passNames` (трофей
+   * без имени канон не задаёт, SUMWOLF-371; пропуск — с именем или без).
    */
   readonly passKinds?: Readonly<Record<number, PassKind>>;
   readonly secrets: readonly RaidSecret[];

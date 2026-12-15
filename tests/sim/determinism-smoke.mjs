@@ -21,6 +21,8 @@
  *  - правила инвариантов кадра — общие с ai/tools.mjs
  *    (tests/sim/frame-invariants.mjs, SUMWOLF-55);
  *  - таймер: исход «fail» на тике 43 200 замораживает мир побайтно;
+ *  - словари ключей Рейда (passNames / passKinds): связь рода и имени и предел
+ *    длины имени — ошибки старта на данных (createSimState, SUMWOLF-371/359);
  *  - поля оперативника, отсутствие живых ссылок;
  *  - статически: в src/sim нет Math.random/Date.now/performance.now/DOM.
  * Юнит-проверки геометрии и анимации — на экспортах модулей бандла.
@@ -72,6 +74,7 @@ async function bundle() {
       lib: {
         entry: {
           sim: 'src/sim/sim.ts',
+          state: 'src/sim/state.ts',
           entities: 'src/sim/entities.ts',
           collision: 'src/sim/collision.ts',
           rng: 'src/sim/rng.ts',
@@ -104,6 +107,7 @@ async function bundle() {
   return {
     simMin: await import(pathToFileURL(resolve(OUT_MIN, 'sim.mjs')).href),
     sim: await load('sim'),
+    state: await load('state'),
     entities: await load('entities'),
     collision: await load('collision'),
     rng: await load('rng'),
@@ -144,8 +148,9 @@ const phaseNear = (label, actual, expected) => {
   report(err <= 1e-9, label, `ожидалось ${expected} (mod 1), получено ${actual}`);
 };
 
-const { sim, simMin, entities, collision, rng, world, assets, stats, raidmap } = await bundle();
+const { sim, simMin, state, entities, collision, rng, world, assets, stats, raidmap } = await bundle();
 const { Sim, TICK_MS } = sim;
+const { createSimState } = state;
 const {
   spawnEntities,
   startAnim,
@@ -1068,6 +1073,84 @@ console.log('\n== 12. Юнит: спавн, занятость и ключ пр�
   isTrue('ключ предмета переходит в сущность и снимок как есть; предмет никуда не смотрит', it.spriteKey === 'item:key' && toEntitySnapshot(it, 0).spriteKey === 'item:key' && toEntitySnapshot(it, 0).angle === 0);
   const stubKeys = STUB_SPAWNS.map((sp) => (sp.kind === 'item' ? sp.spriteKey : sp.kind));
   isTrue('ключи всех спавнов-заглушек есть в словаре спрайтов src/assets', stubKeys.every((k) => SPRITE_KEYS.has(k)), `${stubKeys.join(' ')} | словарь: ${[...SPRITE_KEYS].join(' ')}`);
+}
+
+console.log('\n== 12b. Юнит: словари ключей — роды, имена и их связь (validatePassKinds / validatePassNames) ==');
+{
+  // Фикстура: STUB_RAID с двумя ярусами ключей (виды — canonical-ключи R9:
+  // пропуск и трофей). Замки и ключи в спавнах не нужны — ярус словаря без
+  // двери ключа в spawns не требует (raid-map.ts passTiers), сборку проходят
+  // одни словари. Ошибка данных — ошибка СТАРТА (стиль spawnEntities выше).
+  const keyed = (passNames, passKinds) => ({ ...STUB_RAID, passTiers: { 1: 'item:pass', 2: 'item:trophy-blade' }, passNames, passKinds });
+  /** Старт на словарях прошёл; check — по собранному состоянию (имена и роды перенесены). */
+  const starts = (label, raid, check = () => true) => {
+    try {
+      const s = createSimState(REID, raid);
+      isTrue(label, check(s), `passNames ${JSON.stringify(s.passNames)} / passKinds ${JSON.stringify(s.passKinds)}`);
+    } catch (err) {
+      report(false, label, `старт упал: ${String(err && err.message)}`);
+    }
+  };
+  const named = (tier, name, kind) => (s) => s.passNames[tier] === name && (kind === undefined ? s.passKinds[tier] === undefined : s.passKinds[tier] === kind);
+  const TROPHY_NO_NAME = "род 'trophy' (Ключ-трофей) без имени";
+  const NO_GENUS = 'род не называет';
+  const OUT_OF_TIERS = 'вне словаря ключей passTiers';
+
+  // Прежние правила словарей (SUMWOLF-341/360) — под тем же стартом.
+  throws('имя: ярус вне passTiers — ошибка', () => createSimState(REID, keyed({ 3: 'что-то' }, undefined)), OUT_OF_TIERS);
+  throws('имя: пустое — ошибка', () => createSimState(REID, keyed({ 1: '' }, undefined)), 'с пустым именем');
+  throws('имя: только пробелы — ошибка', () => createSimState(REID, keyed({ 1: '   ' }, undefined)), 'с пустым именем');
+  throws('имя: не строка (данные не из TypeScript) — ошибка', () => createSimState(REID, keyed({ 1: 7 }, undefined)), 'с пустым именем');
+  throws('род: ярус вне passTiers — ошибка', () => createSimState(REID, keyed(undefined, { 3: 'misp' })), OUT_OF_TIERS);
+  throws('род: неизвестен — ошибка', () => createSimState(REID, keyed(undefined, { 1: 'trofy' })), 'род «trofy» неизвестен');
+  starts('без словарей (raid-1, R1) — старт проходит', keyed(undefined, undefined), (s) => Object.keys(s.passNames).length === 0 && Object.keys(s.passKinds).length === 0);
+  starts('имена без родов (R3/R4/R8) — старт проходит', keyed({ 1: 'трофейный знак дозорного', 2: 'знак корабля' }, undefined), named(1, 'трофейный знак дозорного'));
+
+  // SUMWOLF-371: ярус 'trophy' без имени — ошибка данных. Трофей без имени
+  // канон не задаёт (art v1.5.22 §4.9.6): плашка без имени называет ключ
+  // «пропуском МИСП» — GLOSSARY Avoid в обе стороны.
+  throws('трофей без словаря имён — ошибка старта', () => createSimState(REID, keyed(undefined, { 2: 'trophy' })), TROPHY_NO_NAME);
+  throws('трофей без имени яруса (словарь имён есть, яруса в нём нет) — ошибка', () => createSimState(REID, keyed({ 1: 'пропуск МИСП погибшей группы' }, { 1: 'misp', 2: 'trophy' })), TROPHY_NO_NAME);
+  throws('трофей с пустым именем — ошибка', () => createSimState(REID, keyed({ 2: '   ' }, { 2: 'trophy' })), TROPHY_NO_NAME);
+  throws('Sim с трофеем без имени роняет старт (публичный API)', () => new Sim(REID, keyed(undefined, { 2: 'trophy' })), TROPHY_NO_NAME);
+  starts('трофей с именем — старт проходит (R9 ярус 2)', keyed({ 2: 'ритуальный клинок палача' }, { 2: 'trophy' }), named(2, 'ритуальный клинок палача', 'trophy'));
+  // 'misp' — имя допустимо, но не обязательно: плашка с именем и без — обе
+  // канонны (§4.9.6, «Подбор, имени нет» / «Подбор, имя есть»).
+  starts('пропуск без имени — старт проходит (форма raid-1/R1 «Пропуск МИСП»)', keyed(undefined, { 1: 'misp' }), (s) => Object.keys(s.passNames).length === 0 && s.passKinds[1] === 'misp');
+  starts('пропуск с именем — старт проходит (R9 ярус 1, 28 зн)', keyed({ 1: 'пропуск МИСП погибшей группы' }, { 1: 'misp' }), named(1, 'пропуск МИСП погибшей группы', 'misp'));
+  // Соло-плашка пропуска — само имя заголовком (род перед ним не повторяется):
+  // имя обязано называть род словами «пропуск» и «МИСП».
+  throws('имя пропуска без слов «пропуск» и «МИСП» — ошибка (соло осталось бы без рода)', () => createSimState(REID, keyed({ 1: 'документ погибшей группы' }, { 1: 'misp' })), NO_GENUS);
+  throws('«пропуск» без «МИСП» — ошибка (Avoid глоссария)', () => createSimState(REID, keyed({ 1: 'пропуск погибшей группы' }, { 1: 'misp' })), NO_GENUS);
+  throws('«МИСП» без «пропуска» — ошибка (Avoid: «удостоверение»)', () => createSimState(REID, keyed({ 1: 'удостоверение МИСП' }, { 1: 'misp' })), NO_GENUS);
+  throws('аббревиатура строчными («мисп») — род не назван (§3.2: МИСП прописными)', () => createSimState(REID, keyed({ 1: 'пропуск мисп погибшей группы' }, { 1: 'misp' })), NO_GENUS);
+  starts('«пропуск узла МИСП 7-Б» — род назван (слова не обязаны стоять рядом)', keyed({ 1: 'пропуск узла МИСП 7-Б' }, { 1: 'misp' }), named(1, 'пропуск узла МИСП 7-Б', 'misp'));
+  starts('первая буква прописная в данных — род назван (соло поднимает заголовок)', keyed({ 1: 'Пропуск МИСП погибшей группы' }, { 1: 'misp' }), named(1, 'Пропуск МИСП погибшей группы', 'misp'));
+  // Имя трофея при роде misp — та же ошибка: род яруса называет запись
+  // passKinds, и имя ему обязано соответствовать (перепутанный род ловится).
+  throws('имя трофея при роде misp («ключ капитана») — ошибка: род не назван', () => createSimState(REID, keyed({ 1: 'ключ капитана' }, { 1: 'misp' })), NO_GENUS);
+
+  // SUMWOLF-359: предел длины — по роду (канал 50 зн, art v1.5.22 §4.9.6).
+  // Трофею — 25: замок Отряда «Игрок N: заперто — ключ: {имя}» держит имя
+  // (25 + 25). Пропуску — 31: подбор Отряда «Игрок N подобрал «{имя}»» —
+  // зачин 19, запасной формы нет (R9 — 28 зн; 26+ у замка — каноническая
+  // форма без имени).
+  const long = (n) => 'я'.repeat(n);
+  const mispLong = (n) => `пропуск МИСП ${long(n - 'пропуск МИСП '.length)}`;
+  starts('трофей: 25 зн — в пределе', keyed({ 2: long(25) }, { 2: 'trophy' }), named(2, long(25), 'trophy'));
+  throws('трофей: 26 зн — ошибка (замок Отряда — 51 зн > 50)', () => createSimState(REID, keyed({ 2: long(26) }, { 2: 'trophy' })), '26 зн > 25');
+  starts('род не задан (R3/R4/R8): 25 зн — в пределе (формы трофея)', keyed({ 2: long(25) }, undefined), named(2, long(25)));
+  throws('род не задан: 26 зн — ошибка (предел трофея)', () => createSimState(REID, keyed({ 2: long(26) }, undefined)), '26 зн > 25');
+  starts('пропуск: 31 зн — в пределе (подбор Отряда — 50 зн)', keyed({ 1: mispLong(31) }, { 1: 'misp' }), named(1, mispLong(31), 'misp'));
+  throws('пропуск: 32 зн — ошибка (подбор Отряда — 51 зн = 324 px > 320)', () => createSimState(REID, keyed({ 1: mispLong(32) }, { 1: 'misp' })), '32 зн > 31');
+  // 26 зн — ошибка трофею и предел пропуску: каноническое имя R9 — 28 зн
+  // («пропуск МИСП погибшей группы» — старт выше), у замка Отряда такие имена
+  // уходят в форму без имени (§4.9.6).
+  starts('пропуск: 26 зн — в пределе (трофею 26 — ошибка выше: пределы разные по роду)', keyed({ 1: mispLong(26) }, { 1: 'misp' }), named(1, mispLong(26), 'misp'));
+  // Знак = кодовая точка, как их считает мера шрифта (measureText): знак вне
+  // BMP — два юнита UTF-16 и один глиф полного шага.
+  const astral = '\u{1D400}';
+  starts('знак = кодовая точка: 25 кодовых точек (одна вне BMP — 2 юнита UTF-16) — в пределе', keyed({ 2: long(24) + astral }, { 2: 'trophy' }), named(2, long(24) + astral, 'trophy'));
 }
 
 console.log('\n== 13. Статически: запретные API в src/sim ==');
