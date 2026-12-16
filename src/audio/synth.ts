@@ -194,6 +194,12 @@ export interface ScheduledSpec {
    * так гасить нельзя.
    */
   sources: AudioScheduledSourceNode[];
+  /**
+   * Метка назначения (опционально; плеер Фраз помечает голос/партию для пинов
+   * смоука — вместо expando-поля на нативном AudioScheduledSourceNode,
+   * ревью волны D NIT).
+   */
+  tag?: string;
 }
 
 /**

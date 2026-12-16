@@ -39,18 +39,17 @@
  *    времени боя) — компрессор держит выход ≈ −3.9 дБFS (порог −3 + over/12 −
  *    компенсация автоподъёма), клиппинга нет; гейн-дисциплина в пресетах, у
  *    шины эмбиента своего лимитера нет.
- *  - ЭМБИЕНТ-СЛОИ (SUMWOLF-377; reopen SUMWOLF-380; РОК-ревизия SUMWOLF-382):
- *    RaidAmbient — «Рейд» (пресет по raidId из beginRaid, mood-presets.ts: дрон
- *    и поверхность — постель под битом), «Ритм» (рок-бит: кик на сильную долю
- *    с падением частоты и мягкой сатурацией WaveShaper, бас-грув «доля-пауза-
- *    доля» с сатурацией и октавным ходом, кик-клик; огибающие — периодические
- *    волны (ОДПФ кривой), фаза детерминирована спекой; накал боя ускоряет сетку
- *    и поднимает громкости), «Гитара» (пауэр-аккорд с сатурацией и риффом
- *    per-Рейд, входит с накалом боя кроссфейдом), «Зона» (глубина по
- *    Snapshot.map.zones), «Пелена» (Деградация Таймера), «Враг» (аггро рядом).
- *    Все слои — постоянные узлы с кроссфейдом setTargetAtTime, при ходьбе не
- *    рестартуют; каждый вход гейтирован (клетка, квант накала/Деградации) —
- *    кадр без изменений слоёв не пишет ни параметра.
+ *  - ЭМБИЕНТ-СЛОИ (SUMWOLF-377; РОК-ревизия 382; ADR-0012 Ф3): RaidAmbient —
+ *    «Рейд» (постель: дрон, поверхность), «Зона» (глубина по
+ *    Snapshot.map.zones), «Пелена» (Деградация Таймера), «Враг» (аггро
+ *    рядом). Все слои — постоянные узлы с кроссфейдом setTargetAtTime, при
+ *    ходьбе не рестартуют; каждый вход гейтирован (клетка, квант
+ *    накала/Деградации) — кадр без изменений слоёв не пишет ни параметра.
+ *  - ФРАЗЫ (ADR-0012 §Г, Ф3): плеер PhrasePlayer исполняет phrase-таблицы
+ *    ритм-секции и гитары (ноты из вендоренных CC0-MIDI через
+ *    third_party/midi/), события с упреждением 0,5 с из onSnapshot; шина
+ *    Фраз — под stage-тримом (этап evacuate глушит их вместе с постелью);
+ *    снятие на паузе/исходе — stop(now) запланированным.
  *  - ПРОИЗВОДИТЕЛЬНОСТЬ: события группируются по стволу и цели за разбор
  *    снапшота (автомат даёт несколько playerShot за кадр, «Марсельеза» —
  *    до пяти enemyHit), бюджет голосов, общий буфер шума; в горячем пути нет
@@ -59,6 +58,7 @@
 
 import type { AudioHandle } from './api';
 import { RaidAmbient } from './ambient';
+import { PhrasePlayer } from './phrases-player';
 import {
   DOOR_OPENING,
   ENEMY_ALERT,
@@ -75,6 +75,8 @@ import {
 } from './derived-sounds';
 import { EVENT_SOUNDS } from './event-sounds';
 import { COMBAT, raidMoodOf, zoneDepthAt, type RaidMoodId } from './mood-presets';
+import { BEAT, DEFAULT_MOOD_ID, MOODS, STAGE_TRIM } from './mood-presets';
+import type { RaidStage } from '../sim/types';
 import { DIFFICULTY } from '../sim/data/stats';
 import { UI_CLICK, UI_CONFIRM, UI_DENY, UI_HOVER } from './ui-sounds';
 import { shotSound, shotSoundKey } from './weapon-sounds';
@@ -170,8 +172,13 @@ export class AudioEngine implements AudioHandle {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private env: SynthEnv | null = null;
-  /** Эмбиент-микшер: слои «Рейд (постель)/Ритм (big beat)/Зона/Пелена/Враг», кроссфейд без рестартов. */
+  /** Эмбиент-микшер: слои «Рейд (постель)/Зона/Пелена/Враг», кроссфейд без рестартов. */
   private readonly ambient = new RaidAmbient();
+  /** Плеер Фраз (ADR-0012 §Г): ритм-секция и гитара — ноты из phrase-таблиц. */
+  private readonly phrases = new PhrasePlayer();
+  /** Трим-шина Фраз (этап Рейда — evacuate глушит их вместе с постелью). */
+  private phrasesTrim: GainNode | null = null;
+  private phrasesStage: RaidStage = 'hunt';
 
   /**
    * Слои эмбиента — производные поля снапшота (SUMWOLF-377). Пресет задаётся
@@ -443,6 +450,7 @@ export class AudioEngine implements AudioHandle {
   setRaidAudioActive(active: boolean): void {
     this.raidAudioActive = active;
     this.ambient.setActive(active);
+    this.phrases.setActive(active); // пауза/исход: запланированные ноты снимаются (ADR-0012 §Г)
   }
 
   /** Курсор, таблицы наблюдения и производные флаги — чистый Рейд. */
@@ -473,6 +481,7 @@ export class AudioEngine implements AudioHandle {
     this.shotGroups.clear();
     this.hitGroups.clear();
     this.ambient.dispose();
+    this.phrases.dispose();
   }
 
   /**
@@ -665,6 +674,28 @@ export class AudioEngine implements AudioHandle {
       this.moodCombat = combat;
       this.ambient.setCombat(combat);
     }
+    // Плеер Фраз (ADR-0012 §Г): сборка один раз на Рейд; кадровые сеттеры
+    // гейтированы и читают СВЕЖИЕ значения (combat/деградация выше); тик
+    // планирует ноты горизонта 0,5 с. Без этого блока плеер молчит.
+    const preset = MOODS[this.moodId ?? DEFAULT_MOOD_ID];
+    // Шина Фраз — под stage-тримом (ревью волны D п. 9: evacuate глушит и
+    // Фразы, как в 382): трим-узел под master, таргет = gainMul этапа.
+    if (this.phrasesTrim === null) {
+      this.phrasesTrim = this.ctx.createGain();
+      this.phrasesTrim.gain.value = STAGE_TRIM[snap.stage].gainMul;
+      this.phrasesTrim.connect(master);
+    }
+    this.phrases.start(env, this.phrasesTrim);
+    this.phrases.setPhrases(preset.phrases); // гейт по ссылке на phrases
+    this.phrases.setLevels(preset.guitarIdle, preset.guitarGain, preset.guitarBandHz); // три числа, без литерала
+    this.phrases.setCombat(this.moodCombat);
+    this.phrases.setActive(this.raidAudioActive && snap.outcome === undefined);
+    this.phrases.setTempo(preset.beatRateHz * 60 * (1 + this.moodCombat * BEAT.combatTempo)); // beatRateHz — Гц (BPM/60)
+    if (this.phrasesStage !== snap.stage && this.phrasesTrim !== null) {
+      this.phrasesStage = snap.stage;
+      this.phrasesTrim.gain.setTargetAtTime(STAGE_TRIM[snap.stage].gainMul, this.ctx.currentTime, 0.1);
+    }
+    this.phrases.tick(this.ctx.currentTime);
   }
 
   /** Таймер: <25 % — тревога один раз и тик; <10 % — тик чаще. */
@@ -908,6 +939,7 @@ export class AudioEngine implements AudioHandle {
     if (this.ctx === null) return;
     this.play(OUTCOME_SOUNDS[outcome]);
     this.ambient.setActive(false);
+    this.phrases.setActive(false); // исход: запланированные ноты снимаются
   }
 
   // ── События sim ──────────────────────────────────────────────────────────

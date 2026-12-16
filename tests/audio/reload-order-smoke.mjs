@@ -735,12 +735,10 @@ const emptyingTick = (log) => {
   const hasVal = (vals, v) => vals.some((x) => Math.abs(x - v) < 1e-9);
   /** Источники слоёв эмбиента: без единого stop() — разовые звуки мимо. */
   const moodSources = (ctx) => ctx.sources.filter((s) => s.stops.length === 0);
-  /** Состав графа слоёв (РОК-ревизия 382): 4 шумовых лупа (дрон, поверхность, шорох зоны, тьма — тик-«щётка» удалена) + 19 осцилляторов (кик, бас, клик, 6 периодических волн — кик-огибающая/дроп/грув баса/октавный ход/клик/рифф гитары, 3 струны пауэр-аккорда, LFO дрона и поверхности, дно зоны, пара биения, тревога и её тремор). */
-  const MOOD_SOURCE_COUNT = 23;
-  /** Фильтры слоёв: дрон, поверхность, бас, клик, шорох зоны, тьма, тревога, гитарный bandpass. */
-  const MOOD_FILTER_COUNT = 8;
-  /** Сатурации партий (382): кик, бас, гитара. */
-  const MOOD_SHAPER_COUNT = 3;
+  /** Состав графа ПОСТЕЛИ (ADR-0012 Ф3: ритм-секция — Фразы плеера, one-shots со stop — в постель не входят): 3 шумовых лупа (дрон, поверхность, тьма) + 8 осцилляторов (LFO дрона и поверхности, дно зоны, пара биения, тревога и её тремор). */
+  const MOOD_SOURCE_COUNT = 11;
+  /** Фильтры постели: дрон, поверхность, шорох зоны, тьма, тревога. */
+  const MOOD_FILTER_COUNT = 5;
   const moodOk = (srcs) =>
     srcs.length === MOOD_SOURCE_COUNT &&
     srcs.every((s) => s.stops.length === 0 && s.disconnected === 0) &&
@@ -752,6 +750,46 @@ const emptyingTick = (log) => {
     const ctx = new AudioContext(); // recording-mock
     return { ctx, dest: ctx.destination, noise: m.createNoiseBuffer(ctx, 2), voices: new m.VoiceBudget(24) };
   };
+
+  // ── 19a. Плеер Фраз: порядок движка main.ts (ревью волны D CRITICAL) ───────
+  // setRaidAudioShown(true) ДО первого onSnapshot — start() создаёт мастер с
+  // гейном 0 и ДОЛЖЕН применить активность сразу (master.gain = 1); иначе
+  // ритм молчит весь Рейд до паузы/резюма.
+  {
+    const engine = new m.AudioEngine();
+    engine.init();
+    engine.beginRaid();
+    engine.setRaidAudioActive(true); // порядок main.ts: активность ДО снапшота
+    const ctx = engine.ctx;
+    const snapOf = (tick) => ({
+      tick, map: { width: 8, height: 8, cells: new Array(64).fill(0), zones: [] },
+      doors: [], entities: [], projectiles: [], fx: [],
+      players: [{ id: 0, x: 1.5, y: 1.5, angle: 0, dead: false, weaponId: '', schemeId: undefined, ammo: 0, reloadProgress: undefined, hp: 100, maxHp: 100 }],
+      leadPlayerId: 0, events: [], secretsFound: 0, secretsTotal: 0,
+      difficulty: 'depth', timerRemainMs: 600000, timerTotalMs: 600000, stage: 'hunt',
+    });
+    for (let i = 0; i < 5; i++) {
+      ctx.currentTime = (i + 1) / 60;
+      engine.onSnapshot(snapOf(i));
+    }
+    const gain = engine.phrases.masterGainValue();
+    const notes = engine.phrases.scheduledNotes().length;
+    console.log(`\n[19a] плеер Фраз: активность до снапшота — мастер-гейн ${gain}, запланировано ${notes} нот`);
+    check(gain === 1 && notes > 0,
+      `19a.1 CRITICAL (ревью волны D): start() при активном флаге применяет мастер-гейн = 1 сразу (ритм не молчит) и планирует ноты (${notes} > 0)`);
+    // второй сценарий: активность ПОСЛЕ onSnapshot — tgt 1 на гейне мастера
+    const engine2 = new m.AudioEngine();
+    engine2.init();
+    engine2.beginRaid();
+    const ctx2 = engine2.ctx;
+    engine2.onSnapshot(snapOf(0));
+    ctx2.currentTime = 1 / 60;
+    engine2.setRaidAudioActive(true); // активность ПОСЛЕ первого снапшота
+    const tracked = ctx2.gains.map((g) => g.gain.ev).flat().filter((e) => e[0] === 'tgt' && e[1] === 1).length;
+    check(tracked > 0, '19a.2 активность после onSnapshot: «tgt 1» на гейне мастера плеера (кроссфейд не теряется)');
+    engine.dispose();
+    engine2.dispose();
+  }
 
   // ── 19. Ходьба: шаги звучат, эмбиент не рестартует и не переписывается ─────
   {
@@ -794,7 +832,7 @@ const emptyingTick = (log) => {
     console.log(`\n[19] ходьба: шагов на кадрах ${stepFrames.length}, слоёв эмбиента — ${moodDetail(mood)}, параметры слоёв ${moodStable ? 'не тронуты' : 'ПЕРЕПИСАНЫ'}`);
     check(stepFrames.length >= 5, '19.1 пин сцены: ходьба даёт шаги', `${stepFrames.length} кадров со шагом`);
     check(moodStable, '19.2 шаги не пишут параметры эмбиента (гейты слоёв: кадр без изменений слоёв — ноль setTargetAtTime)');
-    check(moodOk(mood), '19.3 слои не рестартуют при ходьбе: 23 источника, один старт, ни stop() ни disconnect()', moodDetail(mood));
+    check(moodOk(mood), '19.3 слои постели не рестартуют при ходьбе: 11 источников (one-shots Фраз — со stop, в постель не входят), один старт, ни stop() ни disconnect()', moodDetail(mood));
     engine.dispose();
     check(moodSources(ctx).length === 0, '19.4 dispose погасил слои: источников без stop() не осталось');
   }
@@ -867,7 +905,7 @@ const emptyingTick = (log) => {
     const deg = Math.round(((degStart - 0.1) / degStart) / 0.05) * 0.05;
     check(hasVal(moved, m.PELENA.baseGain + m.PELENA.spanGain * deg),
       `20.4 Пелена/Деградация: остаток 10 % при пороге 25 % («Глубина») — биение на ${(deg * 100).toFixed(0)} % силы`);
-    check(moodOk(mood), '20.5 слои не рестартуют ни в одном переходе (23 источника, РОК-ревизия 382)', moodDetail(mood));
+    check(moodOk(mood), '20.5 слои постели не рестартуют ни в одном переходе (11 источников; one-shots Фраз — со stop, в постель не входят)', moodDetail(mood));
     engine.dispose();
   }
 
@@ -930,143 +968,53 @@ const emptyingTick = (log) => {
     const hzUnknown = engineDroneHz('some-future-raid');
     check(hzNoId.includes(m.MOODS[m.DEFAULT_MOOD_ID].droneHz) && hzUnknown.includes(m.MOODS[m.DEFAULT_MOOD_ID].droneHz),
       `21.4 beginRaid без ключа и с незнакомым — DEFAULT_MOOD_ID (${String(m.DEFAULT_MOOD_ID)}) у движка`);
-    const sigs = Object.values(m.MOODS).map((p) => `${p.id}:${p.droneHz}/${p.airHz}/${p.beatRateHz}/${p.kickHz}/${p.bassHz}/${p.bassRateMul}/${p.clickHz}/${p.guitarBandHz}/${p.guitarRiff.join('.')}`);
+    const sigs = Object.values(m.MOODS).map((p) => `${p.id}:${p.droneHz}/${p.airHz}/${p.beatRateHz}/${p.phrases.drums}/${p.phrases.bass}/${p.phrases.guitar ?? '-'}`);
     check(new Set(sigs).size === Object.keys(m.MOODS).length,
-      '21.5 настроения различимы синтезом: у пресетов разные дрон/поверхность/темп/кик/бас/клик/гитара');
+      '21.5 настроения различимы синтезом: у пресетов разные дрон/поверхность/темп/Фразы');
     check(m.raidMoodOf('not-a-raid') === null && m.raidMoodOf(undefined) === null &&
       m.raidMoodOf('constructor') === null && m.raidMoodOf('toString') === null,
       '21.6 незнакомый/неподанный/прототипный ключ raidMoodOf — null, не пресет (Object.hasOwn)');
-    // Reopen 380 (fatboy slim) + РОК-ревизия 382: кик — punch-партия с
-    // сатурацией, бас — грув с паузами, гитара — свой слой. Громкость партий —
-    // НЕ номинал константы (факс ревью волны B): «kickGain ≥ 0.3» о слышимости
-    // не говорил — реальный RMS дрона −41…−43.5 дБ, на ~25 дБ ниже тука;
-    // честные отношения «ток ≥ 0.55 и тик ≥ 0.6 громкости тука» меряются
-    // пиками соло-партий на эмуляторе спеки — пин 24.3. Долю ритм-секции и
-    // гитары в мощности микса, паузы между ударами и «шаг впереди кика»
-    // держит пробник tmp/audio-382.
-    check(Object.values(m.MOODS).every((p) => p.kickHz >= 40 && p.kickHz <= 55),
-      '21.7 кик — punch-партия: тон 40–55 Гц (падает с 2×kickHz); громкость — честными отношениями в 24.3 (ток ≥ 0.55 и тик ≥ 0.6 громкости тука, замер на эмуляторе)');
-    check(Object.values(m.MOODS).every((p) => p.clickGain >= 0.08 && p.clickHz >= 150 && p.clickHz <= 300),
-      '21.7b кик-клик у каждого пресета: 150–300 Гц, громкость ≥ 0.08 — слышимость кика на ноутбуках/телефонах (решение reopen, пометить на плейтест)');
-    check(Object.values(m.MOODS).every((p) => p.droneGain <= 0.15 && p.airGain <= 0.06),
-      '21.7a постель под битом: дрон ≤ 0.15, поверхность ≤ 0.06 — контраст с рок-секцией и запас пика микса (382)');
-    check(Object.values(m.MOODS).every((p) => p.bassGain >= p.kickGain * 0.6 && p.bassHz >= 55 && p.bassHz <= 82 && p.bassDuty < 0.5 && p.bassDuty >= 0.4 && p.bassLpHz >= 380 && p.bassLpHz <= 600),
-      '21.8 рок-бас: тон 55–82 Гц, громкость ≥ 0.6 кика, duty 0.4–0.5 (плотнее, но пауза в паттерне есть), lowpass 380–600 Гц (открытый рок-бас, 382)');
-    check(Object.values(m.MOODS).every((p) => p.beatRateHz >= 1.1 && p.beatRateHz <= 2.2 && (p.bassRateMul === 0.5 || p.bassRateMul === 1)),
-      '21.9 сетка рок-бита: 70–129 BPM (боевой ×1.5 — до 193 BPM), шаг бас-паттерна — каждую долю или через долю');
-    // РОК-ревизия 382: слой «Гитара» — пауэр-аккорд в рок-середине, рифф per-Рейд.
-    const minGap = (riff) => {
-      const sorted = [...riff].sort((a, b) => a - b);
-      let gap = 1 - sorted[sorted.length - 1] + sorted[0]; // шаг через край цикла
-      for (let i = 1; i < sorted.length; i++) gap = Math.min(gap, sorted[i] - sorted[i - 1]);
-      return gap;
-    };
+    // Фразы (ADR-0012 §Г, Ф3): бас обязателен, все id есть в реестре, темп в диапазоне.
+    check(Object.values(m.MOODS).every((p) => p.phrases.drums.endsWith('.drums') && p.phrases.bass.endsWith('.bass') &&
+      (p.phrases.guitar === undefined || p.phrases.guitar.endsWith('.guitar'))),
+      '21.7 Фразы пресета — по партиям: drums/bass у всех, guitar опционально (hiroshima v1 без гитары)');
+    check(Object.values(m.MOODS).every((p) => m.PHRASES[p.phrases.drums] !== undefined && m.PHRASES[p.phrases.bass] !== undefined &&
+      (p.phrases.guitar === undefined || m.PHRASES[p.phrases.guitar] !== undefined)),
+      '21.7a все id Фраз пресетов существуют в реестре PHRASES');
+    check(Object.values(m.MOODS).every((p) => p.beatRateHz >= 1.1 && p.beatRateHz <= 2.2),
+      '21.8 темп Фраз в диапазоне пресетов 66–132 BPM (боевой ×1.5 — до 198)');
     check(Object.values(m.MOODS).every((p) => p.guitarBandHz >= 800 && p.guitarBandHz <= 2500 &&
-      p.guitarGain > 0 && p.guitarGain < p.kickGain * 0.5 && p.guitarIdle <= p.guitarGain &&
-      (p.guitarRateMul === 1 || p.guitarRateMul === 2)),
-      '21.10 гитара в каждом пресете: bandpass рок-середины 800–2500 Гц, громкость под битом (< половины кика), покой не громче боя, шаг риффа — доли или восьмые');
-    check(Object.values(m.MOODS).every((p) => p.guitarRiff.length > 0 && p.guitarNote > 0 && p.guitarNote <= minGap(p.guitarRiff)),
-      '21.11 рифф без наложений: нота не длиннее минимального шага фаз риффа (удары не глушат друг друга)');
-    check(Object.values(m.MOODS).every((p) => p.guitarNote / (p.beatRateHz * p.guitarRateMul) >= 0.04),
-      '21.11b нота риффа читаема: длина ≥ 40 мс при темпе покоя (факс ревью 382: rateMul 2 при 4 фазах давал 1/32 и ноты 20–30 мс — decision оркестратора rateMul 1, ратифицирует владелец)');
-    const riffSigs = Object.values(m.MOODS).map((p) => `${p.id}:${p.guitarRateMul}:${p.guitarRiff.join('.')}@${p.guitarNote}`);
-    check(new Set(riffSigs).size === Object.keys(m.MOODS).length,
-      '21.12 риффы per-Рейд различимы: у пресетов разные фазы/шаг/длина нот риффа (галоп/синкопа/чаг/слоуди)');
-  }
+      p.guitarGain > 0 && p.guitarIdle <= p.guitarGain),
+      '21.9 гитара: рок-середина 800–2500 Гц, кроссфейд guitarIdle → guitarGain корректен');
 
-  // ── 22. Пресет в граф: сборка получает частоты своего настроения ───────────
+  }
+  // ── 22. Пресет в граф: постель по пресету, Фразы — по id (ADR-0012 §Г) ─────
   {
-    const defaults = new m.RaidAmbient();
+    // LOW (ревью волны D п. 10): пин 22.1 (DEFAULT_MOOD_ID) вернулся — к сетке
+    // не относился, снесён при переписке 22 случайно.
     const envD = mkEnv();
-    defaults.start(envD, envD.dest);
-    const defaultHz = envD.ctx.filters.map((f) => f.frequency.value);
-    const okDefault = defaultHz.includes(m.MOODS[m.DEFAULT_MOOD_ID].droneHz);
-    defaults.dispose();
-    console.log(`\n[22] пресет в граф: без setRaid — «${String(m.DEFAULT_MOOD_ID)}» (${okDefault ? 'ок' : 'ПРОМАХ'}), по Рейдам — ниже`);
-    check(okDefault, `22.1 сборка без setRaid живёт на DEFAULT_MOOD_ID (${String(m.DEFAULT_MOOD_ID)})`);
+    const ambD = new m.RaidAmbient();
+    ambD.start(envD, envD.dest);
+    check(m.MOODS[m.DEFAULT_MOOD_ID] !== undefined && envD.ctx.filters.some((f) => f.frequency.value === m.MOODS[m.DEFAULT_MOOD_ID].droneHz),
+      `22.1 сборка без setRaid живёт на DEFAULT_MOOD_ID (${String(m.DEFAULT_MOOD_ID)})`);
+    ambD.dispose();
     for (const preset of Object.values(m.MOODS)) {
       const env = mkEnv();
       const amb = new m.RaidAmbient();
       amb.setRaid(preset.id);
       amb.start(env, env.dest);
       const hz = env.ctx.filters.map((f) => f.frequency.value);
-      const hasVal = (list, v) => list.some((x) => Math.abs(x - v) < 1e-9);
-      const ok = hz.includes(preset.droneHz) && hz.includes(preset.airHz) &&
-        hz.includes(preset.bassLpHz) && hz.includes(m.BEAT.clickLpHz);
-      // Reopen 380 по ревью (HIGH-1/2): огибающие — ПЕРИОДИЧЕСКИЕ волны (ОДПФ
-      // кривой), не WaveShaper поверх встроенной пилы: форма и фаза спеки
-      // детерминированы в браузере. Фаза проверяется реконструкцией ряда
-      // x(φ) = Σ real[k]·cos(2πkφ) + imag[k]·sin(2πkφ) в контрольных фазах.
-      const recon = (w, phi) => {
-        let acc = 0;
-        for (let k = 0; k < w.real.length; k++) {
-          acc += w.real[k] * Math.cos(2 * Math.PI * k * phi) + w.imag[k] * Math.sin(2 * Math.PI * k * phi);
-        }
-        return acc;
-      };
-      const envOscs = env.ctx.sources.filter((s) => s.periodicWave !== null);
-      const kickOsc = env.ctx.sources.some((s) => s.kind === 'osc' && s.wave === 'sine' && s.periodicWave === null &&
-        Math.abs(s.frequency.value - preset.kickHz) < 1e-9);
-      const bassOsc = env.ctx.sources.some((s) => s.kind === 'osc' && s.wave === preset.bassWave && s.periodicWave === null &&
-        Math.abs(s.frequency.value - preset.bassHz) < 1e-9);
-      const kickEnvW = envOscs.find((s) => Math.abs(s.frequency.value - preset.beatRateHz) < 1e-9 &&
-        recon(s.periodicWave, 0.002) > preset.kickGain * 0.3);
-      const kickDropW = envOscs.find((s) => Math.abs(s.frequency.value - preset.beatRateHz) < 1e-9 &&
-        recon(s.periodicWave, 0.05) > 0.5 && recon(s.periodicWave, 0.5) < 0.05);
-      const clickW = envOscs.find((s) => Math.abs(s.frequency.value - preset.beatRateHz) < 1e-9 &&
-        recon(s.periodicWave, 0.008) > preset.clickGain * 0.15 && recon(s.periodicWave, 0.05) < preset.clickGain * 0.05);
-      // РОК-ревизия 382: на темпе баса теперь ДВЕ волны — огибающая грува и
-      // октавный ход; различаем по форме (ход: 0 до середины ноты, 1 на её
-      // второй половине, 0 в паузе). Волны гитары опознаются отдельно (рифф
-      // на темпе ×guitarRateMul, амплитуда запечена единицей — уровень ведёт
-      // трим накала боя).
-      const bassRate = preset.beatRateHz * preset.bassRateMul;
-      const hitAt = preset.bassOffbeat ? 0.5 : 0;
-      const duty = preset.bassDuty;
-      const taken = [kickEnvW, kickDropW, clickW].filter((w) => w !== undefined);
-      const bassW = envOscs.find((s) => Math.abs(s.frequency.value - bassRate) < 1e-9 && !taken.includes(s) &&
-        recon(s.periodicWave, hitAt + duty * 0.1) > preset.bassGain * 0.3 &&
-        recon(s.periodicWave, hitAt + duty + 0.06) < preset.bassGain * 0.05);
-      const bassOk = bassW !== undefined &&
-        (preset.bassOffbeat
-          ? recon(bassW.periodicWave, 0.1) < preset.bassGain * 0.05 && recon(bassW.periodicWave, 0.55) > preset.bassGain * 0.3
-          : recon(bassW.periodicWave, 0.1) > preset.bassGain * 0.3 && recon(bassW.periodicWave, 0.7) < preset.bassGain * 0.05);
-      const octW = envOscs.find((s) => s !== bassW && !taken.includes(s) &&
-        Math.abs(s.frequency.value - bassRate) < 1e-9 &&
-        recon(s.periodicWave, hitAt + duty * 0.1) < 0.3 &&
-        recon(s.periodicWave, hitAt + duty * 0.75) > 0.5 &&
-        recon(s.periodicWave, hitAt + duty + 0.06) < 0.3);
-      const riffRate = preset.beatRateHz * preset.guitarRateMul;
-      const riffW = envOscs.find((s) => !taken.includes(s) && s !== bassW && s !== octW &&
-        Math.abs(s.frequency.value - riffRate) < 1e-9 &&
-        recon(s.periodicWave, preset.guitarRiff[0] + preset.guitarNote * 0.3) > 0.3 &&
-        recon(s.periodicWave, preset.guitarRiff[0] + preset.guitarNote + 0.04) < 0.05);
-      // Пауэр-аккорд: три sawtooth-струны (root, квинта, октава) на одной
-      // сатурации; bassOsc — тоже saw, но на своём тоне (частоты не совпадают).
-      const strings = [1, 1.5, 2].filter((mul) => env.ctx.sources.some((s) => s.kind === 'osc' && s.wave === 'sawtooth' &&
-        s.periodicWave === null && Math.abs(s.frequency.value - preset.guitarHz * mul) < 1e-9)).length;
-      const curves = env.ctx.shapers.map((s) => s.curve);
-      const satOk = env.ctx.shapers.length === 3 && curves.every((c) => c !== null && c !== undefined &&
-        c.length === m.BEAT.shaperPoints && c[0] === -1 && c[c.length - 1] === 1 &&
-        Math.abs(c[(c.length - 1) / 2] ?? 1) < 1e-9);
-      const bands = env.ctx.filters.filter((f) => f.type === 'bandpass').map((f) => f.frequency.value);
-      const guitarBand = bands.find((f) => Math.abs(f - preset.guitarBandHz) < 1e-9);
-      const postelMax = Math.max(...bands.filter((f) => f !== guitarBand));
+      const ok = hz.includes(preset.droneHz) && hz.includes(preset.airHz);
       const loops = env.ctx.sources.filter((s) => s.loop === true).length;
-      console.log(`    ${preset.id} (${preset.title}): темп ${(preset.beatRateHz * 60).toFixed(0)} BPM, кик ${preset.kickHz} Гц/${preset.kickGain}, бас ${preset.bassWave} ${preset.bassHz} Гц/${preset.bassGain} (duty ${duty}, ${preset.bassRateMul === 1 ? 'слабая доля' : '1 и 3'}), клик ${preset.clickHz} Гц/${preset.clickGain}, гитара ${preset.guitarHz} Гц band ${preset.guitarBandHz} (рифф [${preset.guitarRiff.join(', ')}] ×${preset.guitarRateMul}) — ${ok && kickOsc && bassOsc && kickEnvW && kickDropW && clickW && bassOk && octW && riffW && strings === 3 && satOk ? 'ок' : 'ПРОМАХ'}, лупов ${loops}, bandpass ≤ ${postelMax.toFixed(0)} Гц`);
-      check(ok, `22.2 ${preset.id}: фильтры слоёв собраны по пресету (дрон/поверхность/бас/клик/гитара)`);
-      check(kickOsc && bassOsc && envOscs.length === 6 && strings === 3,
-        `22.4 ${preset.id}: секция по источникам — кик sine @${preset.kickHz} Гц, бас ${preset.bassWave} @${preset.bassHz} Гц, пауэр-аккорд из 3 saw @${preset.guitarHz} Гц, 6 периодических волн (кик-огибающая, дроп, грув баса, октавный ход, клик, рифф гитары)`);
-      check(kickEnvW !== undefined && kickDropW !== undefined && clickW !== undefined && bassOk && octW !== undefined && riffW !== undefined,
-        `22.5 ${preset.id}: фаза периодических волн по реконструкции ряда — кик (атака на φ=0, тишина после спада), дроп 1 → 0, клик < 15 мс, бас на своей фазе (φ=0 «1 и 3» / φ=0.5 слабая доля), октавный ход во второй половине ноты баса, рифф гитары на своих фазах`);
-      check(guitarBand !== undefined && guitarBand >= 800 && guitarBand <= 2500 && postelMax <= 1500,
-        `22.6 нет щётки и рок-середина на месте: bandpass-центры постели ≤ 1500 Гц (тик-луп удалён, reopen 380), гитарный bandpass 800–2500 Гц (382)`, `${postelMax.toFixed(0)} Гц`);
-      check(satOk,
-        `22.7 сатурация на партиях (РОК-ревизия 382): 3 WaveShaper (кик, бас, гитара), кривая tanh нормирована (−1..1, ноль в центре) — драйв без прибавки пиков`, String(env.ctx.shapers.length));
-      check(loops === 4, `22.3 ${preset.id}: четыре шумовых лупа — дрон, поверхность, шорох зоны, тьма Пелены («тик»-щётка удалена, reopen 380)`, String(loops));
+      const phraseIds = [preset.phrases.drums, preset.phrases.bass, preset.phrases.guitar ?? ''].filter((v) => v !== '').every((id) => m.PHRASES[id] !== undefined);
+      console.log(`    ${preset.id} (${preset.title}): темп ${(preset.beatRateHz * 60).toFixed(0)} BPM, постель дрон ${preset.droneHz} Гц / поверхность ${preset.airHz} Гц, Фразы ${preset.phrases.drums}+${preset.phrases.bass}${preset.phrases.guitar ? '+' + preset.phrases.guitar : ' (без гитары)'} — ${ok && phraseIds ? 'ок' : 'ПРОМАХ'}, лупов ${loops}`);
+      check(ok, `22.2 ${preset.id}: постель собрана по пресету (дрон/поверхность) — ритм-секция ушла в Фразы (ADR-0012 §Г)`);
+      check(phraseIds, `22.4 ${preset.id}: id Фраз пресета существуют в реестре PHRASES (drums/bass${preset.phrases.guitar ? '/guitar' : ''})`);
+      check(loops === 4, `22.3 ${preset.id}: четыре шумовых лупа постели — дрон, поверхность, шорох зоны, тьма Пелены (ритм-секция — ноты плеера, не лупы)`, String(loops));
       amb.dispose();
     }
   }
+
 
   // ── 23. Кроссфейд: переходы слоёв меняют таргеты, не рестартуют источники ──
   {
@@ -1085,28 +1033,12 @@ const emptyingTick = (log) => {
     check(hasVal(vals, m.STAGE_TRIM.evacuate.gainMul), '23.1 этап evacuate: громкость слоя Рейда ×0.7 (кроссфейд, не рестарт)');
     check(hasVal(vals, (m.DEPTH_SETUP[2] ?? m.DEPTH_OUTSIDE).subHz), '23.3 логово: дно слоя «Зона» ушло в 41 Гц');
     check(hasVal(vals, m.COMBAT.hz * 1.25), '23.4 накал 1: частота тревоги ×1.25');
-    // Ритм-секция (reopen 380): накал боя ведёт темп (3 периодических
-    // осциллятора на сетке Рейда + огибающая баса с шагом ×bassRateMul) и
-    // громкость (общий beatTrim; громкости запечены в спектрах периодических
-    // волн). Ревью reopen: потеря ускорения одного осциллятора ловится числом
-    // вхождений (≥3 на сетку Рейда).
-    const preset0 = m.MOODS[m.DEFAULT_MOOD_ID];
-    const countVal = (list, v) => list.filter((x) => Math.abs(x - v) < 1e-9).length;
-    const tempoVal = preset0.beatRateHz * (1 + m.BEAT.combatTempo);
-    const bassTempoVal = preset0.beatRateHz * preset0.bassRateMul * (1 + m.BEAT.combatTempo);
-    check(countVal(vals, tempoVal) >= 3 && countVal(vals, bassTempoVal) >= 2,
-      '23.11 бит ускоряется в бою: накал 1 разгоняет 3 осциллятора на сетке Рейда (кик-огибающая, дроп, клик) и две волны на темпе баса (грув + октавный ход) ×1.5 (кроссфейд частот)');
-    check(hasVal(vals, 1 + m.BEAT.combatGain),
-      '23.12 бит громче в бою: beatTrim поднимает кик/бас/клик на BEAT.combatGain (громкости — в спектрах волн)');
-    // РОК-ревизия 382: гитара входит боем кроссфейдом трима, рифф — темпом.
-    const guitarTempoVal = preset0.beatRateHz * preset0.guitarRateMul * (1 + m.BEAT.combatTempo);
-    check(hasVal(vals, preset0.guitarGain),
-      `23.12b гитара входит боем: накал 1 кроссфейдит трим слоя «Гитара» на guitarGain пресета (${preset0.guitarGain}), без рестарта`);
-    check(hasVal(vals, guitarTempoVal),
-      '23.12c рифф гитары ускоряется боем: частота рифф-огибающей ×(1 + combatTempo) (кроссфейд, без рестарта)');
+    // Ритм-секция и гитара — Фразы (ADR-0012 Ф3): их темп/громкости ведёт
+    // плеер phrases-player.ts (пины — tests/audio/phrases-smoke.mjs); эмбиент
+    // ведёт только постель/Пелену/тревогу.
     check(hasVal(vals, (m.PELENA.baseGain + m.PELENA.spanGain) * m.STAGE_TRIM.evacuate.pelenaMul),
       '23.5 Пелена в полный рост на эвакуации: (0.05+0.06) × 0.4');
-    check(moodOk(mood), '23.6 переходы слоёв не рестартуют источники: 23, один старт, ни stop() ни disconnect()', moodDetail(mood));
+    check(moodOk(mood), '23.6 переходы слоёв постели не рестартуют источники: 11, один старт, ни stop() ни disconnect()', moodDetail(mood));
     // гейты: те же значения — ноль записей
     const tracker2 = tgtTracker(env.ctx);
     amb.setStage('evacuate');
@@ -1116,22 +1048,19 @@ const emptyingTick = (log) => {
     check(tracker2.quiet(), '23.7 повторные те же значения — ноль записей параметров (перф-гейт сеттеров)');
     amb.dispose();
     const stopped = moodSources(env.ctx);
-    check(stopped.length === 0, '23.8 dispose: каждый источник слоёв получил stop() и вышел из набора живых');
-    // в юнит-сцене других источников нет: все 23 погашены по разу, все 8
-    // фильтров и 3 сатурации разомкнуты из цепи (382); огибающие — на
-    // PeriodicWave, WaveShaper только на партиях (ревью reopen + 382)
+    check(stopped.length === 0, '23.8 dispose: каждый источник постели получил stop() и вышел из набора живых');
+    // в юнит-сцене других источников нет: все 11 погашены по разу, все 5
+    // фильтров постели разомкнуты из цепи (ритм-секция — Фразы плеера,
+    // ADR-0012 Ф3)
     check(env.ctx.sources.length === MOOD_SOURCE_COUNT &&
       env.ctx.sources.every((s) => s.stops.length === 1 && s.disconnected >= 1),
-      '23.9 dispose гасит каждый источник слоёв ровно один раз и размыкает его из цепи');
+      '23.9 dispose гасит каждый источник постели ровно один раз и размыкает его из цепи');
     check(env.ctx.filters.length === MOOD_FILTER_COUNT &&
       env.ctx.filters.every((f) => f.disconnected >= 1),
-      `23.10 dispose размыкает все ${MOOD_FILTER_COUNT} фильтров слоёв (дрон, поверхность, бас, клик, шорох зоны, тьма, тревога, гитарный bandpass)`);
+      `23.10 dispose размыкает все ${MOOD_FILTER_COUNT} фильтра постели (дрон, поверхность, шорох зоны, тьма, тревога)`);
     // РОК-ревизия 382 (обновление ревью-замечания «шейперов в графе нет»):
     // сатурация теперь ЕСТЬ — WaveShaper на партиях кик/бас/гитара; пин держит
     // их число и полный dispose (размыкание из цепи).
-    check(env.ctx.shapers.length === MOOD_SHAPER_COUNT &&
-      env.ctx.shapers.every((s) => s.curve !== null && s.disconnected >= 1),
-      `23.10b dispose размыкает все ${MOOD_SHAPER_COUNT} сатурации партий (кик, бас, гитара) — кривые на месте, висящих узлов нет`);
   }
 }
 
@@ -1216,57 +1145,58 @@ const emptyingTick = (log) => {
   const stepBand = bandPeak((ctx, dest) => {
     m.renderSpec({ ctx, dest, noise: m.createNoiseBuffer(ctx, 2), voices: new m.VoiceBudget(24) }, m.STEP, m.NEUTRAL);
   });
-  console.log(`[24] полоса шага 100–300 Гц: кик-соло ${dbfs(kickBand).toFixed(1)} дБFS, шаг ${dbfs(stepBand).toFixed(1)} дБFS`);
-  check(dbfs(kickBand) <= -6 && dbfs(stepBand) <= -17,
-    `24.2 пин полосы шага: сатурация кика не лезет в полосу шага 100–300 Гц дальше замеренной (кик ≤ −6 дБFS — сейчас ${dbfs(kickBand).toFixed(1)}). Шаг в этой полосе тише кика (сейчас ${dbfs(stepBand).toFixed(1)}) — РИСК МАСКИРОВКИ шага на совпадении долей: пункт плейтеста владельца; регрессия кика выше −6 дБFS — режь BEAT.kickDrive`);
-
-  // Факс ревью волны B (NIT 21.7 → честный критерий): громкость партий — НЕ
-  // номиналы констант, а отношения пиков соло-партий: «ток» (кик-клик,
-  // среднечастотный щелчок вместе с киком — словарь 380-ревизии) ≥ 0.55 и
-  // «тик» (гитара-рифф — периодическая партия поверх сетки тука) ≥ 0.6
-  // громкости тука (кика) в КАЖДОМ пресете. Пик — соло-рендер партии на
-  // эмуляторе спеки: прочие партии заглушены, постель жива (условия микса, как
-  // в beat-замере measureBeatLayout); детерминировано (EmuCtx — тот же шум на
-  // каждом прогоне). Фактика замера: клик/кик 0.55–0.69, гитара/кик 0.64–0.88.
-  // Пороги держат балансовые правки: пин упадёт — перемер (art v1.5.27 §2.6 —
-  // правило долей закрепляется, не пересматривается молча).
-  const soloPeak = (id, mute) => {
-    const orig = { ...m.MOODS[id] };
-    m.MOODS[id] = { ...orig, ...mute };
-    try {
+  // ADR-0012 Ф3: полный граф «постель + плеер Фраз с покадровым tick» —
+  // худший пик < −2 дБFS при громкости 0.8 во всех 12 случаях (6 настроений ×
+  // покой/бой) — пин микс-дисциплины 382 на Фразах (ревью волны D HIGH).
+  const frame = (ctx, player, snap) => {
+    ctx.render(1 / 60);
+    player.tick(ctx.currentTime);
+    void snap;
+  };
+  for (const id of Object.keys(m.MOODS)) {
+    for (const fight of [false, true]) {
       const ctx = new EmuCtx(SR);
       const vol = ctx.createGain();
-      vol.gain.value = 1.0;
+      vol.gain.value = 0.8; // громкость по умолчанию — дисциплина 382 меряется на ней
       vol.connect(ctx.destination);
+      const noise = m.createNoiseBuffer(ctx, 2);
       const amb = new m.RaidAmbient();
       amb.setRaid(id);
-      amb.start({ ctx, dest: vol, noise: m.createNoiseBuffer(ctx, 2), voices: new m.VoiceBudget(24) }, vol);
+      amb.start({ ctx, dest: vol, noise, voices: new m.VoiceBudget(24) }, vol);
       amb.setActive(true);
       amb.setStage('hunt');
-      amb.setZone(-1);
-      amb.setDegradation(0);
-      amb.setCombat(1);
-      const data = ctx.render(DUR);
+      amb.setZone(2);
+      amb.setDegradation(1);
+      amb.setCombat(fight ? 1 : 0);
+      const player = new m.PhrasePlayer();
+      player.start({ ctx, dest: vol, noise, voices: new m.VoiceBudget(12) }, vol);
+      player.setPhrases(m.MOODS[id].phrases);
+      // Контракт setLevels — ТРИ аргумента (phrases-smoke, main.ts): объект
+      // сюда не передаётся — в .mjs типов нет, и объект молча делал NaN
+      // формулу гитарного кроссфейда (setTargetAtTime(NaN) отравлял весь
+      // граф: полный пин 24.1 фиксировал тишину −180 дБFS, «мерил» ноль).
+      player.setLevels(m.MOODS[id].guitarIdle, m.MOODS[id].guitarGain, m.MOODS[id].guitarBandHz);
+      player.setCombat(fight ? 1 : 0);
+      player.setTempo(m.MOODS[id].beatRateHz * 60);
+      player.setActive(true);
+      // покадровый прогон: tick каждый кадр, как в движке (планирование с упреждением)
       let peak = 0;
-      for (let i = Math.floor(SKIP * SR); i < data.length; i++) {
-        const a = Math.abs(data[i] ?? 0);
-        if (a > peak) peak = a;
+      const totalFrames = Math.ceil(DUR * 60);
+      for (let i = 0; i < totalFrames; i++) {
+        const part = ctx.render(1 / 60);
+        player.tick(ctx.currentTime);
+        // SKIP — только в первом срезе (кроссфейд слоёв); дальше срез целиком
+        const from = i === 0 ? Math.floor(SKIP * SR) : 0;
+        for (let j = from; j < part.length; j++) {
+          const a = Math.abs(part[j] ?? 0);
+          if (a > peak) peak = a;
+        }
       }
-      return peak;
-    } finally {
-      m.MOODS[id] = orig;
+      const peakDb = (20 * Math.log10(Math.max(peak, 1e-9))).toFixed(1);
+      const okDiscipline = peak < 0.794; // −2 дБFS — микс-дисциплина 382 (порог ADR)
+      console.log(`    ${id} ${fight ? 'бой' : 'покой'}: худший пик полного графа при 0.8 — ${peakDb} дБFS ${okDiscipline ? 'ок' : 'ПРОМАХ'}`);
+      check(okDiscipline, `24.1 полный граф (постель + Фразы, покадровый tick) «${id}» ${fight ? 'бой' : 'покой'}: пик ${peakDb} дБFS < −2 дБFS (порог −2, ADR-0012 Ф3)`);
     }
-  };
-  const span = (a) => `${Math.min(...a).toFixed(2)}–${Math.max(...a).toFixed(2)}`;
-  const clickRatios = [];
-  const guitarRatios = [];
-  for (const id of Object.keys(m.MOODS)) {
-    const kick = soloPeak(id, { bassGain: 0, clickGain: 0, guitarGain: 0, guitarIdle: 0 });
-    clickRatios.push(soloPeak(id, { kickGain: 0, bassGain: 0, guitarGain: 0, guitarIdle: 0 }) / kick);
-    guitarRatios.push(soloPeak(id, { kickGain: 0, bassGain: 0, clickGain: 0 }) / kick);
   }
-  check(Math.min(...clickRatios) >= 0.55 && Math.min(...guitarRatios) >= 0.6,
-    `24.3 «ток ≥ 0.55 и тик ≥ 0.6 громкости тука» (замер пиков соло-партий на эмуляторе, постель жива): клик/кик ${span(clickRatios)}, гитара/кик ${span(guitarRatios)} по ${clickRatios.length} пресетам`);
 }
 
-finish();

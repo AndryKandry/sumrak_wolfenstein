@@ -114,7 +114,6 @@ class EmuNode {
     this.startAt = Infinity;
     this.stopAt = Infinity;
     this.stops = 0;
-    this.buffer = null;
     this.loop = false;
     this.type = 'sine';
     this.kind = '';
@@ -236,7 +235,10 @@ class BufferEmu extends EmuNode {
   constructor(ctx) { super(ctx); this.kind = 'noise'; }
   render(sr, dt, t) {
     const buf = this.buffer;
-    if (buf === null || !this.active(t)) { this.out = 0; return; }
+    // Ревью волны D: буфер у производственных источников назначается при сборке
+    // графа (ambient.ts:245, synth.ts:250) — до первого render; guard также
+    // держит undefined (источник без buffer не уронит рендер, даст тишину).
+    if (!buf || !this.active(t)) { this.out = 0; return; }
     const data = this.data ?? (this.data = buf.getChannelData(0));
     const rate = Math.max(0, this.playbackRate.eff());
     this.pos += rate * sr * dt;
@@ -342,12 +344,15 @@ export class EmuCtx {
    * сам фолбэчится на моно, когда createStereoPanner нет). Возвращает Float32Array.
    */
   render(seconds) {
+    // Продолжение от this.currentTime (не сброс в 0): плеер Фраз и смоуки
+    // кадрового входа зовут render пофреймово — время должно течь монотонно.
     const order = topo(this.destination);
     const dt = this._dt;
+    const t0 = this.currentTime;
     const N = Math.round(seconds * this.sampleRate);
     const out = new Float32Array(N);
     for (let n = 0; n < N; n++) {
-      const t = n * dt;
+      const t = t0 + n * dt;
       for (let k = 0; k < order.length; k++) {
         const node = order[k];
         const ps = node.params;
