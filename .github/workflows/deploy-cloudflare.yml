@@ -68,6 +68,16 @@ jobs:
         if: steps.guard.outputs.skip != 'true'
         run: npm ci
 
+      # Гейт фраз (SUMWOLF-380 Ф4, ADR-0012 п. Е.15-Ф4:170-176/312-317, GLOSSARY
+      # «Фраза»): таблицы фраз — генерённые артефакты из .mid-источников,
+      # правка руками запрещена (ADR-0012 §В). Двусторонняя сверка
+      # sources ↔ манифест ↔ LICENSES ↔ шапки до сборки: расхождение красит
+      # прогон ДО деплоя (ADR-0012:318 — приёмка «включает --check» — по факту
+      # деплоя).
+      - name: Phrases gate (test:midi --check)
+        if: steps.guard.outputs.skip != 'true'
+        run: npm run test:midi
+
       - name: Build
         if: steps.guard.outputs.skip != 'true'
         run: npm run build
