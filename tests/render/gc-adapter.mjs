@@ -2,10 +2,35 @@
  * GC-проба адаптера спрайтов (SUMWOLF-384) — изолированный детерминированный
  * замер аллокаций. Запускается смоуком движка (tests/render/engine-smoke.mjs,
  * пины GCA) как ДОЧЕРНИЙ ПРОЦЕСС (execFileSync) на том же собранном бандле
- * (tmp/engine-smoke) с --max-semi-space-size=1 (задаёт родитель); метод —
- * tests/render/gc-a5.mjs и A-секция смоука wiring (SUMWOLF-379): прогрев тем же
- * замыканием, ТРИ окна, пин берёт МИНИМУМ; калибровка — эталон обязан ловиться
- * в каждом окне.
+ * (tmp/engine-smoke) с --max-semi-space-size=1 и --no-concurrent-recompilation
+ * (задаёт родитель); метод — tests/render/gc-a5.mjs и A-секция смоука wiring
+ * (SUMWOLF-379): прогрев тем же замыканием, ТРИ окна, пин берёт МИНИМУМ;
+ * калибровка — эталон обязан ловиться в каждом окне.
+ *
+ * ДВА ЗАПУСКА — два дочерних процесса (SUMWOLF-390): без флага — эталон, FLAT,
+ * RAMP; с `--tick-only` — эталон, RAMP_TICK. Аргумент сценария идёт ПОСЛЕ пути
+ * скрипта (`node … tests/render/gc-adapter.mjs --tick-only`): раньше пути
+ * node разбирает его как неизвестный флаг V8 и падает с кодом 9.
+ * Почему сценарий с идущим тиком нельзя мерить третьим окном того же
+ * процесса: инлайнер TurboFan решает, встроить ли вызов, по частоте места
+ * вызова — вызовы callee / вызовы caller
+ * (--min-inlining-frequency, 0.15). В общем процессе FLAT и RAMP (тик не
+ * задан) зовут glideZ ~35 млн раз без единого вызова approachHeight — тот
+ * начинает зваться только в RAMP_TICK. Перекомпиляция glideZ после деопта
+ * («field type constness changed» — первое setTick) застаёт эту частоту то
+ * выше порога, то ниже — смотря когда успела фоновая компиляция; ниже —
+ * approachHeight остаётся настоящим вызовом с double-аргументами, V8 боксит
+ * их в HeapNumber: ~48 GC в КАЖДОМ из трёх окон, минимум по окнам не спасает.
+ * Тот же шум тайминга двигает и бюджет инлайнинга цепочки floorZ →
+ * heightAtPoint (~10 GC). Обе меры — к методике замера, не к движку и не к
+ * порогу: сценарий с тиком — свой процесс (частота approachHeight ≈ 1 с
+ * первого кадра), компиляция — синхронная (момент и решения инлайнера не
+ * зависят от загрузки машины). Калибровка режимов (замеры на копиях пробы):
+ * --min-inlining-frequency=0.9 в общем процессе → 48/48/47;
+ * --max-inlined-bytecode-size-cumulative=500 в процессе одного тика →
+ * 10/9/9. После разделения и синхронной компиляции: прямые запуски детей —
+ * сценарий с тиком 12/12, без тика 12/12; полный смоук движка — 16/16
+ * прогонов (6 под загрузкой CPU, время кадра ×2,4), все окна 0/0/0.
  *
  * Что меряет: SnapshotWorld.sprites() — место placeEntity (кадр состояния и
  * вспышка попадания по врагам), placeShot («Шары» с высотой полёта и без),
@@ -19,15 +44,18 @@
  *  RAMP       — карта с Рампой и Сектором высоты, замороженный снапшот:
  *               непрерывная высота полями (heightAtPoint).
  *  RAMP_TICK  — та же карта, тик идёт (+1 на вызов): каждое тело каждым кадром
- *               проходит шаг кривой доката (approachHeight).
+ *               проходит шаг кривой доката (approachHeight). Отдельный процесс
+ *               `--tick-only` (SUMWOLF-390, ниже).
  * Эталон HEAD (та же проба, движок до правки): FLAT 165 / RAMP 218 /
  * RAMP_TICK 170 GC за окно 60 000 вызовов sprites() — устойчивая аллокация
  * ≈ 2,9 КБ на вызов (пины GCA2–GCA4 engine-smoke, «HEAD: …»).
  *
- * Вывод: `GCA_FLAT=<минимум по 3 окнам>`, `GCA_RAMP=…`, `GCA_RAMP_TICK=…`,
- * справочно окна каждого и `GCA_ETALON_WINDOWS=…`, `GCA_SPRITES=<число спрайтов>`,
- * `GCA_RAMP_LIFTED=<спрайтов на непрерывной высоте>`; код возврата 1, если
- * какой-то минимум не ноль (или путь выродился — тогда «неизвестно»).
+ * Вывод: `GCA_FLAT=<минимум по 3 окнам>`, `GCA_RAMP=…` (процесс без флага),
+ * `GCA_RAMP_TICK=…` (процесс `--tick-only`), справочно окна каждого и
+ * `GCA_ETALON_WINDOWS=…` (в каждом процессе свой); без флага ещё
+ * `GCA_SPRITES=<число спрайтов>`, `GCA_RAMP_LIFTED=<спрайтов на непрерывной
+ * высоте>`. Код возврата 1, если минимум сценария процесса не ноль (или путь
+ * выродился — тогда «неизвестно» в поле первого пина сценария).
  * Окно n = 60 000: при semi-space 1 МБ одна аллокация на вызов (~16 Б ×
  * 60 000 ≈ 1 МБ) будит Scavenge в каждом окне.
  */
@@ -36,6 +64,11 @@ import nodePath from 'node:path';
 
 const OUT = nodePath.resolve(nodePath.dirname(url.fileURLToPath(import.meta.url)), '../../tmp/engine-smoke');
 const load = (name) => import(url.pathToFileURL(nodePath.resolve(OUT, `${name}.mjs`)).href);
+
+/** Сценарий процесса: `--tick-only` — только эталон и RAMP_TICK (SUMWOLF-390, шапка). */
+const TICK_ONLY = process.argv.includes('--tick-only');
+/** Поле, которое роняет «неизвестно», — первый пин сценария этого процесса. */
+const LEAD = TICK_ONLY ? 'GCA_RAMP_TICK' : 'GCA_FLAT';
 
 let gcEvents = 0;
 const { PerformanceObserver } = await import('node:perf_hooks');
@@ -134,7 +167,7 @@ const rampList = call(ramp, rampAges);
 let lifted = 0;
 for (let i = 0; i < rampList.length; i++) if (rampList[i].z !== 0 && rampList[i].z !== 0.375 && rampList[i].z !== 0.1875) lifted++;
 if (flatCount !== entities.length + shots.length + fx.length + 1 || lifted === 0) {
-  console.log(`GCA_FLAT=неизвестно (спрайтов ${flatCount} из ${entities.length + shots.length + fx.length + 1}; на непрерывной высоте ${lifted})`);
+  console.log(`${LEAD}=неизвестно (спрайтов ${flatCount} из ${entities.length + shots.length + fx.length + 1}; на непрерывной высоте ${lifted})`);
   process.exit(1);
 }
 
@@ -177,20 +210,28 @@ const etalon = await windows((i) => {
   box.value = { v: i }; // объект уходит из цикла — скалярной замены нет (эталон A0 смоука wiring)
 }, N);
 if (min(etalon) < 1) {
-  console.log(`GCA_FLAT=неизвестно (эталон не пойман в каждом окне: ${etalon.join('/')})`);
+  console.log(`${LEAD}=неизвестно (эталон не пойман в каждом окне: ${etalon.join('/')})`);
   process.exit(1);
 }
+// Сценарий с идущим тиком — только в своём процессе (SUMWOLF-390, шапка): в
+// общем его частота места вызова approachHeight дробная — зависит от того,
+// сколько нетиковых вызовов glideZ ей предшествовало, и от тайминга компиляции.
+if (TICK_ONLY) {
+  const rampTickWins = await windows(bodies.RAMP_TICK, N);
+  console.log(`GCA_RAMP_TICK=${min(rampTickWins)}`);
+  console.log(`GCA_RAMP_TICK_WINDOWS=${rampTickWins.join('/')}`);
+  console.log(`GCA_ETALON_WINDOWS=${etalon.join('/')}`);
+  process.exit(min(rampTickWins) === 0 ? 0 : 1);
+}
+
 const flatWins = await windows(bodies.FLAT, N);
 const rampWins = await windows(bodies.RAMP, N);
-const rampTickWins = await windows(bodies.RAMP_TICK, N);
 
 console.log(`GCA_FLAT=${min(flatWins)}`);
 console.log(`GCA_FLAT_WINDOWS=${flatWins.join('/')}`);
 console.log(`GCA_RAMP=${min(rampWins)}`);
 console.log(`GCA_RAMP_WINDOWS=${rampWins.join('/')}`);
-console.log(`GCA_RAMP_TICK=${min(rampTickWins)}`);
-console.log(`GCA_RAMP_TICK_WINDOWS=${rampTickWins.join('/')}`);
 console.log(`GCA_ETALON_WINDOWS=${etalon.join('/')}`);
 console.log(`GCA_SPRITES=${flatCount}`);
 console.log(`GCA_RAMP_LIFTED=${lifted}`);
-process.exit(min(flatWins) === 0 && min(rampWins) === 0 && min(rampTickWins) === 0 ? 0 : 1);
+process.exit(min(flatWins) === 0 && min(rampWins) === 0 ? 0 : 1);

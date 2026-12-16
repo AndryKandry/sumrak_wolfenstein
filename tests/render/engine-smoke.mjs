@@ -40,7 +40,8 @@
  *    (tests/render/gc-core.mjs, gc-walls.mjs, semi-space 1 МБ);
  *  - GCA: адаптер спрайтов — высота тела полями, без double через границу
  *    вызова: 0 GC на 60 000 вызовов sprites() (плоская карта, Рампа, идущий
- *    тик) дочерним процессом (tests/render/gc-adapter.mjs) (SUMWOLF-384);
+ *    тик) дочерними процессами (tests/render/gc-adapter.mjs; сценарий с
+ *    идущим тиком — отдельный процесс, SUMWOLF-390) (SUMWOLF-384);
  *  - устойчивость, детерминизм, скорость.
  * Кадры для визуальной проверки складываются в tmp/engine-smoke/*.png.
  */
@@ -127,12 +128,24 @@ async function bundle() {
  * это были «1 GC» самого замера). Прогрев, ТРИ окна, минимум; калибровка —
  * эталон обязан ловиться в каждом окне.
  *
+ * Компиляция в ребёнке — СИНХРОННАЯ (--no-concurrent-recompilation, SUMWOLF-390):
+ * «0 GC» держится на том, что инлайнер TurboFan встроил вызовы с double через
+ * границу (иначе V8 боксит аргументы в HeapNumber). Решение инлайнер принимает
+ * по частоте места вызова и бюджету инлайнинга на МОМЕНТ компиляции, а при
+ * фоновой компиляции момент плывёт с загрузкой машины и любой задержкой
+ * потоков — тот же бандл в одном запуске даёт 0/0/0, в другом 48/48/47
+ * или 10/10/10 во всех окнах
+ * (бимодально, минимум по окнам не спасает). Синхронная компиляция ставит
+ * момент по счётчику вызовов — мера снова зависит только от кода. На нулевых
+ * пинах других проб (CR11, SEG4) флаг не сказывается: те же окна.
+ *
  * Сбой ребёнка — не крэш родителя: вывод ребёнка идёт в деталь пина, пин
  * роняет честное число (гигиена rc, SUMWOLF-379 — образец A13 смоука wiring).
  */
-function gcChild(script) {
+/** Аргументы сценария — ПОСЛЕ пути скрипта: раньше пути node разбирает их как флаги V8. */
+function gcChild(script, args = []) {
   try {
-    return execFileSync(process.execPath, ['--max-semi-space-size=1', resolve(ROOT, 'tests/render', script)], {
+    return execFileSync(process.execPath, ['--max-semi-space-size=1', '--no-concurrent-recompilation', resolve(ROOT, 'tests/render', script), ...args], {
       cwd: ROOT,
       encoding: 'utf8',
       timeout: 240000,
@@ -2795,19 +2808,25 @@ console.log('\n== GCA. Адаптер спрайтов: высота тела п
 // адаптера (bodyX / bodyY / bodyZ), через границу идёт только id; кадр —
 // побитно прежний (А/Б с HEAD: 49 808 кадров, по пять хешей на кадр — пиксели,
 // по-пиксельная глубина, z-буфер, силуэты, столбцы глубины).
-// Замер — дочерний процесс tests/render/gc-adapter.mjs (gcChild, semi-space
+// Замер — дочерние процессы tests/render/gc-adapter.mjs (gcChild, semi-space
 // 1 МБ): 87 сущностей трёх карт записи, «Шары», сегменты струи и призрак
 // распада; 60 000 вызовов sprites() × 3 окна, пин берёт минимум. Эталон HEAD
 // (та же проба, движок до правки): плоская карта 165 GC, рамповая 218, с
 // идущим тиком 170 — устойчивая аллокация ≈ 2,9 КБ на вызов.
+// Сценарий с идущим тиком — ВТОРОЙ ребёнок (--tick-only): в общем процессе
+// частота места вызова approachHeight дробная (FLAT/RAMP зовут glideZ без
+// него), и перекомпиляция после первого setTick то встраивает вызов, то нет —
+// по таймингу фоновой компиляции: 0/0/0 против 48/48/47 во всех трёх окнах,
+// тот же бандл и те же флаги (SUMWOLF-390).
 {
   const out = gcChild('gc-adapter.mjs');
-  const windows = (name) => `окна ${gcWindowsOf(out, name).join('/') || '—'} GC`;
-  isTrue('GCA1 калибровка метода (дочерний процесс, semi-space 1 МБ): эталон ловится в каждом из трёх окон', gcCalibrated(out, 'GCA_ETALON_WINDOWS'), `окна эталона ${gcWindowsOf(out, 'GCA_ETALON_WINDOWS').join('/') || '—'} GC`);
+  const outTick = gcChild('gc-adapter.mjs', ['--tick-only']);
+  const windows = (text, name) => `окна ${gcWindowsOf(text, name).join('/') || '—'} GC`;
+  isTrue('GCA1 калибровка метода (два дочерних процесса, semi-space 1 МБ): эталон ловится в каждом из трёх окон в обоих', gcCalibrated(out, 'GCA_ETALON_WINDOWS') && gcCalibrated(outTick, 'GCA_ETALON_WINDOWS'), `окна эталона ${gcWindowsOf(out, 'GCA_ETALON_WINDOWS').join('/') || '—'} / ${gcWindowsOf(outTick, 'GCA_ETALON_WINDOWS').join('/') || '—'} GC`);
   isTrue('GCA1 …сцена живая: 87 сущностей + 2 «Шара» + 3 сегмента струи + призрак распада = 93 спрайта; на Рампе тела стоят на непрерывной высоте', gcField(out, 'GCA_SPRITES') === 93 && gcField(out, 'GCA_RAMP_LIFTED') > 0, `${gcField(out, 'GCA_SPRITES')} спрайтов, на непрерывной высоте ${gcField(out, 'GCA_RAMP_LIFTED')}`);
-  isTrue('GCA2 плоская карта, замороженный снапшот: 60 000 вызовов sprites() × 3 окна — минимум по окнам 0 GC (HEAD: 165)', gcField(out, 'GCA_FLAT') === 0, windows('GCA_FLAT_WINDOWS'));
-  isTrue('GCA3 карта с Рампой и Сектором высоты (непрерывная высота — полями): 0 GC (HEAD: 218)', gcField(out, 'GCA_RAMP') === 0, windows('GCA_RAMP_WINDOWS'));
-  isTrue('GCA4 …тик идёт (+1 на вызов — шаг кривой доката каждым кадром): 0 GC (HEAD: 170)', gcField(out, 'GCA_RAMP_TICK') === 0, windows('GCA_RAMP_TICK_WINDOWS'));
+  isTrue('GCA2 плоская карта, замороженный снапшот: 60 000 вызовов sprites() × 3 окна — минимум по окнам 0 GC (HEAD: 165)', gcField(out, 'GCA_FLAT') === 0, windows(out, 'GCA_FLAT_WINDOWS'));
+  isTrue('GCA3 карта с Рампой и Сектором высоты (непрерывная высота — полями): 0 GC (HEAD: 218)', gcField(out, 'GCA_RAMP') === 0, windows(out, 'GCA_RAMP_WINDOWS'));
+  isTrue('GCA4 …тик идёт (+1 на вызов — шаг кривой доката каждым кадром; отдельный процесс): 0 GC (HEAD: 170)', gcField(outTick, 'GCA_RAMP_TICK') === 0, windows(outTick, 'GCA_RAMP_TICK_WINDOWS'));
 }
 
 // ============================================================================
